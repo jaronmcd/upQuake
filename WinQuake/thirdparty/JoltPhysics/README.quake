@@ -1,0 +1,3 @@
+Jolt Physics v5.7.0 (commit cf16769), https://github.com/jrouwe/JoltPhysics
+Only the Jolt/ source directory and LICENSE are vendored; samples, tests and build files are left out.
+Used for ragdolls (gl_ragdoll*.c/cpp).

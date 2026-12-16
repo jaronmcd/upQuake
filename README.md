@@ -1,0 +1,139 @@
+# upQuake
+
+An unofficial update to id Software's 1999 GPL release of Quake for x86-64
+Linux, x86-64 Windows, and Apple Silicon Macs. It adds bounce lighting, dynamic
+shadows, ragdolls, rippling liquids, positional sound, and offline deathmatch
+bots. Bring your own original or 2021 rerelease game data.
+
+upQuake is not made or endorsed by id Software, ZeniMax or Bethesda.
+Quake is their trademark.
+
+## Quick start
+
+Download your platform's archive from the **Artifacts** section of its GitHub
+Actions build and extract it. On Ubuntu, install the SDL2 and OpenGL runtimes
+(`libsdl2-2.0-0` and `libgl1`). On macOS, run `brew install sdl2-compat`. On
+Windows, keep the included DLLs beside the executables.
+
+Use `glquake` for enhanced or classic OpenGL rendering, or `quake` for software
+rendering. On macOS, enhanced mode uses baked lighting with shadows for up to
+two map lights and one flash. Compute-based texel lighting needs OpenGL 4.3
+with cube-map arrays.
+
+Open a terminal in the extracted folder. On Linux or macOS, run this with the
+path to your Quake installation.
+
+```sh
+./glquake -basedir "/path/to/Quake"
+```
+
+On Windows, run this in PowerShell or Command Prompt.
+
+```powershell
+.\glquake.exe -basedir "C:\Games\Quake"
+```
+
+The path should contain `id1/pak0.pak` or `rerelease/id1/pak0.pak`. If both
+are present, upQuake starts with the original game data. Point `-basedir` at
+`Quake/rerelease` to choose the 2021 edition. The active game folder must be
+writable for saves and `config.cfg`. Use a separate copy of your game data to
+keep upQuake's settings and saves separate from your usual Quake install.
+
+## Playing
+
+- Choose installed campaigns in **Single Player**. For offline deathmatch,
+  open **Multiplayer → Bot Match**. Use the **Game folder** row for maps from
+  another pack.
+- **Options → Enhanced video** switches between classic and enhanced rendering
+  in `glquake`. Try **Balanced** to reduce the cost of lighting and ragdolls.
+  Use **Options → Video Options** for window size, fullscreen, and vsync.
+- Move with WASD or the left stick. **Options → Customize controls** edits
+  bindings. Press Y or Tab there to switch input devices. If Start has been
+  rebound, hold Back and press Start to open the menu.
+- Put Ogg Vorbis soundtrack files in the active game folder's `music/`
+  directory, starting with `track02.ogg`.
+
+See [Console commands](docs/console.md) for shortcuts and settings.
+
+## Troubleshooting
+
+If startup fails with `couldn't load gfx.wad`, check the `-basedir` path and
+the game data files. Run with `-window` if fullscreen is causing problems.
+When opening a GitHub issue, include the build or commit, OS, GPU, renderer,
+game edition and pack, and steps to reproduce it. Add `-condebug` to the
+launch command to write `qconsole.log` in the active game folder.
+
+## Building from source
+
+Run the build commands from the repository root. The Ubuntu 24.04 commands
+use the same dependencies and compilers as CI.
+
+```sh
+sudo apt-get update
+sudo apt-get install gcc-14 g++-14 libsdl2-dev libgl-dev libglu1-mesa-dev make
+make -C WinQuake -j"$(nproc)" CC=gcc-14 CXX=g++-14
+```
+
+On Apple Silicon Macs, install Apple's Command Line Tools with
+`xcode-select --install` and install [Homebrew](https://brew.sh/).
+
+```sh
+brew install sdl2-compat
+make -C WinQuake -j"$(sysctl -n hw.logicalcpu)"
+```
+
+On Windows, install [MSYS2](https://www.msys2.org/) and run these commands in
+its UCRT64 shell.
+
+```sh
+pacman -S make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-SDL2
+make -C WinQuake -j"$(nproc)"
+```
+
+From a Windows prompt, you can also build with `WinQuake\make-win.cmd`.
+Set `MSYS2_ROOT` first if MSYS2 is installed outside `C:\msys64`.
+
+Use the [Quick start](#quick-start) launch command from `WinQuake/build/` on
+Linux or macOS, or `WinQuake\build\win\` on Windows.
+
+## Testing and packaging
+
+The smoke suite tests map loading, saving, reloading, and settings in both
+renderers. It covers the base game plus Scourge of Armagon and Dissolution of
+Eternity when installed, using original and rerelease data when available.
+
+```sh
+python3 WinQuake/smoke.py --data "/path/to/Quake"
+```
+
+Run from the repository root. On Windows use `python` and your Windows game
+path. To test a download, add `--build-dir` with the extracted folder's path.
+The suite opens a window on macOS and Windows and runs headlessly on Linux.
+
+GitHub Actions checks dedicated startup and shutdown on all three platforms
+using a generated fixture. A `v` tag such as `v0.1.0` or a manual workflow run
+builds archives with both engines and matching source, then tests save and
+reload from the extracted binaries using LibreQuake. See
+[Contributing](CONTRIBUTING.md) for the PR and release process.
+[Linux workflow](.github/workflows/linux.yml) · [macOS workflow](.github/workflows/macos.yml) · [Windows workflow](.github/workflows/windows.yml)
+
+Run the OpenGL benchmark with `python3 WinQuake/benchmark.py --data "/path/to/Quake"`.
+For rerelease data, point `--data` at `Quake/rerelease` so `id1` is directly
+inside it.
+
+## Credits
+
+- [id Software](https://github.com/id-Software/Quake), for Quake and its
+  source code.
+- [Jolt Physics](https://github.com/jrouwe/JoltPhysics), by Jorrit Rouwé (MIT
+  licence, `WinQuake/thirdparty/JoltPhysics/LICENSE`).
+- [stb_vorbis](https://github.com/nothings/stb), by Sean Barrett (public
+  domain or MIT licence).
+
+## Licence
+
+GNU General Public License, version 2 or (at your option) any later version:
+see [LICENSE](LICENSE). id's original notes on the source are in
+[readme.txt](readme.txt). QuakeWorld (`QW/`) and its QuakeC (`qw-qc/`) are kept
+for reference. The original DOS and Windows project files require their
+historical SDKs and tools.

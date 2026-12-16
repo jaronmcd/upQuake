@@ -1,0 +1,1984 @@
+/*
+Copyright (C) 1996-1997 Id Software, Inc.
+Copyright (C) 2026 the upQuake developers
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+// gl_liquid.c -- water and slime seen through, waves on every liquid, and
+// the view from inside one
+//
+// Quake drew its liquids flat and opaque, the warp worked out at the
+// corners of a 128 unit grid.  Here they're drawn after the rest of the
+// scene, which is first copied with its depth, by a shader (gl_shader.c)
+// that works the warp out at each pixel:
+//
+// - Water and slime are clear, what's under them fading into their murk
+//   the further down it is, the colours their texture lacks first.  A
+//   share of Quake's own texture lies on top, and the room shows in the
+//   surface, a little looking straight down and more at a glance.  They
+//   stir a little of their own, as a breeze would over a body of their
+//   size and shape (FindBodies): a small pool or a channel barely, open
+//   water more, in longer waves, running the long way.  What disturbs
+//   them moves the whole body (gl_liquidsim.c): waves spread, bending the
+//   surface and what's under it, run up the walls and come back off them,
+//   and foam where they meet the shore or whatever stands in them.
+//   There's no hard edge at the shore.
+// - Under water, what's lit is dappled with the light its surface
+//   gathers (caustics, FindUnderwater and R_DrawCaustics), a net from the
+//   fine ripples a breeze raises, drifting the long way as its swell does,
+//   and passing waves sweep their own bright lines across the floor.
+// - Seen from under, the world above shows through, with the texture's
+//   share over it, more of it the lower the look, until at a glance the
+//   surface is all texture.
+// - Lava and teleporters aren't seen through, but lava heaves, and a
+//   teleporter shows where it leads (gl_teleport.c).
+// - A brush entity's liquid (a door or wall of water) is set aside as the
+//   entities are drawn and drawn with the world's, where its entity is,
+//   seen through as they are; its liquid fills only its box, so what's
+//   behind that is murked only as far as the way through it.
+// - With the eye in a liquid the whole view swims a little and fades into
+//   the murk with distance, in place of Quake's flat tint.
+//
+// Water and slime take the light of where they are, from the ground under
+// them; Quake drew them fully lit.  The murk's colour is the texture's.
+//
+// A map's visibility was worked out with its liquids opaque, so the leafs
+// across a liquid surface are added to what's drawn (Mod_AddLiquidPVS),
+// and to what the server sends (SV_FatPVS).
+
+#include <ctype.h>
+
+#include "quakedef.h"
+
+cvar_t	r_liquids = {"r_liquids", "1", true};		// 0: Quake's flat, opaque liquids
+cvar_t	r_murk = {"r_murk", "1", true};				// how quickly liquids swallow what's in them
+cvar_t	r_waterwarp = {"r_waterwarp", "1", true};	// how much the view swims inside a liquid
+cvar_t	r_caustics = {"r_caustics", "1", true};		// how strongly water's surface gathers light onto what's under it
+cvar_t	r_glints = {"r_glints", "1", true};			// how strongly the lights glint off water and slime
+cvar_t	r_watertexture = {"r_watertexture", "0.3", true};	// how much of water's own texture lies over it, from above and from below (0 to 1; slime a third more)
+cvar_t	r_waterpixels = {"r_waterpixels", "1"};		// experimental water shading cell size, in texture texels
+cvar_t	r_waterwaves = {"r_waterwaves", "1", true};	// how far water's and slime's surface rises and falls of its own (0 to 2)
+cvar_t	r_wetrim = {"r_wetrim", "1", true};			// how strongly the stone shows where a liquid meets it: wet, stained or glowing (0 to 1)
+cvar_t	r_shorefoam = {"r_shorefoam", "1", true};	// how much foam where water or slime meets what holds it or stands in it (0 to 2)
+
+typedef enum {LIQUID_WATER, LIQUID_SLIME, LIQUID_LAVA, LIQUID_TELEPORT} liquidkind_t;
+
+// How each kind is seen (the shader's look: seen through, waves always
+// crossing it, how far they bend what's behind, how much of the texture
+// shows on top); how it moves (Quake's warp of its texture, always going;
+// how much its waves show where something moves it; and how much it
+// stirs of its own, as the open water of its body lets it); how bright its
+// murk is against its texture, how quickly the murk swallows what's behind
+// (per unit), and the least light it's drawn in, in the dark (in full
+// light, all of it, as Quake drew it).
+//
+// Water and slime stir only a little of their own, slime the less, being
+// thicker; what disturbs them moves them more, the waves spreading from it
+// bending the surface, its texture and what's under it.  Water breaks white
+// where they stand steep; slime, too thick to break, hardly does.  Lava
+// churns and teleporters swirl, as they always did.
+static const struct
+{
+	float	look[4];
+	float	motion[4];
+	float	bright, density, minlight;
+} kinds[] =
+{
+	{{1, 0,   0.30, 0.30},	{0, 1,   1,   1   },	1.0,	1.0/700,	0.85},	// water
+	{{1, 0,   0.20, 0.40},	{0, 1,   0.4, 0.25},	1.3,	1.0/250,	0.9},	// slime
+	{{0, 0.8, 0,    1   },	{1, 0.4, 0,   1   },	1.0,	1.0/10,		1},		// lava
+	{{0, 0,   0,    1   },	{1, 0,   0,   0   },	1.0,	1.0/32,		1},		// teleporters
+};
+
+#define	SLIME_BAND	48		// how far up the wall slime's glow reaches (R_SurfaceLine)
+#define	LAVA_BAND	10		// and lava's
+
+typedef struct
+{
+	texture_t	*texture;
+	int			kind;
+	vec3_t		mean;			// the texture's average colour, 0 to 1
+	float		line[8];		// the wall's band beside it (R_SurfaceLine)
+	int			lineframe;		// when that was worked out
+} liquidtexture_t;
+
+#define	MAX_LIQUID_TEXTURES	64
+static liquidtexture_t	liquidtextures[MAX_LIQUID_TEXTURES];
+static int				numliquidtextures;
+
+// The liquid surfaces of brush entities in sight this frame, set aside as
+// the entities are drawn (R_AddLiquidEntitySurface)
+typedef struct
+{
+	msurface_t	*s;
+	entity_t	*entity;
+	float		place[12];		// from the model to the world: the turn's three columns, then the move
+	float		box[6];			// what its liquid fills in the world, mins then maxs
+} entityliquid_t;
+
+#define	MAX_ENTITY_LIQUIDS	256
+static entityliquid_t	entityliquids[MAX_ENTITY_LIQUIDS];
+static int				numentityliquids;
+
+static float	*surflight;		// each surface's light (below 0: not worked out yet)
+static int		numsurflight;
+
+static float	*surfwaterline;	// the height of water, slime or lava beside each world surface
+static int		*surfwaterbody;	// and its body, -1 for none
+static int		*surfwatertex;	// and its texture (liquidtextures), -1 for none
+static int		numsurfwaterline;
+
+typedef struct
+{
+	int		face, waterface;
+	float	top;
+} underwaterface_t;
+
+static underwaterface_t *underfaces;
+static int		numunderfaces;
+
+// where the water's open to the air, seen from above, OPEN_TEXEL units a
+// texel: the light the caustics gather comes in only there
+#define	OPEN_TEXEL	8
+#define	OPEN_MOST	2048		// texels along a side, at most: coarser past that
+static GLuint	opentex;
+static float	openplace[4];	// its least corner, and one over its size, in units
+
+// Each body of liquid in the world, as its own waves see it: the long way
+// across it (in the world's x and y), and how far it reaches along that
+// and across it, as the sides of a rectangle as big and as spread out; and
+// how much its kind stirs of its own
+#define	BODY_SIZE	5
+static float	*bodies;
+static int		*surfbody;		// each world surface's, -1 for none
+static int		numsurfbody;
+static byte		*surfhang;		// each world surface: 1 where it's the underside of liquid hanging over air
+static float	*bodyspan;		// each body's lowest underside and its top, where it hangs over air (else 1e6, -1e6)
+static float	(*poolbounds)[6];	// bounds for estimating the sightline through a cutaway pool
+
+// whether world surface i is of a body of liquid hanging over air
+static qboolean BodyHangs (int i)
+{
+	return bodyspan && surfbody && i >= 0 && i < numsurfbody && surfbody[i] >= 0 && bodyspan[surfbody[i]*2] < 1e6;
+}
+
+// what the liquid of world surface i fills, for the liquid shader (as a
+// brush entity's box): where it hangs over air, from its underside to its
+// top, so that a look through it ends there, in the air; NULL for
+// everywhere
+static float *HangBox (int i)
+{
+	static float	box[6] = {-1e6, -1e6, 0, 1e6, 1e6, 0};
+
+	if (!BodyHangs (i))
+		return NULL;
+	box[2] = bodyspan[surfbody[i]*2];
+	box[5] = bodyspan[surfbody[i]*2 + 1];
+	return box;
+}
+
+static GLuint	scenetex, depthtex;
+static int		scenewidth, sceneheight;
+static qboolean	liquid_lighting_ready, translucent_depth_ready;
+static GLuint	liquidlighttex, liquidbloodtex;
+static float	liquidlightfield[7];
+
+// what the eye is in this frame, and its murk (R_DrawLiquids); and the
+// murk of the water drawn from out of it
+static int		eyein;
+static float	eyemurk[4], seenmurk[4];
+
+/*
+===============
+LiquidTexture
+
+Its kind and colour, worked out the first time a texture is drawn
+===============
+*/
+static liquidtexture_t *LiquidTexture (texture_t *t)
+{
+	liquidtexture_t	*lt;
+	char			name[16];
+	byte			*pix;
+	unsigned		c;
+	int				i, n;
+
+	for (i=0, lt=liquidtextures ; i<numliquidtextures ; i++, lt++)
+		if (lt->texture == t)
+			return lt;
+	if (numliquidtextures == MAX_LIQUID_TEXTURES)
+		return liquidtextures;		// more than any map has: share the first's
+
+	lt = &liquidtextures[numliquidtextures++];
+	lt->texture = t;
+
+	for (i=0 ; i<15 && t->name[i] ; i++)
+		name[i] = tolower (t->name[i]);
+	name[i] = 0;
+	if (strstr (name, "lava"))
+		lt->kind = LIQUID_LAVA;
+	else if (strstr (name, "slime"))
+		lt->kind = LIQUID_SLIME;
+	else if (strstr (name, "tele"))
+		lt->kind = LIQUID_TELEPORT;
+	else
+		lt->kind = LIQUID_WATER;
+
+	VectorCopy (vec3_origin, lt->mean);
+	n = t->width * t->height;
+	pix = (byte *)t + t->offsets[0];
+	for (i=0 ; i<n ; i++)
+	{
+		c = d_8to24table[pix[i]];
+		lt->mean[0] += (c & 255) / 255.0;
+		lt->mean[1] += ((c >> 8) & 255) / 255.0;
+		lt->mean[2] += ((c >> 16) & 255) / 255.0;
+	}
+	if (n)
+		VectorScale (lt->mean, 1.0 / n, lt->mean);
+	return lt;
+}
+
+/*
+===============
+LightAt
+
+Quake's light on the ground under a point, from the kind's least in the
+dark to full in full light
+===============
+*/
+static float LightAt (vec3_t p, int kind)
+{
+	float	l, least;
+
+	least = kinds[kind].minlight;
+	if (least >= 1)
+		return 1;
+	l = R_LightPoint (p) / 128.0;
+	if (l > 1)
+		l = 1;
+	return least + (1 - least) * l;
+}
+
+/*
+===============
+SurfaceLight
+
+A surface's light, from the ground under its middle, worked out once
+===============
+*/
+static float SurfaceLight (msurface_t *s, int kind)
+{
+	glpoly_t	*p;
+	vec3_t		mid;
+	float		*l, *v;
+	int			i, n;
+
+	i = s - cl.worldmodel->surfaces;
+	if (i < 0 || i >= numsurflight)
+		return LightAt (r_origin, kind);
+	l = &surflight[i];
+	if (*l >= 0)
+		return *l;
+	if (BodyHangs (i))
+	{	// nothing under it but air: the ground below isn't its own, and
+		// it has only its own glow
+		*l = fminf (kinds[kind].minlight, 1);
+		return *l;
+	}
+
+	VectorCopy (vec3_origin, mid);
+	n = 0;
+	for (p=s->polys ; p ; p=p->next)
+		for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE, n++)
+			VectorAdd (mid, v, mid);
+	if (n)
+		VectorScale (mid, 1.0 / n, mid);
+	mid[2] += 2;		// above the surface, so the light comes from the ground beneath
+	*l = LightAt (mid, kind);
+	return *l;
+}
+
+static void LiquidMurk (liquidtexture_t *lt, float light, float *murk)
+{
+	VectorScale (lt->mean, kinds[lt->kind].bright * light, murk);
+	murk[3] = kinds[lt->kind].density * (ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk));
+}
+
+// a liquid's colour as a hue (linear, its brightest 1); slime's a burning
+// green when it's green at all
+static void LiquidHue (liquidtexture_t *lt, vec3_t hue)
+{
+	vec3_t	lin;
+	float	m;
+	int		k;
+
+	for (k=0 ; k<3 ; k++)
+		lin[k] = pow (lt->mean[k], 2.2);
+	m = lin[0] > lin[1] ? lin[0] : lin[1];
+	m = m > lin[2] ? m : lin[2];
+	if (lt->kind == LIQUID_SLIME && lin[1] > 0 && lin[1] >= lin[2] && lin[1] >= lin[0] * 0.5f)
+	{
+		hue[0] = 0.2f;
+		hue[1] = 1;
+		hue[2] = 0.1f;
+	}
+	else if (m > 0)
+		VectorScale (lin, 1 / m, hue);
+	else
+		hue[0] = hue[1] = hue[2] = 1;
+}
+
+/*
+===============
+LiquidPaint
+
+Slime burns of itself, however dull its texture: a glow of its own
+colour, as bright as a twentieth of white where the texture is as bright
+as it is on average (the liquid shader takes it by each texel's
+brightness, squared), in display values through the enhanced contrast
+(gl_shader.c's Enhance); the last, one over that average.  None for the
+other kinds.
+===============
+*/
+static void LiquidPaint (liquidtexture_t *lt, float *paint)
+{
+	extern cvar_t	r_slimelight, r_contrast;
+	vec3_t	hue;
+	float	lum, scale, c, o, contrast;
+	int		k;
+
+	paint[0] = paint[1] = paint[2] = paint[3] = 0;
+	scale = ENHANCED (r_slimelight);
+	lum = 0.3f * lt->mean[0] + 0.59f * lt->mean[1] + 0.11f * lt->mean[2];
+	if (lt->kind != LIQUID_SLIME || scale <= 0 || lum <= 0)
+		return;
+	LiquidHue (lt, hue);
+	scale *= 0.05f / (0.3f * hue[0] + 0.59f * hue[1] + 0.11f * hue[2]);
+	contrast = r_contrast.value < 0.1 ? 0.1 : r_contrast.value;
+	for (k=0 ; k<3 ; k++)
+	{
+		c = 0.25f * pow (hue[k] * scale / 0.25f, contrast);
+		o = c > 0.7f ? c - 0.7f : 0;
+		c = (c < 0.7f ? c : 0.7f) + 0.3f * o / (o + 0.3f);
+		paint[k] = pow (c, 1 / 2.2);
+	}
+	paint[3] = 1 / lum;
+}
+
+/*
+===============
+SurfaceBody
+
+The body of liquid a surface is part of; one of a brush entity, or not
+found, is taken as its own
+===============
+*/
+static float *SurfaceBody (msurface_t *s)
+{
+	static float	own[BODY_SIZE];
+	glpoly_t		*p;
+	float			*v, mins[2], maxs[2];
+	int				i, j;
+
+	i = s - cl.worldmodel->surfaces;
+	if (surfbody && i >= 0 && i < numsurfbody && surfbody[i] >= 0)
+		return bodies + surfbody[i]*BODY_SIZE;
+	mins[0] = mins[1] = 999999;
+	maxs[0] = maxs[1] = -999999;
+	for (p=s->polys ; p ; p=p->next)
+		for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE)
+			for (j=0 ; j<2 ; j++)
+			{
+				mins[j] = fminf (mins[j], v[j]);
+				maxs[j] = fmaxf (maxs[j], v[j]);
+			}
+	j = maxs[1] - mins[1] > maxs[0] - mins[0];
+	own[0] = !j;
+	own[1] = j;
+	own[2] = fmaxf (maxs[j] - mins[j], 1);
+	own[3] = fmaxf (maxs[!j] - mins[!j], 1);
+	own[4] = 0;
+	return own;
+}
+
+/*
+===============
+CopyScene
+
+What's drawn so far and its depth, into textures the shader reads
+===============
+*/
+static void CopyScene (GLint *vp, qboolean copydepth)
+{
+	if (!scenetex)
+	{	// GLQuake names its textures by counting, not with glGenTextures
+		scenetex = texture_extension_number++;
+		depthtex = texture_extension_number++;
+	}
+
+	if (vp[2] != scenewidth || vp[3] != sceneheight)
+	{
+		glBindTexture (GL_TEXTURE_2D, scenetex);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGB8, vp[2], vp[3], 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glBindTexture (GL_TEXTURE_2D, depthtex);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, vp[2], vp[3], 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		scenewidth = vp[2];
+		sceneheight = vp[3];
+		copydepth = true;
+	}
+
+	glBindTexture (GL_TEXTURE_2D, scenetex);
+	glCopyTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, vp[0], vp[1], vp[2], vp[3]);
+	if (copydepth)
+	{
+		glBindTexture (GL_TEXTURE_2D, depthtex);
+		glCopyTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, vp[0], vp[1], vp[2], vp[3]);
+	}
+	currenttexture = -1;		// unit 0's texture changed under GL_Bind
+}
+
+// the blood in the water this frame (gl_waterblood.c): where its field
+// lies and how thick it is, and the steps through it, 0 for none
+static float	bloodfield[7];
+static int		bloodsteps;
+
+// the blood's uniforms, its colour as lit as light (the liquid shader or
+// the view from inside in use)
+static void SetBlood (float light)
+{
+	float	color[3];
+
+	R_WaterBloodColor (light, color);
+	GLSL_SetWaterBlood (bloodfield, bloodfield + 3, bloodsteps, color, bloodfield[6]);
+}
+
+/*
+===============
+DrawUnderwater
+
+The view from inside a liquid, over everything drawn so far
+===============
+*/
+static void DrawUnderwater (float *viewport, float *depthrange, float *murk, int lightsteps, float *lightfield, float light)
+{
+	float		tanhalf[2];
+	qboolean	cull;
+
+	tanhalf[0] = tan (r_refdef.fov_x * M_PI / 360.0);
+	tanhalf[1] = tan (r_refdef.fov_y * M_PI / 360.0);
+	GLSL_UseUnderwater (viewport, depthrange, animtime, murk, tanhalf, ENHANCED (r_waterwarp), r_origin, vpn, vright, vup);
+	GLSL_SetWaterLight (lightfield, lightfield + 3, lightsteps, lightfield[6]);
+	SetBlood (light);
+
+	cull = glIsEnabled (GL_CULL_FACE);
+	glDisable (GL_CULL_FACE);
+	glDisable (GL_DEPTH_TEST);
+	glDepthMask (GL_FALSE);
+	glBegin (GL_QUADS);
+	glVertex2f (-1, -1);
+	glVertex2f (1, -1);
+	glVertex2f (1, 1);
+	glVertex2f (-1, 1);
+	glEnd ();
+	glDepthMask (GL_TRUE);
+	glEnable (GL_DEPTH_TEST);
+	if (cull)
+		glEnable (GL_CULL_FACE);
+
+	GLSL_Disable ();
+}
+
+// how a kind is seen, with as much of its texture over what's seen
+// through it as r_watertexture says: water that, slime as much more as it
+// has of its own
+static void LiquidLook (int kind, float *look)
+{
+	float	share;
+
+	memcpy (look, kinds[kind].look, sizeof(kinds[kind].look));
+	if (look[0] < 0.5)
+		return;		// not seen through: all texture
+	share = r_watertexture.value < 0 ? 0 : r_watertexture.value > 1 ? 1 : r_watertexture.value;
+	look[3] = kinds[kind].look[3] / kinds[LIQUID_WATER].look[3] * share;
+	if (look[3] > 1)
+		look[3] = 1;
+}
+
+/*
+===============
+DrawLiquidSurface
+
+One liquid surface, the world's or a brush entity's (el: where its
+entity puts it, and what its liquid fills), with the liquid shader in
+use.  last and laststeps: the liquid whose texture is bound, and the
+steps through the light in the water set, kept from one to the next
+===============
+*/
+static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, float *lightfield,
+	liquidtexture_t **last, int *laststeps)
+{
+	liquidtexture_t	*lt;
+	glpoly_t		*p;
+	float			*v, *m, murk[4], paint[4], look[4], light, w[3];
+	const float		*place;
+	GLuint			simtex = 0;
+	int				i, j, steps;
+
+	lt = LiquidTexture (s->texinfo->texture);
+	steps = lit && lt->kind == LIQUID_WATER ? WATERLIGHT_STEPS : 0;		// water only has light in it
+	if (steps != *laststeps)
+	{
+		GLSL_SetWaterLight (lightfield, lightfield + 3, steps, lightfield[6]);
+		*laststeps = steps;
+	}
+	if (!el && (lt->kind == LIQUID_LAVA || lt->kind == LIQUID_SLIME))
+		R_LiquidFxSurface (s, lt->kind == LIQUID_LAVA);		// embers, haze
+	light = SurfaceLight (s, lt->kind);
+	LiquidMurk (lt, light, murk);
+	LiquidPaint (lt, paint);
+	SetBlood (light);
+	LiquidLook (lt->kind, look);
+	GLSL_SetLiquid (murk, look, (float *)kinds[lt->kind].motion, SurfaceBody (s), s->texinfo->vecs,
+		el ? el->box : HangBox (s - cl.worldmodel->surfaces), paint, CONTENTS_WATER - (int)lt->kind);
+	place = NULL;
+	if (!el && surfbody)
+	{
+		i = s - cl.worldmodel->surfaces;
+		if (i >= 0 && i < numsurfbody)
+			place = R_LiquidSimPlace (surfbody[i], &simtex);
+	}
+	GLSL_SetSim (place, simtex);
+	if (lt != *last)
+	{
+		GL_Bind (s->texinfo->texture->gl_texturenum);
+		*last = lt;
+	}
+	glColor3f (light, light, light);
+	if (place && (j = R_LiquidSimMesh (i, &v)))
+	{	// its body moving: a fine mesh, raised and lowered with its level
+		glEnableClientState (GL_VERTEX_ARRAY);
+		glEnableClientState (GL_TEXTURE_COORD_ARRAY);
+		glVertexPointer (4, GL_FLOAT, 6 * sizeof(float), v);
+		glTexCoordPointer (2, GL_FLOAT, 6 * sizeof(float), v + 4);
+		glDrawArrays (GL_TRIANGLES, 0, j);
+		glDisableClientState (GL_TEXTURE_COORD_ARRAY);
+		glDisableClientState (GL_VERTEX_ARRAY);
+		return;
+	}
+	m = el ? el->place : NULL;
+	for (p=s->polys ; p ; p=p->next)
+	{
+		glBegin (GL_POLYGON);
+		for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE)
+		{
+			glTexCoord2f (v[3], v[4]);
+			if (m)
+			{	// the shader takes where it is in the world from the point
+				for (j=0 ; j<3 ; j++)
+					w[j] = m[9+j] + m[j] * v[0] + m[3+j] * v[1] + m[6+j] * v[2];
+				glVertex3fv (w);
+			}
+			else
+				glVertex3fv (v);
+		}
+		glEnd ();
+	}
+}
+
+/*
+===============
+DrawTeleporters
+
+The teleporters' faces that show where they lead (gl_teleport.c), with
+their own shader
+===============
+*/
+static void DrawTeleporters (qboolean under, float *fog)
+{
+	const glteleview_t	*view;
+	liquidtexture_t		*lt;
+	msurface_t			*s;
+	glpoly_t			*p;
+	float				*v, murk[4], light;
+	int					i;
+	qboolean			any = false;
+
+	for (s=waterchain ; s ; s=s->texturechain)
+	{
+		if (!(view = R_TeleportView (s)))
+			continue;
+		if (!any)
+			GLSL_UseTeleporter (animtime, r_origin, under, fog);
+		any = true;
+		lt = LiquidTexture (s->texinfo->texture);
+		light = SurfaceLight (s, lt->kind);
+		LiquidMurk (lt, light, murk);
+		GLSL_SetTeleporter (view, murk[3]);
+		GL_Bind (s->texinfo->texture->gl_texturenum);
+		glColor3f (light, light, light);
+		for (p=s->polys ; p ; p=p->next)
+		{
+			glBegin (GL_POLYGON);
+			for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE)
+			{
+				glTexCoord2f (v[3], v[4]);
+				glVertex3fv (v);
+			}
+			glEnd ();
+		}
+	}
+}
+
+static qboolean BeginLiquidScene (float *viewport, float *depthrange, float *lightfield,
+	qboolean refraction, qboolean translucent)
+{
+	GLint		vp[4];
+	int			i;
+
+	GL_DisableMultitexture ();
+	glGetIntegerv (GL_VIEWPORT, vp);
+	if (refraction)
+	{
+		// Opaque liquids may have written depth since the world copy.
+		// The sorted translucent pass leaves that depth alone.
+		CopyScene (vp, !translucent || !translucent_depth_ready);
+		if (translucent)
+			translucent_depth_ready = true;
+	}
+	for (i=0 ; i<4 ; i++)
+		viewport[i] = vp[i];
+	depthrange[0] = gldepthmin;
+	depthrange[1] = gldepthmax;
+	depthrange[2] = R_NEAR_CLIP;
+	depthrange[3] = r_farclip;
+	GLSL_BindLiquidScene (scenetex, depthtex);
+
+	if (!liquid_lighting_ready)
+	{
+		liquid_lighting_ready = true;
+		memset (liquidlightfield, 0, sizeof(liquidlightfield));
+		liquidlighttex = R_WaterLightFrame () ?
+			R_WaterLightField (liquidlightfield, liquidlightfield + 3, liquidlightfield + 6) : 0;
+		memset (bloodfield, 0, sizeof(bloodfield));
+		liquidbloodtex = R_WaterBloodField (bloodfield, bloodfield + 3, bloodfield + 6);
+		bloodsteps = liquidbloodtex ? WATERBLOOD_STEPS : 0;
+	}
+	memcpy (lightfield, liquidlightfield, sizeof(liquidlightfield));
+	if (liquidlighttex)
+		GLSL_BindWaterLight (liquidlighttex);
+	if (liquidbloodtex)
+		GLSL_BindWaterBlood (liquidbloodtex, R_WaterBloodGrain ());
+	return liquidlighttex != 0;
+}
+
+/*
+===============
+R_DrawLiquids
+
+The liquid surfaces R_DrawWorld chained, the view from inside one, and
+the splashes and bubbles (gl_liquidfx.c), after the scene and before the
+gun
+===============
+*/
+static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit);
+
+// whether a liquid surface is seen through (water, slime), and so samples
+// the scene copied behind it; lava and teleporters aren't
+static qboolean SeenThrough (msurface_t *s)
+{
+	return kinds[LiquidTexture (s->texinfo->texture)->kind].look[0] > 0.5;
+}
+
+// whether any of the brush entities' liquids queued is
+static qboolean EntityLiquidsSeenThrough (void)
+{
+	int		i;
+
+	for (i=0 ; i<numentityliquids ; i++)
+		if (SeenThrough (entityliquids[i].s))
+			return true;
+	return false;
+}
+
+// whether any of the world's liquids queued, or the brush entities', is
+static qboolean LiquidsSeenThrough (void)
+{
+	msurface_t	*s;
+
+	for (s=waterchain ; s ; s=s->texturechain)
+		if (SeenThrough (s))
+			return true;
+	return EntityLiquidsSeenThrough ();
+}
+
+void R_DrawLiquids (void)
+{
+	msurface_t		*s;
+	liquidtexture_t	*lt, *last, *eyeliquid;
+	float			viewport[4], depthrange[4], fog[4], eyelight = 1, lightfield[7];
+	int				i, eyekind, laststeps;
+	qboolean		under, lit, cutaway;
+
+	liquid_lighting_ready = translucent_depth_ready = false;
+	R_LiquidFxFrame ();
+	R_WaterLightBake ();		// as soon as the bake's done, before the water's seen
+
+	under = r_viewleaf->contents <= CONTENTS_WATER && r_viewleaf->contents >= CONTENTS_LAVA;
+	cutaway = CL_FreeSpectating () && r_viewleaf->contents == CONTENTS_SOLID;
+	eyekind = LIQUID_WATER;
+	eyein = 0;
+	seenmurk[3] = 0;
+	if (!waterchain && !numentityliquids && !under)
+	{	// no liquid in sight: only what's out of them
+		if (cutaway)
+			DrawWaterOnSurfaces (true, false);
+		R_LiquidFxDraw (false, NULL);
+		return;
+	}
+
+	// the murk around the eye: the kind it's in, in a texture of that kind
+	// if one's in sight, by the light where the eye is
+	fog[0] = fog[1] = fog[2] = fog[3] = 0;
+	if (under)
+	{
+		eyekind = r_viewleaf->contents == CONTENTS_LAVA ? LIQUID_LAVA
+			: r_viewleaf->contents == CONTENTS_SLIME ? LIQUID_SLIME : LIQUID_WATER;
+		eyeliquid = NULL;
+		for (s=waterchain ; s ; s=s->texturechain)
+		{
+			lt = LiquidTexture (s->texinfo->texture);
+			if (lt->kind == eyekind)
+			{
+				eyeliquid = lt;
+				break;
+			}
+		}
+		eyelight = LightAt (r_origin, eyekind);
+		if (eyeliquid)
+			LiquidMurk (eyeliquid, eyelight, fog);
+		else
+		{	// none in sight: Quake's own tint for it
+			fog[0] = (eyekind == LIQUID_LAVA ? 1.0 : eyekind == LIQUID_SLIME ? 0.0 : 0.51) * 0.45 * eyelight;
+			fog[1] = (eyekind == LIQUID_LAVA ? 0.31 : eyekind == LIQUID_SLIME ? 0.1 : 0.31) * 0.45 * eyelight;
+			fog[2] = (eyekind == LIQUID_LAVA ? 0.0 : eyekind == LIQUID_SLIME ? 0.02 : 0.2) * 0.45 * eyelight;
+			fog[3] = kinds[eyekind].density * (ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk));
+		}
+	}
+
+	if (under)
+	{
+		eyein = eyekind == LIQUID_WATER ? 1 : 2;
+		memcpy (eyemurk, fog, sizeof(eyemurk));
+	}
+
+	// what's across the surfaces from the eye goes with what's behind them
+	R_LiquidFxDraw (!under, NULL);
+
+	// the scene copied for the view from under a liquid and for the liquids
+	// seen through; lava and teleporters only cover it
+	lit = BeginLiquidScene (viewport, depthrange, lightfield, under || LiquidsSeenThrough (), false);
+
+	// The liquid surfaces sample the scene we just copied and cover this tint
+	// wherever the view actually goes through them.
+	if (cutaway)
+		DrawWaterOnSurfaces (true, lit);
+
+	if (under)
+		DrawUnderwater (viewport, depthrange, fog, lit && eyekind == LIQUID_WATER ? WATERLIGHT_STEPS : 0, lightfield, eyelight);
+
+	if (waterchain || numentityliquids)
+	{
+		glLoadMatrixf (r_world_matrix);
+		DrawTeleporters (under, fog);		// first, with their own shader
+		GLSL_UseLiquid (viewport, depthrange, animtime, r_origin, under, fog, under ? 0 : ENHANCED (r_glints));
+		last = NULL;
+		laststeps = -1;
+		// the world's water last, so that from out of it the sunlight in
+		// the air can go on into it where it's drawn (gl_atmosphere.c);
+		// brush entities' liquids before that, which the sunlight takes
+		// for solid, as their liquid fills only their boxes
+		for (s=waterchain ; s ; s=s->texturechain)
+			if (LiquidTexture (s->texinfo->texture)->kind != LIQUID_WATER && !R_TeleportView (s))
+				DrawLiquidSurface (s, NULL, lit, lightfield, &last, &laststeps);
+		for (i=0 ; i<numentityliquids ; i++)
+			DrawLiquidSurface (entityliquids[i].s, &entityliquids[i], lit, lightfield, &last, &laststeps);
+		for (s=waterchain ; s ; s=s->texturechain)
+		{
+			lt = LiquidTexture (s->texinfo->texture);
+			if (lt->kind != LIQUID_WATER)
+				continue;
+			if (!under && !seenmurk[3])
+			{
+				if (R_AtmosphereBeforeWater ())
+					last = NULL;		// unit 0's texture changed
+				LiquidMurk (lt, 1, seenmurk);
+			}
+			DrawLiquidSurface (s, NULL, lit, lightfield, &last, &laststeps);
+		}
+		glColor3f (1, 1, 1);
+		GLSL_Disable ();
+		waterchain = NULL;
+		numentityliquids = 0;
+	}
+
+	// and what's on the eye's side, in the murk if the eye's in a liquid
+	R_LiquidFxDraw (under, under ? fog : NULL);
+}
+
+/*
+================
+R_DrawTranslucentBrushLiquids
+
+Draw the queued liquid faces at their place in the brush's sorted faces,
+capturing the color behind them when they refract it.
+================
+*/
+void R_DrawTranslucentBrushLiquids (void)
+{
+	liquidtexture_t	*last = NULL;
+	float			viewport[4], depthrange[4], lightfield[7], fog[3] = {0};
+	int				i, laststeps = -1;
+	qboolean		lit, refraction;
+
+	if (!numentityliquids)
+		return;
+	refraction = EntityLiquidsSeenThrough ();
+	glPushMatrix ();
+	glLoadMatrixf (r_world_matrix);
+	lit = BeginLiquidScene (viewport, depthrange, lightfield, refraction, true);
+	if (eyein)
+		VectorCopy (eyemurk, fog);
+	GLSL_UseLiquid (viewport, depthrange, animtime, r_origin, eyein != 0, fog,
+		eyein ? 0 : ENHANCED (r_glints));
+
+	R_EntityAlphaBlend ();
+	glDepthMask (GL_FALSE);
+	for (i=0 ; i<numentityliquids ; i++)
+		DrawLiquidSurface (entityliquids[i].s, &entityliquids[i], lit, lightfield, &last, &laststeps);
+	numentityliquids = 0;
+	glColor3f (1, 1, 1);
+	GLSL_Disable ();
+	glPopMatrix ();
+}
+
+/*
+===============
+R_LiquidEye
+
+What the eye was in when the liquids were drawn this frame: 0 the air, 1
+water, 2 slime or lava (or any, with Quake's own liquids).  In water, its
+murk (colour, and how much it swallows per unit) and the height of its
+surface over the eye; in the air, the murk of the water in sight, with
+none swallowed (murk[3] 0) when there's none.
+===============
+*/
+int R_LiquidEye (float *murk, float *surface)
+{
+	if (!ENHANCED (r_liquids))
+		return r_viewleaf->contents <= CONTENTS_WATER && r_viewleaf->contents >= CONTENTS_LAVA ? 2 : 0;
+	if (eyein == 1)
+	{
+		memcpy (murk, eyemurk, sizeof(eyemurk));
+		*surface = R_LiquidTop (r_origin);
+	}
+	else
+		memcpy (murk, seenmurk, sizeof(seenmurk));
+	return eyein;
+}
+
+/*
+===============
+DrawWaterOnSurfaces
+
+Draw the water's caustics over the world, or blend its murk over the
+submerged faces visible in a spectator cutaway.
+===============
+*/
+static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
+{
+	static float	still[BODY_SIZE] = {1, 0, 1, 1, 0};
+	underwaterface_t	*face;
+	msurface_t		*s;
+	glpoly_t		*p;
+	float			*v, strength, murk[4];
+	const float		*place, *bodyparams, *watermurk, *box;
+	GLuint			simtex = 0;
+	int				i, j, drawn, body, lastwater = -1;
+	qboolean		alphatest = false;
+
+	strength = cutaway ? 0 : ENHANCED (r_caustics);
+	if (!ENHANCED (r_liquids) || (!cutaway && strength <= 0) || !numunderfaces || !cl.worldmodel)
+		return;
+	drawn = 0;
+	for (i=0, face=underfaces ; i<numunderfaces ; i++, face++)
+	{
+		s = cl.worldmodel->surfaces + face->face;
+		if (s->visframe != r_framecount)
+			continue;
+		if (!drawn++)
+		{
+			GL_DisableMultitexture ();
+			GLSL_UseCaustics (animtime, strength, cutaway, opentex ? openplace : NULL, opentex);
+			glDepthMask (GL_FALSE);
+			glEnable (GL_BLEND);
+			if (cutaway)
+			{
+				GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
+				alphatest = glIsEnabled (GL_ALPHA_TEST);
+				glDisable (GL_ALPHA_TEST);
+				glLoadMatrixf (r_world_matrix);
+				glDepthFunc (GL_EQUAL);	// tint only the surfaces the world pass actually drew
+				glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+			}
+			else
+				glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);	// twice what's written times what's there
+		}
+		body = surfbody && face->waterface < numsurfbody ? surfbody[face->waterface] : -1;
+		bodyparams = watermurk = box = NULL;
+		if (cutaway)
+		{
+			if (lastwater != face->waterface)
+			{
+				msurface_t *water = cl.worldmodel->surfaces + face->waterface;
+				liquidtexture_t *lt = LiquidTexture (water->texinfo->texture);
+
+				LiquidMurk (lt, SurfaceLight (water, lt->kind), murk);
+				watermurk = murk;
+				box = body >= 0 && poolbounds ? poolbounds[body] : NULL;
+				lastwater = face->waterface;
+			}
+		}
+		else
+		{
+			bodyparams = body >= 0 && bodies ? bodies + body*BODY_SIZE : still;
+			place = R_LiquidSimPlace (body, &simtex);
+			GLSL_SetSim (place, simtex);
+			// Which way the surface faces, for how squarely the light meets it.
+			if (s->flags & SURF_PLANEBACK)
+				glNormal3f (-s->plane->normal[0], -s->plane->normal[1], -s->plane->normal[2]);
+			else
+				glNormal3fv (s->plane->normal);
+		}
+		GLSL_SetCaustics (face->top, bodyparams, watermurk, box);
+		// as the world drew it (R_DrawSequentialPoly), so it's at the same
+		// depth; where in its texture, in texels, for the light to keep them
+		p = s->polys;
+		glBegin (GL_TRIANGLE_FAN);
+		for (j=0, v=p->verts[0] ; j<p->numverts ; j++, v+=VERTEXSIZE)
+		{
+			if (!cutaway)
+				glTexCoord2f (v[3] * s->texinfo->texture->width, v[4] * s->texinfo->texture->height);
+			glVertex3fv (v);
+		}
+		glEnd ();
+	}
+	if (drawn)
+	{
+		glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glDisable (GL_BLEND);
+		if (cutaway)
+			glDepthFunc (GL_LEQUAL);	// the free camera uses a freshly cleared depth buffer
+		if (alphatest)
+			glEnable (GL_ALPHA_TEST);
+		glDepthMask (GL_TRUE);
+		GLSL_Disable ();
+	}
+}
+
+void R_DrawCaustics (void)
+{
+	DrawWaterOnSurfaces (false, false);
+}
+
+/*
+===============
+R_SurfaceWaterline
+
+The height of the water or slime beside a world surface, for the band
+along it that's wet (the world shader), NO_WATERLINE for none
+===============
+*/
+float R_SurfaceWaterline (msurface_t *s)
+{
+	int		i;
+
+	if (!ENHANCED (r_liquids) || !surfwaterline)
+		return NO_WATERLINE;
+	i = s - cl.worldmodel->surfaces;
+	if (i < 0 || i >= numsurfwaterline)
+		return NO_WATERLINE;
+	return surfwaterline[i];
+}
+
+/*
+===============
+R_SurfaceShore
+
+The body of water or slime beside a world surface, as the world shader's
+wet stone needs it: how it stirs, as the liquid shader's (axis x and y,
+how far it reaches along and across, how much it stirs of its own); NULL
+for none
+===============
+*/
+const float *R_SurfaceShore (msurface_t *s)
+{
+	int		i;
+
+	if (!ENHANCED (r_liquids) || !surfwaterbody || !bodies)
+		return NULL;
+	i = s - cl.worldmodel->surfaces;
+	if (i < 0 || i >= numsurfwaterline || surfwaterbody[i] < 0)
+		return NULL;
+	return bodies + surfwaterbody[i]*BODY_SIZE;
+}
+
+/*
+===============
+R_SurfaceLine
+
+How the liquid beside a world surface marks it, for the world shader: a
+band of its glow up the wall from where it meets it, lava's bright and
+short, slime's fainter and reaching further (its colour, as strong as it
+is, then how high it reaches), and what it leaves on the stone, as the
+colour the stone is taken to where it's wet through (lava chars it,
+slime stains it its own green as it darkens it less).  NULL for water,
+which only darkens it.
+===============
+*/
+const float *R_SurfaceLine (msurface_t *s)
+{
+	extern cvar_t	r_lavalight, r_slimelight;
+	liquidtexture_t	*lt;
+	vec3_t			hue;
+	float			glow, *line;
+	int				i, k;
+
+	if (!ENHANCED (r_liquids) || !surfwatertex)
+		return NULL;
+	i = s - cl.worldmodel->surfaces;
+	if (i < 0 || i >= numsurfwaterline || surfwatertex[i] < 0)
+		return NULL;
+	lt = &liquidtextures[surfwatertex[i]];
+	if (lt->kind != LIQUID_LAVA && lt->kind != LIQUID_SLIME)
+		return NULL;
+	line = lt->line;
+	if (lt->lineframe == r_framecount)
+		return line;
+	lt->lineframe = r_framecount;
+
+	LiquidHue (lt, hue);
+
+	if (lt->kind == LIQUID_LAVA)
+	{
+		glow = r_lavalight.value;
+		line[3] = LAVA_BAND;
+		for (k=0 ; k<3 ; k++)
+			line[4+k] = 1 - 0.75f / 0.4f;		// a quarter left, wet through (the shader's wet is 0.4)
+	}
+	else
+	{
+		glow = 0.3f * r_slimelight.value;
+		line[3] = SLIME_BAND;
+		for (k=0 ; k<3 ; k++)
+			line[4+k] = 1 + ((1 + (hue[k] - 1) * 0.7f) * 0.75f - 1) / 0.4f;
+	}
+	glow = glow < 0 ? 0 : glow;
+	for (k=0 ; k<3 ; k++)
+		line[k] = hue[k] * glow;
+	line[7] = glow < 1 ? glow : 1;		// the glow lies over the stain as strongly as it is
+	return line;
+}
+
+/*
+===============
+R_SurfaceSim
+
+The body of water or slime beside a world surface moving, for its wet
+stone (gl_liquidsim.c's R_LiquidSimPlace: where, and its texture in tex);
+NULL for still, or none
+===============
+*/
+const float *R_SurfaceSim (msurface_t *s, GLuint *tex)
+{
+	int		i;
+
+	if (!ENHANCED (r_liquids) || !surfwaterbody)
+		return NULL;
+	i = s - cl.worldmodel->surfaces;
+	if (i < 0 || i >= numsurfwaterline || surfwaterbody[i] < 0)
+		return NULL;
+	return R_LiquidSimPlace (surfwaterbody[i], tex);
+}
+
+static void SurfaceBounds (msurface_t *s, float *mins, float *maxs)
+{
+	glpoly_t	*p;
+	float		*v;
+	int			i, j;
+
+	for (j=0 ; j<3 ; j++)
+	{
+		mins[j] = 999999;
+		maxs[j] = -999999;
+	}
+	for (p=s->polys ; p ; p=p->next)
+		for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE)
+			for (j=0 ; j<3 ; j++)
+			{
+				if (v[j] < mins[j])
+					mins[j] = v[j];
+				if (v[j] > maxs[j])
+					maxs[j] = v[j];
+			}
+}
+
+/*
+===============
+FindWaterlines
+
+Each world surface that reaches from under the top of water, slime or
+lava to not far above it, beside it, takes its height: walls and banks
+along the waterline.  Slime's glow reaches further up the wall.
+===============
+*/
+static void FindWaterlines (void)
+{
+	model_t			*m;
+	msurface_t		*l, *s;
+	liquidtexture_t	*lt;
+	float			*bounds, *lb, *sb, z, above;
+	int				i, j, k, n;
+
+	free (surfwaterline);
+	free (surfwaterbody);
+	free (surfwatertex);
+	surfwaterline = NULL;
+	surfwaterbody = NULL;
+	surfwatertex = NULL;
+	numsurfwaterline = 0;
+	m = cl.worldmodel;
+	if (!m)
+		return;
+	n = m->nummodelsurfaces;
+	surfwaterline = malloc (n * sizeof(float) + 1);
+	surfwaterbody = malloc (n * sizeof(int) + 1);
+	surfwatertex = malloc (n * sizeof(int) + 1);
+	bounds = malloc (n * 6 * sizeof(float) + 1);
+	if (!surfwaterline || !surfwaterbody || !surfwatertex || !bounds)
+		Sys_Error ("FindWaterlines: out of memory");
+	numsurfwaterline = n;
+	for (i=0 ; i<n ; i++)
+	{
+		surfwaterline[i] = NO_WATERLINE;
+		surfwaterbody[i] = -1;
+		surfwatertex[i] = -1;
+		SurfaceBounds (&m->surfaces[i], bounds + i*6, bounds + i*6 + 3);
+	}
+
+	for (i=0, l=m->surfaces ; i<n ; i++, l++)
+	{
+		if (!(l->flags & SURF_DRAWTURB) || (surfhang && i < numsurfbody && surfhang[i]))
+			continue;		// not a liquid's top
+		lb = bounds + i*6;
+		if (lb[5] - lb[2] > 1)
+			continue;		// not a level surface
+		lt = LiquidTexture (l->texinfo->texture);
+		if (lt->kind == LIQUID_TELEPORT)
+			continue;
+		z = lb[2];
+		above = lt->kind == LIQUID_SLIME ? SLIME_BAND + 2 : 12;
+		for (j=0, s=m->surfaces ; j<n ; j++, s++)
+		{
+			if (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY))
+				continue;
+			sb = bounds + j*6;
+			if (sb[2] > z + above || sb[5] < z - 2)
+				continue;		// all above the band, or all under the liquid
+			if (sb[0] > lb[3] + 4 || sb[3] < lb[0] - 4 || sb[1] > lb[4] + 4 || sb[4] < lb[1] - 4)
+				continue;		// not beside it
+			if (z > surfwaterline[j])
+			{
+				surfwaterline[j] = z;
+				// lava doesn't run up the stone
+				surfwaterbody[j] = surfbody && i < numsurfbody && lt->kind != LIQUID_LAVA ? surfbody[i] : -1;
+				surfwatertex[j] = lt - liquidtextures;
+			}
+		}
+	}
+	free (bounds);
+
+	for (i=j=k=0 ; i<n ; i++)
+	{
+		if (surfwaterline[i] != NO_WATERLINE)
+			j++;
+		if (surfwaterbody[i] >= 0)
+			k++;
+	}
+	Con_DPrintf ("%i surfaces along water, slime or lava, %i by a body of it\n", j, k);
+}
+
+/*
+===============
+FindUnderwater
+
+Each world surface under water, with the water open to the air straight
+over its middle or near one of its corners, takes the water's height there
+and its body, for the caustics: a pool's floor and its walls below the
+surface, but not the ceiling of a room beneath one, or what's wholly under
+a ledge.  Which of it the light reaches is worked out where it's drawn,
+from where the water's open (MakeOpenWater), so a face partly under a
+ledge or a walkway is lit where it isn't, not wholly or not at all.
+===============
+*/
+static int PointContents (vec3_t p)
+{
+	return Mod_PointInLeaf (p, cl.worldmodel)->contents;
+}
+
+typedef struct
+{
+	float	mins[2], maxs[2], top;
+	int		face;
+} waterlevel_t;
+
+// from p, in the water a little out from a surface, straight up to where
+// the water ends: the liquid face there, if open to the air
+static const waterlevel_t *OpenOver (vec3_t start, const waterlevel_t *liquids, int numliquids)
+{
+	vec3_t	p;
+	float	lo, hi, mid;
+	int		k;
+
+	VectorCopy (start, p);
+	if (PointContents (p) != CONTENTS_WATER)
+		return NULL;
+	lo = p[2];
+	for (hi=lo+8 ; hi<lo+4096 ; hi+=8)
+	{
+		p[2] = hi;
+		if (PointContents (p) != CONTENTS_WATER)
+			break;
+		lo = hi;
+	}
+	for (k=0 ; k<8 ; k++)
+	{
+		p[2] = mid = (lo + hi) / 2;
+		if (PointContents (p) == CONTENTS_WATER)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	p[2] = hi + 0.5;
+	if (PointContents (p) != CONTENTS_EMPTY)
+		return NULL;
+	for (k=0 ; k<numliquids ; k++, liquids++)
+		if (fabs (liquids->top - hi) < 2 && p[0] > liquids->mins[0] - 1 && p[0] < liquids->maxs[0] + 1
+			&& p[1] > liquids->mins[1] - 1 && p[1] < liquids->maxs[1] + 1)
+			return liquids;
+	return NULL;
+}
+
+/*
+===============
+MakeOpenWater
+
+The water's level faces, open to the air, drawn from above into a map of
+where they are, for the caustics: what's under a ledge or a walkway lying
+on the water, or a ceiling, takes no light gathered there.  Each texel
+whose middle is in one is open; filtered, the edges soften.
+===============
+*/
+static void MakeOpenWater (void)
+{
+	model_t		*m = cl.worldmodel;
+	msurface_t	*s;
+	glpoly_t	*poly;
+	byte		*open;
+	float		*v, *w, texel, area, side, x, y;
+	int			i, j, k, size[2], lo[2], hi[2], tx, ty, numopen = 0;
+	qboolean	in;
+
+	if (opentex)
+		glDeleteTextures (1, &opentex);
+	opentex = 0;
+	memset (openplace, 0, sizeof(openplace));
+	if (!m)
+		return;
+
+	texel = OPEN_TEXEL;
+	while ((m->maxs[0] - m->mins[0]) / texel + 3 > OPEN_MOST || (m->maxs[1] - m->mins[1]) / texel + 3 > OPEN_MOST)
+		texel *= 2;
+	for (j=0 ; j<2 ; j++)
+		size[j] = (int)ceilf ((m->maxs[j] - m->mins[j]) / texel) + 3;		// a texel of nothing all round
+	open = calloc (size[0] * size[1], 1);
+	if (!open)
+		return;
+	openplace[0] = m->mins[0] - texel;
+	openplace[1] = m->mins[1] - texel;
+	openplace[2] = 1.0f / (size[0] * texel);
+	openplace[3] = 1.0f / (size[1] * texel);
+
+	for (i=0, s=m->surfaces ; i<m->nummodelsurfaces ; i++, s++)
+	{
+		if (!(s->flags & SURF_DRAWTURB) || fabs (s->plane->normal[2]) < 0.99
+		|| LiquidTexture (s->texinfo->texture)->kind != LIQUID_WATER)
+			continue;
+		for (poly=s->polys ; poly ; poly=poly->next)
+		{
+			if (poly->numverts < 3)
+				continue;
+			// which way round it goes, seen from above
+			area = 0;
+			for (k=0 ; k<poly->numverts ; k++)
+			{
+				v = poly->verts[k];
+				w = poly->verts[(k + 1) % poly->numverts];
+				area += v[0] * w[1] - w[0] * v[1];
+			}
+			if (fabs (area) < 1e-3f)
+				continue;
+			lo[0] = lo[1] = 1 << 30;
+			hi[0] = hi[1] = -(1 << 30);
+			for (k=0 ; k<poly->numverts ; k++)
+				for (j=0 ; j<2 ; j++)
+				{
+					x = (poly->verts[k][j] - openplace[j]) / texel;
+					if (lo[j] > (int)floorf (x))
+						lo[j] = (int)floorf (x);
+					if (hi[j] < (int)ceilf (x))
+						hi[j] = (int)ceilf (x);
+				}
+			for (j=0 ; j<2 ; j++)
+			{
+				if (lo[j] < 0)
+					lo[j] = 0;
+				if (hi[j] > size[j] - 1)
+					hi[j] = size[j] - 1;
+			}
+			for (ty=lo[1] ; ty<=hi[1] ; ty++)
+				for (tx=lo[0] ; tx<=hi[0] ; tx++)
+				{
+					x = openplace[0] + (tx + 0.5f) * texel;
+					y = openplace[1] + (ty + 0.5f) * texel;
+					in = true;
+					for (k=0 ; k<poly->numverts && in ; k++)
+					{
+						v = poly->verts[k];
+						w = poly->verts[(k + 1) % poly->numverts];
+						side = (w[0] - v[0]) * (y - v[1]) - (w[1] - v[1]) * (x - v[0]);
+						in = area > 0 ? side >= 0 : side <= 0;
+					}
+					if (in && !open[ty * size[0] + tx])
+					{
+						open[ty * size[0] + tx] = 255;
+						numopen++;
+					}
+				}
+		}
+	}
+
+	if (numopen)
+	{
+		opentex = texture_extension_number++;
+		glBindTexture (GL_TEXTURE_2D, opentex);
+		glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_R8, size[0], size[1], 0, GL_RED, GL_UNSIGNED_BYTE, open);
+		glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glBindTexture (GL_TEXTURE_2D, 0);
+		currenttexture = -1;		// bound here behind GL_Bind's back
+	}
+	else
+		memset (openplace, 0, sizeof(openplace));
+	free (open);
+	Con_DPrintf ("Open water: %i texels of %.0f units, of %i x %i\n", numopen, texel, size[0], size[1]);
+}
+
+static void FindUnderwater (void)
+{
+	model_t			*m;
+	msurface_t		*s;
+	glpoly_t		*poly;
+	waterlevel_t	*liquids;
+	const waterlevel_t *over;
+	float			*v, *normal, sign, mins[3], maxs[3];
+	vec3_t			c, p, q;
+	int				i, j, n, numliquids, corners;
+
+	free (underfaces);
+	underfaces = NULL;
+	numunderfaces = 0;
+	m = cl.worldmodel;
+	if (!m)
+		return;
+	n = m->nummodelsurfaces;
+	underfaces = malloc (n * sizeof(*underfaces) + 1);
+	liquids = malloc (n * sizeof(*liquids) + 1);
+	if (!underfaces || !liquids)
+		Sys_Error ("FindUnderwater: out of memory");
+
+	// the water's level faces
+	numliquids = 0;
+	for (i=0, s=m->surfaces ; i<n ; i++, s++)
+	{
+		if (!(s->flags & SURF_DRAWTURB) || fabs (s->plane->normal[2]) < 0.99
+		|| LiquidTexture (s->texinfo->texture)->kind != LIQUID_WATER)
+			continue;
+		SurfaceBounds (s, mins, maxs);
+		liquids[numliquids++] = (waterlevel_t){{mins[0], mins[1]}, {maxs[0], maxs[1]}, mins[2], i};
+	}
+
+	for (i=0, s=m->surfaces ; i<n ; i++, s++)
+	{
+		if (!(s->flags & SURF_UNDERWATER) || (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY)) || !numliquids)
+			continue;
+
+		// its middle, a unit out in front of it
+		VectorCopy (vec3_origin, c);
+		corners = 0;
+		for (poly=s->polys ; poly ; poly=poly->next)
+			for (j=0, v=poly->verts[0] ; j<poly->numverts ; j++, v+=VERTEXSIZE, corners++)
+				VectorAdd (c, v, c);
+		if (!corners)
+			continue;
+		VectorScale (c, 1.0 / corners, c);
+		normal = s->plane->normal;
+		sign = (s->flags & SURF_PLANEBACK) ? -1 : 1;
+		VectorMA (c, sign, normal, p);
+		if (PointContents (p) != CONTENTS_WATER)
+			continue;
+
+		// straight up from its middle, or from near each corner, a unit
+		// out in front of it, to where the water ends, open to the air
+		over = OpenOver (p, liquids, numliquids);
+		for (poly=s->polys ; poly && !over ; poly=poly->next)
+			for (j=0, v=poly->verts[0] ; j<poly->numverts && !over ; j++, v+=VERTEXSIZE)
+			{
+				VectorSubtract (v, c, q);
+				VectorMA (c, 0.85f, q, q);
+				VectorMA (q, sign, normal, q);
+				over = OpenOver (q, liquids, numliquids);
+			}
+		if (over)
+		{
+			int body = surfbody && over->face < numsurfbody ? surfbody[over->face] : -1;
+
+			underfaces[numunderfaces++] = (underwaterface_t){i, over->face, over->top};
+			if (body >= 0 && poolbounds)
+			{
+				SurfaceBounds (s, mins, maxs);
+				poolbounds[body][2] = fminf (poolbounds[body][2], mins[2]);
+			}
+		}
+	}
+	free (liquids);
+	MakeOpenWater ();
+	Con_DPrintf ("%i surfaces under open water\n", numunderfaces);
+}
+
+/*
+===============
+FindBodies
+
+The world's liquid surfaces gathered into bodies: level ones of a kind,
+at one height, that touch (a corner of one on an edge of the other); and
+the underside of liquid hanging over air, with the top over it.  Each
+body's shape is its area's spread about its middle: the long way is the
+way it spreads most, and a rectangle spread as much has the sides
+sqrt(12) times the spreads
+===============
+*/
+#define	MAX_BODY_EDGES	64
+
+static int BodyRoot (int *up, int i)
+{
+	while (up[i] != i)
+		i = up[i] = up[up[i]];
+	return i;
+}
+
+static int FaceCorners (model_t *m, msurface_t *s, float *xy)
+{
+	int		i, e, n;
+	float	*v;
+
+	n = s->numedges < MAX_BODY_EDGES ? s->numedges : MAX_BODY_EDGES;
+	for (i=0 ; i<n ; i++)
+	{
+		e = m->surfedges[s->firstedge + i];
+		v = m->vertexes[e >= 0 ? m->edges[e].v[0] : m->edges[-e].v[1]].position;
+		xy[i*2] = v[0];
+		xy[i*2+1] = v[1];
+	}
+	return n;
+}
+
+static qboolean CornerOnEdge (float *xy, int n, float x, float y)
+{
+	int		i;
+	float	*a, *b, dx, dy, t, ex, ey;
+
+	for (i=0 ; i<n ; i++)
+	{
+		a = xy + i*2;
+		b = xy + ((i + 1) % n)*2;
+		dx = b[0] - a[0];
+		dy = b[1] - a[1];
+		t = dx*dx + dy*dy;
+		t = t > 0 ? ((x - a[0])*dx + (y - a[1])*dy) / t : 0;
+		t = t < 0 ? 0 : t > 1 ? 1 : t;
+		ex = a[0] + dx*t - x;
+		ey = a[1] + dy*t - y;
+		if (ex*ex + ey*ey < 0.25)
+			return true;
+	}
+	return false;
+}
+
+// whether a level liquid face at height z, its middle at mid, is the
+// underside of liquid hanging over air: liquid just over it, air just
+// under it
+static qboolean Underside (float *mid, float z)
+{
+	vec3_t	p;
+	int		c;
+
+	p[0] = mid[0];
+	p[1] = mid[1];
+	p[2] = z + 2;
+	c = PointContents (p);
+	if (c > CONTENTS_WATER || c < CONTENTS_LAVA)
+		return false;
+	p[2] = z - 2;
+	return PointContents (p) == CONTENTS_EMPTY;
+}
+
+// going straight up from p, in a liquid, the height where it ends; false
+// where that's under a ceiling rather than open to the air
+static qboolean OpenTop (vec3_t p, float *top)
+{
+	vec3_t	q;
+	float	lo, hi, mid;
+	int		c, k;
+
+	VectorCopy (p, q);
+	c = PointContents (q);
+	lo = q[2];
+	for (hi=lo+8 ; hi<lo+4096 ; hi+=8)
+	{
+		q[2] = hi;
+		if (PointContents (q) != c)
+			break;
+		lo = hi;
+	}
+	for (k=0 ; k<8 ; k++)
+	{
+		q[2] = mid = (lo + hi) / 2;
+		if (PointContents (q) == c)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	*top = hi;
+	q[2] = hi + 0.5;
+	return PointContents (q) == CONTENTS_EMPTY;
+}
+
+static void FindBodies (void)
+{
+	model_t		*m;
+	msurface_t	*s;
+	float		*box, *xy, *sum, *b, *b2, *mid, ax, ay, a, x[3], y[3], cxx, cyy, cxy, mx, my, half, root, l1, l2, z;
+	int			*up, *corners, *list, *kind, *bodykinds, n, count, i, j, k, ri, rj, numbodies, up_or_down;
+	byte		*hang, *top;
+	vec3_t		p;
+
+	free (bodies);
+	free (surfbody);
+	free (surfhang);
+	free (bodyspan);
+	free (poolbounds);
+	bodies = NULL;
+	surfbody = NULL;
+	surfhang = NULL;
+	bodyspan = NULL;
+	poolbounds = NULL;
+	numsurfbody = 0;
+	m = cl.worldmodel;
+	if (!m)
+		return;
+	n = m->nummodelsurfaces;
+	surfbody = malloc (n * sizeof(int) + 1);
+	surfhang = calloc (n + 1, 1);
+	list = malloc (n * sizeof(int) + 1);
+	if (!surfbody || !surfhang || !list)
+		Sys_Error ("FindBodies: out of memory");
+	numsurfbody = n;
+	for (i=0, count=0, s=m->surfaces ; i<n ; i++, s++)
+	{
+		surfbody[i] = -1;
+		if ((s->flags & SURF_DRAWTURB) && fabs (s->plane->normal[2]) > 0.99)
+			list[count++] = i;
+	}
+
+	box = malloc (count * 5 * sizeof(float) + 1);			// mins, maxs, height
+	xy = malloc (count * MAX_BODY_EDGES * 2 * sizeof(float) + 1);
+	mid = malloc (count * 2 * sizeof(float) + 1);
+	corners = malloc (count * sizeof(int) + 1);
+	kind = malloc (count * sizeof(int) + 1);
+	up = malloc (count * sizeof(int) + 1);
+	sum = malloc (count * 8 * sizeof(float) + 1);			// area, its first and second moments; up and down
+	hang = malloc (count + 1);
+	top = calloc (count + 1, 1);
+	if (!box || !xy || !mid || !corners || !kind || !up || !sum || !hang || !top)
+		Sys_Error ("FindBodies: out of memory");
+	for (i=0 ; i<count ; i++)
+	{
+		s = m->surfaces + list[i];
+		corners[i] = FaceCorners (m, s, xy + i*MAX_BODY_EDGES*2);
+		box[i*5] = box[i*5+1] = 999999;
+		box[i*5+2] = box[i*5+3] = -999999;
+		mid[i*2] = mid[i*2+1] = 0;
+		for (j=0 ; j<corners[i] ; j++)
+			for (k=0 ; k<2 ; k++)
+			{
+				box[i*5+k] = fminf (box[i*5+k], xy[(i*MAX_BODY_EDGES + j)*2 + k]);
+				box[i*5+2+k] = fmaxf (box[i*5+2+k], xy[(i*MAX_BODY_EDGES + j)*2 + k]);
+				mid[i*2+k] += xy[(i*MAX_BODY_EDGES + j)*2 + k] / corners[i];
+			}
+		box[i*5+4] = s->plane->dist * s->plane->normal[2];
+		kind[i] = LiquidTexture (s->texinfo->texture)->kind;
+		hang[i] = kind[i] != LIQUID_TELEPORT && Underside (mid + i*2, box[i*5+4]);
+		up[i] = i;
+	}
+
+	for (i=0 ; i<count ; i++)
+		for (j=i+1 ; j<count ; j++)
+		{
+			if (kind[i] != kind[j] || fabs (box[i*5+4] - box[j*5+4]) > 1)
+				continue;
+			if (box[i*5] > box[j*5+2] + 1 || box[j*5] > box[i*5+2] + 1
+			|| box[i*5+1] > box[j*5+3] + 1 || box[j*5+1] > box[i*5+3] + 1)
+				continue;
+			ri = BodyRoot (up, i);
+			rj = BodyRoot (up, j);
+			if (ri == rj)
+				continue;
+			for (k=0 ; k<corners[i] ; k++)
+				if (CornerOnEdge (xy + j*MAX_BODY_EDGES*2, corners[j], xy[(i*MAX_BODY_EDGES + k)*2], xy[(i*MAX_BODY_EDGES + k)*2 + 1]))
+					break;
+			if (k == corners[i])
+				for (k=0 ; k<corners[j] ; k++)
+					if (CornerOnEdge (xy + i*MAX_BODY_EDGES*2, corners[i], xy[(j*MAX_BODY_EDGES + k)*2], xy[(j*MAX_BODY_EDGES + k)*2 + 1]))
+						break;
+			if (k < corners[i] || k < corners[j])
+				up[rj] = ri;
+		}
+
+	// the underside of liquid hanging over air is of the body over it, the
+	// same liquid up to where it's open to the air: its waves are the
+	// top's, and the top's are its own
+	for (i=0 ; i<count ; i++)
+	{
+		if (!hang[i])
+			continue;
+		p[0] = mid[i*2];
+		p[1] = mid[i*2+1];
+		p[2] = box[i*5+4] + 2;
+		if (!OpenTop (p, &z))
+			continue;		// under a ceiling there
+		for (j=0 ; j<count ; j++)
+			if (!hang[j] && kind[j] == kind[i] && fabs (box[j*5+4] - z) < 2
+				&& p[0] > box[j*5] - 1 && p[0] < box[j*5+2] + 1 && p[1] > box[j*5+1] - 1 && p[1] < box[j*5+3] + 1)
+				break;
+		if (j == count)
+			continue;
+		ri = BodyRoot (up, i);
+		rj = BodyRoot (up, j);
+		if (ri != rj)
+			up[ri] = rj;
+	}
+	for (i=0 ; i<count ; i++)
+		if (!hang[i])
+			top[BodyRoot (up, i)] = 1;
+
+	// each face's area and its moments, about the first corner of its
+	// body's root to keep them small, by the triangles of a fan; and how
+	// much faces up and how much down, as a liquid's surface is a face
+	// from each side.  A body's shape is its top's, where it has one.
+	memset (sum, 0, count * 8 * sizeof(float));
+	for (i=0 ; i<count ; i++)
+	{
+		ri = BodyRoot (up, i);
+		if (hang[i] && top[ri])
+			continue;
+		ax = xy[ri*MAX_BODY_EDGES*2];
+		ay = xy[ri*MAX_BODY_EDGES*2 + 1];
+		b = sum + ri*8;
+		s = m->surfaces + list[i];
+		up_or_down = ((s->flags & SURF_PLANEBACK) ? -s->plane->normal[2] : s->plane->normal[2]) > 0 ? 6 : 7;
+		for (j=1 ; j+1<corners[i] ; j++)
+		{
+			x[0] = xy[i*MAX_BODY_EDGES*2] - ax;		y[0] = xy[i*MAX_BODY_EDGES*2 + 1] - ay;
+			x[1] = xy[(i*MAX_BODY_EDGES + j)*2] - ax;	y[1] = xy[(i*MAX_BODY_EDGES + j)*2 + 1] - ay;
+			x[2] = xy[(i*MAX_BODY_EDGES + j+1)*2] - ax;	y[2] = xy[(i*MAX_BODY_EDGES + j+1)*2 + 1] - ay;
+			a = fabs ((x[1] - x[0])*(y[2] - y[0]) - (x[2] - x[0])*(y[1] - y[0])) * 0.5;
+			b[0] += a;
+			b[up_or_down] += a;
+			b[1] += a * (x[0] + x[1] + x[2]) / 3;
+			b[2] += a * (y[0] + y[1] + y[2]) / 3;
+			b[3] += a / 6 * (x[0]*x[0] + x[1]*x[1] + x[2]*x[2] + x[0]*x[1] + x[1]*x[2] + x[2]*x[0]);
+			b[4] += a / 6 * (y[0]*y[0] + y[1]*y[1] + y[2]*y[2] + y[0]*y[1] + y[1]*y[2] + y[2]*y[0]);
+			b[5] += a / 12 * (2*x[0]*y[0] + 2*x[1]*y[1] + 2*x[2]*y[2] + x[0]*y[1] + x[1]*y[0] + x[1]*y[2] + x[2]*y[1] + x[2]*y[0] + x[0]*y[2]);
+		}
+	}
+
+	// the bodies' shapes, each numbered at its root (kind, done with,
+	// keeps each face's root)
+	for (i=0 ; i<count ; i++)
+		kind[i] = BodyRoot (up, i);
+	bodies = malloc (count * BODY_SIZE * sizeof(float) + 1);
+	bodykinds = malloc (count * sizeof(int) + 1);
+	if (!bodies || !bodykinds)
+		Sys_Error ("FindBodies: out of memory");
+	numbodies = 0;
+	for (i=0 ; i<count ; i++)
+	{
+		if (kind[i] != i)
+			continue;
+		b = sum + i*8;
+		b[0] = fmaxf (b[0], 1);
+		mx = b[1] / b[0];
+		my = b[2] / b[0];
+		cxx = b[3] / b[0] - mx*mx;
+		cyy = b[4] / b[0] - my*my;
+		cxy = b[5] / b[0] - mx*my;
+		half = (cxx + cyy) / 2;
+		root = sqrt ((cxx - cyy)*(cxx - cyy) / 4 + cxy*cxy);
+		l1 = fmaxf (half + root, 0);
+		l2 = fmaxf (half - root, 0);
+		a = atan2 (2*cxy, cxx - cyy) / 2;
+		b2 = bodies + numbodies*BODY_SIZE;
+		b2[0] = cos (a);
+		b2[1] = sin (a);
+		b2[2] = fmaxf (sqrt (12*l1), 1);
+		// no wider than its area over its length, which a winding or
+		// bent channel's spread is
+		b2[3] = fmaxf (fminf (sqrt (12*l2), fmaxf (b[6], b[7]) / b2[2]), 1);
+		bodykinds[numbodies] = LiquidTexture (m->surfaces[list[i]].texinfo->texture)->kind;
+		b2[4] = kinds[bodykinds[numbodies]].motion[2];
+		if (bodykinds[numbodies] == LIQUID_TELEPORT)
+			bodykinds[numbodies] = -1;		// not moved (gl_liquidsim.c)
+		up[i] = numbodies++;		// its number, from here on
+	}
+	// and where each hangs over air, from its lowest underside to its top
+	bodyspan = malloc (numbodies * 2 * sizeof(float) + 1);
+	poolbounds = malloc (numbodies * sizeof(*poolbounds) + 1);
+	if (!bodyspan || !poolbounds)
+		Sys_Error ("FindBodies: out of memory");
+	for (i=0 ; i<numbodies ; i++)
+	{
+		bodyspan[i*2] = 1e6;
+		bodyspan[i*2+1] = -1e6;
+		for (k=0 ; k<3 ; k++)
+		{
+			poolbounds[i][k] = 1e6;
+			poolbounds[i][k+3] = -1e6;
+		}
+	}
+	for (i=0 ; i<count ; i++)
+	{
+		j = up[kind[i]];
+		surfbody[list[i]] = j;
+		surfhang[list[i]] = hang[i];
+		for (k=0 ; k<2 ; k++)
+		{
+			poolbounds[j][k] = fminf (poolbounds[j][k], box[i*5+k]);
+			poolbounds[j][k+3] = fmaxf (poolbounds[j][k+3], box[i*5+k+2]);
+		}
+		poolbounds[j][2] = fminf (poolbounds[j][2], box[i*5+4]);
+		poolbounds[j][5] = fmaxf (poolbounds[j][5], box[i*5+4]);
+		if (hang[i])
+			bodyspan[j*2] = fminf (bodyspan[j*2], box[i*5+4]);
+		else
+			bodyspan[j*2+1] = fmaxf (bodyspan[j*2+1], box[i*5+4]);
+	}
+	for (i=0 ; i<numbodies ; i++)
+		if (bodyspan[i*2+1] < -1e5)
+			bodyspan[i*2+1] = 1e6;		// no top: up to whatever's over it
+	Con_DPrintf ("%i bodies of liquid\n", numbodies);
+	if (developer.value)
+		for (i=0 ; i<numbodies ; i++)
+		{
+			Con_DPrintf ("  %4.0f by %4.0f, the long way (%.2f %.2f)\n", bodies[i*BODY_SIZE+2], bodies[i*BODY_SIZE+3], bodies[i*BODY_SIZE], bodies[i*BODY_SIZE+1]);
+			if (bodyspan[i*2] < 1e6)
+				Con_DPrintf ("    hanging over air, from %.0f up to %.0f\n", bodyspan[i*2] + 0.0f, bodyspan[i*2+1] + 0.0f);	// + 0: no -0
+		}
+
+	R_LiquidSimNewMap (numbodies, surfbody, numsurfbody, bodykinds, surfhang);
+
+	free (box);
+	free (xy);
+	free (mid);
+	free (hang);
+	free (top);
+	free (corners);
+	free (kind);
+	free (up);
+	free (sum);
+	free (list);
+	free (bodykinds);
+}
+
+/*
+===============
+R_AddLiquidEntitySurface
+
+A liquid surface on a brush entity (a door or wall of water, a
+teleporter), as the entities are drawn: set aside to be drawn with the
+world's, once the scene behind it has been, so it's seen through as
+theirs are.  Where its entity puts it is had from how it's being drawn
+(the world's matrix taken back off), so it goes where the entity is
+drawn, however that's worked out; and the box of all its entity's liquid
+surfaces, which the liquid fills
+===============
+*/
+void R_AddLiquidEntitySurface (msurface_t *s)
+{
+	entityliquid_t	*el;
+	model_t			*m;
+	msurface_t		*ms;
+	glpoly_t		*p;
+	float			mv[16], *w, *v, mins[3], maxs[3], c[3], x;
+	int				i, j, k;
+
+	if (numentityliquids == MAX_ENTITY_LIQUIDS)
+		return;
+	el = &entityliquids[numentityliquids];
+	el->s = s;
+	if (numentityliquids && el[-1].entity == currententity)
+	{	// another of the same entity's
+		el->entity = currententity;
+		memcpy (el->place, el[-1].place, sizeof(el->place));
+		memcpy (el->box, el[-1].box, sizeof(el->box));
+		numentityliquids++;
+		return;
+	}
+	el->entity = currententity;
+
+	// the world's matrix is a turn and a move, so its turn's transpose
+	// takes it back off
+	glGetFloatv (GL_MODELVIEW_MATRIX, mv);
+	w = r_world_matrix;
+	for (i=0 ; i<3 ; i++)
+	{
+		for (j=0 ; j<3 ; j++)
+			el->place[j*3+i] = w[i*4] * mv[j*4] + w[i*4+1] * mv[j*4+1] + w[i*4+2] * mv[j*4+2];
+		el->place[9+i] = w[i*4] * (mv[12] - w[12]) + w[i*4+1] * (mv[13] - w[13]) + w[i*4+2] * (mv[14] - w[14]);
+	}
+
+	// the box of its liquid surfaces, in the model, then where it is
+	m = currententity->model;
+	for (i=0 ; i<3 ; i++)
+	{
+		mins[i] = 999999;
+		maxs[i] = -999999;
+	}
+	for (k=0, ms=m->surfaces+m->firstmodelsurface ; k<m->nummodelsurfaces ; k++, ms++)
+		if (ms->flags & SURF_DRAWTURB)
+			for (p=ms->polys ; p ; p=p->next)
+				for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE)
+					for (j=0 ; j<3 ; j++)
+					{
+						mins[j] = fminf (mins[j], v[j]);
+						maxs[j] = fmaxf (maxs[j], v[j]);
+					}
+	for (i=0 ; i<3 ; i++)
+	{
+		el->box[i] = 999999;
+		el->box[3+i] = -999999;
+	}
+	for (k=0 ; k<8 ; k++)
+	{
+		for (j=0 ; j<3 ; j++)
+			c[j] = k & (1 << j) ? maxs[j] : mins[j];
+		for (i=0 ; i<3 ; i++)
+		{
+			x = el->place[9+i] + el->place[i] * c[0] + el->place[3+i] * c[1] + el->place[6+i] * c[2];
+			el->box[i] = fminf (el->box[i], x);
+			el->box[3+i] = fmaxf (el->box[3+i], x);
+		}
+	}
+	numentityliquids++;
+}
+
+/*
+===============
+R_LiquidsNewMap
+===============
+*/
+void R_LiquidsNewMap (void)
+{
+	int		i;
+
+	numliquidtextures = 0;
+	numentityliquids = 0;
+	free (surflight);
+	numsurflight = cl.worldmodel ? cl.worldmodel->numsurfaces : 0;
+	surflight = malloc (numsurflight * sizeof(float) + 1);
+	if (!surflight)
+		Sys_Error ("R_LiquidsNewMap: out of memory");
+	for (i=0 ; i<numsurflight ; i++)
+		surflight[i] = -1;
+	FindBodies ();		// first: each wall along a waterline takes its body
+	FindWaterlines ();
+	FindUnderwater ();
+	R_LiquidFxNewMap ();
+}
+
+/*
+===============
+R_LiquidsInit
+===============
+*/
+void R_LiquidsInit (void)
+{
+	Cvar_RegisterVariable (&r_liquids);
+	Cvar_RegisterVariable (&r_murk);
+	Cvar_RegisterVariable (&r_waterwarp);
+	Cvar_RegisterVariable (&r_caustics);
+	Cvar_RegisterVariable (&r_glints);
+	Cvar_RegisterVariable (&r_watertexture);
+	Cvar_RegisterVariable (&r_waterpixels);
+	Cvar_RegisterVariable (&r_waterwaves);
+	Cvar_RegisterVariable (&r_wetrim);
+	Cvar_RegisterVariable (&r_shorefoam);
+	R_LiquidSimInit ();
+	R_LiquidFxInit ();
+}

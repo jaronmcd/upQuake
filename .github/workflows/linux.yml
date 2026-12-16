@@ -1,0 +1,45 @@
+name: Linux build
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PACKAGE_BUILD: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-14 g++-14 libsdl2-dev libgl-dev libglu1-mesa-dev make
+
+      - name: Build both executables
+        working-directory: WinQuake
+        run: make -j"$(nproc)" CC=gcc-14 CXX=g++-14
+
+      - name: Check dedicated startup and shutdown
+        run: python3 .github/check-dedicated.py WinQuake/build/quake WinQuake/build/glquake
+
+      - name: Package Linux download
+        if: env.PACKAGE_BUILD == 'true'
+        run: python3 .github/package-build.py WinQuake/build "$RUNNER_TEMP/upquake-packages"
+
+      - name: Check map save and reload from the archive
+        if: env.PACKAGE_BUILD == 'true'
+        run: python3 .github/check-package-gameplay.py "$RUNNER_TEMP/upquake-packages/upQuake-linux-x86_64.tar.gz"
+
+      - name: Upload Linux download
+        if: env.PACKAGE_BUILD == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/upquake-packages/upQuake-linux-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error

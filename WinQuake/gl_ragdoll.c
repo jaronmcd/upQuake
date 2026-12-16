@@ -1,0 +1,5884 @@
+/*
+Copyright (C) 1996-1997 Id Software, Inc.
+Copyright (C) 2026 the upQuake developers
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+// gl_ragdoll.c -- ragdolls on rigs fitted to each model
+//
+// When a monster or player dies, the pose it was last shown in is captured
+// and becomes a set of rigid boxes, one per part of the rig worked out from
+// its model's own frames (gl_autorig.c), joined by limited joints and
+// simulated in the physics world (gl_physics.cpp).  The model's own mesh is drawn deformed
+// by the parts, so its skin, colours and lighting carry over.  QuakeC's
+// corpse stays as it is, hidden while the ragdoll stands in for it.
+//
+// A living monster that's hit gets a rig too, driven toward its animation
+// and knocked off it by the hit (HIT REACTIONS below).
+//
+// Deaths and hits come from QuakeC itself (pr_functionhook), so this works
+// for local games; a client of a remote server sees Quake's death frames.
+
+#include "quakedef.h"
+#include "gl_ragdoll.h"
+#include "gl_physics.h"
+
+extern cvar_t	sv_gravity;
+
+cvar_t	cl_ragdolls = {"cl_ragdolls", "1", true};
+cvar_t	cl_corpsedamage = {"cl_corpsedamage", "1", true};		// shots shove bodies, blasts burst them
+cvar_t	cl_corpseblastpush = {"cl_corpseblastpush", "0.8", true};	// how far blasts push intact bodies
+cvar_t	cl_corpsetime = {"cl_corpsetime", "0", true};			// seconds a body outlives its corpse
+cvar_t	cl_killcam = {"cl_killcam", "0", true};					// follow your own body when you die
+cvar_t	cl_hitreactions = {"cl_hitreactions", "1", true};		// living monsters react to hits
+cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their rigs, nearest first; 0 only while hit
+cvar_t	cl_painturn = {"cl_painturn", "1", true};				// and their pain frames turn toward the hit
+cvar_t	cl_physthreads = {"cl_physthreads", "-1", true};		// Jolt's workers: below 0, one fewer than the CPUs, 8 at most
+
+static qboolean	killcam_on;
+
+#define	MAX_BODIES		20			// the dead
+#define	MAX_LIVERIGS	24			// the living: cl_liverigs kept, the rest while hit
+#define	MAX_RAGDOLLS	(MAX_BODIES + MAX_LIVERIGS)
+#define	MAX_RAGVERTS	512
+#define	PAIN_SEAMVERTS	48
+#define	MAX_RAGTRIS		1024
+#define	MAX_RAGEDGES	(MAX_RAGTRIS * 3)
+
+#define	PART_MASS		4.0f		// every part of every model
+#define	PART_DAMPING	0.4f
+#define	REST_TIME		0.75f		// seconds of every part asleep before the mesh freezes
+
+#define	DEG2RAD(a)		((a) * (M_PI / 180.0))
+#define	RAD2DEG(a)		((a) * (180.0 / M_PI))
+
+// expression forms, safe in an unbraced if/else (mathlib's are blocks)
+#undef	min
+#undef	max
+#define	min(a,b)			((a) < (b) ? (a) : (b))
+#define	max(a,b)			((a) > (b) ? (a) : (b))
+#define	VectorClear(v)		((v)[0]=(v)[1]=(v)[2]=0)
+#define	VectorSet(v,x,y,z)	((v)[0]=(x),(v)[1]=(y),(v)[2]=(z))
+#undef	VectorCopy
+#undef	VectorAdd
+#undef	VectorSubtract
+#define	VectorCopy(a,b)		((b)[0]=(a)[0],(b)[1]=(a)[1],(b)[2]=(a)[2])
+#define	VectorAdd(a,b,c)	((c)[0]=(a)[0]+(b)[0],(c)[1]=(a)[1]+(b)[1],(c)[2]=(a)[2]+(b)[2])
+#define	VectorSubtract(a,b,c)	((c)[0]=(a)[0]-(b)[0],(c)[1]=(a)[1]-(b)[1],(c)[2]=(a)[2]-(b)[2])
+
+typedef struct
+{
+	int		count;
+	int		part[4];
+	float	weight[4];
+} influence_t;
+
+#define	MAX_RAGWEAPONS	4
+#define	MAX_CAPTRIS		384
+#define	WEAPON_MASS		2.0f
+
+typedef struct
+{
+	int			body;			// -1 while still in the hand
+	int			hand;			// part it follows until then
+	double		release, expire;
+	vec3_t		startpos;		// its box in the captured pose
+	float		startrot[3][3];
+	vec3_t		half;
+	qboolean	gone;
+} ragweapon_t;
+
+typedef struct
+{
+	vec3_t		pos[3];			// captured space
+	int			part[3];
+	float		st[3][2];
+	int			frag;
+} ragcap_t;
+
+typedef struct
+{
+	qboolean	active;
+	int			entnum;			// entity it stands in for; -1 once ownerless
+	double		ownerless;		// when an ownerless body goes, 0 never
+	char		ownermodel[MAX_QPATH];	// what that entity shows while this lives
+	model_t		*model;
+	const rprofile_t	*profile;
+
+	int			numtris;
+	byte		triweapon[MAX_RAGTRIS];	// 0 the body, else weapon number + 1
+	byte		triflash[MAX_RAGTRIS];	// the muzzle flash, which only the living show
+	byte		trifrag[MAX_RAGTRIS];	// fragment, once gibbed
+	byte		tripart[MAX_RAGTRIS];	// part its borrowed corners follow, once gibbed
+
+	int			numweapons;
+	ragweapon_t	weapons[MAX_RAGWEAPONS];
+
+	// a player's weapon (gl_held.c), drawn in place of the model's own gun
+	int			held;			// its bit, 0 none
+	int			heldweapon;		// which of weapons carries it, -1 none
+	float		heldplace[3][4];	// from its pickup model to the captured pose
+
+	// liquids
+	double		waterentry;		// when it first touched water, 0 if not yet
+	float		burn;			// how much slime or lava has eaten, 0 to 1
+	float		burnline;		// the height of the liquid eating it
+	int			burnin;			// which liquid, by its contents; 0 none yet
+	float		looseat[RAG_MAXPARTS];	// burn when each part came away, 0 if attached
+	float		lastgravity[RAG_MAXPARTS];
+	signed char	partin[RAG_MAXPARTS];	// the liquid each part was in last frame, 0 none
+	float		partwet[RAG_MAXPARTS];	// time each part has been seeping into water
+	float		pushed[RAG_MAXPARTS];	// how much of the liquid it keeps out has flowed aside
+	double		lastsplash;		// when a part last went into one
+	double		lastcrash;		// and when the whole body was last heard to
+	qboolean	consumed;		// eaten entirely; still hides the corpse
+	qboolean	swims;			// a swimmer: no air caught in it, and it rolls onto a flank
+	vec3_t		sidenormal;		// a swimmer's flank, in the trunk box's frame
+
+	qboolean	gibbed;
+	qboolean	headapart;		// its head had no part of its own: QuakeC's thrown head shows as itself
+	int			numfrags;
+	byte		partfrag[RAG_MAXPARTS];
+	double		fragexpire[RAG_MAXPARTS];	// 0: lasts as long as the body
+	vec3_t		fragvel[RAG_MAXPARTS];		// how each fragment moved last frame, for its knocks
+	double		fragstill[RAG_MAXPARTS];	// since when it has lain still, 0 moving
+	qboolean	fragpooled[RAG_MAXPARTS];	// has bled where it lies
+	vec3_t		partvel[RAG_MAXPARTS];		// a whole body: how each part moved last frame
+	double		partknock[RAG_MAXPARTS];	// when each last struck something hard
+	double		lastknock;					// and when any did
+	int			numcaps;
+	ragcap_t	caps[MAX_CAPTRIS];
+
+	int			numparts;
+	int			body[RAG_MAXPARTS];
+	vec3_t		half[RAG_MAXPARTS];		// box half extents
+	vec3_t		startpos[RAG_MAXPARTS];
+	float		startrot[RAG_MAXPARTS][3][3];	// columns are the box axes
+	int			numjoints;
+	int			joint[RAG_MAXJOINTS];
+
+	int			numverts;
+	vec3_t		verts[MAX_RAGVERTS];			// the captured pose, in the world
+	influence_t	influence[MAX_RAGVERTS];
+	vec3_t		drawverts[MAX_RAGVERTS];
+
+	int			skinnum;
+	int			playerslot;		// translated player skin, or -1
+	int			wounds;			// its skin's wounds (gl_wounds.c), 0 none
+	double		starttime;
+	double		quiettime;		// when every part was last seen asleep, or 0
+	double		wettime;		// when a part of it was last in water or slime
+	double		bleedtime;		// when it began to bleed there: going in, or shot there (gl_waterblood.c)
+	qboolean	resting;
+	qboolean	gentle;			// landed without bounce until disturbed
+
+	// a living monster's hit reaction (HIT REACTIONS)
+	qboolean	live;
+	qboolean	kept;						// one of the nearest, on its rig the whole time
+	float		tone[RAG_MAXPARTS];			// 1 holds the animation, 0 limp
+	double		hold[RAG_MAXPARTS];			// tone stays down until then
+	float		recover;					// seconds from no tone to full
+	double		lasthittime;
+	float		fade;						// 0 drawn from the parts, 1 the animation
+	int			pose0, pose1;				// the animation shown
+	float		blend;
+	vec3_t		animverts[MAX_RAGVERTS];	// that animation, in the world
+	vec3_t		targetpos[RAG_MAXPARTS];	// each part's box where the animation has it
+	float		targetrot[RAG_MAXPARTS][3][3];	// and its rotation since the captured pose
+	vec3_t		lasttargetpos[RAG_MAXPARTS];	// the frame before, for the speed it moves at
+	float		lasttargetrot[RAG_MAXPARTS][3][3];
+	float		targetq[RAG_MAXPARTS][4];	// the same, where the next fit starts
+	qboolean	driven;						// the targets have been fitted once
+	vec3_t		animlin[RAG_MAXPARTS], animang[RAG_MAXPARTS];	// how fast the animation moves each
+
+	// pain frames turned toward the hit (PAIN BY DIRECTION)
+	vec3_t		steerpos[RAG_MAXPARTS];		// where each part is steered: its fit, turned
+	float		steerrot[RAG_MAXPARTS][3][3];
+	vec3_t		laststeerpos[RAG_MAXPARTS];
+	float		laststeerrot[RAG_MAXPARTS][3][3];
+	vec3_t		hitdir;						// the last hit's way, level
+	float		hitseverity;
+	qboolean	painwaiting;				// a hit whose pain frames haven't begun
+	int			painfirst, paincount;		// the frames being turned, -1 none
+	int			painlast;					// the last of them shown
+	double		painstart;
+	float		painway;					// the frames' way, from the way it faces (radians)
+	float		painturn;					// radians about the vertical, from there to the hit's
+	float		painscale;					// the spine's bends, by how hard the hit was
+	qboolean	painfall;					// the frames tip the whole body over
+	float		painweight;					// how much of the turn shows now
+	int			standpose;
+	int			chainlen;					// root to head; 0 not worked out yet
+	int			chain[RAG_MAXPARTS];
+	int			chainjoint[RAG_MAXPARTS];	// chain[k] on chain[k-1], -1 none
+	int			chainof[RAG_MAXPARTS];		// each part's nearest chain place toward the root
+	short		seam[RAG_MAXPARTS][PAIN_SEAMVERTS];	// where chain[k] meets chain[k-1]
+	int			numseam[RAG_MAXPARTS];
+} ragdoll_t;
+
+static ragdoll_t	ragdolls[MAX_RAGDOLLS];
+
+static void Rag_UpdateBrushes (float dt);
+static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind);
+static void Rag_Blast (vec3_t origin, float damage);
+static void WoundBody (ragdoll_t *r, vec3_t start, vec3_t end, vec3_t hint, woundkind_t kind, float damage);
+static ragdoll_t *Rag_StartLive (int entnum);
+
+/*
+=============================================================================
+
+WHAT QUAKEC SAYS
+
+QuakeC's own functions report deaths and hits as they happen, in the server
+frame; the events are applied before the client takes the frame's update,
+so the pose captured is the last one shown alive.
+
+=============================================================================
+*/
+
+typedef struct
+{
+	double		time;
+	float		damage;
+	vec3_t		dir;
+	vec3_t		point;
+	qboolean	known;
+} raghit_t;
+
+typedef enum {REV_DEATH, REV_GIB, REV_BODYQUE, REV_RESPAWN, REV_BLAST, REV_SHOT, REV_HIT} ragevtype_t;
+
+typedef struct
+{
+	ragevtype_t	type;
+	int			ent, ent2;
+	vec3_t		velocity;
+	raghit_t	hit;
+	// the pose it was last given, from the server: QuakeC's death
+	// function hasn't changed the frame yet when Killed is called
+	model_t		*model;
+	int			frame, skinnum;
+	vec3_t		origin, angles;
+	qboolean	colormapped;
+	qboolean	swims;					// a swimmer (FL_SWIM): no air in it, and it rolls onto a flank
+	char		headmodel[MAX_QPATH];	// REV_GIB: what ThrowHead turns it into
+	vec3_t		start, end;				// REV_BLAST: start; REV_SHOT: start to end
+	float		damage;
+	woundkind_t	wound;					// REV_SHOT: the mark it leaves (gl_wounds.c)
+} ragevent_t;
+
+static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage);
+
+#define	MAX_RAGEVENTS	64
+static ragevent_t	events[MAX_RAGEVENTS];
+static int			numevents;
+static raghit_t		lasthit[MAX_EDICTS];
+static float		vitality[MAX_EDICTS];		// most health seen: how hard a hit is
+
+static void EdictCenter (edict_t *e, vec3_t out)
+{
+	out[0] = 0.5f * (e->v.absmin[0] + e->v.absmax[0]);
+	out[1] = 0.5f * (e->v.absmin[1] + e->v.absmax[1]);
+	out[2] = 0.5f * (e->v.absmin[2] + e->v.absmax[2]);
+}
+
+static ragevent_t *NewEvent (ragevtype_t type, int ent)
+{
+	ragevent_t	*ev;
+
+	if (numevents == MAX_RAGEVENTS)
+		return NULL;
+	ev = &events[numevents++];
+	memset (ev, 0, sizeof(*ev));
+	ev->type = type;
+	ev->ent = ent;
+	return ev;
+}
+
+/*
+================
+Rag_RecordHit
+
+T_Damage (targ, inflictor, attacker, damage): where the hit came from.
+Hitscan and melee (inflictor == attacker) use the shot's trace when it
+ended on the target; projectiles and blasts push away from where they are.
+================
+*/
+static void Rag_RecordHit (edict_t *targ, edict_t *inflictor, edict_t *attacker, float damage)
+{
+	raghit_t	*h = &lasthit[NUM_FOR_EDICT (targ)];
+	vec3_t		center, from;
+
+	EdictCenter (targ, center);
+	VectorCopy (inflictor->v.origin, from);
+	if (inflictor == attacker)
+		VectorAdd (from, inflictor->v.view_ofs, from);
+
+	if (inflictor == attacker && PROG_TO_EDICT (pr_global_struct->trace_ent) == targ)
+		VectorCopy (pr_global_struct->trace_endpos, h->point);
+	else
+		VectorCopy (center, h->point);
+	VectorSubtract (h->point, from, h->dir);
+	if (VectorNormalize (h->dir) == 0)
+		VectorSet (h->dir, 0, 0, 1);
+
+	h->damage = damage < 1000 ? damage : 1000;
+	h->time = sv.time;
+	h->known = true;
+}
+
+static void Rag_FunctionHook (prhook_t hook)
+{
+	edict_t		*e;
+	ragevent_t	*ev;
+	int			n;
+	ddef_t		*def;
+
+	R_WoundsHook (hook);
+	R_PowerupHook (hook);
+	R_BloodHook (hook);
+	if (!ENHANCED (cl_ragdolls) || !sv.active)
+		return;
+
+	switch (hook)
+	{
+	case PRHOOK_T_DAMAGE:
+		e = G_EDICT (OFS_PARM0);
+		n = NUM_FOR_EDICT (e);
+		Rag_RecordHit (e, G_EDICT (OFS_PARM1), G_EDICT (OFS_PARM2), G_FLOAT (OFS_PARM3));
+		// a living thing hit; if it dies of it, the death follows
+		if (e->v.health > 0 && e->v.takedamage && ((int)e->v.flags & (FL_MONSTER | FL_CLIENT))
+			&& !((int)e->v.flags & FL_GODMODE))
+		{
+			if (e->v.health > vitality[n])
+				vitality[n] = e->v.health;
+			ev = NewEvent (REV_HIT, n);
+			if (ev)
+			{
+				ev->hit = lasthit[n];
+				ev->damage = G_FLOAT (OFS_PARM3);
+			}
+		}
+		break;
+
+	case PRHOOK_KILLED:
+		e = G_EDICT (OFS_PARM0);
+		n = NUM_FOR_EDICT (e);
+		if (e->v.modelindex <= 0 || e->v.modelindex >= MAX_MODELS || !sv.models[(int)e->v.modelindex])
+			break;
+		ev = NewEvent (REV_DEATH, n);
+		if (ev)
+		{
+			VectorCopy (e->v.velocity, ev->velocity);
+			if (lasthit[n].known && sv.time - lasthit[n].time < 0.5)
+				ev->hit = lasthit[n];
+			ev->model = sv.models[(int)e->v.modelindex];
+			ev->frame = e->v.frame;
+			ev->skinnum = e->v.skin;
+			VectorCopy (e->v.origin, ev->origin);
+			VectorCopy (e->v.angles, ev->angles);
+			ev->colormapped = e->v.colormap > 0;
+			ev->swims = ((int)e->v.flags & FL_SWIM) != 0;
+		}
+		break;
+
+	case PRHOOK_THROWHEAD:
+		ev = NewEvent (REV_GIB, NUM_FOR_EDICT (PROG_TO_EDICT (pr_global_struct->self)));
+		if (ev)
+			Q_strncpy (ev->headmodel, G_STRING (OFS_PARM0), MAX_QPATH - 1);
+		break;
+
+	case PRHOOK_COPYTOBODYQUE:
+		// the body goes to bodyque_head, a QuakeC global
+		def = ED_FindGlobal ("bodyque_head");
+		ev = NewEvent (REV_BODYQUE, NUM_FOR_EDICT (G_EDICT (OFS_PARM0)));
+		if (ev)
+			ev->ent2 = def ? NUM_FOR_EDICT (PROG_TO_EDICT (((int *)pr_globals)[def->ofs])) : -1;
+		break;
+
+	case PRHOOK_PUTCLIENTINSERVER:
+		NewEvent (REV_RESPAWN, NUM_FOR_EDICT (PROG_TO_EDICT (pr_global_struct->self)));
+		break;
+
+	case PRHOOK_T_RADIUSDAMAGE:
+		// (inflictor, attacker, damage, ignore): a blast where the inflictor is
+		ev = NewEvent (REV_BLAST, 0);
+		if (ev)
+		{
+			VectorCopy (G_EDICT (OFS_PARM0)->v.origin, ev->start);
+			ev->damage = G_FLOAT (OFS_PARM2);
+		}
+		break;
+
+	default:
+		break;
+	}
+}
+
+/*
+================
+Rag_TraceHook
+
+Every QuakeC traceline, with what it hit.  Those that are shots (the
+shotgun's pellets, a lightning beam) can shove a body lying in their path;
+a pellet that goes into a liquid splashes there (gl_liquidfx.c); they
+mark the skin of the living they hit (gl_wounds.c); and a pellet's or the
+axe's on a wall says where its mark goes (gl_marks.c).
+================
+*/
+static void Rag_TraceHook (float *start, float *end, edict_t *hit)
+{
+	ragevent_t	*ev;
+	char		*name;
+	float		damage;
+
+	if (!pr_xfunction)
+		return;
+	R_WoundsTrace (start, end, hit);
+	name = PR_GetString (pr_xfunction->s_name);
+	if (!strcmp (name, "FireBullets"))
+		R_LiquidShot (start, end, R_HasQuad (NUM_FOR_EDICT (PROG_TO_EDICT (pr_global_struct->self))));
+	// one that struck a wall: where, for its mark (gl_marks.c)
+	if ((!strcmp (name, "FireBullets") || !strcmp (name, "W_FireAxe")) && hit && !hit->v.takedamage)
+		R_MarkTrace (start, end);
+	if (!ENHANCED (cl_ragdolls) || !cl_corpsedamage.value)
+		return;
+	if (!strcmp (name, "FireBullets"))
+		damage = 4;
+	else if (!strcmp (name, "LightningDamage"))
+		damage = pr_globals[pr_xfunction->parm_start + 7];	// (p1, p2, from, damage)
+	else
+		return;
+	ev = NewEvent (REV_SHOT, 0);
+	if (!ev)
+		return;
+	VectorCopy (start, ev->start);
+	VectorCopy (end, ev->end);
+	ev->damage = damage;
+	ev->wound = !strcmp (name, "FireBullets") ? WOUND_PELLET : WOUND_BURN;
+}
+
+/*
+=============================================================================
+
+SMALL MATHS
+
+=============================================================================
+*/
+
+static void MatToQuat (float m[3][3], float q[4])
+{
+	// m[row][col]; columns are the rotated axes
+	float	t = m[0][0] + m[1][1] + m[2][2], s;
+
+	if (t > 0)
+	{
+		s = sqrtf (t + 1.0f) * 2;
+		q[3] = 0.25f * s;
+		q[0] = (m[2][1] - m[1][2]) / s;
+		q[1] = (m[0][2] - m[2][0]) / s;
+		q[2] = (m[1][0] - m[0][1]) / s;
+	}
+	else if (m[0][0] > m[1][1] && m[0][0] > m[2][2])
+	{
+		s = sqrtf (1.0f + m[0][0] - m[1][1] - m[2][2]) * 2;
+		q[3] = (m[2][1] - m[1][2]) / s;
+		q[0] = 0.25f * s;
+		q[1] = (m[0][1] + m[1][0]) / s;
+		q[2] = (m[0][2] + m[2][0]) / s;
+	}
+	else if (m[1][1] > m[2][2])
+	{
+		s = sqrtf (1.0f + m[1][1] - m[0][0] - m[2][2]) * 2;
+		q[3] = (m[0][2] - m[2][0]) / s;
+		q[0] = (m[0][1] + m[1][0]) / s;
+		q[1] = 0.25f * s;
+		q[2] = (m[1][2] + m[2][1]) / s;
+	}
+	else
+	{
+		s = sqrtf (1.0f + m[2][2] - m[0][0] - m[1][1]) * 2;
+		q[3] = (m[1][0] - m[0][1]) / s;
+		q[0] = (m[0][2] + m[2][0]) / s;
+		q[1] = (m[1][2] + m[2][1]) / s;
+		q[2] = 0.25f * s;
+	}
+}
+
+static void QuatToMat (float q[4], float m[3][3])
+{
+	float	x = q[0], y = q[1], z = q[2], w = q[3];
+
+	m[0][0] = 1 - 2*(y*y + z*z);	m[0][1] = 2*(x*y - z*w);		m[0][2] = 2*(x*z + y*w);
+	m[1][0] = 2*(x*y + z*w);		m[1][1] = 1 - 2*(x*x + z*z);	m[1][2] = 2*(y*z - x*w);
+	m[2][0] = 2*(x*z - y*w);		m[2][1] = 2*(y*z + x*w);		m[2][2] = 1 - 2*(x*x + y*y);
+}
+
+static void MatVec (float m[3][3], vec3_t v, vec3_t out)
+{
+	out[0] = m[0][0]*v[0] + m[0][1]*v[1] + m[0][2]*v[2];
+	out[1] = m[1][0]*v[0] + m[1][1]*v[1] + m[1][2]*v[2];
+	out[2] = m[2][0]*v[0] + m[2][1]*v[1] + m[2][2]*v[2];
+}
+
+// out = a * transpose(b)
+static void MatMulTranspose (float a[3][3], float b[3][3], float out[3][3])
+{
+	int		i, j;
+
+	for (i=0 ; i<3 ; i++)
+		for (j=0 ; j<3 ; j++)
+			out[i][j] = a[i][0]*b[j][0] + a[i][1]*b[j][1] + a[i][2]*b[j][2];
+}
+
+// out = a * b
+static void MatMul (float a[3][3], float b[3][3], float out[3][3])
+{
+	int		i, j;
+
+	for (i=0 ; i<3 ; i++)
+		for (j=0 ; j<3 ; j++)
+			out[i][j] = a[i][0]*b[0][j] + a[i][1]*b[1][j] + a[i][2]*b[2][j];
+}
+
+// out = transpose(a) * b
+static void MatTransposeMul (float a[3][3], float b[3][3], float out[3][3])
+{
+	int		i, j;
+
+	for (i=0 ; i<3 ; i++)
+		for (j=0 ; j<3 ; j++)
+			out[i][j] = a[0][i]*b[0][j] + a[1][i]*b[1][j] + a[2][i]*b[2][j];
+}
+
+// a rotation as its axis scaled by its angle in radians
+static void RotVec (float m[3][3], vec3_t out)
+{
+	float	q[4], s, a;
+	int		k;
+
+	MatToQuat (m, q);
+	if (q[3] < 0)
+		for (k=0 ; k<4 ; k++)
+			q[k] = -q[k];
+	s = sqrtf (q[0]*q[0] + q[1]*q[1] + q[2]*q[2]);
+	if (s < 1e-6f)
+	{
+		VectorSet (out, 2*q[0], 2*q[1], 2*q[2]);
+		return;
+	}
+	a = 2 * atan2f (s, q[3]);
+	VectorSet (out, q[0] / s * a, q[1] / s * a, q[2] / s * a);
+}
+
+typedef struct
+{
+	float		rot[3][3];		// rotation since the captured pose
+	vec3_t		from, to;		// p' = rot * (p - from) * scale + to
+	float		scale;
+	qboolean	ok;
+} xform_t;
+
+static void ApplyXform (xform_t *x, vec3_t p, vec3_t out)
+{
+	vec3_t	d, r;
+
+	VectorSubtract (p, x->from, d);
+	MatVec (x->rot, d, r);
+	VectorMA (x->to, x->scale, r, out);
+}
+
+static float Clamp (float x, float lo, float hi)
+{
+	return x < lo ? lo : x > hi ? hi : x;
+}
+
+static float RandomRange (float lo, float hi)
+{
+	return lo + (hi - lo) * (rand () & 0x7fff) / (float)0x7fff;
+}
+
+/*
+=============================================================================
+
+BUILDING A BODY
+
+=============================================================================
+*/
+
+typedef struct
+{
+	const rprofile_t	*profile;
+	aliashdr_t	*hdr;
+	int			numverts, numtris;
+	mtriangle_t	*tris;
+	vec3_t		*verts;					// captured pose
+	int			label[MAX_RAGVERTS];	// part that shapes and owns it, or -1
+	int			follow[MAX_RAGVERTS];	// part it moves with (labelled or not)
+	int			numedges;
+	int			edges[MAX_RAGEDGES][2];
+
+	vec3_t		center[RAG_MAXPARTS];	// box centres
+	float		axes[RAG_MAXPARTS][3][3];
+	vec3_t		half[RAG_MAXPARTS];
+
+	// each part from the model's first pose to the captured one
+	vec3_t		firstpose[MAX_RAGVERTS];
+	float		refrot[RAG_MAXPARTS][3][3];
+	vec3_t		refc0[RAG_MAXPARTS], refcC[RAG_MAXPARTS];
+} rigbuild_t;
+
+static rigbuild_t	rb;		// one at a time; a few kilobytes
+
+static void BuildEdges (void)
+{
+	int		i, j, a, b, k;
+
+	rb.numedges = 0;
+	for (i=0 ; i<rb.numtris ; i++)
+		for (j=0 ; j<3 ; j++)
+		{
+			a = rb.tris[i].vertindex[j];
+			b = rb.tris[i].vertindex[(j+1) % 3];
+			if (a > b)
+			{
+				k = a;
+				a = b;
+				b = k;
+			}
+			for (k=0 ; k<rb.numedges ; k++)
+				if (rb.edges[k][0] == a && rb.edges[k][1] == b)
+					break;
+			if (k == rb.numedges && rb.numedges < MAX_RAGEDGES)
+			{
+				rb.edges[k][0] = a;
+				rb.edges[k][1] = b;
+				rb.numedges++;
+			}
+		}
+}
+
+/*
+================
+LabelVertices
+
+The rig's parts own their vertices; weapons and flashes follow a part
+without shaping it.  Each part needs enough vertices for its box.
+================
+*/
+static qboolean LabelVertices (void)
+{
+	const rprofile_t	*p = rb.profile;
+	const short	*g;
+	int			i, v, part, count[RAG_MAXPARTS];
+
+	for (v=0 ; v<rb.numverts ; v++)
+	{
+		rb.label[v] = p->trunk;
+		rb.follow[v] = p->trunk;
+	}
+	for (part=0 ; part<p->numparts ; part++)
+		for (g=p->groups[part] ; g && *g >= 0 ; g++)
+			if (*g < rb.numverts)
+				rb.label[*g] = rb.follow[*g] = part;
+	for (i=0 ; i<p->numattachments ; i++)
+		for (v=p->attachments[i].first ; v<p->attachments[i].first + p->attachments[i].count && v<rb.numverts ; v++)
+		{
+			rb.label[v] = -1;
+			rb.follow[v] = p->attachments[i].part;
+		}
+
+	memset (count, 0, sizeof(count));
+	for (v=0 ; v<rb.numverts ; v++)
+		if (rb.label[v] >= 0)
+			count[rb.label[v]]++;
+	for (i=0 ; i<p->numparts ; i++)
+		if (count[i] < 4)
+		{
+			Con_DPrintf ("ragdoll %s: part %i has %i vertices\n", p->model, i, count[i]);
+			return false;
+		}
+	return true;
+}
+
+/*
+================
+FitBox
+
+Oriented box around a part's own vertices: axes by principal components
+(power iteration), extents from the vertices in that frame
+================
+*/
+static void FitPoints (int *list, int n, vec3_t center, float axes[3][3], vec3_t half)
+{
+	vec3_t	mean, d, axis, mins, maxs, c, v;
+	float	cov[3][3], x;
+	int		i, j, k, iter;
+
+	VectorClear (mean);
+	for (i=0 ; i<n ; i++)
+		VectorAdd (mean, rb.verts[list[i]], mean);
+	VectorScale (mean, 1.0f / n, mean);
+
+	memset (cov, 0, sizeof(cov));
+	for (i=0 ; i<n ; i++)
+	{
+		VectorSubtract (rb.verts[list[i]], mean, d);
+		for (j=0 ; j<3 ; j++)
+			for (k=0 ; k<3 ; k++)
+				cov[j][k] += d[j] * d[k];
+	}
+
+	// the two strongest directions; the third completes the frame
+	for (k=0 ; k<2 ; k++)
+	{
+		VectorSet (axis, 0.57735f, 0.57735f + k * 0.1f, 0.57735f - k * 0.2f);
+		for (iter=0 ; iter<48 ; iter++)
+		{
+			MatVec (cov, axis, v);
+			if (VectorNormalize (v) < 1e-6f)
+				break;
+			VectorCopy (v, axis);
+		}
+		if (k == 1)
+		{
+			// keep it perpendicular to the first
+			x = DotProduct (axis, axes[0]);
+			for (j=0 ; j<3 ; j++)
+				axis[j] -= x * axes[0][j];
+			if (VectorNormalize (axis) < 1e-6f)
+			{
+				vec3_t	up = {0, 0, 1};
+
+				CrossProduct (axes[0], up, axis);
+				if (VectorNormalize (axis) < 1e-6f)
+					VectorSet (axis, 1, 0, 0);
+			}
+		}
+		VectorCopy (axis, axes[k]);
+
+		// deflate: remove this direction's variance
+		MatVec (cov, axis, v);
+		x = DotProduct (axis, v);
+		for (i=0 ; i<3 ; i++)
+			for (j=0 ; j<3 ; j++)
+				cov[i][j] -= x * axis[i] * axis[j];
+	}
+	CrossProduct (axes[0], axes[1], axes[2]);
+
+	// extents in that frame (axes[k] is the k-th axis vector)
+	VectorSet (mins, 1e9, 1e9, 1e9);
+	VectorSet (maxs, -1e9, -1e9, -1e9);
+	for (i=0 ; i<n ; i++)
+	{
+		VectorSubtract (rb.verts[list[i]], mean, d);
+		for (k=0 ; k<3 ; k++)
+		{
+			x = DotProduct (d, axes[k]);
+			mins[k] = min (mins[k], x);
+			maxs[k] = max (maxs[k], x);
+		}
+	}
+	VectorCopy (mean, c);
+	for (k=0 ; k<3 ; k++)
+	{
+		x = 0.5f * (mins[k] + maxs[k]);
+		VectorMA (c, x, axes[k], c);
+		half[k] = max (0.64f, 0.5f * (maxs[k] - mins[k]));
+	}
+	VectorCopy (c, center);
+}
+
+static void FitBox (int part)
+{
+	int		list[MAX_RAGVERTS], n = 0, i;
+
+	for (i=0 ; i<rb.numverts ; i++)
+		if (rb.label[i] == part)
+			list[n++] = i;
+	FitPoints (list, n, rb.center[part], rb.axes[part], rb.half[part]);
+}
+
+static void BoxMatrix (int part, float m[3][3])
+{
+	int		i, k;
+
+	// columns are the axes
+	for (i=0 ; i<3 ; i++)
+		for (k=0 ; k<3 ; k++)
+			m[i][k] = rb.axes[part][k][i];
+}
+
+static void MakeJoint (const rjoint_t *j, physpart_t *out)
+{
+	// measured on the first pose: carried to the captured one by each
+	// part's own motion, the proximal's frame set at the mean pose
+	const rautojoint_t	*aj = j->autoj;
+	float	mean[3][3], pm[3][3], q[4];
+	vec3_t	d;
+	int		p = j->proximal, dd = j->distal;
+
+	q[0] = aj->mean[0];
+	q[1] = aj->mean[1];
+	q[2] = aj->mean[2];
+	q[3] = aj->mean[3];
+	QuatToMat (q, mean);
+	MatMul (rb.refrot[p], mean, pm);
+	VectorSubtract (aj->anchor, rb.refc0[p], d);
+	MatVec (rb.refrot[p], d, out->anchor);
+	VectorAdd (out->anchor, rb.refcC[p], out->anchor);
+	MatVec (pm, (float *)aj->axis, out->axis1);
+	MatVec (rb.refrot[dd], (float *)aj->axis, out->axis2);
+	MatVec (pm, (float *)aj->normal, out->normal1);
+	MatVec (rb.refrot[dd], (float *)aj->normal, out->normal2);
+	out->parent = p;
+	out->hinge = j->kind == RJ_HINGE;
+	out->lo = aj->lo;
+	out->hi = aj->hi;
+	out->normalcone = aj->normalcone;
+	out->planecone = aj->planecone;
+	out->twistlo = aj->twistlo;
+	out->twisthi = aj->twisthi;
+}
+
+/*
+================
+SeamInfluences
+
+A vertex on a part's edge, with a mesh neighbour in another part, takes
+half its own part and shares the rest with those neighbours, so seams bend
+instead of tearing.  Everything else moves rigidly with its part.
+================
+*/
+static void SeamInfluences (ragdoll_t *r)
+{
+	int			i, j, v, other, k;
+	influence_t	*inf;
+
+	for (v=0 ; v<rb.numverts ; v++)
+	{
+		inf = &r->influence[v];
+		inf->count = 1;
+		inf->part[0] = rb.follow[v];
+		inf->weight[0] = 1;
+	}
+
+	for (i=0 ; i<rb.numedges ; i++)
+		for (j=0 ; j<2 ; j++)
+		{
+			v = rb.edges[i][j];
+			other = rb.label[rb.edges[i][!j]];
+			if (rb.label[v] < 0 || other < 0 || other == rb.label[v])
+				continue;
+			inf = &r->influence[v];
+			for (k=1 ; k<inf->count ; k++)
+				if (inf->part[k] == other)
+					break;
+			if (k == inf->count && inf->count < 4)
+				inf->part[inf->count++] = other;
+		}
+
+	for (v=0 ; v<rb.numverts ; v++)
+	{
+		inf = &r->influence[v];
+		if (inf->count < 2)
+			continue;
+		inf->weight[0] = 0.5f;
+		for (k=1 ; k<inf->count ; k++)
+			inf->weight[k] = 0.5f / (inf->count - 1);
+	}
+}
+
+/*
+================
+CapturePose
+
+The pose an entity is shown in, in world space
+================
+*/
+static void CapturePose (entity_t *ent, aliashdr_t *hdr, int pose0, int pose1, float blend, vec3_t *out)
+{
+	trivertx_t	*src, *src1;
+	float		m[3][3], sy, cy, sp, cp, sr, cr, yaw, pitch, roll;
+	vec3_t		p, w;
+	int			v, k;
+
+	// R_RotateForEntity: yaw about z, then -pitch about y, then roll about x
+	yaw = DEG2RAD (ent->angles[1]);
+	pitch = DEG2RAD (-ent->angles[0]);
+	roll = DEG2RAD (ent->angles[2]);
+	sy = sinf (yaw); cy = cosf (yaw);
+	sp = sinf (pitch); cp = cosf (pitch);
+	sr = sinf (roll); cr = cosf (roll);
+	m[0][0] = cy*cp;	m[0][1] = cy*sp*sr - sy*cr;		m[0][2] = cy*sp*cr + sy*sr;
+	m[1][0] = sy*cp;	m[1][1] = sy*sp*sr + cy*cr;		m[1][2] = sy*sp*cr - cy*sr;
+	m[2][0] = -sp;		m[2][1] = cp*sr;				m[2][2] = cp*cr;
+
+	src = (trivertx_t *)((byte *)hdr + hdr->srcverts) + pose0 * hdr->numverts;
+	src1 = (trivertx_t *)((byte *)hdr + hdr->srcverts) + pose1 * hdr->numverts;
+	for (v=0 ; v<hdr->numverts ; v++)
+	{
+		for (k=0 ; k<3 ; k++)
+			p[k] = (src[v].v[k] + (src1[v].v[k] - src[v].v[k]) * blend)
+				* hdr->scale[k] + hdr->scale_origin[k];
+		MatVec (m, p, w);
+		VectorAdd (w, ent->origin, out[v]);
+	}
+}
+
+/*
+=============================================================================
+
+LIFE OF A BODY
+
+=============================================================================
+*/
+
+static void Rag_Remove (ragdoll_t *r)
+{
+	int		i;
+
+	for (i=0 ; i<r->numjoints ; i++)
+		PHYS_DestroyConstraint (r->joint[i]);
+	for (i=0 ; i<r->numparts ; i++)
+		PHYS_DestroyBody (r->body[i]);
+	for (i=0 ; i<r->numweapons ; i++)
+		PHYS_DestroyBody (r->weapons[i].body);
+	R_WoundsDrop (r->wounds);
+	r->wounds = 0;
+	r->active = false;
+}
+
+// which of the bodies' pieces a part is, for its blood in the water
+// (gl_waterblood.c): the body, or a piece of one cut up, numbered from
+// its first
+static int BloodFirst (ragdoll_t *r)
+{
+	return MAX_EDICTS + (r - ragdolls) * RAG_MAXPARTS;
+}
+
+static int BloodPiece (ragdoll_t *r, int part)
+{
+	return BloodFirst (r) + (r->gibbed ? r->partfrag[part] : 0);
+}
+
+/*
+================
+Rag_Clear
+
+A body cleared away, not handed back to the game's corpse: what's left of
+it goes, and its blood in the water with it
+================
+*/
+static void Rag_Clear (ragdoll_t *r)
+{
+	vec3_t	pos[RAG_MAXPARTS];
+	float	q[4];
+	int		i, n = 0;
+
+	if (!r->live && !r->consumed)
+	{
+		for (i=0 ; i<r->numparts ; i++)
+			if (r->body[i] >= 0)
+				PHYS_GetTransform (r->body[i], pos[n++], q);
+		R_WaterBloodGone (pos, n, BloodFirst (r), RAG_MAXPARTS);
+	}
+	Rag_Remove (r);
+}
+
+/*
+================
+Rag_Release
+
+The game has reclaimed the corpse: the body goes, or stays for
+cl_corpsetime seconds on its own
+================
+*/
+static void Rag_Release (ragdoll_t *r)
+{
+	if (cl_corpsetime.value <= 0)
+	{
+		Rag_Clear (r);
+		return;
+	}
+	r->entnum = -1;
+	r->ownerless = cl.time + min (cl_corpsetime.value, 600);
+}
+
+static ragdoll_t *Rag_ForEntity (int entnum)
+{
+	int		i;
+
+	if (entnum < 0)
+		return NULL;
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		if (ragdolls[i].active && ragdolls[i].entnum == entnum)
+			return &ragdolls[i];
+	return NULL;
+}
+
+/*
+================
+Rag_Slot
+
+A free slot for a body or a living rig.  When the dead are all taken, the
+oldest ownerless body goes first, then the oldest monster's, whose QuakeC
+corpse shows again; when the living are, the rig hit longest ago lets go.
+None started or hit this frame lets go: a blast through a crowd would
+build a rig for everything it hit and throw most of them away unseen
+(35 monsters at once, 3 to 6 ms), so past the slots the rest go without.
+================
+*/
+static ragdoll_t *Rag_Slot (qboolean live)
+{
+	ragdoll_t	*r, *oldest = NULL, *empty = NULL;
+	int			pass, i, n = 0;
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+	{
+		r = &ragdolls[i];
+		if (!r->active)
+		{
+			if (!empty)
+				empty = r;
+		}
+		else if (r->live == live)
+			n++;
+	}
+	if (empty && n < (live ? MAX_LIVERIGS : MAX_BODIES))
+		return empty;
+
+	if (live)
+	{
+		for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		{
+			r = &ragdolls[i];
+			if (r->active && r->live && (!oldest || (oldest->kept && !r->kept)
+				|| (oldest->kept == r->kept && r->lasthittime < oldest->lasthittime)))
+				oldest = r;
+		}
+	}
+	else
+		for (pass=0 ; pass<2 && !oldest ; pass++)
+			for (i=0 ; i<MAX_RAGDOLLS ; i++)
+			{
+				r = &ragdolls[i];
+				if (!r->active || r->live)
+					continue;
+				if (pass == 0 ? r->entnum >= 0 : r->entnum <= cl.maxclients)
+					continue;
+				if (!oldest || r->starttime < oldest->starttime)
+					oldest = r;
+			}
+	if (oldest && (live ? oldest->lasthittime : oldest->starttime) >= cl.time)
+		return NULL;
+	if (oldest && !live && oldest->entnum < 0)
+		Rag_Clear (oldest);
+	else if (oldest)
+		Rag_Remove (oldest);
+	return oldest;
+}
+
+/*
+================
+Launch
+
+The launch: QuakeC's velocity, kept along the killing blow and damped
+across it, plus a kick from the damage, a spread pushing parts away from
+the hit, and a spin about the body from where it struck.
+================
+*/
+static void Launch (ragdoll_t *r, vec3_t qcvelocity, raghit_t *hit)
+{
+	vec3_t	v, along, across, spread[RAG_MAXPARTS], mean, bodycenter, lever, impulse, spin, d, p;
+	vec3_t	closest, best;
+	float	dmg, x, kick, maxs, sumsq, bestd;
+	int		i, k;
+
+	VectorCopy (qcvelocity, v);
+	dmg = hit->known ? hit->damage : 0;
+
+	if (hit->known)
+	{
+		VectorScale (hit->dir, DotProduct (v, hit->dir), along);
+		VectorSubtract (v, along, across);
+	}
+	else
+	{
+		VectorClear (along);
+		VectorCopy (v, across);
+	}
+	across[0] *= 0.8f;
+	across[1] *= 0.8f;
+	if (across[2] > 0)
+		across[2] *= 0.4f;		// falling speed is kept
+	VectorAdd (along, across, v);
+
+	if (hit->known)
+	{
+		kick = Clamp (5 * dmg, 0, 240) - DotProduct (v, hit->dir);
+		if (kick > 0)
+			VectorMA (v, kick, hit->dir, v);
+	}
+
+	VectorClear (bodycenter);
+	for (i=0 ; i<r->numparts ; i++)
+		VectorAdd (bodycenter, rb.center[i], bodycenter);
+	VectorScale (bodycenter, 1.0f / r->numparts, bodycenter);
+
+	// spread: each part pushed away from the hit, less with distance
+	VectorClear (mean);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		VectorClear (spread[i]);
+		if (!hit->known)
+			continue;
+		VectorSubtract (rb.center[i], hit->point, d);
+		x = VectorNormalize (d);
+		VectorScale (d, min (dmg, 300) * 8 / (1 + x / 64), spread[i]);
+		VectorAdd (mean, spread[i], mean);
+	}
+	VectorScale (mean, 1.0f / r->numparts, mean);
+	maxs = 0;
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		VectorSubtract (spread[i], mean, spread[i]);
+		maxs = max (maxs, Length (spread[i]));
+	}
+	if (maxs > 400)
+		for (i=0 ; i<r->numparts ; i++)
+			VectorScale (spread[i], 400 / maxs, spread[i]);
+
+	// spin from the point on the body nearest the hit
+	VectorClear (spin);
+	if (hit->known)
+	{
+		bestd = 1e9;
+		VectorCopy (bodycenter, best);
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			VectorSubtract (hit->point, rb.center[i], d);
+			VectorCopy (rb.center[i], closest);
+			for (k=0 ; k<3 ; k++)
+			{
+				x = Clamp (DotProduct (d, rb.axes[i][k]), -rb.half[i][k], rb.half[i][k]);
+				VectorMA (closest, x, rb.axes[i][k], closest);
+			}
+			VectorSubtract (hit->point, closest, d);
+			x = DotProduct (d, d);
+			if (x < bestd)
+			{
+				bestd = x;
+				VectorCopy (closest, best);
+			}
+		}
+		VectorSubtract (best, bodycenter, lever);
+		VectorScale (hit->dir, min (dmg, 300) * 8, impulse);
+		sumsq = 0;
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			VectorSubtract (rb.center[i], bodycenter, d);
+			sumsq += DotProduct (d, d);
+		}
+		if (sumsq > 1e-3f)
+		{
+			CrossProduct (lever, impulse, spin);
+			VectorScale (spin, 3 / sumsq, spin);
+			x = Length (spin);
+			if (x > 14)
+				VectorScale (spin, 14 / x, spin);
+		}
+	}
+
+	r->gentle = Length (v) <= 120;
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		// v + spread + spin x (centre - body centre)
+		VectorSubtract (rb.center[i], bodycenter, d);
+		CrossProduct (spin, d, p);
+		VectorAdd (p, v, p);
+		VectorAdd (p, spread[i], p);
+		PHYS_SetVelocity (r->body[i], p, spin);
+		if (r->gentle)
+			PHYS_SetRestitution (r->body[i], 0);
+	}
+}
+
+/*
+=============================================================================
+
+WEAPONS
+
+A held weapon follows its hand, then leaves it a moment after death and
+falls on its own.  It takes every triangle touching it, so a blade joined
+to its fist comes away whole.  A muzzle flash is out only in the frame its
+owner fires, folded away into the body in every other, so a body doesn't
+show it: one that died firing would otherwise keep it hanging in the air.
+
+=============================================================================
+*/
+
+static void SetupWeapons (ragdoll_t *r)
+{
+	const rprofile_t	*p = r->profile;
+	const byte	*vp = R_HeldParts (r->model);
+	int			weaponof[MAX_RAGVERTS], list[MAX_RAGVERTS], n, i, j, v, w;
+	byte		used[MAX_RAGVERTS], flash[MAX_RAGVERTS];
+	ragweapon_t	*rw;
+	float		axes[3][3];
+
+	for (v=0 ; v<rb.numverts ; v++)
+	{
+		weaponof[v] = -1;
+		flash[v] = vp && vp[v] == HP_FLASH;
+	}
+	for (i=0 ; i<p->numattachments ; i++)
+		if (p->attachments[i].flash)
+			for (v=p->attachments[i].first ; v<p->attachments[i].first + p->attachments[i].count && v<rb.numverts ; v++)
+				flash[v] = 1;
+	r->numweapons = 0;
+
+	for (i=0 ; i<p->numattachments && r->numweapons < MAX_RAGWEAPONS ; i++)
+	{
+		if (!p->attachments[i].drops)
+			continue;
+		// consecutive drop ranges on one hand are one weapon, whose
+		// vertices needn't be in one run (the player's gun)
+		w = r->numweapons;
+		if (w > 0 && r->weapons[w-1].hand == p->attachments[i].part && i > 0 && p->attachments[i-1].drops)
+			w--;
+		else
+		{
+			r->weapons[w].hand = p->attachments[i].part;
+			r->numweapons++;
+		}
+		for (v=p->attachments[i].first ; v<p->attachments[i].first + p->attachments[i].count && v<rb.numverts ; v++)
+			weaponof[v] = w;
+	}
+
+	for (i=0 ; i<rb.numtris ; i++)
+		for (j=0 ; j<3 ; j++)
+		{
+			if (weaponof[rb.tris[i].vertindex[j]] >= 0)
+				r->triweapon[i] = weaponof[rb.tris[i].vertindex[j]] + 1;
+			if (flash[rb.tris[i].vertindex[j]])
+				r->triflash[i] = 1;
+		}
+
+	for (w=0 ; w<r->numweapons ; w++)
+	{
+		rw = &r->weapons[w];
+		memset (used, 0, sizeof(used));
+		n = 0;
+		for (i=0 ; i<rb.numtris ; i++)
+			if (r->triweapon[i] == w + 1)
+				for (j=0 ; j<3 ; j++)
+				{
+					v = rb.tris[i].vertindex[j];
+					if (!used[v])
+					{
+						used[v] = 1;
+						list[n++] = v;
+					}
+				}
+		rw->body = -1;
+		rw->gone = n < 3;
+		if (rw->gone)
+			continue;
+		FitPoints (list, n, rw->startpos, axes, rw->half);
+		for (i=0 ; i<3 ; i++)
+			for (j=0 ; j<3 ; j++)
+				rw->startrot[i][j] = axes[j][i];
+		rw->release = cl.time + RandomRange (0.12f, 0.6f);
+	}
+}
+
+/*
+================
+SetupHeld
+
+A player holding a weapon of their own (gl_held.c): it takes the place of
+the model's gun, and falls as a box its size
+================
+*/
+static void SetupHeld (ragdoll_t *r, int entnum)
+{
+	const byte	*vp = R_HeldParts (r->model);
+	aliashdr_t	*hdr;
+	mtriangle_t	*tris;
+	ragweapon_t	*rw;
+	int			i, weapon;
+
+	r->held = 0;
+	r->heldweapon = -1;
+	if (!vp || entnum < 1 || entnum >= MAX_EDICTS)
+		return;
+	weapon = R_HeldWeapon (&cl_entities[entnum]);
+	if (!weapon || !R_HeldPlace (r->model, weapon, r->verts, r->heldplace))
+		return;
+	r->held = weapon;
+	hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+	for (i=0 ; i<r->numtris ; i++)
+		if (vp[tris[i].vertindex[0]] == HP_GUN && r->triweapon[i])
+		{
+			r->heldweapon = r->triweapon[i] - 1;
+			break;
+		}
+	if (r->heldweapon < 0)
+		return;
+	rw = &r->weapons[r->heldweapon];
+	if (!rw->gone)
+		R_HeldBox (weapon, r->heldplace, rw->startpos, rw->startrot, rw->half);
+}
+
+static void PartTransform (ragdoll_t *r, int part, float rot[3][3], vec3_t pos)
+{
+	float	cur[3][3], q[4];
+
+	PHYS_GetTransform (r->body[part], pos, q);
+	QuatToMat (q, cur);
+	MatMulTranspose (cur, r->startrot[part], rot);
+}
+
+/*
+================
+ReleaseWeapon
+
+From where its hand has it now, with the hand's motion at that point
+================
+*/
+static void ReleaseWeapon (ragdoll_t *r, ragweapon_t *w)
+{
+	float	rot[3][3], m[3][3], q[4], lin[3], ang[3], x;
+	vec3_t	handpos, c, d;
+	int		i, j, k;
+
+	if (r->body[w->hand] < 0)
+	{
+		w->gone = true;
+		return;
+	}
+	PartTransform (r, w->hand, rot, handpos);
+	VectorSubtract (w->startpos, r->startpos[w->hand], d);
+	MatVec (rot, d, c);
+	VectorAdd (c, handpos, c);
+	for (i=0 ; i<3 ; i++)
+		for (j=0 ; j<3 ; j++)
+		{
+			m[i][j] = 0;
+			for (k=0 ; k<3 ; k++)
+				m[i][j] += rot[i][k] * w->startrot[k][j];
+		}
+	MatToQuat (m, q);
+
+	// a hand down on the floor may hold it partly through: raised clear,
+	// or it would fall out of the world
+	x = fabsf (m[2][0]) * w->half[0] + fabsf (m[2][1]) * w->half[1] + fabsf (m[2][2]) * w->half[2];
+	for (i=0 ; i<=x + 2 ; i++)
+	{
+		VectorCopy (c, d);
+		d[2] -= x;
+		if (Mod_PointInLeaf (d, cl.worldmodel)->contents != CONTENTS_SOLID)
+			break;
+		c[2] += 1;
+	}
+	w->body = PHYS_CreateBox (c, q, w->half, WEAPON_MASS, 0.15f, 0.25f);
+
+	PHYS_GetVelocity (r->body[w->hand], lin, ang);
+	VectorSubtract (c, handpos, d);
+	CrossProduct (ang, d, d);
+	VectorAdd (lin, d, lin);
+	x = Length (lin);
+	if (x > 1200)
+		VectorScale (lin, 1200 / x, lin);
+	x = Length (ang);
+	if (x > 20)
+		VectorScale (ang, 20 / x, ang);
+	PHYS_SetVelocity (w->body, lin, ang);
+	w->expire = cl.time + RandomRange (10, 20);
+}
+
+/*
+=============================================================================
+
+GIBS
+
+An overkill splits the body into fragments: a core (the gib core part and
+any neighbour of it joined to three or more parts) and every chain of parts
+hanging off it.  Joints inside a fragment hold; the rest let go.  Cut rims
+are capped in Quake's reds.
+
+=============================================================================
+*/
+
+static int		capstexture;
+
+static void Rag_InitCapTexture (void)
+{
+	byte	data[8*8];
+	int		i;
+
+	// Quake's red ramp, 70-78, scattered
+	for (i=0 ; i<64 ; i++)
+		data[i] = 70 + (rand () % 9);
+	capstexture = GL_LoadTexture ("ragdoll_caps", 8, 8, data, true, false);
+}
+
+static int CornerPart (ragdoll_t *r, int tri, int corner)
+{
+	int		part = r->influence[rb.tris[tri].vertindex[corner]].part[0];
+
+	return r->partfrag[part] == r->trifrag[tri] ? part : r->tripart[tri];
+}
+
+static void AddCap (ragdoll_t *r, int frag, vec3_t *pos, int *part, int n)
+{
+	vec3_t	centre, normal, u, v, d;
+	float	smin, smax, tmin, tmax, ss[64], tt[64], cs, ct;
+	int		i, centrepart;
+	ragcap_t	*cap;
+
+	if (n < 3 || n > 64)
+		return;
+	VectorClear (centre);
+	VectorClear (normal);
+	for (i=0 ; i<n ; i++)
+	{
+		float	*a = pos[i], *b = pos[(i+1) % n];
+
+		VectorAdd (centre, a, centre);
+		normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+		normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+		normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+	}
+	VectorScale (centre, 1.0f / n, centre);
+	if (VectorNormalize (normal) < 1e-6f)
+		VectorSet (normal, 0, 0, 1);
+	VectorSet (u, 1, 0, 0);
+	if (fabs (normal[0]) > 0.9f)
+		VectorSet (u, 0, 1, 0);
+	CrossProduct (normal, u, v);
+	VectorNormalize (v);
+	CrossProduct (v, normal, u);
+
+	// planar texture coordinates over the rim, 0 to 1
+	smin = tmin = 1e9;
+	smax = tmax = -1e9;
+	for (i=0 ; i<n ; i++)
+	{
+		VectorSubtract (pos[i], centre, d);
+		ss[i] = DotProduct (d, u);
+		tt[i] = DotProduct (d, v);
+		smin = min (smin, ss[i]); smax = max (smax, ss[i]);
+		tmin = min (tmin, tt[i]); tmax = max (tmax, tt[i]);
+	}
+	cs = -smin / max (smax - smin, 0.01f);
+	ct = -tmin / max (tmax - tmin, 0.01f);
+	centrepart = part[0];
+
+	for (i=0 ; i<n && r->numcaps < MAX_CAPTRIS ; i++)
+	{
+		cap = &r->caps[r->numcaps++];
+		cap->frag = frag;
+		VectorCopy (centre, cap->pos[0]);
+		cap->part[0] = centrepart;
+		cap->st[0][0] = cs;
+		cap->st[0][1] = ct;
+		VectorCopy (pos[i], cap->pos[1]);
+		cap->part[1] = part[i];
+		cap->st[1][0] = (ss[i] - smin) / max (smax - smin, 0.01f);
+		cap->st[1][1] = (tt[i] - tmin) / max (tmax - tmin, 0.01f);
+		VectorCopy (pos[(i+1) % n], cap->pos[2]);
+		cap->part[2] = part[(i+1) % n];
+		cap->st[2][0] = (ss[(i+1) % n] - smin) / max (smax - smin, 0.01f);
+		cap->st[2][1] = (tt[(i+1) % n] - tmin) / max (tmax - tmin, 0.01f);
+	}
+}
+
+/*
+================
+BuildCaps
+
+Edges where a fragment's triangles meet another fragment's are chained into
+rims, and each rim is closed with a fan
+================
+*/
+static void BuildCaps (ragdoll_t *r)
+{
+	static int	cut[MAX_RAGTRIS * 3][3];	// from, to, part at "from"
+	static byte	usedcut[MAX_RAGTRIS * 3];
+	vec3_t		loop[64];
+	int			loopparts[64];
+	int			numcut, i, j, k, t, u, a, b, frag, start, cur, n;
+
+	r->numcaps = 0;
+	for (frag=0 ; frag<r->numfrags ; frag++)
+	{
+		numcut = 0;
+		for (t=0 ; t<rb.numtris ; t++)
+		{
+			if (r->triweapon[t] || r->trifrag[t] != frag)
+				continue;
+			for (j=0 ; j<3 ; j++)
+			{
+				a = rb.tris[t].vertindex[j];
+				b = rb.tris[t].vertindex[(j+1) % 3];
+				for (u=0 ; u<rb.numtris ; u++)
+				{
+					if (u == t || r->triweapon[u] || r->trifrag[u] == frag)
+						continue;
+					for (k=0 ; k<3 ; k++)
+						if (rb.tris[u].vertindex[k] == b && rb.tris[u].vertindex[(k+1) % 3] == a)
+							break;
+					if (k < 3)
+						break;
+				}
+				if (u < rb.numtris && numcut < MAX_RAGTRIS * 3)
+				{
+					cut[numcut][0] = a;
+					cut[numcut][1] = b;
+					cut[numcut][2] = CornerPart (r, t, j);
+					numcut++;
+				}
+			}
+		}
+
+		memset (usedcut, 0, numcut);
+		for (start=0 ; start<numcut ; start++)
+		{
+			if (usedcut[start])
+				continue;
+			n = 0;
+			cur = start;
+			while (cur >= 0 && !usedcut[cur] && n < 64)
+			{
+				usedcut[cur] = 1;
+				VectorCopy (rb.verts[cut[cur][0]], loop[n]);
+				loopparts[n] = cut[cur][2];
+				n++;
+				// the edge that starts where this one ends
+				for (i=0 ; i<numcut ; i++)
+					if (!usedcut[i] && cut[i][0] == cut[cur][1])
+						break;
+				cur = i < numcut ? i : -1;
+			}
+			AddCap (r, frag, loop, loopparts, n);
+		}
+	}
+}
+
+/*
+================
+Rag_Gib
+
+Split a body into fragments and throw them apart from the hit.  At death
+the head fragment stands in for QuakeC's head (headmodel) and lasts while
+it does; a head with no part of its own is cut away instead, and QuakeC's
+own is seen.  Every other fragment goes after 10 to 20 seconds.
+================
+*/
+static void Rag_Gib (ragdoll_t *r, raghit_t *hit, qboolean deathgib, char *headmodel)
+{
+	const rprofile_t	*p = r->profile;
+	int			neighbours[RAG_MAXPARTS], core[RAG_MAXPARTS], stack[RAG_MAXPARTS];
+	int			i, j, k, t, a, b, sp, frag, count[RAG_MAXPARTS], best, headfrag;
+	vec3_t		fragcentre[RAG_MAXPARTS], bodycentre, v, pos, d, outward, away, spin, lin, ang;
+	float		q[4], dmg, scatter, x;
+	int			fragparts[RAG_MAXPARTS];
+	static byte	headcut[MAX_RAGVERTS];
+
+	// the mesh this body was built from (a burst comes long after)
+	{
+		aliashdr_t	*hdr = (aliashdr_t *)Mod_Extradata (r->model);
+
+		rb.tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+		rb.numtris = hdr->numtris;
+		rb.verts = r->verts;
+		rb.numverts = r->numverts;
+	}
+
+	memset (neighbours, 0, sizeof(neighbours));
+	for (i=0 ; i<p->numjoints ; i++)
+	{
+		neighbours[p->joints[i].distal]++;
+		neighbours[p->joints[i].proximal]++;
+	}
+	memset (core, 0, sizeof(core));
+	core[p->gibcore] = 1;
+	for (i=0 ; i<p->numjoints ; i++)
+	{
+		a = p->joints[i].distal;
+		b = p->joints[i].proximal;
+		if (a == p->gibcore && neighbours[b] >= 3)
+			core[b] = 1;
+		if (b == p->gibcore && neighbours[a] >= 3)
+			core[a] = 1;
+	}
+
+	// fragment 0 is the core; each chain off it is another
+	for (i=0 ; i<r->numparts ; i++)
+		r->partfrag[i] = core[i] ? 0 : 255;
+	r->numfrags = 1;
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if (r->partfrag[i] != 255)
+			continue;
+		frag = r->numfrags++;
+		sp = 0;
+		stack[sp++] = i;
+		r->partfrag[i] = frag;
+		while (sp)
+		{
+			k = stack[--sp];
+			for (j=0 ; j<p->numjoints ; j++)
+			{
+				a = p->joints[j].distal;
+				b = p->joints[j].proximal;
+				if (a == k && r->partfrag[b] == 255)
+				{
+					r->partfrag[b] = frag;
+					stack[sp++] = b;
+				}
+				else if (b == k && r->partfrag[a] == 255)
+				{
+					r->partfrag[a] = frag;
+					stack[sp++] = a;
+				}
+			}
+		}
+	}
+
+	// joints between fragments let go
+	for (i=0 ; i<p->numjoints ; i++)
+		if (r->partfrag[p->joints[i].distal] != r->partfrag[p->joints[i].proximal])
+		{
+			PHYS_DestroyConstraint (r->joint[i]);
+			r->joint[i] = -1;
+		}
+
+	// a head that's no part of its own is cut from the root, to be hidden
+	// as QuakeC throws its own: what's within that head's size of its top
+	headfrag = -1;
+	if (deathgib && p->head < 0 && p->headtop >= 0 && p->headtop < r->numverts && headmodel
+		&& r->numfrags < RAG_MAXPARTS)
+	{
+		model_t		*thrown = Mod_ForName (headmodel, false);
+		aliashdr_t	*hhdr;
+		float		size = 0;
+
+		if (thrown && thrown->type == mod_alias)
+		{
+			hhdr = (aliashdr_t *)Mod_Extradata (thrown);
+			for (j=0 ; j<3 ; j++)
+				size = max (size, hhdr->scale[j] * (hhdr->frames[0].bboxmax.v[j] - hhdr->frames[0].bboxmin.v[j]) * 0.5f);
+		}
+		if (size > 0)
+		{
+			headfrag = r->numfrags++;
+			for (i=0 ; i<r->numverts ; i++)
+			{
+				VectorSubtract (r->verts[i], r->verts[p->headtop], d);
+				headcut[i] = r->influence[i].part[0] == p->trunk && DotProduct (d, d) <= size * size;
+			}
+		}
+	}
+
+	// each triangle goes with most of its corners
+	for (t=0 ; t<rb.numtris ; t++)
+	{
+		int	fr[3], pt[3];
+
+		for (j=0 ; j<3 ; j++)
+		{
+			pt[j] = r->influence[rb.tris[t].vertindex[j]].part[0];
+			fr[j] = headfrag >= 0 && headcut[rb.tris[t].vertindex[j]] ? headfrag : r->partfrag[pt[j]];
+		}
+		if (fr[0] == fr[1] || fr[0] == fr[2])
+			frag = fr[0];
+		else if (fr[1] == fr[2])
+			frag = fr[1];
+		else
+			frag = min (fr[0], min (fr[1], fr[2]));
+		r->trifrag[t] = frag;
+		memset (count, 0, sizeof(count));
+		best = -1;
+		for (j=0 ; j<3 ; j++)
+			if (fr[j] == frag && (best < 0 || ++count[pt[j]] > count[best]))
+				best = pt[j];
+		r->tripart[t] = best;
+	}
+	BuildCaps (r);
+
+	// throw the fragments apart
+	dmg = hit->known ? hit->damage : 0;
+	scatter = 1 + 0.6f * Clamp (dmg / 180, 0, 1);
+	VectorClear (bodycentre);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		PHYS_GetTransform (r->body[i], pos, q);
+		VectorAdd (bodycentre, pos, bodycentre);
+	}
+	VectorScale (bodycentre, 1.0f / r->numparts, bodycentre);
+
+	for (frag=0 ; frag<r->numfrags ; frag++)
+	{
+		VectorClear (fragcentre[frag]);
+		VectorClear (v);
+		fragparts[frag] = 0;
+		for (i=0 ; i<r->numparts ; i++)
+			if (r->partfrag[i] == frag)
+			{
+				PHYS_GetTransform (r->body[i], pos, q);
+				VectorAdd (fragcentre[frag], pos, fragcentre[frag]);
+				PHYS_GetVelocity (r->body[i], lin, ang);
+				VectorAdd (v, lin, v);
+				fragparts[frag]++;
+			}
+		if (!fragparts[frag])
+			continue;
+		VectorScale (fragcentre[frag], 1.0f / fragparts[frag], fragcentre[frag]);
+		VectorScale (v, 1.0f / fragparts[frag], v);
+
+		// a third of its own motion, then scattered out and up
+		x = sqrtf (v[0]*v[0] + v[1]*v[1]);
+		if (x > 240)
+		{
+			v[0] *= 240 / x;
+			v[1] *= 240 / x;
+		}
+		v[0] *= 0.35f;
+		v[1] *= 0.35f;
+		v[2] = Clamp (0.35f * v[2], -45, 140);
+		VectorSubtract (fragcentre[frag], bodycentre, outward);
+		if (VectorNormalize (outward) < 1e-3f)
+			VectorSet (outward, 0, 0, 1);
+		VectorMA (v, scatter * RandomRange (65, 110), outward, v);
+		v[2] += scatter * RandomRange (200, 300);
+		if (hit->known)
+			VectorSubtract (fragcentre[frag], hit->point, away);
+		else
+			VectorCopy (outward, away);
+		away[2] = 0;
+		if (VectorNormalize (away) > 1e-3f)
+			VectorMA (v, 30, away, v);
+
+		VectorSet (spin, RandomRange (-8, 8), RandomRange (-8, 8), RandomRange (-8, 8));
+		for (i=0 ; i<r->numparts ; i++)
+			if (r->partfrag[i] == frag)
+			{
+				PHYS_GetTransform (r->body[i], pos, q);
+				VectorSubtract (pos, fragcentre[frag], d);
+				CrossProduct (spin, d, lin);
+				VectorAdd (lin, v, lin);
+				PHYS_SetVelocity (r->body[i], lin, spin);
+				PHYS_SetRestitution (r->body[i], 0.1f);
+			}
+		r->fragexpire[frag] = cl.time + RandomRange (10, 20);
+		VectorCopy (v, r->fragvel[frag]);
+		r->fragstill[frag] = 0;
+		r->fragpooled[frag] = false;
+	}
+	if (deathgib && p->head >= 0)
+		r->fragexpire[r->partfrag[p->head]] = 0;	// QuakeC throws a head of its own
+	if (headfrag >= 0)
+	{
+		r->fragexpire[headfrag] = -1;		// gone with QuakeC's head
+		r->headapart = true;
+	}
+
+	r->gibbed = true;
+	r->gentle = false;
+	r->resting = false;
+	r->quiettime = 0;
+}
+
+/*
+================
+Rag_Start
+
+Turn the entity's last shown pose into a body.  False leaves Quake's own
+death frames to play.
+================
+*/
+/*
+================
+BuildRig
+
+Boxes and joints for the pose in r->verts.  A body may be raised out of
+the floor (lift); a living one stands where it is.
+================
+*/
+static qboolean BuildRig (ragdoll_t *r, model_t *model, aliashdr_t *hdr, const rprofile_t *profile,
+	int entnum, qboolean lift)
+{
+	float		m[3][3], q[4], volume;
+	vec3_t		raise, p;
+	int			i, step, best, in, inpart, bestin, last = 0, bodyjoint[RAG_MAXPARTS];
+	physpart_t	parts[RAG_MAXPARTS];
+
+	rb.profile = profile;
+	rb.hdr = hdr;
+	rb.numverts = hdr->numverts;
+	rb.numtris = hdr->numtris;
+	rb.tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+	rb.verts = r->verts;
+	BuildEdges ();
+	if (!LabelVertices ())
+	{
+		Con_DPrintf ("ragdoll: %s not made, its vertices not all in parts\n", model->name);
+		return false;
+	}
+	for (i=0 ; i<profile->numparts ; i++)
+		FitBox (i);
+
+	// a body sunk into the floor is raised a unit at a time, up to four,
+	// mesh and boxes together, as little as leaves the fewest parts in the
+	// world.  A limb the animation put through a wall (a claw, a head
+	// against a lift's shaft) is left there for its joint to draw out, the
+	// world being in the physics without its back faces; it may catch a
+	// moment on the way.  Only with its root in the world is there no body
+	VectorClear (raise);
+	best = -1;
+	bestin = profile->numparts + 1;
+	for (step=0 ; step<=(lift ? 4 : 0) && bestin ; step++)
+	{
+		for (in=0, inpart=-1, i=0 ; i<profile->numparts ; i++)
+		{
+			VectorCopy (rb.center[i], p);
+			p[2] += step;
+			if (Mod_PointInLeaf (p, cl.worldmodel)->contents != CONTENTS_SOLID)
+				continue;
+			in += i == profile->trunk ? profile->numparts + 1 : 1;
+			inpart = i;
+		}
+		if (in < bestin)
+		{
+			bestin = in;
+			best = step;
+			last = inpart;
+		}
+	}
+	if (lift && bestin > profile->numparts)
+	{
+		Con_DPrintf ("ragdoll: %s not made, its root in the world at %.0f %.0f %.0f\n", model->name,
+			rb.center[profile->trunk][0], rb.center[profile->trunk][1], rb.center[profile->trunk][2]);
+		return false;
+	}
+	if (lift && bestin)
+		Con_DPrintf ("ragdoll: %s made through the world, %i of its parts (part %i at %.0f %.0f %.0f)\n",
+			model->name, bestin, last, rb.center[last][0], rb.center[last][1], rb.center[last][2]);
+	raise[2] = best;
+	for (i=0 ; i<profile->numparts ; i++)
+		VectorAdd (rb.center[i], raise, rb.center[i]);
+	for (i=0 ; i<hdr->numverts ; i++)
+		VectorAdd (r->verts[i], raise, r->verts[i]);
+
+	{
+		trivertx_t	*src = (trivertx_t *)((byte *)hdr + hdr->srcverts);
+		int			list[MAX_RAGVERTS], n, v, k;
+
+		for (v=0 ; v<hdr->numverts ; v++)
+			for (k=0 ; k<3 ; k++)
+				rb.firstpose[v][k] = src[v].v[k] * hdr->scale[k] + hdr->scale_origin[k];
+		for (i=0 ; i<profile->numparts ; i++)
+		{
+			for (n=0, v=0 ; v<hdr->numverts ; v++)
+				if (rb.label[v] == i)
+					list[n++] = v;
+			Rag_FitRigid (rb.firstpose, r->verts, list, n, rb.refrot[i], rb.refc0[i], rb.refcC[i]);
+		}
+	}
+
+	r->active = true;
+	r->entnum = entnum;
+	Q_strncpy (r->ownermodel, model->name, MAX_QPATH - 1);
+	r->model = model;
+	r->numtris = rb.numtris;
+	r->profile = profile;
+	r->numparts = profile->numparts;
+	r->numverts = rb.numverts;
+	r->starttime = cl.time;
+
+	// one jointed body: the parts weighed by their size, the body as a
+	// whole always the same, Jolt evening them out along each chain
+	volume = 0;
+	for (i=0 ; i<r->numparts ; i++)
+		volume += rb.half[i][0] * rb.half[i][1] * rb.half[i][2];
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		BoxMatrix (i, m);
+		MatToQuat (m, q);
+		VectorCopy (rb.center[i], parts[i].center);
+		memcpy (parts[i].quat, q, sizeof(q));
+		VectorCopy (rb.half[i], parts[i].half);
+		parts[i].mass = PART_MASS * r->numparts * rb.half[i][0] * rb.half[i][1] * rb.half[i][2] / volume;
+		parts[i].parent = -1;
+		VectorCopy (rb.half[i], r->half[i]);
+		VectorCopy (rb.center[i], r->startpos[i]);
+		memcpy (r->startrot[i], m, sizeof(m));
+	}
+	for (i=0 ; i<profile->numjoints ; i++)
+		MakeJoint (&profile->joints[i], &parts[profile->joints[i].distal]);
+	if (!PHYS_CreateRig (r->numparts, parts, PART_DAMPING, PART_DAMPING, !lift, r->body, bodyjoint))
+	{
+		Con_DPrintf ("ragdoll: %s not made, no room in the physics\n", model->name);
+		r->active = false;
+		return false;
+	}
+	for (i=0 ; i<profile->numjoints ; i++)
+		r->joint[r->numjoints++] = bodyjoint[profile->joints[i].distal];
+	SeamInfluences (r);
+	return true;
+}
+
+/*
+================
+ShownPose
+
+The poses an entity was last drawn blending, if it was drawn just now
+================
+*/
+static qboolean ShownPose (entity_t *ent, model_t *model, int *pose0, int *pose1, float *blend)
+{
+	if (ent->model != model || ent->lerpmodel != model || cl.time - ent->lerpseen > 0.1)
+		return false;
+	*pose0 = ent->lerppose[0];
+	*pose1 = ent->lerppose[1];
+	*blend = Clamp ((cl.time - ent->lerpstart) / ent->lerpinterval, 0, 1);
+	return true;
+}
+
+static void LiveDrawVerts (ragdoll_t *r, vec3_t *out);
+
+/*
+================
+ProfileFor
+
+The rig worked out from the model's own frames (gl_autorig.c)
+================
+*/
+static const rprofile_t *ProfileFor (model_t *model, aliashdr_t *hdr)
+{
+	return AR_Profile (model, hdr);
+}
+
+/*
+================
+Rag_Carried
+
+Which of a model's vertices are something it carries rather than its
+body (a byte each, 1 carried): the weapons its rig drops and its muzzle
+flash, and the gun of a model holding weapons (gl_held.c)
+================
+*/
+void Rag_Carried (model_t *model, byte *out)
+{
+	aliashdr_t	*hdr = (aliashdr_t *)Mod_Extradata (model);
+	const rprofile_t	*p = ProfileFor (model, hdr);
+	const byte	*vp = R_HeldParts (model);
+	int			i, v;
+
+	memset (out, 0, hdr->numverts);
+	if (vp)
+		for (v=0 ; v<hdr->numverts ; v++)
+			out[v] = vp[v] != HP_BODY;
+	for (i=0 ; p && i<p->numattachments ; i++)
+		if (p->attachments[i].drops || p->attachments[i].flash)
+			for (v=p->attachments[i].first ; v<p->attachments[i].first + p->attachments[i].count && v<hdr->numverts ; v++)
+				out[v] = 1;
+}
+
+static ragdoll_t *Rag_Start (ragevent_t *ev)
+{
+	static vec3_t	livepose[MAX_RAGVERTS];
+	int			entnum = ev->ent;
+	model_t		*model = ev->model;
+	raghit_t	*hit = &ev->hit;
+	entity_t	posed, *shown;
+	aliashdr_t	*hdr;
+	const rprofile_t	*profile;
+	ragdoll_t	*r;
+	float		blend;
+	vec3_t		d, lin, ang, livelin[RAG_MAXPARTS], liveang[RAG_MAXPARTS];
+	int			i, pose0, pose1, frame;
+	qboolean	fromlive = false;
+
+	if (!model || model->type != mod_alias)
+		return NULL;
+	hdr = (aliashdr_t *)Mod_Extradata (model);
+	profile = ProfileFor (model, hdr);
+	if (!profile || hdr->numverts > MAX_RAGVERTS || hdr->numtris > MAX_RAGTRIS)
+		return NULL;
+
+	r = Rag_ForEntity (entnum);
+	if (r && r->live && r->model == model)
+	{
+		// dying on its rig: the body goes on from it, as shown, and moving
+		// as far as it had moved off the animation; the animation's own
+		// motion is the entity's, which the launch gives it
+		LiveDrawVerts (r, livepose);
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			PHYS_GetVelocity (r->body[i], livelin[i], liveang[i]);
+			VectorSubtract (livelin[i], r->animlin[i], livelin[i]);
+			VectorSubtract (liveang[i], r->animang[i], liveang[i]);
+		}
+		fromlive = true;
+	}
+	if (r)
+		Rag_Remove (r);		// died again before the old one went, or a rig hands over
+	r = Rag_Slot (false);
+	if (!r)
+	{
+		Con_DPrintf ("ragdoll: %s not made, no slot free\n", model->name);
+		return NULL;
+	}
+	memset (r, 0, sizeof(*r));		// inactive until it's built
+
+	if (fromlive)
+		memcpy (r->verts, livepose, hdr->numverts * sizeof(vec3_t));
+	else
+	{
+		// the body takes over from what's on screen, which smooth
+		// animation shows a little behind the server; failing that, from
+		// the server
+		memset (&posed, 0, sizeof(posed));
+		shown = entnum > 0 && entnum < MAX_EDICTS ? &cl_entities[entnum] : NULL;
+		if (shown)
+			VectorSubtract (shown->origin, ev->origin, d);
+		if (shown && Length (d) < 64 && ShownPose (shown, model, &pose0, &pose1, &blend))
+		{
+			VectorCopy (shown->origin, posed.origin);
+			VectorCopy (shown->angles, posed.angles);
+		}
+		else
+		{
+			VectorCopy (ev->origin, posed.origin);
+			VectorCopy (ev->angles, posed.angles);
+			frame = ev->frame;
+			if (frame >= hdr->numframes || frame < 0)
+				frame = 0;
+			pose0 = pose1 = hdr->frames[frame].firstpose;
+			blend = 0;
+		}
+		CapturePose (&posed, hdr, pose0, pose1, blend, r->verts);
+	}
+	if (!BuildRig (r, model, hdr, profile, entnum, true))
+		return NULL;
+
+	r->skinnum = ev->skinnum;
+	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ev->colormapped) ? entnum - 1 : -1;
+	r->wounds = R_WoundsTake (entnum, model);
+	SetupWeapons (r);
+	SetupHeld (r, entnum);
+	for (i=0 ; i<r->numparts ; i++)
+		r->lastgravity[i] = 1;
+	r->swims = ev->swims;
+	if (r->swims)
+	{
+		vec3_t	left = {0, 1, 0}, n;
+
+		// the model's own left, as the trunk has turned it
+		MatVec (rb.refrot[profile->trunk], left, n);
+		VectorNormalize (n);
+		r->sidenormal[0] = DotProduct (n, rb.axes[profile->trunk][0]);
+		r->sidenormal[1] = DotProduct (n, rb.axes[profile->trunk][1]);
+		r->sidenormal[2] = DotProduct (n, rb.axes[profile->trunk][2]);
+	}
+	Launch (r, ev->velocity, hit);
+	if (fromlive)
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			PHYS_GetVelocity (r->body[i], lin, ang);
+			VectorAdd (lin, livelin[i], lin);
+			VectorAdd (ang, liveang[i], ang);
+			PHYS_SetVelocity (r->body[i], lin, ang);
+		}
+	Con_DPrintf ("ragdoll: %s, %i parts, %i joints, %i weapons%s%s\n", r->profile->model, r->numparts,
+		r->numjoints, r->numweapons, hit->known ? "" : ", no hit", fromlive ? ", from its rig" : "");
+	return r;
+}
+
+static void Rag_Events (void)
+{
+	ragevent_t	*ev;
+	ragdoll_t	*r;
+	int			i, j;
+	qboolean	gibbed;
+	const rprofile_t	*p;
+	aliashdr_t	*hdr;
+
+	for (i=0 ; i<numevents ; i++)
+	{
+		ev = &events[i];
+		switch (ev->type)
+		{
+		case REV_DEATH:
+			// a gib in the same frame starts from this pose instead
+			gibbed = false;
+			for (j=i+1 ; j<numevents ; j++)
+				if (events[j].type == REV_GIB && events[j].ent == ev->ent)
+					gibbed = true;
+			if (gibbed || !ev->model || ev->model->type != mod_alias)
+				break;
+			hdr = (aliashdr_t *)Mod_Extradata (ev->model);
+			p = ProfileFor (ev->model, hdr);
+			if (!p)
+				break;
+			Rag_Start (ev);
+			break;
+
+		case REV_GIB:
+			// gibbed as it died: its last pose comes apart
+			for (j=i-1 ; j>=0 ; j--)
+				if (events[j].type == REV_DEATH && events[j].ent == ev->ent)
+					break;
+			if (j >= 0)
+			{
+				r = Rag_Start (&events[j]);
+				if (r)
+				{
+					Rag_Gib (r, &events[j].hit, true, ev->headmodel);
+					Q_strncpy (r->ownermodel, ev->headmodel, MAX_QPATH - 1);
+				}
+				break;
+			}
+			// a body already down is burst
+			r = Rag_ForEntity (ev->ent);
+			if (r && !r->gibbed && !r->live)
+			{
+				Rag_Gib (r, &lasthit[ev->ent], false, NULL);
+				Q_strncpy (r->ownermodel, ev->headmodel, MAX_QPATH - 1);
+			}
+			break;
+
+		case REV_BODYQUE:
+			// the body left there before is taken for this one: the old
+			// one owns nothing now, and lies on for its time
+			r = Rag_ForEntity (ev->ent2);
+			if (r && !r->live && ev->ent2 != ev->ent)
+				Rag_Release (r);
+			r = Rag_ForEntity (ev->ent);
+			if (r && !r->live)
+				r->entnum = ev->ent2;
+			break;
+
+		case REV_RESPAWN:
+			r = Rag_ForEntity (ev->ent);
+			if (r && r->live)
+				Rag_Remove (r);
+			else if (r)
+				Rag_Release (r);
+			break;
+
+		case REV_BLAST:
+			if (cl_corpsedamage.value)
+				Rag_Blast (ev->start, ev->damage);
+			break;
+
+		case REV_SHOT:
+			Rag_Shot (ev->start, ev->end, ev->damage, ev->wound);
+			break;
+
+		case REV_HIT:
+			// one it dies of is the death's
+			for (j=i+1 ; j<numevents ; j++)
+				if ((events[j].type == REV_DEATH || events[j].type == REV_GIB) && events[j].ent == ev->ent)
+					break;
+			if (j < numevents || !ENHANCED (cl_hitreactions))
+				break;
+			r = Rag_ForEntity (ev->ent);
+			if (!r)
+				r = Rag_StartLive (ev->ent);
+			if (r && r->live)
+				LiveHit (r, &ev->hit, ev->damage);
+			break;
+		}
+	}
+	numevents = 0;
+}
+
+/*
+================
+Rag_ProcessEvents
+
+Between the server frame and the client's update (host.c)
+================
+*/
+void Rag_ProcessEvents (void)
+{
+	if (!numevents)
+		return;
+	if (!ENHANCED (cl_ragdolls) || cls.state != ca_connected || !cl.worldmodel)
+	{
+		numevents = 0;
+		return;
+	}
+	Rag_Events ();
+}
+
+/*
+================
+Rag_CheckOwners
+
+A ragdoll lasts as long as the QuakeC corpse it stands in for
+================
+*/
+static void Rag_CheckOwners (void)
+{
+	ragdoll_t	*r;
+	edict_t		*e;
+	int			i, j;
+
+	if (!sv.active)
+		return;
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+	{
+		r = &ragdolls[i];
+		if (r->active && r->entnum < 0 && r->ownerless && cl.time >= r->ownerless)
+			Rag_Clear (r);
+		// one gibbed apart from its head is gone with its last fragment
+		if (r->active && r->headapart)
+		{
+			for (j=0 ; j<r->numfrags && r->fragexpire[j] < 0 ; j++)
+				;
+			if (j == r->numfrags)
+				Rag_Clear (r);
+		}
+		if (!r->active || r->entnum < 0 || r->live)
+			continue;
+		if (r->entnum >= sv.num_edicts)
+		{
+			Rag_Release (r);
+			continue;
+		}
+		e = EDICT_NUM (r->entnum);
+		if (e->free || strcmp (PR_GetString (e->v.model), r->ownermodel))
+			Rag_Release (r);
+	}
+}
+
+/*
+=============================================================================
+
+CORPSE DAMAGE
+
+Shots shove the part they hit; a blast pushes a body away, and one strong
+enough where the body lies (damage less half the distance, 90 or more)
+bursts it.  Shots alone never do.
+
+=============================================================================
+*/
+
+/*
+================
+RayPart
+
+Where a segment first enters any part box of a body, as a fraction
+================
+*/
+static float RayPart (ragdoll_t *r, vec3_t start, vec3_t end, int *partout)
+{
+	float	q[4], m[3][3], s[3], d[3], tmin, tmax, t1, t2, best = 2, x;
+	vec3_t	pos, delta, dir;
+	int		i, k;
+
+	VectorSubtract (end, start, dir);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if (r->body[i] < 0)
+			continue;
+		PHYS_GetTransform (r->body[i], pos, q);
+		QuatToMat (q, m);
+		VectorSubtract (start, pos, delta);
+		for (k=0 ; k<3 ; k++)
+		{
+			// into the box's frame: its axes are the columns of m
+			s[k] = m[0][k]*delta[0] + m[1][k]*delta[1] + m[2][k]*delta[2];
+			d[k] = m[0][k]*dir[0] + m[1][k]*dir[1] + m[2][k]*dir[2];
+		}
+		tmin = 0;
+		tmax = 1;
+		for (k=0 ; k<3 ; k++)
+		{
+			if (fabs (d[k]) < 1e-6f)
+			{
+				if (s[k] < -r->half[i][k] || s[k] > r->half[i][k])
+					break;
+				continue;
+			}
+			t1 = (-r->half[i][k] - s[k]) / d[k];
+			t2 = (r->half[i][k] - s[k]) / d[k];
+			if (t1 > t2)
+			{
+				x = t1;
+				t1 = t2;
+				t2 = x;
+			}
+			tmin = max (tmin, t1);
+			tmax = min (tmax, t2);
+			if (tmin > tmax)
+				break;
+		}
+		if (k == 3 && tmin < best)
+		{
+			best = tmin;
+			*partout = i;
+		}
+	}
+	return best;
+}
+
+static void WakeBody (ragdoll_t *r)
+{
+	int		i;
+
+	for (i=0 ; i<r->numparts ; i++)
+		if (r->body[i] >= 0)
+			PHYS_Wake (r->body[i]);
+	r->resting = false;
+	r->quiettime = 0;
+	r->gentle = false;
+}
+
+static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind)
+{
+	ragdoll_t	*r, *hitbody = NULL;
+	float		f, best = 2, dv;
+	vec3_t		dir, point, impulse;
+	int			i, part, hitpart = -1;
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+	{
+		r = &ragdolls[i];
+		if (!r->active || r->live)		// the living get theirs from T_Damage
+			continue;
+		f = RayPart (r, start, end, &part);
+		if (f < best)
+		{
+			best = f;
+			hitbody = r;
+			hitpart = part;
+		}
+	}
+	if (!hitbody)
+		return;
+
+	VectorSubtract (end, start, dir);
+	VectorNormalize (dir);
+	VectorSubtract (end, start, point);
+	VectorMA (start, best, point, point);
+	dv = min (damage * 8, 1200);
+	VectorScale (dir, PART_MASS * dv, impulse);
+	WakeBody (hitbody);
+	PHYS_AddImpulse (hitbody->body[hitpart], impulse, point);
+	WoundBody (hitbody, start, end, point, kind, damage);
+	hitbody->bleedtime = cl.time;
+	Con_DPrintf ("ragdoll: shot part %i for %.0f\n", hitpart, damage);
+	R_RunParticleEffect (point, dir, 73, (int)Clamp (2 * damage, 4, 64));
+}
+
+static qboolean ClearLine (vec3_t a, vec3_t b)
+{
+	trace_t	trace;
+
+	memset (&trace, 0, sizeof(trace));
+	trace.fraction = 1;
+	trace.allsolid = true;
+	VectorCopy (b, trace.endpos);
+	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, &trace);
+	return trace.fraction == 1;
+}
+
+static void Rag_Blast (vec3_t origin, float damage)
+{
+	ragdoll_t	*r;
+	vec3_t		centre, pos, d, impulse;
+	float		q[4], points, dist;
+	int			i, k, n;
+	raghit_t	hit;
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+	{
+		r = &ragdolls[i];
+		if (!r->active || r->live)
+			continue;
+
+		VectorClear (centre);
+		n = 0;
+		for (k=0 ; k<r->numparts ; k++)
+			if (r->body[k] >= 0)
+			{
+				PHYS_GetTransform (r->body[k], pos, q);
+				VectorAdd (centre, pos, centre);
+				n++;
+			}
+		if (!n)
+			continue;
+		VectorScale (centre, 1.0f / n, centre);
+		VectorSubtract (centre, origin, d);
+		dist = VectorNormalize (d);
+		points = damage - 0.5f * dist;
+		if (points <= 0)
+			continue;
+
+		// walls shield a body
+		if (!ClearLine (origin, centre))
+			continue;
+
+		if (points >= 90 && !r->gibbed)
+		{
+			VectorMA (centre, 48, d, pos);
+			WoundBody (r, origin, pos, centre, WOUND_SCORCH, points);
+			hit.known = true;
+			hit.damage = damage;
+			VectorCopy (origin, hit.point);
+			VectorCopy (d, hit.dir);
+			WakeBody (r);
+			Con_DPrintf ("ragdoll: burst by %.0f at %.0f units\n", damage, dist);
+			Rag_Gib (r, &hit, false, NULL);
+			S_StartSound (-1, 0, S_PrecacheSound ("player/udeath.wav"), centre, 1, 1);
+			R_RunParticleEffect (centre, d, 73, 64);
+			R_WaterBloodBurst (centre, 120);		// a body's blood at once, in water or slime
+			continue;
+		}
+
+		// otherwise each part is pushed by what reaches it, and it's
+		// scorched on the side toward it
+		WakeBody (r);
+		VectorMA (centre, 48, d, pos);
+		WoundBody (r, origin, pos, centre, WOUND_SCORCH, points);
+		for (k=0 ; k<r->numparts ; k++)
+		{
+			if (r->body[k] < 0)
+				continue;
+			PHYS_GetTransform (r->body[k], pos, q);
+			VectorSubtract (pos, origin, d);
+			dist = VectorNormalize (d);
+			points = damage - 0.5f * dist;
+			if (points <= 0)
+				continue;
+			VectorScale (d, PART_MASS * points * 8 * cl_corpseblastpush.value, impulse);
+			PHYS_AddImpulse (r->body[k], impulse, pos);
+		}
+	}
+}
+
+/*
+================
+Rag_Projectiles
+
+Nails and the like pass through corpses in QuakeC; here they shove what
+they cross on the way
+================
+*/
+static struct
+{
+	model_t	*model;
+	vec3_t	origin;
+} projectiles[MAX_EDICTS];
+
+static float ProjectileDamage (model_t *m)
+{
+	static char	*names[] = {"progs/spike.mdl", "progs/s_spike.mdl", "progs/w_spike.mdl",
+		"progs/k_spike.mdl", "progs/missile.mdl", "progs/lavaball.mdl"};
+	static float	damage[] = {9, 18, 9, 9, 40, 40};
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(names) / sizeof(names[0])) ; i++)
+		if (!strcmp (m->name, names[i]))
+			return damage[i];
+	return 0;
+}
+
+static void Rag_Projectiles (void)
+{
+	edict_t	*e;
+	model_t	*m;
+	int		i;
+
+	if (!sv.active || !cl_corpsedamage.value)
+		return;
+	for (i=1 ; i<sv.num_edicts && i<MAX_EDICTS ; i++)
+	{
+		e = EDICT_NUM (i);
+		m = NULL;
+		if (!e->free && e->v.modelindex > 0 && e->v.modelindex < MAX_MODELS)
+			m = sv.models[(int)e->v.modelindex];
+		// one that hasn't moved has crossed nothing: a body that comes to it
+		// isn't hit by it
+		if (m && m->type == mod_alias && projectiles[i].model == m && ProjectileDamage (m) > 0
+			&& !VectorCompare (projectiles[i].origin, e->v.origin))
+			Rag_Shot (projectiles[i].origin, e->v.origin, ProjectileDamage (m),
+				!strcmp (m->name, "progs/spike.mdl") || !strcmp (m->name, "progs/s_spike.mdl") ? WOUND_NAIL : WOUND_BURN);
+		projectiles[i].model = m;
+		if (m)
+			VectorCopy (e->v.origin, projectiles[i].origin);
+	}
+}
+
+/*
+=============================================================================
+
+HIT REACTIONS
+
+A living monster that's hit gets a rig of its own, built from the pose
+shown.  Every frame each part is fitted to the animation shown, and each
+is steered toward its fit at the speed the animation moves it, as firmly
+as its tone allows; joint motors hold the parts' poses on each other.  At
+full tone the rig is the animation.  The mesh is drawn as the animation,
+carried by however far each part is from its fit, so a rig on its
+animation draws exactly what the model would.
+
+A hit shoves the part it lands on and takes away tone, most there and less
+further along the body.  Without tone a part goes slack and feels gravity
+(the core never entirely, so the body rocks and sags but stays where the
+monster is); tone comes back over a fraction of a second, longer after
+harder hits, and once the body is back on the animation the rig fades
+out.  If the monster dies meanwhile, its ragdoll starts from the rig as
+it is.
+
+=============================================================================
+*/
+
+#define	LIVE_MOTOR_HZ		12.0f		// joint motors at full tone
+#define	LIVE_MOTOR_DAMPING	0.7f
+#define	LIVE_FOLLOW			20.0f		// part off its fit: the share made up per second
+#define	LIVE_GRIP			60.0f		// how fast a part's speed takes the steering's
+#define	LIVE_CORE_HOLD		0.2f		// the core's place is never steered less than this
+#define	LIVE_FADE			0.15f		// seconds to fade back into the animation
+#define	LIVE_MAX_TIME		3.0f		// after the last hit it fades regardless
+#define	LIVE_SETTLED		5.0f		// every part this near its fit counts as back
+
+/*
+================
+FitTarget
+
+Where a part is in the animation shown: the rotation and offset that best
+carry its captured vertices onto the animated ones (Horn's quaternion
+method, by power iteration from the last fit)
+================
+*/
+static void FitTarget (ragdoll_t *r, int part)
+{
+	vec3_t	cf, ct, x, y, d;
+	float	S[3][3], N[4][4], v[4], w[4], shift, len, *q = r->targetq[part];
+	int		i, j, k, n, iter;
+
+	VectorClear (cf);
+	VectorClear (ct);
+	n = 0;
+	for (i=0 ; i<r->numverts ; i++)
+		if (r->influence[i].part[0] == part)
+		{
+			VectorAdd (cf, r->verts[i], cf);
+			VectorAdd (ct, r->animverts[i], ct);
+			n++;
+		}
+	if (!n)
+		return;
+	VectorScale (cf, 1.0f / n, cf);
+	VectorScale (ct, 1.0f / n, ct);
+
+	if (n >= 3)
+	{
+		memset (S, 0, sizeof(S));
+		for (i=0 ; i<r->numverts ; i++)
+			if (r->influence[i].part[0] == part)
+			{
+				VectorSubtract (r->verts[i], cf, x);
+				VectorSubtract (r->animverts[i], ct, y);
+				for (j=0 ; j<3 ; j++)
+					for (k=0 ; k<3 ; k++)
+						S[j][k] += x[j] * y[k];
+			}
+
+		N[0][0] = S[0][0] + S[1][1] + S[2][2];
+		N[0][1] = N[1][0] = S[1][2] - S[2][1];
+		N[0][2] = N[2][0] = S[2][0] - S[0][2];
+		N[0][3] = N[3][0] = S[0][1] - S[1][0];
+		N[1][1] = S[0][0] - S[1][1] - S[2][2];
+		N[1][2] = N[2][1] = S[0][1] + S[1][0];
+		N[1][3] = N[3][1] = S[2][0] + S[0][2];
+		N[2][2] = -S[0][0] + S[1][1] - S[2][2];
+		N[2][3] = N[3][2] = S[1][2] + S[2][1];
+		N[3][3] = -S[0][0] - S[1][1] + S[2][2];
+
+		// shifted so every eigenvalue is positive and the largest wins;
+		// the quaternion here is (w, x, y, z)
+		shift = 0;
+		for (j=0 ; j<4 ; j++)
+			for (k=0 ; k<4 ; k++)
+				shift += N[j][k] * N[j][k];
+		shift = sqrtf (shift);
+		v[0] = q[3];
+		v[1] = q[0];
+		v[2] = q[1];
+		v[3] = q[2];
+		for (iter=0 ; iter<24 ; iter++)
+		{
+			for (j=0 ; j<4 ; j++)
+				w[j] = shift * v[j] + N[j][0]*v[0] + N[j][1]*v[1] + N[j][2]*v[2] + N[j][3]*v[3];
+			len = sqrtf (w[0]*w[0] + w[1]*w[1] + w[2]*w[2] + w[3]*w[3]);
+			if (len < 1e-12f)
+				break;
+			for (j=0 ; j<4 ; j++)
+				v[j] = w[j] / len;
+		}
+		q[0] = v[1];
+		q[1] = v[2];
+		q[2] = v[3];
+		q[3] = v[0];
+	}
+	QuatToMat (q, r->targetrot[part]);
+	VectorSubtract (r->startpos[part], cf, d);
+	MatVec (r->targetrot[part], d, r->targetpos[part]);
+	VectorAdd (r->targetpos[part], ct, r->targetpos[part]);
+}
+
+/*
+=============================================================================
+
+PAIN BY DIRECTION
+
+A monster's pain frames recoil one way whatever hit it.  When a hit's pain
+frames begin on a living rig, the rig is steered to the frames turned
+toward the hit: they are a guide, which the hit bends.
+
+Each frame is read against the standing one, and the angle found between
+the way the frames send the head and the way the hit went.  Where the
+frames bend the body, the lean of each part up the spine from the hips
+to the head is turned round the vertical by that angle, by more for a
+hard hit and less for a light one, each part pivoting where it meets the
+one below and the arms coming with what they hang from; the legs stay as
+drawn.  Where the frames tip the whole body over, its fall is turned
+instead: the root's tilt and its way from where it stood go round the
+vertical about the monster's origin, and everything else comes with it
+as drawn.  A turned bend is kept inside what its joint was made to allow,
+or on each of its axes as far as the frames themselves take it.  The turn
+goes out over the last frame, so the frames end as drawn.
+
+=============================================================================
+*/
+
+#define	PAIN_WINDOW		0.6			// seconds after a hit its pain frames may begin
+#define	PAIN_LONGEST	12.0		// a pain is followed no longer than this
+#define	PAIN_FALL		35.0f		// degrees the root tips for the frames to be a fall
+#define	PAIN_LEAST		2.0f		// units the head must move for the frames to have a way
+#define	PAIN_NEAR		0.75f		// the way's read where the head first goes this much of its furthest
+#define	PAIN_FRAMES		64			// frames of a pain read
+
+static vec3_t	standverts[MAX_RAGVERTS];
+static vec3_t	painverts[MAX_RAGVERTS];
+
+// a rotation with the same axis, by f times the angle
+static void ScaleRot (float m[3][3], float f, float out[3][3])
+{
+	vec3_t	v;
+	float	a, s, q[4];
+
+	RotVec (m, v);
+	VectorScale (v, f, v);
+	a = Length (v);
+	s = a > 1e-6f ? sinf (a * 0.5f) / a : 0.5f;
+	q[0] = v[0] * s;
+	q[1] = v[1] * s;
+	q[2] = v[2] * s;
+	q[3] = cosf (a * 0.5f);
+	QuatToMat (q, out);
+}
+
+// a frame's name without its number, in lower case
+static void FramePrefix (const char *name, char *out)
+{
+	int		n;
+
+	for (n=0 ; n<15 && name[n] ; n++)
+		out[n] = (name[n] >= 'A' && name[n] <= 'Z') ? name[n] + 32 : name[n];
+	while (n > 0 && out[n-1] >= '0' && out[n-1] <= '9')
+		n--;
+	out[n] = 0;
+}
+
+static int FrameOfPose (aliashdr_t *hdr, int pose)
+{
+	int		f;
+
+	for (f=0 ; f<hdr->numframes ; f++)
+		if (pose >= hdr->frames[f].firstpose && pose < hdr->frames[f].firstpose + hdr->frames[f].numposes)
+			return f;
+	return -1;
+}
+
+/*
+================
+PainFrames
+
+The run of frames a pain frame belongs to: every frame beside it with the
+same name but for the number
+================
+*/
+static qboolean PainFrames (aliashdr_t *hdr, int frame, int *first, int *count)
+{
+	char	name[16], other[16];
+	int		a, b;
+
+	if (frame < 0)
+		return false;
+	FramePrefix (hdr->frames[frame].name, name);
+	if (!strstr (name, "pain"))
+		return false;
+	for (a=frame ; a>0 ; a--)
+	{
+		FramePrefix (hdr->frames[a-1].name, other);
+		if (strcmp (other, name))
+			break;
+	}
+	for (b=frame+1 ; b<hdr->numframes ; b++)
+	{
+		FramePrefix (hdr->frames[b].name, other);
+		if (strcmp (other, name))
+			break;
+	}
+	if (b - a < 2)
+		return false;
+	*first = a;
+	*count = b - a;
+	return true;
+}
+
+// the frame the pain is read against
+static int StandPose (aliashdr_t *hdr)
+{
+	static const char	*names[] = {"stand", "hover", "idle", "swim", "walk", "run"};
+	char	name[16];
+	int		i, f;
+
+	for (i=0 ; i<sizeof(names)/sizeof(names[0]) ; i++)
+		for (f=0 ; f<hdr->numframes ; f++)
+		{
+			FramePrefix (hdr->frames[f].name, name);
+			if (!strcmp (name, names[i]))
+				return hdr->frames[f].firstpose;
+		}
+	return 0;
+}
+
+// the joint a part hangs from, -1 for the root
+static int HangsFrom (const rprofile_t *p, int part)
+{
+	int		j;
+
+	for (j=0 ; j<p->numjoints ; j++)
+		if (p->joints[j].distal == part)
+			return j;
+	return -1;
+}
+
+/*
+================
+PainChain
+
+The spine: from the root, the part that hangs from nothing, up through
+the joints to the head; where each part of it meets the one below; and
+the place on it everything else hangs from
+================
+*/
+static void PainChain (ragdoll_t *r, aliashdr_t *hdr)
+{
+	const rprofile_t	*p = r->profile;
+	int		i, j, k, m, n, v, x, steps, root, path[RAG_MAXPARTS];
+	qboolean	upper, lower;
+
+	root = 0;
+	for (i=0 ; i<r->numparts ; i++)
+		if (HangsFrom (p, i) < 0)
+		{
+			root = i;
+			break;
+		}
+
+	n = 0;
+	x = (p->head >= 0 && p->head < r->numparts) ? p->head : root;
+	while (n < RAG_MAXPARTS)
+	{
+		path[n++] = x;
+		if (x == root || (j = HangsFrom (p, x)) < 0)
+			break;
+		x = p->joints[j].proximal;
+	}
+	if (path[n-1] != root)
+	{
+		path[0] = root;
+		n = 1;
+	}
+	for (k=0 ; k<n ; k++)
+		r->chain[k] = path[n-1-k];
+	r->chainlen = n;
+
+	for (k=1 ; k<n ; k++)
+	{
+		j = HangsFrom (p, r->chain[k]);
+		r->chainjoint[k] = (j >= 0 && p->joints[j].proximal == r->chain[k-1]) ? j : -1;
+
+		r->numseam[k] = 0;
+		for (v=0 ; v<r->numverts && r->numseam[k] < PAIN_SEAMVERTS ; v++)
+		{
+			upper = lower = false;
+			for (m=0 ; m<r->influence[v].count ; m++)
+			{
+				if (r->influence[v].part[m] == r->chain[k])
+					upper = true;
+				if (r->influence[v].part[m] == r->chain[k-1])
+					lower = true;
+			}
+			if (upper && lower)
+				r->seam[k][r->numseam[k]++] = v;
+		}
+	}
+
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		r->chainof[i] = 0;
+		x = i;
+		for (steps=0 ; steps<RAG_MAXPARTS ; steps++)
+		{
+			for (k=0 ; k<n ; k++)
+				if (r->chain[k] == x)
+					break;
+			if (k < n)
+			{
+				r->chainof[i] = k;
+				break;
+			}
+			if ((j = HangsFrom (p, x)) < 0)
+				break;
+			x = p->joints[j].proximal;
+		}
+	}
+
+	r->standpose = StandPose (hdr);
+}
+
+/*
+================
+PainFit
+
+A part's place in a captured pose, as FitTarget has it in the animation
+================
+*/
+static void PainFit (ragdoll_t *r, vec3_t *to, int part, float rot[3][3], vec3_t pos)
+{
+	static int	list[MAX_RAGVERTS];
+	vec3_t	cf, ct, d;
+	int		i, n = 0;
+
+	for (i=0 ; i<r->numverts ; i++)
+		if (r->influence[i].part[0] == part)
+			list[n++] = i;
+	Rag_FitRigid (r->verts, to, list, n, rot, cf, ct);
+	VectorSubtract (r->startpos[part], cf, d);
+	MatVec (rot, d, pos);
+	VectorAdd (pos, ct, pos);
+}
+
+/*
+================
+PainStart
+
+The frames read once: whether they tip the body over, and which way they
+send the head as it first nears its furthest; from that, how far round
+the hit turns them
+================
+*/
+static void PainStart (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int first, int count)
+{
+	float	srot[3][3], rot[3][3], a[3][3], tilt, most, len, big;
+	vec3_t	sroot, shead, root, head, d, way, bendway[PAIN_FRAMES], fallway[PAIN_FRAMES];
+	int		f, n, pose, top;
+	qboolean	fall = false;
+
+	r->painfirst = -1;
+	if (!r->chainlen)
+		PainChain (r, hdr);
+	top = r->chain[r->chainlen - 1];
+
+	CapturePose (ent, hdr, r->standpose, r->standpose, 0, standverts);
+	PainFit (r, standverts, r->chain[0], srot, sroot);
+	PainFit (r, standverts, top, rot, shead);
+	most = 0;
+	n = min (count, PAIN_FRAMES);
+	for (f=0 ; f<n ; f++)
+	{
+		pose = hdr->frames[first + f].firstpose;
+		CapturePose (ent, hdr, pose, pose, 0, painverts);
+		PainFit (r, painverts, top, a, head);
+		PainFit (r, painverts, r->chain[0], rot, root);
+		MatMulTranspose (rot, srot, a);		// the root from standing
+		tilt = RAD2DEG (acosf (Clamp (a[2][2], -1, 1)));
+		most = max (most, tilt);
+		if (tilt > PAIN_FALL)
+			fall = true;
+
+		// the head on its own, for a fall; from the hips, for a bend
+		VectorSubtract (head, shead, fallway[f]);
+		fallway[f][2] = 0;
+		VectorSubtract (head, root, d);
+		VectorAdd (d, sroot, d);
+		VectorSubtract (d, shead, bendway[f]);
+		bendway[f][2] = 0;
+	}
+
+	// the way: the first frame to come near the furthest any goes, as
+	// the frames recoil before they recover
+	big = 0;
+	for (f=0 ; f<n ; f++)
+		big = max (big, Length (fall ? fallway[f] : bendway[f]));
+	if (big < PAIN_LEAST)
+	{
+		Con_DPrintf ("pain frames %s: no way to turn\n", hdr->frames[first].name);
+		return;
+	}
+	for (f=0 ; f<n ; f++)
+	{
+		len = Length (fall ? fallway[f] : bendway[f]);
+		if (len >= PAIN_NEAR * big)
+			break;
+	}
+	VectorCopy (fall ? fallway[f] : bendway[f], way);
+	r->painway = atan2f (way[1], way[0]) - DEG2RAD (ent->angles[1]);
+	r->painway = atan2f (sinf (r->painway), cosf (r->painway));
+	r->painfall = fall;
+	r->painscale = fall ? 1 : Clamp (0.5f + r->hitseverity, 0.6f, 1.4f);
+	r->painfirst = first;
+	r->paincount = count;
+	r->painlast = first;
+	r->painstart = cl.time;
+	Con_DPrintf ("pain frames %s..%i: %s, %.0f degrees from the way it faces, bends x%.2f (root tips %.0f, read at frame %i)\n",
+		hdr->frames[first].name, count, fall ? "a fall" : "a bend", RAD2DEG (r->painway), r->painscale, most, f + 1);
+}
+
+/*
+================
+PainFollow
+
+Pain frames beginning after a hit, or going on: how much of the turn
+shows, from the frames shown; 0 none.  Every pain frame turns fully but
+the last, which is as drawn.
+================
+*/
+static float PainWeight (ragdoll_t *r, int frame)
+{
+	if (frame < r->painfirst || frame >= r->painfirst + r->paincount)
+		return 0;
+	return frame < r->painfirst + r->paincount - 1;
+}
+
+static float PainFollow (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
+{
+	int		frame0, frame1, first, count;
+	float	w0;
+
+	frame0 = FrameOfPose (hdr, r->pose0);
+	frame1 = FrameOfPose (hdr, r->pose1);
+	if (r->painfirst >= 0 && ((!PainWeight (r, frame0) && !PainWeight (r, frame1))
+		|| cl.time - r->painstart > PAIN_LONGEST || !cl_painturn.value))
+		r->painfirst = -1;
+
+	if (r->painwaiting)
+	{
+		if (cl.time - r->lasthittime > PAIN_WINDOW)
+			r->painwaiting = false;
+		else if (PainFrames (hdr, frame1, &first, &count) && (first != r->painfirst || frame1 < r->painlast))
+		{
+			r->painwaiting = false;
+			PainStart (r, ent, hdr, first, count);
+		}
+	}
+	if (r->painfirst < 0)
+		return 0;
+	r->painlast = frame1;
+	w0 = PainWeight (r, frame0);
+	return w0 + (PainWeight (r, frame1) - w0) * r->blend;
+}
+
+// where chain[k] meets chain[k-1] in the animation shown
+static void SeamPoint (ragdoll_t *r, int k, vec3_t out)
+{
+	int		i;
+
+	if (!r->numseam[k])
+	{
+		VectorAdd (r->targetpos[r->chain[k]], r->targetpos[r->chain[k-1]], out);
+		VectorScale (out, 0.5f, out);
+		return;
+	}
+	VectorClear (out);
+	for (i=0 ; i<r->numseam[k] ; i++)
+		VectorAdd (out, r->animverts[r->seam[k][i]], out);
+	VectorScale (out, 1.0f / r->numseam[k], out);
+}
+
+/*
+================
+PainSteer
+
+Where each part is steered: its fit, or its fit turned toward the hit by
+"w" of the way.  The joints' limits are as the animation has widened
+them this frame.
+================
+*/
+static void PainSteer (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float w)
+{
+	float	srot[RAG_MAXPARTS][3][3], A[RAG_MAXPARTS][3][3], turned[RAG_MAXPARTS][3][3];
+	float	D[RAG_MAXPARTS][3][3], rz[3][3], L[3][3], t[3][3], b1[3][3], b2[3][3], q[4], drawn[4], c, s;
+	vec3_t	spos[RAG_MAXPARTS], o, y, m, d, e, seam;
+	int		i, k, j, n, at, below;
+
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		VectorCopy (r->targetpos[i], r->steerpos[i]);
+		memcpy (r->steerrot[i], r->targetrot[i], sizeof(r->steerrot[i]));
+	}
+	r->painweight = w;
+	if (r->painfirst < 0 || w <= 0)
+		return;
+
+	// each spine part's rotation from where it stood
+	n = r->chainlen;
+	CapturePose (ent, hdr, r->standpose, r->standpose, 0, standverts);
+	for (k=0 ; k<n ; k++)
+	{
+		PainFit (r, standverts, r->chain[k], srot[k], spos[k]);
+		MatMulTranspose (r->targetrot[r->chain[k]], srot[k], A[k]);
+	}
+	// from the frames' way, as it faces now, round to the hit's
+	c = r->painway + DEG2RAD (ent->angles[1]);
+	r->painturn = atan2f (r->hitdir[1] * cosf (c) - r->hitdir[0] * sinf (c), r->hitdir[0] * cosf (c) + r->hitdir[1] * sinf (c));
+	c = cosf (r->painturn);
+	s = sinf (r->painturn);
+	memset (rz, 0, sizeof(rz));
+	rz[0][0] = c;	rz[0][1] = -s;
+	rz[1][0] = s;	rz[1][1] = c;
+	rz[2][2] = 1;
+
+	// the root: a fall's tilt and its way from where it stood turned
+	// about the entity's origin; a bend's tilt about its middle
+	at = r->chain[0];
+	if (r->painfall)
+	{
+		MatMul (rz, A[0], t);
+		MatMulTranspose (t, rz, turned[0]);
+		// where it stood, turned back; moved as drawn; turned again
+		VectorCopy (ent->origin, o);
+		VectorSubtract (spos[0], o, d);
+		y[0] = rz[0][0] * d[0] + rz[1][0] * d[1];
+		y[1] = rz[0][1] * d[0] + rz[1][1] * d[1];
+		y[2] = d[2];
+		VectorAdd (y, o, y);
+		VectorSubtract (y, spos[0], d);
+		MatVec (A[0], d, m);
+		VectorAdd (m, r->targetpos[at], m);
+		VectorSubtract (m, o, d);
+		MatVec (rz, d, e);
+		VectorAdd (e, o, r->steerpos[at]);
+	}
+	else
+	{
+		ScaleRot (A[0], r->painscale, L);
+		MatMul (rz, L, t);
+		MatMulTranspose (t, rz, turned[0]);
+	}
+	MatMulTranspose (turned[0], A[0], D[0]);
+
+	// up the spine
+	for (k=1 ; k<n ; k++)
+	{
+		at = r->chain[k];
+		below = r->chain[k-1];
+		if (r->painfall)
+		{
+			// on the part below as drawn
+			MatTransposeMul (A[k-1], A[k], L);
+			MatMul (turned[k-1], L, turned[k]);
+		}
+		else
+		{
+			// its lean from standing turned, by more or less
+			ScaleRot (A[k], r->painscale, L);
+			MatMul (rz, L, t);
+			MatMulTranspose (t, rz, turned[k]);
+		}
+
+		// no further than the joint goes, or the frames take it
+		j = r->chainjoint[k];
+		if (j >= 0 && r->joint[j] >= 0)
+		{
+			MatMul (r->targetrot[below], r->startrot[below], b1);
+			MatMul (r->targetrot[at], r->startrot[at], b2);
+			MatTransposeMul (b1, b2, L);
+			MatToQuat (L, drawn);
+			MatMul (turned[k-1], srot[k-1], t);
+			MatMul (t, r->startrot[below], b1);
+			MatMul (turned[k], srot[k], t);
+			MatMul (t, r->startrot[at], b2);
+			MatTransposeMul (b1, b2, L);
+			MatToQuat (L, q);
+			if (PHYS_ClampToLimits (r->joint[j], q, drawn))
+			{
+				QuatToMat (q, L);
+				MatMul (b1, L, b2);
+				MatMul (srot[k], r->startrot[at], t);
+				MatMulTranspose (b2, t, turned[k]);
+			}
+		}
+		MatMulTranspose (turned[k], A[k], D[k]);
+
+		// pivoting where it meets the part below
+		SeamPoint (r, k, seam);
+		VectorSubtract (seam, r->targetpos[below], d);
+		MatVec (D[k-1], d, e);
+		VectorAdd (e, r->steerpos[below], e);
+		VectorSubtract (r->targetpos[at], seam, d);
+		MatVec (D[k], d, y);
+		VectorAdd (y, e, r->steerpos[at]);
+	}
+
+	// every part turned with its place on the spine, but what stands
+	// under a bend
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		k = r->chainof[i];
+		at = r->chain[k];
+		if (!r->painfall && !k && i != at)
+			continue;
+		MatMul (D[k], r->targetrot[i], r->steerrot[i]);
+		if (i != at)
+		{
+			VectorSubtract (r->targetpos[i], r->targetpos[at], d);
+			MatVec (D[k], d, e);
+			VectorAdd (e, r->steerpos[at], r->steerpos[i]);
+		}
+	}
+
+	if (w < 1)
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			MatMulTranspose (r->steerrot[i], r->targetrot[i], t);
+			ScaleRot (t, w, t);
+			MatMul (t, r->targetrot[i], r->steerrot[i]);
+			for (k=0 ; k<3 ; k++)
+				r->steerpos[i][k] = r->targetpos[i][k] + (r->steerpos[i][k] - r->targetpos[i][k]) * w;
+		}
+}
+
+/*
+================
+Rag_StartLive
+
+A rig for a living entity, from the pose it's shown in; only for what was
+drawn just now
+================
+*/
+static ragdoll_t *Rag_StartLive (int entnum)
+{
+	entity_t	*ent;
+	aliashdr_t	*hdr;
+	const rprofile_t	*p;
+	ragdoll_t	*r;
+	int			i, k, pose0, pose1;
+	float		blend;
+
+	if (entnum <= 0 || entnum >= MAX_EDICTS || !cl.worldmodel)
+		return NULL;
+	ent = &cl_entities[entnum];
+	if (!ent->model || ent->model->type != mod_alias || ent->msgtime != cl.mtime[0])
+		return NULL;
+	if (!ShownPose (ent, ent->model, &pose0, &pose1, &blend))
+		return NULL;
+	hdr = (aliashdr_t *)Mod_Extradata (ent->model);
+	p = ProfileFor (ent->model, hdr);
+	if (!p || hdr->numverts > MAX_RAGVERTS || hdr->numtris > MAX_RAGTRIS)
+		return NULL;
+	r = Rag_Slot (true);
+	if (!r)
+		return NULL;
+	memset (r, 0, sizeof(*r));
+
+	CapturePose (ent, hdr, pose0, pose1, blend, r->verts);
+	if (!BuildRig (r, ent->model, hdr, p, entnum, false))
+		return NULL;
+	SetupHeld (r, entnum);
+
+	r->live = true;
+	r->skinnum = ent->skinnum;
+	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ent->colormap != vid.colormap) ? entnum - 1 : -1;
+	r->recover = 0.4f;
+	r->lasthittime = cl.time;
+	r->painfirst = -1;
+	r->pose0 = pose0;
+	r->pose1 = pose1;
+	r->blend = blend;
+	memcpy (r->animverts, r->verts, r->numverts * sizeof(vec3_t));
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		r->tone[i] = 1;
+		VectorSet (r->targetq[i], 0, 0, 0);
+		r->targetq[i][3] = 1;
+		memset (r->targetrot[i], 0, sizeof(r->targetrot[i]));
+		for (k=0 ; k<3 ; k++)
+			r->targetrot[i][k][k] = 1;
+		VectorCopy (r->startpos[i], r->targetpos[i]);
+		VectorCopy (r->startpos[i], r->steerpos[i]);
+		memcpy (r->steerrot[i], r->targetrot[i], sizeof(r->steerrot[i]));
+		PHYS_SetAllowSleeping (r->body[i], 0);
+		PHYS_SetGravityFactor (r->body[i], 0);
+	}
+	for (i=0 ; i<r->numjoints ; i++)
+		PHYS_SetMotor (r->joint[i], LIVE_MOTOR_HZ, LIVE_MOTOR_DAMPING);
+	Con_DPrintf ("hit reaction: %s, ent %i\n", p->model, entnum);
+	return r;
+}
+
+/*
+================
+LiveHit
+
+How hard a hit is goes by the damage against the most health the thing
+has been seen with: a shotgun blast rocks a grunt, a nail barely moves
+a shambler.
+================
+*/
+static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
+{
+	const rprofile_t	*p = r->profile;
+	float		severity, f, best, drop, dv, q[4];
+	vec3_t		start, end, point, impulse, pos, d;
+	int			i, j, part, core = p->gibcore, hops[RAG_MAXPARTS];
+	qboolean	changed;
+
+	severity = Clamp (2.5f * damage / max (vitality[r->entnum], 20), 0, 1);
+
+	part = core;
+	if (hit->known)
+	{
+		// the part the shot crosses first, or the one nearest a blast
+		VectorMA (hit->point, -96, hit->dir, start);
+		VectorMA (hit->point, 96, hit->dir, end);
+		f = RayPart (r, start, end, &part);
+		if (f <= 1)
+		{
+			VectorSubtract (end, start, d);
+			VectorMA (start, f, d, point);
+		}
+		else
+		{
+			VectorCopy (hit->point, point);
+			best = 1e9;
+			for (i=0 ; i<r->numparts ; i++)
+			{
+				PHYS_GetTransform (r->body[i], pos, q);
+				VectorSubtract (pos, point, d);
+				if (DotProduct (d, d) < best)
+				{
+					best = DotProduct (d, d);
+					part = i;
+				}
+			}
+		}
+
+		// shoved where it lands, and the body a little with it
+		dv = 80 + 260 * severity;
+		VectorScale (hit->dir, PART_MASS * dv, impulse);
+		PHYS_AddImpulse (r->body[part], impulse, point);
+		VectorScale (hit->dir, PART_MASS * 80 * severity, impulse);
+		PHYS_GetTransform (r->body[core], pos, q);
+		PHYS_AddImpulse (r->body[core], impulse, pos);
+
+		// and the pain frames it brings on turned its way
+		VectorSet (r->hitdir, hit->dir[0], hit->dir[1], 0);
+		if (VectorNormalize (r->hitdir) > 0.2f && cl_painturn.value)
+		{
+			r->hitseverity = severity;
+			r->painwaiting = true;
+		}
+	}
+
+	// tone goes, most where it landed, less each joint away
+	for (i=0 ; i<r->numparts ; i++)
+		hops[i] = -1;
+	hops[part] = 0;
+	do
+	{
+		changed = false;
+		for (j=0 ; j<p->numjoints ; j++)
+		{
+			int	a = p->joints[j].proximal, b = p->joints[j].distal;
+
+			if (hops[a] >= 0 && hops[b] < 0)
+			{
+				hops[b] = hops[a] + 1;
+				changed = true;
+			}
+			else if (hops[b] >= 0 && hops[a] < 0)
+			{
+				hops[a] = hops[b] + 1;
+				changed = true;
+			}
+		}
+	} while (changed);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		drop = severity * (hops[i] == 0 ? 0.85f : hops[i] == 1 ? 0.55f : hops[i] == 2 ? 0.35f : 0.2f);
+		r->tone[i] = min (r->tone[i], 1 - drop);
+		r->hold[i] = max (r->hold[i], cl.time + 0.04 + 0.1 * severity);
+	}
+	r->recover = max (0.3f + 0.4f * severity, cl.time - r->lasthittime < 0.5 ? r->recover : 0);
+	r->lasthittime = cl.time;
+	r->fade = 0;
+	Con_DPrintf ("hit reaction: part %i, damage %.0f, severity %.2f\n", part, damage, severity);
+}
+
+/*
+================
+LiveDrive
+
+Before the physics step: the targets from the animation shown, each part
+steered toward its own, and the joint motors toward the targets' poses on
+each other
+================
+*/
+static void LiveDrive (ragdoll_t *r, float dt)
+{
+	const rprofile_t	*p = r->profile;
+	entity_t	*ent;
+	aliashdr_t	*hdr;
+	float		a[3][3], b[3][3], x[3][3], cur[3][3], q[4], lastq[4], t, k, s;
+	vec3_t		pos, lin, ang, want, rv, fflin, ffang;
+	int			i, n, oldpose;
+	qboolean	snapped;
+
+	// gone, or something else now
+	ent = &cl_entities[r->entnum];
+	if (ent->model != r->model || ent->msgtime != cl.mtime[0])
+	{
+		Rag_Remove (r);
+		return;
+	}
+	hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	oldpose = r->pose1;
+	R_AliasLerp (ent, hdr, &r->pose0, &r->pose1, &r->blend);
+	CapturePose (ent, hdr, r->pose0, r->pose1, r->blend, r->animverts);
+	r->skinnum = ent->skinnum;
+	if (R_HeldParts (r->model))
+		r->held = R_HeldWeapon (ent);		// in hand now, as the player changes weapon
+	snapped =r->driven && r->pose1 != oldpose && r->pose0 == r->pose1;
+
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		VectorCopy (r->targetpos[i], r->lasttargetpos[i]);
+		memcpy (r->lasttargetrot[i], r->targetrot[i], sizeof(r->targetrot[i]));
+		VectorCopy (r->steerpos[i], r->laststeerpos[i]);
+		memcpy (r->laststeerrot[i], r->steerrot[i], sizeof(r->steerrot[i]));
+		FitTarget (r, i);
+	}
+
+	// a frame that shows at once (R_AliasSnaps: a shot, or no smooth
+	// animation) takes each part with it, as far off its place as it was,
+	// and nothing is pushed to catch up
+	if (snapped)
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			MatMulTranspose (r->targetrot[i], r->lasttargetrot[i], x);
+			PHYS_GetTransform (r->body[i], pos, q);
+			QuatToMat (q, cur);
+			VectorSubtract (pos, r->lasttargetpos[i], rv);
+			MatVec (x, rv, want);
+			VectorAdd (want, r->targetpos[i], pos);
+			MatMul (x, cur, a);
+			MatToQuat (a, q);
+			PHYS_SetTransform (r->body[i], pos, q);
+			VectorCopy (r->targetpos[i], r->lasttargetpos[i]);
+			memcpy (r->lasttargetrot[i], r->targetrot[i], sizeof(r->targetrot[i]));
+		}
+
+	// each joint toward the animation's pose of its distal part on its
+	// proximal one (body2 = body1 * x), its limits widened to reach it
+	for (i=0 ; i<r->numjoints ; i++)
+	{
+		const rjoint_t	*j = &p->joints[i];
+
+		if (r->joint[i] < 0)
+			continue;
+		t = min (r->tone[j->proximal], r->tone[j->distal]);
+		PHYS_SetMotor (r->joint[i], t > 0.05f ? 2 + (LIVE_MOTOR_HZ - 2) * t * t : 0, LIVE_MOTOR_DAMPING);
+		MatMul (r->targetrot[j->proximal], r->startrot[j->proximal], a);
+		MatMul (r->targetrot[j->distal], r->startrot[j->distal], b);
+		MatTransposeMul (a, b, x);
+		MatToQuat (x, q);
+		MatMul (r->lasttargetrot[j->proximal], r->startrot[j->proximal], a);
+		MatMul (r->lasttargetrot[j->distal], r->startrot[j->distal], b);
+		MatTransposeMul (a, b, x);
+		MatToQuat (x, lastq);
+		PHYS_SetMotorTarget (r->joint[i], q, r->driven ? lastq : NULL, dt, true);
+	}
+
+	// pain frames turned toward the hit, inside those limits
+	CPU_Begin (CPU_PAIN);
+	PainSteer (r, ent, hdr, PainFollow (r, ent, hdr));
+	if (r->painweight > 0)
+		for (i=0 ; i<r->numjoints ; i++)
+		{
+			const rjoint_t	*j = &p->joints[i];
+
+			if (r->joint[i] < 0)
+				continue;
+			MatMul (r->steerrot[j->proximal], r->startrot[j->proximal], a);
+			MatMul (r->steerrot[j->distal], r->startrot[j->distal], b);
+			MatTransposeMul (a, b, x);
+			MatToQuat (x, q);
+			MatMul (r->laststeerrot[j->proximal], r->startrot[j->proximal], a);
+			MatMul (r->laststeerrot[j->distal], r->startrot[j->distal], b);
+			MatTransposeMul (a, b, x);
+			MatToQuat (x, lastq);
+			PHYS_SetMotorTarget (r->joint[i], q, r->driven && !snapped ? lastq : NULL, dt, false);
+		}
+	CPU_End (CPU_PAIN);
+	if (!r->driven || snapped)
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			VectorCopy (r->steerpos[i], r->laststeerpos[i]);
+			memcpy (r->laststeerrot[i], r->steerrot[i], sizeof(r->steerrot[i]));
+		}
+
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		// tone comes back, and holds the part up as it does
+		if (cl.time >= r->hold[i])
+			r->tone[i] = min (1, r->tone[i] + dt / r->recover);
+		t = r->tone[i];
+		PHYS_SetGravityFactor (r->body[i], 1 - t);
+
+		// at the speed the animation moves it
+		VectorClear (fflin);
+		VectorClear (ffang);
+		if (r->driven && dt > 0)
+		{
+			VectorSubtract (r->steerpos[i], r->laststeerpos[i], fflin);
+			VectorScale (fflin, 1 / dt, fflin);
+			MatMulTranspose (r->steerrot[i], r->laststeerrot[i], x);
+			RotVec (x, ffang);
+			VectorScale (ffang, 1 / dt, ffang);
+			if (Length (fflin) > 2000 || Length (ffang) > 60)
+			{
+				VectorClear (fflin);
+				VectorClear (ffang);
+			}
+		}
+		VectorCopy (fflin, r->animlin[i]);
+		VectorCopy (ffang, r->animang[i]);
+
+		// and toward where it has it; the core keeps its place, though
+		// it may lean
+		s = t * t;
+		k = 1 - expf (-dt * LIVE_GRIP * (i == p->gibcore ? max (s, LIVE_CORE_HOLD) : s));
+		PHYS_GetTransform (r->body[i], pos, q);
+		PHYS_GetVelocity (r->body[i], lin, ang);
+
+		VectorSubtract (r->steerpos[i], pos, want);
+		VectorScale (want, LIVE_FOLLOW, want);
+		VectorAdd (want, fflin, want);
+		for (n=0 ; n<3 ; n++)
+			lin[n] += (want[n] - lin[n]) * k;
+
+		QuatToMat (q, cur);
+		MatMul (r->steerrot[i], r->startrot[i], a);
+		MatMulTranspose (a, cur, x);
+		RotVec (x, rv);
+		VectorScale (rv, LIVE_FOLLOW, want);
+		VectorAdd (want, ffang, want);
+		k = 1 - expf (-dt * LIVE_GRIP * s);
+		for (n=0 ; n<3 ; n++)
+			ang[n] += (want[n] - ang[n]) * k;
+		PHYS_SetVelocity (r->body[i], lin, ang);
+	}
+	r->driven = true;
+}
+
+/*
+================
+LiveSettle
+
+After the physics step: back on the animation, or out of time, it fades;
+not while pain frames it is turning go on
+================
+*/
+static void LiveSettle (ragdoll_t *r, float dt)
+{
+	vec3_t		pos, d;
+	float		q[4], err = 0;
+	int			i;
+	qboolean	full = true, pain = r->painfirst >= 0 || r->painwaiting;
+
+	if (r->fade > 0 || (!r->kept && !pain && cl.time - r->lasthittime > LIVE_MAX_TIME))
+	{
+		r->fade += dt / LIVE_FADE;
+		if (r->fade >= 1)
+			Rag_Remove (r);
+		return;
+	}
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if (r->tone[i] < 0.999f)
+			full = false;
+		PHYS_GetTransform (r->body[i], pos, q);
+		VectorSubtract (pos, r->steerpos[i], d);
+		err = max (err, Length (d));
+	}
+	if (err > 128)
+	{
+		Con_DPrintf ("hit reaction lost: %.0f off\n", err);
+		Rag_Remove (r);			// lost it: a teleport, a lift it fell off
+	}
+	else if (!r->kept && full && !pain && err < LIVE_SETTLED && cl.time - r->lasthittime > 0.3)
+		r->fade = 0.0001f;
+}
+
+/*
+================
+LiveDrawVerts
+
+The mesh as a living rig draws it: the animation, each part carried from
+its fit to where its box is, seams shared, faded back into the animation
+at the end
+================
+*/
+static void LiveDrawVerts (ragdoll_t *r, vec3_t *out)
+{
+	xform_t		parts[RAG_MAXPARTS];
+	influence_t	*inf;
+	float		cur[3][3], moved[3][3], q[4], f;
+	vec3_t		sum, p;
+	int			i, k, v;
+
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		PHYS_GetTransform (r->body[i], parts[i].to, q);
+		QuatToMat (q, cur);
+		MatMulTranspose (cur, r->startrot[i], moved);			// since the capture
+		MatMulTranspose (moved, r->targetrot[i], parts[i].rot);	// and from the fit
+		VectorCopy (r->targetpos[i], parts[i].from);
+		parts[i].scale = 1;
+		parts[i].ok = true;
+	}
+	f = Clamp (r->fade, 0, 1);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		inf = &r->influence[v];
+		VectorClear (sum);
+		for (k=0 ; k<inf->count ; k++)
+		{
+			ApplyXform (&parts[inf->part[k]], r->animverts[v], p);
+			VectorMA (sum, inf->weight[k], p, sum);
+		}
+		for (k=0 ; k<3 ; k++)
+			out[v][k] = sum[k] + (r->animverts[v][k] - sum[k]) * f;
+	}
+}
+
+/*
+=============================================================================
+
+LIQUIDS
+
+Each part is judged in the liquid it is in, by the same law the liquid's
+waves are (liquid.c's LiquidHold): its weight against the
+liquid's, and its thickness at the rate the part shears it, on as much
+of the part as is in it.  Water lets a body plunge and holds it up on
+the air caught in it for a few seconds, bubbling out, then lets it sink,
+slowly; slime gives way to a body falling in and grips it as it slows;
+lava is far heavier and a thousand times thicker, and stops a body where
+it lands, to burn on top.  Slime and lava eat a body joint by joint, the
+parts let go shrinking away, until nothing is left; what's left goes
+under at the last, quickly in slime and hardly at all in lava.  Lava
+chars it from where it lies, glowing in its cracks, under smoke, flame
+and sparks; slime stains it, fizzing (gl_liquidfx.c's R_LiquidEating).
+A part going into the surface pushes the liquid it keeps out down and
+aside, and the liquid flows back round it as fast as its thickness lets
+it: water at once, slime over half a second, lava over a second or two,
+so what lies still in it lies in a level surface (R_LiquidPress); each
+going in splashes as the liquid's thickness lets it.
+
+=============================================================================
+*/
+
+#define	BODY_DENSITY	985		// kg a cubic metre: a body, air in its lungs
+#define	BODY_AIRY		800		// fallen into water, with air caught in it
+#define	BODY_DROWNED	1060	// with none
+
+static float PartScale (ragdoll_t *r, int part);
+
+static qboolean IsLiquid (int contents)
+{
+	return contents <= CONTENTS_WATER && contents >= CONTENTS_CURRENT_DOWN && contents != CONTENTS_SKY
+		&& contents != CONTENTS_ORIGIN && contents != CONTENTS_CLIP;
+}
+
+static float EatsAt (int contents)
+{
+	return contents == CONTENTS_LAVA ? 0.2f : contents == CONTENTS_SLIME ? 0.12f : 0;
+}
+
+/*
+================
+LooseFrom
+
+A burnt joint lets its distal side go: that part and everything beyond it
+================
+*/
+static void LooseFrom (ragdoll_t *r, int part)
+{
+	int		j;
+
+	if (r->looseat[part] > 0)
+		return;
+	r->looseat[part] = max (r->burn, 0.001f);
+	for (j=0 ; j<r->profile->numjoints ; j++)
+		if (r->profile->joints[j].proximal == part)
+			LooseFrom (r, r->profile->joints[j].distal);
+}
+
+static void Rag_Liquids (ragdoll_t *r, float dt)
+{
+	liquidhold_t	h;
+	vec3_t		pos, p, up = {0, 0, 1};
+	float		q[4], m[3][3], lin[3], ang[3], g, x, t, e, threshold, density, scale, size;
+	float		reach[3], top, low, volume, under, splash, splashsize, eatline = 0;
+	float		vol[RAG_MAXJOINTS];
+	int			i, j, k, order, core = r->profile->gibcore, contents, in, eating = 0, splashin = 0, eatingparts = 0;
+	qboolean	coreeaten = false, splashbody = true;
+	int			heard;
+	vec3_t		splashat;
+	vec3_t		bloodat[RAG_MAXPARTS];		// the parts lying in water or slime, which bleed into it
+	float		bloodtop[RAG_MAXPARTS];
+	int			bloodin[RAG_MAXPARTS], bloodpart[RAG_MAXPARTS], numblood = 0, numslime = 0, present = 0;
+
+	splash = 0;
+	splashsize = 0;
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if (r->body[i] < 0)
+			continue;
+		present++;
+		PHYS_GetTransform (r->body[i], pos, q);
+		PHYS_GetVelocity (r->body[i], lin, ang);
+		QuatToMat (q, m);
+		for (k=0 ; k<3 ; k++)
+			reach[k] = fabs (m[k][0]) * r->half[i][0] + fabs (m[k][1]) * r->half[i][1] + fabs (m[k][2]) * r->half[i][2];
+		scale = r->burn > 0 ? PartScale (r, i) : 1;
+		// as a ball as big as the part, as much of it as is left
+		size = scale * cbrtf (48 / M_PI * r->half[i][0] * r->half[i][1] * r->half[i][2]);
+
+		// how far into a liquid it's gone: its middle, or its underside
+		contents = Mod_PointInLeaf (pos, cl.worldmodel)->contents;
+		low = pos[2] - reach[2] * scale;
+		in = contents;
+		if (!IsLiquid (contents))
+		{
+			VectorCopy (pos, p);
+			p[2] = low;
+			in = Mod_PointInLeaf (p, cl.worldmodel)->contents;
+		}
+		if (!IsLiquid (in))
+		{
+			in = 0;
+			top = -99999;
+		}
+		else
+			top = R_LiquidTop (IsLiquid (contents) ? pos : p);
+		if (in && in != CONTENTS_LAVA)
+		{
+			VectorCopy (IsLiquid (contents) ? pos : p, bloodat[numblood]);
+			bloodtop[numblood] = top;
+			bloodin[numblood] = in;
+			bloodpart[numblood] = i;
+			numslime += in == CONTENTS_SLIME;
+			numblood++;
+		}
+		// going in, it pushes the liquid it keeps out down and aside, and
+		// the liquid flows back round it as fast as its thickness lets it:
+		// water at once, slime over half a second, lava over a second or
+		// two.  What lies still lies in a level surface; what sinks slowly
+		// draws a thick liquid down a little after it, and what rises out
+		// of it leaves it heaped up a while.  Never deeper than it's in.
+		if (top > low && LiquidHold (in, size, BODY_DENSITY, Length (lin), 0, &h))
+		{
+			under = (top - low) / (2 * reach[2] * scale);
+			if (under > 1)
+				under = max (0.0f, 1 - (top - low - 2 * reach[2] * scale) / 6) ;
+			else
+				under = min (under, 1.0f);
+			x = log10f (max (h.viscosity / 0.001f, 1.0f)) / 6;	// water 0, slime about 0.6, lava 1
+			if (x > 1)
+				x = 1;
+			volume = 8 * r->half[i][0] * r->half[i][1] * r->half[i][2] * scale * scale * scale * under;
+			r->pushed[i] += (volume - r->pushed[i]) * (1 - expf (-dt / (0.05f * powf (30, x))));
+			volume -= r->pushed[i];
+			t = 2 * scale * sqrtf (reach[0] * reach[1]);	// across, on the surface
+			e = min (top - low, 2 * reach[2] * scale) * under * 2 * M_PI * (0.2f * t) * (0.2f * t);
+			if (volume > e)
+				volume = e;
+			if (volume < -e)
+				volume = -e;
+			if (fabs (volume) > 0.5f)
+			{
+				VectorCopy (pos, p);
+				p[2] = top;
+				R_LiquidPress (p, volume, t, (r - ragdolls) * RAG_MAXPARTS + i);
+			}
+		}
+		else
+			r->pushed[i] = 0;
+
+		// going in: the heaviest blow of them, splashing
+		if (in && !r->partin[i] && lin[2] < -60 && -lin[2] * size > splash)
+		{
+			splash = -lin[2] * size;
+			splashsize = size;
+			splashin = in;
+			splashbody = !r->gibbed || r->partfrag[i] == 0;	// whole, or its trunk
+			VectorSet (splashat, pos[0], pos[1], top);
+		}
+		if (in != r->partin[i])
+			r->partwet[i] = 0;
+		r->partin[i] = in;
+
+		g = 1;
+		if (in)
+		{
+			// the liquid holds it as far as it's in it: as much of its
+			// weight as of the liquid it keeps out, and its thickness on as
+			// much of it
+			under = (top - low) / (2 * reach[2] * scale);
+			if (under > 1)
+				under = 1;
+
+			density = BODY_DENSITY;
+			if (in != CONTENTS_SLIME && in != CONTENTS_LAVA)
+			{
+				density = BODY_DROWNED;
+				if (!r->swims)
+				{	// air caught in the body, then lost, bubbling out of it
+					if (!r->waterentry)
+						r->waterentry = cl.time;
+					t = cl.time - r->waterentry;
+					if (t < 3)
+						density = BODY_AIRY;
+					else if (t < 5)
+						density = BODY_AIRY + (BODY_DROWNED - BODY_AIRY) * (t - 3) / 2;
+					if (i == core && t > 1 && t < 5.5f)
+					{
+						VectorCopy (pos, p);
+						p[2] = top;
+						R_LiquidEating (p, in, t < 3 ? 0.4f : 1, size, dt);
+					}
+				}
+			}
+			LiquidHold (in, size, density, Length (lin), Length (ang), &h);
+			g = 1 + (h.gravity - 1) * under;
+			// eaten from the inside, it's ever less for the liquid to hold:
+			// it rides the surface until it's mostly gone, then goes under
+			// as fast as the liquid lets it, quickly in slime and hardly at
+			// all in lava
+			if (EatsAt (in) && r->burn > 0.7f)
+				g += (1 - g) * min (1.0f, (r->burn - 0.7f) / 0.2f);
+			x = h.drag * under * dt;
+			e = expf (-x);
+			VectorScale (lin, e, lin);
+			VectorScale (ang, expf (-h.spin * under * dt), ang);
+			PHYS_SetVelocity (r->body[i], lin, ang);
+			// the drag takes the motion each frame after the step, which
+			// would let a frame's worth of falling through each frame however
+			// thick the liquid: its weight is let through as the drag
+			// would, so it sinks as slowly as the liquid lets it
+			if (x > 0.001f)
+				g /= x * (e / (1 - e) + 0.5f);
+
+			if (EatsAt (in) && !r->consumed)
+			{
+				VectorCopy (pos, p);
+				p[2] = top;
+				R_LiquidEating (p, in, r->burn, size, dt);
+				eatingparts++;
+				if (i == core || !eating)
+				{
+					eating = in;
+					eatline = top;
+				}
+			}
+			if (i == core && EatsAt (in))
+				coreeaten = true;
+		}
+		if (fabs (g - r->lastgravity[i]) > 0.02f)
+		{
+			PHYS_SetGravityFactor (r->body[i], g);
+			PHYS_Wake (r->body[i]);
+			r->lastgravity[i] = g;
+		}
+	}
+
+	// every part of it lying in water clouds the water round it red, a
+	// share of the whole body's seeping, freshly as it's killed, goes in or
+	// is hit there; slime eats it, and the whole body leaks hard from the
+	// parts in it (gl_waterblood.c)
+	if (numblood)
+	{
+		if (cl.time - r->wettime > 1)
+			r->bleedtime = cl.time;
+		r->wettime = cl.time;
+	}
+	for (i=0 ; i<numblood ; i++)
+	{
+		j = bloodpart[i];
+		R_WaterBloodBody (bloodat[i], bloodtop[i], bloodin[i],
+			1.0f / (bloodin[i] == CONTENTS_SLIME ? numslime : present), dt,
+			cl.time - max (max (r->starttime, r->lasthittime), r->bleedtime), BloodPiece (r, j), &r->partwet[j]);
+	}
+
+	if (splash > 0 && cl.time - r->lastsplash > 0.15)
+	{
+		// a body crashes in once, not again as each of its parts goes in
+		heard = ENTER_PIECE;
+		if (splashbody)
+		{
+			heard = ENTER_BODY;
+			if (cl.time >= r->lastcrash && cl.time - r->lastcrash < 0.75)
+				heard = ENTER_QUIET;
+			else
+				r->lastcrash = cl.time;
+		}
+		R_LiquidEnter (splashat, splashin, splash / splashsize, splashsize, heard);
+		r->lastsplash = cl.time;
+	}
+
+	// it's eaten while its trunk is in it, or half of it
+	if (!eating || r->consumed || (!coreeaten && eatingparts * 2 < r->numparts))
+		return;
+	r->burnin = eating;
+	r->burnline = eatline;
+
+	// eaten: joints let go smallest first, between 20% and 80%
+	r->burn += EatsAt (eating) * dt;
+	for (j=0 ; j<r->profile->numjoints ; j++)
+		vol[j] = r->half[r->profile->joints[j].distal][0] * r->half[r->profile->joints[j].distal][1]
+			* r->half[r->profile->joints[j].distal][2];
+	for (j=0 ; j<r->profile->numjoints ; j++)
+	{
+		if (r->joint[j] < 0)
+			continue;
+		order = 0;
+		for (k=0 ; k<r->profile->numjoints ; k++)
+			if (vol[k] < vol[j] || (vol[k] == vol[j] && k < j))
+				order++;
+		threshold = 0.2f + 0.6f * order / max (1, r->profile->numjoints - 1);
+		if (r->burn < threshold)
+			continue;
+		PHYS_DestroyConstraint (r->joint[j]);
+		r->joint[j] = -1;
+		LooseFrom (r, r->profile->joints[j].distal);
+		if (r->body[r->profile->joints[j].distal] >= 0)
+		{
+			PHYS_GetTransform (r->body[r->profile->joints[j].distal], pos, q);
+			R_RunParticleEffect (pos, up, 73, 24);
+			R_WaterBloodParting (pos);		// gushing where it gave
+		}
+	}
+
+	if (r->burn >= 1)
+	{
+		// nothing left; the entry stays so the corpse stays hidden
+		for (j=0 ; j<r->profile->numjoints ; j++)
+		{
+			PHYS_DestroyConstraint (r->joint[j]);
+			r->joint[j] = -1;
+		}
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			PHYS_DestroyBody (r->body[i]);
+			r->body[i] = -1;
+		}
+		r->consumed = true;
+	}
+}
+
+/*
+================
+PartScale
+
+What slime or lava has left of a part: loose pieces shrink away, and what
+is still joined goes at the end
+================
+*/
+static float PartScale (ragdoll_t *r, int part)
+{
+	float	from = r->looseat[part] > 0 ? r->looseat[part] : 0.85f;
+
+	if (r->burn <= from)
+		return 1;
+	return max (0.0f, 1 - (r->burn - from) / max (1 - from, 0.15f));
+}
+
+/*
+================
+FlankRoll
+
+A swimmer (the rotfish) rolls onto whichever flank is nearer the floor
+================
+*/
+static void FlankRoll (ragdoll_t *r, float dt)
+{
+	float	q[4], m[3][3], lin[3], ang[3], angle, accel, spin, d;
+	vec3_t	side, axis, up = {0, 0, 1}, pos;
+	int		trunk = r->profile->trunk, i;
+
+	if (r->gibbed || r->body[trunk] < 0)
+		return;
+	PHYS_GetTransform (r->body[trunk], pos, q);
+	QuatToMat (q, m);
+	MatVec (m, r->sidenormal, side);
+	d = DotProduct (side, up);
+	angle = acosf (Clamp (fabs (d), 0, 1));
+	if (angle <= DEG2RAD (8))
+		return;
+	if (d < 0)
+		VectorScale (up, -1, up);
+	CrossProduct (side, up, axis);
+	if (VectorNormalize (axis) < 1e-4f)
+		return;
+	PHYS_GetVelocity (r->body[trunk], lin, ang);
+	spin = DotProduct (ang, axis);
+	accel = Clamp (180 * angle - 28 * spin, -220, 220);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if (r->body[i] < 0)
+			continue;
+		PHYS_GetVelocity (r->body[i], lin, ang);
+		VectorMA (ang, accel * dt, axis, ang);
+		PHYS_SetVelocity (r->body[i], lin, ang);
+	}
+}
+
+/*
+================
+Rag_Pieces
+
+Weapons leave their hands when due; weapons and fragments that have had
+their time go
+================
+*/
+static void Rag_Pieces (ragdoll_t *r)
+{
+	ragweapon_t	*w;
+	int			i, j, frag;
+	vec3_t		pos;
+	float		q[4];
+
+	for (i=0 ; i<r->numweapons ; i++)
+	{
+		w = &r->weapons[i];
+		if (w->gone)
+			continue;
+		if (w->body < 0 && cl.time >= w->release)
+			ReleaseWeapon (r, w);
+		else if (w->body >= 0 && cl.time >= w->expire)
+		{
+			PHYS_DestroyBody (w->body);
+			w->body = -1;
+			w->gone = true;
+		}
+	}
+
+	if (!r->gibbed)
+		return;
+	for (frag=0 ; frag<r->numfrags ; frag++)
+	{
+		if (r->fragexpire[frag] <= 0 || cl.time < r->fragexpire[frag])
+			continue;
+		r->fragexpire[frag] = -1;		// gone
+		for (j=0 ; j<r->profile->numjoints ; j++)
+			if (r->partfrag[r->profile->joints[j].distal] == frag)
+			{
+				PHYS_DestroyConstraint (r->joint[j]);
+				r->joint[j] = -1;
+			}
+		for (i=0 ; i<r->numparts ; i++)
+			if (r->partfrag[i] == frag && r->body[i] >= 0)
+			{
+				PHYS_GetTransform (r->body[i], pos, q);
+				R_WaterBloodGone (&pos, 1, BloodPiece (r, i), 1);		// its blood in the water goes with it
+				PHYS_DestroyBody (r->body[i]);
+				r->body[i] = -1;
+			}
+		// a weapon whose hand has gone goes with it
+		for (i=0 ; i<r->numweapons ; i++)
+			if (r->weapons[i].body < 0 && r->partfrag[r->weapons[i].hand] == frag)
+				r->weapons[i].gone = true;
+	}
+}
+
+/*
+================
+Rag_Bleed
+
+A body splashes blood where it strikes something hard: a whole one once
+at a time, where its part struck hardest, and a part not again for half a
+second.  A gibbed body's fragments splash where each strikes, and pool it
+where they come to rest, the head and the trunk more
+================
+*/
+static int FragPart (ragdoll_t *r, int frag)
+{
+	int	i;
+
+	i = r->profile->head;
+	if (i >= 0 && r->partfrag[i] == frag && r->body[i] >= 0)
+		return i;
+	for (i=0 ; i<r->numparts ; i++)
+		if (r->partfrag[i] == frag && r->body[i] >= 0)
+			return i;
+	return -1;
+}
+
+static void Rag_Bleed (ragdoll_t *r, float dt)
+{
+	int		frag, part, best;
+	float	pos[3], q[4], lin[3], ang[3], was, size, hard, hardest, reach;
+	vec3_t	d, knock;
+
+	if (ENHANCED (r_blood) <= 0)
+		return;
+	if (!r->gibbed)
+	{
+		best = -1;
+		hardest = 0;
+		for (part=0 ; part<r->numparts ; part++)
+		{
+			if (r->body[part] < 0)
+				continue;
+			PHYS_GetVelocity (r->body[part], lin, ang);
+			was = Length (r->partvel[part]);
+			VectorSubtract (lin, r->partvel[part], d);
+			hard = Length (d);
+			if (was > 80 && hard > max (was * 0.5f, 120) && hard > hardest
+				&& cl.time - r->partknock[part] > 0.5 && cl.time - r->lastknock > 0.25)
+			{
+				best = part;
+				hardest = hard;
+				VectorCopy (r->partvel[part], knock);
+			}
+			VectorCopy (lin, r->partvel[part]);
+		}
+		if (best >= 0)
+		{
+			PHYS_GetTransform (r->body[best], pos, q);
+			reach = max (r->half[best][0], max (r->half[best][1], r->half[best][2]));
+			R_MarkKnock (pos, knock, Length (knock) * dt + reach + 8);
+			r->partknock[best] = r->lastknock = cl.time;
+		}
+		return;
+	}
+	for (frag=0 ; frag<r->numfrags ; frag++)
+	{
+		if (r->fragexpire[frag] < 0 || (part = FragPart (r, frag)) < 0)
+			continue;
+		PHYS_GetTransform (r->body[part], pos, q);
+		PHYS_GetVelocity (r->body[part], lin, ang);
+
+		// a knock: what it was doing changed hard
+		was = Length (r->fragvel[frag]);
+		VectorSubtract (lin, r->fragvel[frag], d);
+		if (was > 80 && Length (d) > max (was * 0.5f, 120))
+			R_MarkKnock (pos, r->fragvel[frag], was * dt + 24);
+		VectorCopy (lin, r->fragvel[frag]);
+
+		// at rest: a pool under it
+		if (Length (lin) > 2 && PHYS_IsActive (r->body[part]))
+			r->fragstill[frag] = 0;
+		else if (!r->fragstill[frag])
+			r->fragstill[frag] = cl.time;
+		else if (!r->fragpooled[frag] && cl.time - r->fragstill[frag] > 0.4)
+		{
+			r->fragpooled[frag] = true;
+			if (part == r->profile->head)
+				size = RandomRange (12, 16);
+			else if (frag == 0)
+				size = RandomRange (14, 20);
+			else
+				size = RandomRange (4, 7);
+			R_MarkPool (pos, size, 48);
+		}
+	}
+}
+
+/*
+================
+Living
+
+What the server has alive: a monster or a player
+================
+*/
+static qboolean Living (int entnum)
+{
+	edict_t	*e;
+
+	if (!sv.active || entnum < 1 || entnum >= sv.num_edicts)
+		return false;
+	e = EDICT_NUM (entnum);
+	if (e->free || e->v.health <= 0 || e->v.deadflag)
+		return false;
+	return ((int)e->v.flags & (FL_MONSTER | FL_CLIENT)) != 0;
+}
+
+/*
+================
+KeepLiving
+
+The living drawn nearest the view, as many as cl_liverigs, are on their
+rigs the whole time: each has one from when it's first drawn, made from
+the pose shown.  One that falls out of them, or out of sight, fades back
+into its animation as a hit one does, unless it's still reacting.  A rig
+already made counts as a little nearer, so two at the edge don't trade
+places every frame.  Two are made a frame at most.
+================
+*/
+static void KeepLiving (void)
+{
+	static int		cand[MAX_EDICTS];
+	static float	dist[MAX_EDICTS];
+	entity_t	*ent;
+	aliashdr_t	*hdr;
+	ragdoll_t	*r;
+	vec3_t		d;
+	int			want, n, i, j, best, started;
+	float		x;
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		ragdolls[i].kept = false;
+	want = (int)Clamp (cl_liverigs.value, 0, MAX_LIVERIGS - 8);
+	if (!want || !ENHANCED (cl_hitreactions))
+		return;
+
+	n = 0;
+	for (i=1 ; i<cl.num_entities && i<MAX_EDICTS ; i++)
+	{
+		ent = &cl_entities[i];
+		if (!ent->model || ent->model->type != mod_alias || ent->msgtime != cl.mtime[0]
+			|| ent->lerpmodel != ent->model || cl.time - ent->viewseen > 0.1 || !Living (i))
+			continue;		// in sight lately: drawn in the view, not just posed for a shadow
+		// your own body only where it's seen (its shadow poses it too)
+		if (i == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
+			continue;
+		r = Rag_ForEntity (i);
+		if (r && !r->live)
+			continue;
+		hdr = (aliashdr_t *)Mod_Extradata (ent->model);
+		if (hdr->numverts > MAX_RAGVERTS || hdr->numtris > MAX_RAGTRIS || !ProfileFor (ent->model, hdr))
+			continue;
+		VectorSubtract (ent->origin, r_refdef.vieworg, d);
+		cand[n] = i;
+		dist[n] = Length (d) * (r ? 0.8f : 1);
+		n++;
+	}
+
+	// the nearest first
+	started = 0;
+	for (j=0 ; j<want && j<n ; j++)
+	{
+		best = j;
+		for (i=j+1 ; i<n ; i++)
+			if (dist[i] < dist[best])
+				best = i;
+		i = cand[j];
+		cand[j] = cand[best];
+		cand[best] = i;
+		x = dist[j];
+		dist[j] = dist[best];
+		dist[best] = x;
+
+		r = Rag_ForEntity (cand[j]);
+		if (!r && started < 2)
+		{
+			r = Rag_StartLive (cand[j]);
+			started++;
+		}
+		if (r && r->live && r->fade <= 0)
+			r->kept = true;
+	}
+}
+
+void Rag_Update (float dt)
+{
+	ragdoll_t	*r;
+	int			i, k;
+	qboolean	awake;
+	float		lin[3], ang[3];
+
+	if (!cl.worldmodel)
+		return;
+	if (!ENHANCED (cl_ragdolls))
+	{
+		for (i=0 ; i<MAX_RAGDOLLS ; i++)
+			if (ragdolls[i].active && ragdolls[i].entnum < 0)
+				Rag_Clear (&ragdolls[i]);		// nothing of it left
+			else if (ragdolls[i].active)
+				Rag_Remove (&ragdolls[i]);		// the game's corpse shows again
+		return;
+	}
+
+	Rag_CheckOwners ();
+	if (cl.paused || dt <= 0)
+		return;
+	KeepLiving ();
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		if (ragdolls[i].active)
+			break;
+	if (i == MAX_RAGDOLLS)
+		return;
+
+	Rag_Projectiles ();
+	Rag_UpdateBrushes (dt);
+	CPU_Begin (CPU_RIGS);
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		if (ragdolls[i].active && ragdolls[i].live)
+			LiveDrive (&ragdolls[i], dt);
+	CPU_End (CPU_RIGS);
+	CPU_Begin (CPU_PHYSICS);
+	PHYS_SetWorkers ((int)cl_physthreads.value);
+	PHYS_Step (dt, sv.active ? sv_gravity.value : 800.0f);
+	CPU_End (CPU_PHYSICS);
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+	{
+		r = &ragdolls[i];
+		if (!r->active)
+			continue;
+		if (r->live)
+		{
+			LiveSettle (r, dt);
+			continue;
+		}
+
+		Rag_Pieces (r);
+		Rag_Bleed (r, dt);
+		Rag_Liquids (r, dt);
+		if (r->swims && !r->resting)
+			FlankRoll (r, dt);
+
+		awake = false;
+		for (k=0 ; k<r->numparts ; k++)
+			if (r->body[k] >= 0 && PHYS_IsActive (r->body[k]))
+				awake = true;
+		for (k=0 ; k<r->numweapons ; k++)
+			if (r->weapons[k].body >= 0 && PHYS_IsActive (r->weapons[k].body))
+				awake = true;
+
+		if (awake)
+		{
+			r->quiettime = 0;
+			r->resting = false;
+			// the first real knock ends the soft landing
+			if (r->gentle && r->body[0] >= 0)
+			{
+				PHYS_GetVelocity (r->body[0], lin, ang);
+				if (DotProduct (lin, lin) > 400 * 400)
+				{
+					for (k=0 ; k<r->numparts ; k++)
+						if (r->body[k] >= 0)
+							PHYS_SetRestitution (r->body[k], 0.1f);
+					r->gentle = false;
+				}
+			}
+		}
+		else if (!r->quiettime)
+			r->quiettime = cl.time;
+		else if (cl.time - r->quiettime > REST_TIME)
+			r->resting = true;
+	}
+}
+
+/*
+================
+Rag_HidesEntity
+
+An entity isn't drawn while a body stands in for it, dead or living on
+its rig, nor a gib or head lava or slime has eaten all of (R_PieceGone);
+the body draws itself and casts its shadow.  A body gibbed apart from its
+head (headapart) leaves QuakeC's thrown head to be seen.  Whose effects in
+liquids are the body's: Rag_DeadStandsIn
+================
+*/
+qboolean Rag_HidesEntity (int entnum)
+{
+	ragdoll_t	*r = Rag_ForEntity (entnum);
+
+	return (r && !r->headapart) || R_PieceGone (entnum);
+}
+
+/*
+================
+Rag_DeadStandsIn
+
+A dead body stands in for it, whose parts go into liquids, smoke and are
+eaten there, or it's eaten (R_PieceGone); not a living rig, whose entity
+keeps the living's own effects in liquids (gl_liquidfx.c)
+================
+*/
+qboolean Rag_DeadStandsIn (int entnum)
+{
+	ragdoll_t	*r = Rag_ForEntity (entnum);
+
+	return (r && !r->live && !r->headapart) || R_PieceGone (entnum);
+}
+
+/*
+================
+Rag_BodyFor
+
+The body standing in for an entity, as the ragdoll review watches it
+(gl_ragreview.c): where its parts are and the middle of their bounds,
+and whether it's a living rig, gibbed or eaten.  False for none.
+================
+*/
+qboolean Rag_BodyFor (int entnum, ragbody_t *b)
+{
+	ragdoll_t	*r = Rag_ForEntity (entnum);
+	float		q[4], *p;
+	int			i, k;
+
+	if (!r)
+		return false;
+	memset (b, 0, sizeof(*b));
+	b->live = r->live;
+	b->gibbed = r->gibbed;
+	b->consumed = r->consumed;
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if (r->body[i] < 0)
+			continue;
+		p = b->part[b->numparts];
+		PHYS_GetTransform (r->body[i], p, q);
+		for (k=0 ; k<3 ; k++)
+		{
+			if (!b->numparts || p[k] < b->mins[k])
+				b->mins[k] = p[k];
+			if (!b->numparts || p[k] > b->maxs[k])
+				b->maxs[k] = p[k];
+		}
+		b->numparts++;
+	}
+	for (k=0 ; k<3 ; k++)
+		b->center[k] = 0.5f * (b->mins[k] + b->maxs[k]);
+	return true;
+}
+
+/*
+================
+Rag_ClearFor
+
+The body standing in for an entity taken away at once, the review's
+scene being over
+================
+*/
+void Rag_ClearFor (int entnum)
+{
+	ragdoll_t	*r = Rag_ForEntity (entnum);
+
+	if (r && r->live)
+		Rag_Remove (r);
+	else if (r)
+		Rag_Clear (r);
+}
+
+/*
+================
+Rag_DeathVelocity
+
+The speed a death QuakeC has just reported starts its body with, in
+place of the one it died with: the review gives the same launch to scenes
+it compares (gl_ragreview.c).  Before the events are applied (host.c).
+================
+*/
+void Rag_DeathVelocity (int entnum, vec3_t velocity)
+{
+	int		i;
+
+	for (i=0 ; i<numevents ; i++)
+		if (events[i].type == REV_DEATH && events[i].ent == entnum)
+			VectorCopy (velocity, events[i].velocity);
+}
+
+/*
+=============================================================================
+
+DRAWING
+
+=============================================================================
+*/
+
+static void BodyXform (int body, vec3_t startpos, float startrot[3][3], xform_t *x)
+{
+	float	cur[3][3], q[4];
+
+	x->ok = body >= 0;
+	x->scale = 1;
+	if (!x->ok)
+		return;
+	PHYS_GetTransform (body, x->to, q);
+	QuatToMat (q, cur);
+	MatMulTranspose (cur, startrot, x->rot);
+	VectorCopy (startpos, x->from);
+}
+
+/*
+================
+PoseRagdoll
+
+Where every triangle of a body is this frame, worked out once and drawn
+as often as it's needed: in the view, and into the shadows of lights
+(gl_shadow.c)
+================
+*/
+typedef struct
+{
+	int			frame;			// r_framecount it was posed for
+	qboolean	anyvisible;
+	vec3_t		mins, maxs;
+	vec3_t		corners[MAX_RAGTRIS][3];
+	vec3_t		facenormals[MAX_RAGTRIS];
+	vec3_t		normals[MAX_RAGVERTS];
+	byte		visible[MAX_RAGTRIS], smooth[MAX_RAGTRIS];
+	xform_t		parts[RAG_MAXPARTS];
+	qboolean	heldok;			// the held weapon shows, here
+	float		heldplace[3][4];
+} ragpose_t;
+
+static ragpose_t	ragposes[MAX_RAGDOLLS];
+
+// the held weapon's place in the captured pose, carried on by x
+static void HeldXform (ragpose_t *pose, xform_t *x, float place[3][4])
+{
+	vec3_t	d;
+	int		i, j, k;
+
+	pose->heldok = x->ok;
+	if (!x->ok)
+		return;
+	for (i=0 ; i<3 ; i++)
+	{
+		for (j=0 ; j<3 ; j++)
+		{
+			pose->heldplace[i][j] = 0;
+			for (k=0 ; k<3 ; k++)
+				pose->heldplace[i][j] += x->scale * x->rot[i][k] * place[k][j];
+		}
+		d[i] = place[i][3] - x->from[i];
+	}
+	for (i=0 ; i<3 ; i++)
+		pose->heldplace[i][3] = x->to[i] + x->scale * DotProduct (x->rot[i], d);
+	// room for it in the bounds
+	for (k=0 ; k<3 ; k++)
+	{
+		pose->mins[k] = min (pose->mins[k], pose->heldplace[k][3] - 24);
+		pose->maxs[k] = max (pose->maxs[k], pose->heldplace[k][3] + 24);
+	}
+}
+
+static qboolean HeldHides (ragdoll_t *r, mtriangle_t *tri)
+{
+	const byte	*vp;
+
+	if (!r->held || !(vp = R_HeldParts (r->model)))
+		return false;
+	return vp[tri->vertindex[0]] == HP_GUN || vp[tri->vertindex[0]] == HP_FLASH;
+}
+
+static int DrawCornerPart (ragdoll_t *r, mtriangle_t *tri, int t, int corner);
+static float BodyAlpha (ragdoll_t *r);
+
+static ragpose_t *PoseRagdoll (ragdoll_t *r)
+{
+	ragpose_t	*pose = &ragposes[r - ragdolls];
+	xform_t		*parts = pose->parts, weapons[MAX_RAGWEAPONS];
+	aliashdr_t	*hdr;
+	mtriangle_t	*tris;
+	ragweapon_t	*w;
+	influence_t	*inf;
+	vec3_t		a, b, sum, p;
+	int			i, j, k, v;
+
+	if (pose->frame == r_framecount)
+		return pose;
+	pose->frame = r_framecount;
+	pose->anyvisible = false;
+	if (r->consumed)
+		return pose;
+
+	hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+
+	// a living rig: the animation carried by its parts
+	if (r->live)
+	{
+		const byte	*vp = R_HeldParts (r->model);
+		vec3_t		flashmove;
+		qboolean	flash;
+		int			kind;
+
+		LiveDrawVerts (r, r->drawverts);
+
+		// a weapon of its own in place of its gun, as the animation would
+		// show it (R_HeldLiving), its own gun's flash moved out to its barrel
+		pose->heldok = vp && r->held && R_HeldLiving (r->model, r->held, r->pose1, r->drawverts,
+			pose->heldplace, flashmove, &flash);
+
+		VectorSet (pose->mins, 1e9, 1e9, 1e9);
+		VectorSet (pose->maxs, -1e9, -1e9, -1e9);
+		for (v=0 ; v<r->numverts ; v++)
+			for (k=0 ; k<3 ; k++)
+			{
+				pose->mins[k] = min (pose->mins[k], r->drawverts[v][k]);
+				pose->maxs[k] = max (pose->maxs[k], r->drawverts[v][k]);
+			}
+		if (pose->heldok)
+			for (k=0 ; k<3 ; k++)
+			{
+				pose->mins[k] = min (pose->mins[k], pose->heldplace[k][3] - 24);
+				pose->maxs[k] = max (pose->maxs[k], pose->heldplace[k][3] + 24);
+			}
+		memset (pose->normals, 0, r->numverts * sizeof(vec3_t));
+		for (i=0 ; i<r->numtris ; i++)
+		{
+			kind = pose->heldok ? vp[tris[i].vertindex[0]] : HP_BODY;
+			pose->visible[i] = kind != HP_GUN && (kind != HP_FLASH || flash);
+			for (j=0 ; j<3 ; j++)
+			{
+				VectorCopy (r->drawverts[tris[i].vertindex[j]], pose->corners[i][j]);
+				if (kind == HP_FLASH)
+					VectorAdd (pose->corners[i][j], flashmove, pose->corners[i][j]);
+			}
+			VectorSubtract (pose->corners[i][1], pose->corners[i][0], a);
+			VectorSubtract (pose->corners[i][2], pose->corners[i][0], b);
+			CrossProduct (b, a, sum);		// Quake's triangles wind clockwise
+			for (j=0 ; j<3 ; j++)
+				VectorAdd (pose->normals[tris[i].vertindex[j]], sum, pose->normals[tris[i].vertindex[j]]);
+		}
+		pose->anyvisible = true;
+		return pose;
+	}
+
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		BodyXform (r->body[i], r->startpos[i], r->startrot[i], &parts[i]);
+		if (r->burn > 0)
+			parts[i].scale = PartScale (r, i);
+	}
+	for (i=0 ; i<r->numweapons ; i++)
+	{
+		w = &r->weapons[i];
+		if (w->gone)
+			weapons[i].ok = false;
+		else if (w->body >= 0)
+			BodyXform (w->body, w->startpos, w->startrot, &weapons[i]);
+		else
+			weapons[i] = parts[w->hand];	// still in the hand
+	}
+
+	// an intact body bends at its seams
+	if (!r->gibbed)
+		for (v=0 ; v<r->numverts ; v++)
+		{
+			inf = &r->influence[v];
+			VectorClear (sum);
+			for (k=0 ; k<inf->count ; k++)
+				if (parts[inf->part[k]].ok)
+				{
+					ApplyXform (&parts[inf->part[k]], r->verts[v], p);
+					VectorMA (sum, inf->weight[k], p, sum);
+				}
+			VectorCopy (sum, r->drawverts[v]);
+		}
+
+	// every corner from the piece it belongs to
+	memset (pose->normals, 0, r->numverts * sizeof(vec3_t));
+	VectorSet (pose->mins, 1e9, 1e9, 1e9);
+	VectorSet (pose->maxs, -1e9, -1e9, -1e9);
+	for (i=0 ; i<r->numtris ; i++)
+	{
+		xform_t	*x = NULL;
+
+		pose->visible[i] = 0;
+		pose->smooth[i] = 0;
+		if (HeldHides (r, &tris[i]) || r->triflash[i])
+			continue;
+		if (r->triweapon[i])
+		{
+			x = &weapons[r->triweapon[i] - 1];
+			if (!x->ok)
+				continue;
+		}
+		else if (r->gibbed && r->fragexpire[r->trifrag[i]] < 0)
+			continue;
+
+		for (j=0 ; j<3 ; j++)
+		{
+			v = tris[i].vertindex[j];
+			if (x)
+				ApplyXform (x, r->verts[v], pose->corners[i][j]);
+			else if (r->gibbed)
+			{
+				k = DrawCornerPart (r, &tris[i], i, j);
+				if (!parts[k].ok)
+					break;
+				ApplyXform (&parts[k], r->verts[v], pose->corners[i][j]);
+			}
+			else
+				VectorCopy (r->drawverts[v], pose->corners[i][j]);
+			for (k=0 ; k<3 ; k++)
+			{
+				pose->mins[k] = min (pose->mins[k], pose->corners[i][j][k]);
+				pose->maxs[k] = max (pose->maxs[k], pose->corners[i][j][k]);
+			}
+		}
+		if (j < 3)
+			continue;
+		pose->visible[i] = 1;
+		pose->anyvisible = true;
+
+		VectorSubtract (pose->corners[i][1], pose->corners[i][0], a);
+		VectorSubtract (pose->corners[i][2], pose->corners[i][0], b);
+		CrossProduct (b, a, pose->facenormals[i]);		// Quake's triangles wind clockwise
+		if (!x && !r->gibbed)
+		{
+			pose->smooth[i] = 1;
+			for (j=0 ; j<3 ; j++)
+				VectorAdd (pose->normals[tris[i].vertindex[j]], pose->facenormals[i],
+					pose->normals[tris[i].vertindex[j]]);
+		}
+		VectorNormalize (pose->facenormals[i]);
+	}
+	pose->heldok = false;
+	if (r->held && r->heldweapon >= 0)
+		HeldXform (pose, &weapons[r->heldweapon], r->heldplace);
+	if (pose->heldok)
+		pose->anyvisible = true;
+	return pose;
+}
+
+/*
+================
+Rag_DrawnVerts
+
+A living entity's mesh as it was drawn just now, in the world, by the
+model's own vertices: its rig's, reacting to a hit, or its animation's.
+False if it wasn't drawn.
+================
+*/
+qboolean Rag_DrawnVerts (int entnum, model_t *model, vec3_t *out)
+{
+	entity_t	*ent;
+	ragdoll_t	*r;
+	int			pose0, pose1;
+	float		blend;
+
+	if (entnum <= 0 || entnum >= MAX_EDICTS || !model || model->type != mod_alias)
+		return false;
+	ent = &cl_entities[entnum];
+	if (!ShownPose (ent, model, &pose0, &pose1, &blend))
+		return false;
+	r = Rag_ForEntity (entnum);
+	if (r && r->live && r->model == model && r->numverts)
+	{
+		PoseRagdoll (r);
+		memcpy (out, r->drawverts, r->numverts * sizeof(vec3_t));
+		return true;
+	}
+	CapturePose (ent, (aliashdr_t *)Mod_Extradata (model), pose0, pose1, blend, out);
+	return true;
+}
+
+/*
+================
+WoundBody
+
+A hit on a body marks its skin where it meets it, as it lies (gl_wounds.c)
+================
+*/
+static void WoundBody (ragdoll_t *r, vec3_t start, vec3_t end, vec3_t hint, woundkind_t kind, float damage)
+{
+	ragpose_t	*pose = PoseRagdoll (r);
+
+	if (pose->anyvisible)
+		r->wounds = R_WoundsBody (r->wounds, r->model, r->entnum, pose->corners, pose->visible,
+			start, end, hint, kind, damage);
+}
+
+/*
+================
+Rag_DrawCaster
+
+One body as bare triangles, for its shadow: runs of the triangles shown,
+straight from where they were posed
+================
+*/
+void Rag_DrawCaster (int i)
+{
+	ragdoll_t	*r;
+	ragpose_t	*pose;
+	int			t, first;
+
+	if (i < 0 || i >= MAX_RAGDOLLS || !ENHANCED (cl_ragdolls) || !ragdolls[i].active)
+		return;
+	r = &ragdolls[i];
+	pose = PoseRagdoll (r);
+	if (!pose->anyvisible)
+		return;
+	glEnableClientState (GL_VERTEX_ARRAY);
+	glVertexPointer (3, GL_FLOAT, 0, pose->corners);
+	for (t=0 ; t<r->numtris ; )
+	{
+		while (t < r->numtris && !pose->visible[t])
+			t++;
+		first = t;
+		while (t < r->numtris && pose->visible[t])
+			t++;
+		if (t > first)
+			glDrawArrays (GL_TRIANGLES, first*3, (t - first)*3);
+	}
+	glDisableClientState (GL_VERTEX_ARRAY);
+	if (pose->heldok)
+		R_HeldDrawPlaced (r->held, pose->heldplace, 0, NULL, true);
+}
+
+/*
+================
+Rag_CasterBounds
+
+Where each body is, for choosing which lights cast shadows, and the
+entity a living one stands in for (0 for the dead, whose entity may have
+gone to something else); false past the last
+================
+*/
+qboolean Rag_CasterBounds (int i, vec3_t mins, vec3_t maxs, int *entnum)
+{
+	ragpose_t	*pose;
+
+	if (i < 0 || i >= MAX_RAGDOLLS || !ENHANCED (cl_ragdolls))
+		return false;
+	*entnum = ragdolls[i].active && ragdolls[i].live ? ragdolls[i].entnum : 0;
+	if (!ragdolls[i].active || BodyAlpha (&ragdolls[i]) <= 0)
+	{
+		VectorSet (mins, 1, 1, 1);
+		VectorSet (maxs, -1, -1, -1);		// empty
+		return true;
+	}
+	pose = PoseRagdoll (&ragdolls[i]);
+	if (!pose->anyvisible)
+	{
+		VectorSet (mins, 1, 1, 1);
+		VectorSet (maxs, -1, -1, -1);
+		return true;
+	}
+	VectorCopy (pose->mins, mins);
+	VectorCopy (pose->maxs, maxs);
+	return true;
+}
+
+static int DrawCornerPart (ragdoll_t *r, mtriangle_t *tri, int t, int corner)
+{
+	int		part = r->influence[tri->vertindex[corner]].part[0];
+
+	return r->partfrag[part] == r->trifrag[t] ? part : r->tripart[t];
+}
+
+extern int		playertextures;
+extern cvar_t	gl_nocolors;
+
+/*
+================
+DrawRagdoll
+
+Each piece in the light where it lies: once a body's been cut apart its
+pieces may lie rooms apart, and a weapon thrown loose lies where it fell,
+so they're lit from the boxes around them, not all from the middle of
+everything (which could hang over a slime pit and turn them all green)
+================
+*/
+#define	LIGHT_GROUPS	(RAG_MAXPARTS + MAX_RAGWEAPONS)
+
+typedef struct
+{
+	qboolean	used;
+	vec3_t		mins, maxs;
+	float		shadelight;
+	vec3_t		tint, enhlight;
+	float		cube[18];		// the enhanced light on each side (R_ModelCube)
+	qboolean	cubed;
+	float		share[SHADOW_SLOTS + 1];
+} raglight_t;
+
+// the light a weapon takes: its own once it's thrown loose, else that of
+// the hand holding it
+static int WeaponGroup (ragdoll_t *r, int w)
+{
+	int		frag;
+
+	if (r->weapons[w].body >= 0)
+		return RAG_MAXPARTS + w;
+	frag = r->gibbed ? r->partfrag[r->weapons[w].hand] : 0;
+	return frag < RAG_MAXPARTS ? frag : 0;
+}
+
+// a triangle's: its weapon's, else its piece's once cut apart, else the body's
+static int TriGroup (ragdoll_t *r, int tri)
+{
+	if (r->triweapon[tri])
+		return WeaponGroup (r, r->triweapon[tri] - 1);
+	return r->gibbed && r->trifrag[tri] < RAG_MAXPARTS ? r->trifrag[tri] : 0;
+}
+
+static void GrowLight (raglight_t *g, vec3_t p)
+{
+	int		k;
+
+	g->used = true;
+	for (k=0 ; k<3 ; k++)
+	{
+		g->mins[k] = min (g->mins[k], p[k]);
+		g->maxs[k] = max (g->maxs[k], p[k]);
+	}
+}
+
+// the light in a box, as an alias model is lit; key tells the box from
+// others'
+static void BoxLight (raglight_t *g, uintptr_t key)
+{
+	extern msurface_t	*lightsurf;
+	extern vec3_t		lightspot;
+	extern int			lightds, lightdt;
+	vec3_t		center, a;
+	float		ambient, l;
+	int			i;
+
+	VectorAdd (g->mins, g->maxs, center);
+	VectorScale (center, 0.5f, center);
+	ambient = g->shadelight = R_LightPointBox (g->mins, g->maxs);
+	R_LightPointTint (g->tint);
+	E_LightPoint (lightsurf, lightds, lightdt, g->enhlight);
+	if (Mod_PointInLeaf (center, cl.worldmodel)->contents == CONTENTS_SOLID)
+		g->cubed = false;
+	else
+		g->cubed = R_ModelCube (key, center, g->cube);
+	for (i=0 ; i<MAX_DLIGHTS && !g->cubed ; i++)		// the cube has them, from where they are
+		if (cl_dlights[i].die >= cl.time)
+		{
+			VectorSubtract (center, cl_dlights[i].origin, a);
+			l = cl_dlights[i].radius - Length (a);
+			if (l > 0)
+			{
+				ambient += l;
+				g->shadelight += l;
+				l = r_maplights.value * pow (l / 128.0, 2.2);
+				g->enhlight[0] += l * cl_dlights[i].color[0];
+				g->enhlight[1] += l * cl_dlights[i].color[1];
+				g->enhlight[2] += l * cl_dlights[i].color[2];
+			}
+		}
+	if (ambient > 128)
+		ambient = 128;
+	if (ambient + g->shadelight > 192)
+		g->shadelight = 192 - ambient;
+	g->shadelight /= 200.0f;
+	R_ShadowShares (lightsurf ? lightspot : center, g->enhlight, g->share);
+}
+
+static void DrawRagdoll (ragdoll_t *r)
+{
+	static raglight_t	lights[LIGHT_GROUPS];
+	static byte		trigroup[MAX_RAGTRIS];
+	static vec3_t	capverts[MAX_CAPTRIS][3];
+	static byte		capok[MAX_CAPTRIS];
+	ragpose_t	*pose = PoseRagdoll (r);
+	xform_t		*parts = pose->parts;
+	aliashdr_t	*hdr;
+	mtriangle_t	*tris;
+	stvert_t	*st;
+	raglight_t	*g;
+	ragcap_t	*cap;
+	vec3_t		n, lightdir = {0.577f, 0.0f, 0.816f};
+	float		s, t, dots, l;
+	int			i, j, k, v, texnum, held = -1;
+
+	hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+	st = (stvert_t *)((byte *)hdr + hdr->srcstverts);
+
+	if (r->consumed || !pose->anyvisible)
+		return;
+	if (R_CullBox (pose->mins, pose->maxs))
+		return;
+
+	// the box around each piece, and its light
+	for (k=0, g=lights ; k<LIGHT_GROUPS ; k++, g++)
+	{
+		g->used = false;
+		VectorSet (g->mins, 1e9, 1e9, 1e9);
+		VectorSet (g->maxs, -1e9, -1e9, -1e9);
+	}
+	for (i=0 ; i<r->numtris ; i++)
+	{
+		if (!pose->visible[i])
+			continue;
+		trigroup[i] = TriGroup (r, i);
+		for (j=0 ; j<3 ; j++)
+			GrowLight (&lights[trigroup[i]], pose->corners[i][j]);
+	}
+	for (i=0, cap=r->caps ; r->gibbed && i<r->numcaps ; i++, cap++)
+	{
+		capok[i] = false;
+		if (r->fragexpire[cap->frag] < 0 || cap->frag < 0 || cap->frag >= RAG_MAXPARTS)
+			continue;
+		for (j=0 ; j<3 && parts[cap->part[j]].ok ; j++)
+			ApplyXform (&parts[cap->part[j]], cap->pos[j], capverts[i][j]);
+		if (j < 3)
+			continue;
+		capok[i] = true;
+		for (j=0 ; j<3 ; j++)
+			GrowLight (&lights[cap->frag], capverts[i][j]);
+	}
+	if (pose->heldok && r->heldweapon >= 0)
+	{
+		// the model's own gun is hidden for it: lit where it's placed
+		held = WeaponGroup (r, r->heldweapon);
+		if (!lights[held].used)
+			for (k=0 ; k<3 ; k++)
+			{
+				lights[held].mins[k] = pose->heldplace[k][3] - 8;
+				lights[held].maxs[k] = pose->heldplace[k][3] + 8;
+			}
+		lights[held].used = true;
+	}
+	for (k=0, g=lights ; k<LIGHT_GROUPS ; k++, g++)
+		if (g->used)
+			BoxLight (g, (uintptr_t)r + k);
+	texnum = hdr->gl_texturenum[r->skinnum < hdr->numskins && r->skinnum >= 0 ? r->skinnum : 0][(int)(cl.time*10) & 3];
+	if (r->playerslot >= 0 && !gl_nocolors.value)
+		texnum = playertextures + r->playerslot;
+
+	GL_DisableMultitexture ();
+	GL_Bind (texnum);
+	glShadeModel (GL_SMOOTH);
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	GLSL_UseAlias ();
+	R_WoundsBind (r->wounds);
+	if (r->burnin)
+		GLSL_SetModelBurn (r->burn, r->burnline, r->burnin);
+
+	for (k=0, g=lights ; k<LIGHT_GROUPS ; k++, g++)
+	{
+		if (!g->used)
+			continue;
+		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
+		GLSL_SetModelShadow (g->share);
+		glBegin (GL_TRIANGLES);
+		for (i=0 ; i<r->numtris ; i++)
+		{
+			if (!pose->visible[i] || trigroup[i] != k)
+				continue;
+			for (j=0 ; j<3 ; j++)
+			{
+				v = tris[i].vertindex[j];
+				s = st[v].s;
+				t = st[v].t;
+				if (!tris[i].facesfront && st[v].onseam)
+					s += hdr->skinwidth / 2;
+				if (pose->smooth[i])
+				{
+					VectorCopy (pose->normals[v], n);
+					VectorNormalize (n);
+				}
+				else
+					VectorCopy (pose->facenormals[i], n);
+				// Quake's shading runs about 0.7 to 2 across a model
+				glNormal3fv (n);
+				dots = 1.35f + 0.65f * DotProduct (n, lightdir);
+				l = dots * g->shadelight * 0.5f;
+				glColor4f (l * g->tint[0], l * g->tint[1], l * g->tint[2], dots * 0.5f);
+				glTexCoord2f ((s + 0.5f) / hdr->skinwidth, (t + 0.5f) / hdr->skinheight);
+				glVertex3fv (pose->corners[i][j]);
+			}
+		}
+		glEnd ();
+	}
+	if (held >= 0)
+	{
+		g = &lights[held];
+		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
+		GLSL_SetModelShadow (g->share);
+		R_HeldDrawPlaced (r->held, pose->heldplace, g->shadelight, g->tint, false);
+	}
+
+	// the cut rims, seen from either side
+	if (r->gibbed && r->numcaps)
+	{
+		GLSL_SetModelWounds (0);
+		GL_Bind (capstexture);
+		for (k=0, g=lights ; k<RAG_MAXPARTS ; k++, g++)
+		{
+			if (!g->used)
+				continue;
+			GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
+			GLSL_SetModelShadow (g->share);
+			l = g->shadelight * 0.6f;
+			glColor4f (l * g->tint[0], l * g->tint[1], l * g->tint[2], 0.6f);
+			glBegin (GL_TRIANGLES);
+			for (i=0, cap=r->caps ; i<r->numcaps ; i++, cap++)
+			{
+				if (!capok[i] || cap->frag != k)
+					continue;
+				for (j=0 ; j<6 ; j++)
+				{
+					v = j < 3 ? j : 5 - j;
+					glTexCoord2f (cap->st[v][0], cap->st[v][1]);
+					glVertex3fv (capverts[i][v]);
+				}
+			}
+			glEnd ();
+		}
+	}
+
+	GLSL_Disable ();
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glShadeModel (GL_FLAT);
+	glColor4f (1, 1, 1, 1);
+}
+
+/*
+================
+DrawLiveRig
+
+A living rig drawn as its model would be: the same light, skin and
+shading, the vertices where the rig has them
+================
+*/
+static void DrawLiveRig (ragdoll_t *r)
+{
+	entity_t	*ent = &cl_entities[r->entnum];
+	aliashdr_t	*hdr;
+	mtriangle_t	*tris;
+	stvert_t	*st;
+	trivertx_t	*n0, *n1;
+	vec3_t		mins, maxs, enhlight, nrm;
+	float		s, t, d, l, share[SHADOW_SLOTS + 1];
+	int			i, j, k, v, texnum;
+
+	hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+	st = (stvert_t *)((byte *)hdr + hdr->srcstverts);
+	n0 = (trivertx_t *)((byte *)hdr + hdr->srcverts) + r->pose0 * hdr->numverts;
+	n1 = (trivertx_t *)((byte *)hdr + hdr->srcverts) + r->pose1 * hdr->numverts;
+
+	PoseRagdoll (r);	// fills drawverts
+	VectorCopy (ragposes[r - ragdolls].mins, mins);
+	VectorCopy (ragposes[r - ragdolls].maxs, maxs);
+	if (R_CullBox (mins, maxs))
+		return;
+	ent->viewseen = cl.time;		// in sight, as its body (KeepLiving)
+
+	R_AliasLighting (ent, enhlight);
+	{
+		extern vec3_t		lightspot;
+		extern msurface_t	*lightsurf;
+
+		R_ShadowShares (lightsurf ? lightspot : ent->origin, enhlight, share);
+	}
+	texnum = hdr->gl_texturenum[r->skinnum < hdr->numskins && r->skinnum >= 0 ? r->skinnum : 0][(int)(cl.time*10) & 3];
+	if (r->playerslot >= 0 && !gl_nocolors.value)
+		texnum = playertextures + r->playerslot;
+
+	GL_DisableMultitexture ();
+	GL_Bind (texnum);
+	glShadeModel (GL_SMOOTH);
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	GLSL_UseAlias ();
+	GLSL_SetModelLight (enhlight, r_modelcubed ? r_modelcube : NULL);
+	GLSL_SetModelShadow (share);
+	R_WoundsBind (R_WoundsOf (r->entnum, r->model));
+
+	glBegin (GL_TRIANGLES);
+	for (i=0 ; i<r->numtris ; i++)
+		for (j=0 ; j<3 && ragposes[r - ragdolls].visible[i] ; j++)
+		{
+			v = tris[i].vertindex[j];
+			VectorCopy (ragposes[r - ragdolls].normals[v], nrm);
+			VectorNormalize (nrm);
+			glNormal3fv (nrm);
+			s = st[v].s;
+			t = st[v].t;
+			if (!tris[i].facesfront && st[v].onseam)
+				s += hdr->skinwidth / 2;
+			// half scale, as GL_DrawAliasFrame
+			d = shadedots[n0[v].lightnormalindex];
+			d += (shadedots[n1[v].lightnormalindex] - d) * r->blend;
+			l = d * shadelight * 0.5f;
+			glColor4f (l * shadetint[0], l * shadetint[1], l * shadetint[2], d * 0.5f);
+			glTexCoord2f ((s + 0.5f) / hdr->skinwidth, (t + 0.5f) / hdr->skinheight);
+			glVertex3fv (r->drawverts[v]);
+		}
+	glEnd ();
+	if (ragposes[r - ragdolls].heldok)
+		R_HeldDrawPlaced (r->held, ragposes[r - ragdolls].heldplace, shadelight, shadetint, false);
+
+	GLSL_Disable ();
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glShadeModel (GL_FLAT);
+	glColor4f (1, 1, 1, 1);
+}
+
+// what its entity's see-through says, while it stands in for one now: 0
+// not drawn, 1 opaque
+static float BodyAlpha (ragdoll_t *r)
+{
+	entity_t	*e;
+
+	if (r->entnum <= 0 || r->entnum >= MAX_EDICTS)
+		return 1;
+	e = &cl_entities[r->entnum];
+	if (!e->model || e->msgtime != cl.mtime[0])
+		return 1;
+	return R_EntityAlpha (e);
+}
+
+static void DrawBody (ragdoll_t *r)
+{
+	// your own body, from inside it, only shows in the chase view and
+	// the kill cam
+	if (r->entnum == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
+		return;
+	if (r->live)
+		DrawLiveRig (r);
+	else
+		DrawRagdoll (r);
+}
+
+void R_DrawRagdolls (void)
+{
+	int		i;
+
+	if (!ENHANCED (cl_ragdolls))
+		return;
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		if (ragdolls[i].active && BodyAlpha (&ragdolls[i]) >= 1)
+			DrawBody (&ragdolls[i]);		// see-through: with its entity's (Rag_DrawEntity)
+}
+
+/*
+================
+Rag_DrawEntity
+
+The body standing in for a see-through entity, drawn among them farthest
+first, with its blending (R_DrawTranslucentEntities)
+================
+*/
+void Rag_DrawEntity (int entnum)
+{
+	ragdoll_t	*r;
+
+	if (!ENHANCED (cl_ragdolls) || !(r = Rag_ForEntity (entnum)))
+		return;
+	DrawBody (r);
+}
+
+/*
+=============================================================================
+
+KILL CAM
+
+When you die, the view follows your own body from behind and above,
+kept clear of walls, swinging to the side where there's no room behind,
+and trailing a little behind the body.
+
+=============================================================================
+*/
+
+// Where the camera can stand on the line from "from" toward "want": short
+// of any wall, door or lift, and eased off it along its normal so the view
+// never grazes it.  Returns how far from "from" that is.
+static float CamClear (vec3_t from, vec3_t want, vec3_t out)
+{
+	trace_t	trace, check;
+	vec3_t	d, p;
+	float	len;
+
+	CL_CameraTrace (from, want, &trace);
+	VectorCopy (trace.endpos, out);
+
+	if (trace.fraction < 1)
+	{
+		VectorMA (trace.endpos, 10, trace.plane.normal, p);
+		CL_CameraTrace (from, p, &check);
+		if (check.fraction == 1)
+			VectorCopy (p, out);
+		else
+		{
+			// a corner: back off along the line instead
+			VectorSubtract (trace.endpos, from, d);
+			len = Length (d);
+			VectorScale (d, len > 10 ? (len - 10) / len : 0, d);
+			VectorAdd (from, d, out);
+		}
+	}
+	VectorSubtract (out, from, d);
+	return Length (d);
+}
+
+void Rag_KillCam (void)
+{
+	static vec3_t	campos;
+	static double	lastframe;
+	ragdoll_t	*r;
+	vec3_t		target, from, want, spot, best, d;
+	float		q[4], yaw, len, bestlen, full, x;
+	int			i, k;
+
+	killcam_on = false;
+	if (!ENHANCED (cl_killcam) || !ENHANCED (cl_ragdolls) || cl.stats[STAT_HEALTH] > 0 || !cl.worldmodel)
+		return;
+	r = Rag_ForEntity (CL_ViewBody ());
+	if (!r || r->consumed || r->live)
+		return;
+	k = r->profile->gibcore;
+	if (r->body[k] < 0)
+		return;
+	PHYS_GetTransform (r->body[k], target, q);
+
+	// measure from a little above the body, which mostly lies on the floor
+	VectorCopy (target, from);
+	from[2] += 12;
+	if (SV_HullPointContents (cl.worldmodel->hulls, 0, from) == CONTENTS_SOLID)
+		VectorCopy (target, from);
+
+	// behind, along the way you were facing; failing that, turned aside;
+	// failing that, overhead.  Otherwise wherever there's most room.
+	full = sqrtf (128*128 + 56*56);
+	bestlen = -1;
+	VectorCopy (from, best);
+	for (i=0 ; i<9 ; i++)
+	{
+		yaw = DEG2RAD (cl.viewangles[YAW] + ((i + 1) / 2) * 45 * ((i & 1) ? 1 : -1));
+		if (i < 8)
+			VectorSet (want, target[0] - 128 * cosf (yaw), target[1] - 128 * sinf (yaw), target[2] + 56);
+		else
+			VectorSet (want, target[0] - 24 * cosf (yaw), target[1] - 24 * sinf (yaw), target[2] + full);
+		len = CamClear (from, want, spot);
+		if (len > bestlen)
+		{
+			bestlen = len;
+			VectorCopy (spot, best);
+		}
+		if (len > full - 12)
+			break;
+	}
+
+	// follow with a little lag, never through a wall; jump there when it's
+	// just begun
+	if (realtime - lastframe > 0.5)
+		VectorCopy (best, campos);
+	else
+	{
+		x = min (1.0f, (float)(realtime - lastframe) * 8);
+		for (i=0 ; i<3 ; i++)
+			campos[i] += (best[i] - campos[i]) * x;
+		VectorSubtract (campos, from, d);
+		len = Length (d);
+		if (CamClear (from, campos, spot) < len - 1)
+			VectorCopy (spot, campos);
+	}
+	lastframe = realtime;
+
+	VectorCopy (campos, r_refdef.vieworg);
+	VectorSubtract (target, campos, d);
+	r_refdef.viewangles[YAW] = RAD2DEG (atan2 (d[1], d[0]));
+	r_refdef.viewangles[PITCH] = -RAD2DEG (atan2 (d[2], sqrtf (d[0]*d[0] + d[1]*d[1])));
+	r_refdef.viewangles[ROLL] = 0;
+	killcam_on = true;
+}
+
+qboolean Rag_KillCamOn (void)
+{
+	return killcam_on;
+}
+
+/*
+=============================================================================
+
+SETUP
+
+=============================================================================
+*/
+
+/*
+================
+BuildMesh
+
+Triangles for a run of the map's faces, wound to face the open side; Jolt
+only collides with a triangle's front, the side its vertices run
+counterclockwise from.  Each polygon's winding comes from all its edges
+(Newell), since Quake faces often start with three vertices in a line.
+Liquids aren't solid.  The arrays are malloc'd; the caller frees them.
+================
+*/
+static int BuildMesh (int firstsurf, int numsurfs, float **outverts, int **outtris, int *outnumverts)
+{
+	model_t		*m = cl.worldmodel;
+	msurface_t	*surf;
+	float		*verts, *v0, *v1;
+	int			*tris, numverts = 0, numtris = 0, numedges = 0, i, j, e, first, flip;
+	vec3_t		n, facenormal;
+	medge_t		*edge;
+	mvertex_t	*vert;
+
+	for (i=0, surf=m->surfaces+firstsurf ; i<numsurfs ; i++, surf++)
+		numedges += surf->numedges;
+	verts = malloc ((numedges + 1) * 3 * sizeof(float));
+	tris = malloc ((numedges + 1) * 3 * sizeof(int));
+	if (!verts || !tris)
+	{
+		free (verts);
+		free (tris);
+		*outverts = NULL;
+		*outtris = NULL;
+		return 0;
+	}
+
+	for (i=0, surf=m->surfaces+firstsurf ; i<numsurfs ; i++, surf++)
+	{
+		if (surf->flags & SURF_DRAWTURB)
+			continue;
+		first = numverts;
+		for (j=0 ; j<surf->numedges ; j++)
+		{
+			e = m->surfedges[surf->firstedge + j];
+			edge = &m->edges[e >= 0 ? e : -e];
+			vert = &m->vertexes[e >= 0 ? edge->v[0] : edge->v[1]];
+			VectorCopy (vert->position, &verts[numverts*3]);
+			numverts++;
+		}
+		if (surf->numedges < 3)
+			continue;
+
+		if (surf->flags & SURF_PLANEBACK)
+			VectorScale (surf->plane->normal, -1, facenormal);
+		else
+			VectorCopy (surf->plane->normal, facenormal);
+		VectorClear (n);
+		for (j=0 ; j<surf->numedges ; j++)
+		{
+			v0 = &verts[(first + j)*3];
+			v1 = &verts[(first + (j+1) % surf->numedges)*3];
+			n[0] += (v0[1] - v1[1]) * (v0[2] + v1[2]);
+			n[1] += (v0[2] - v1[2]) * (v0[0] + v1[0]);
+			n[2] += (v0[0] - v1[0]) * (v0[1] + v1[1]);
+		}
+		flip = DotProduct (n, facenormal) < 0;
+
+		for (j=1 ; j<surf->numedges-1 ; j++)
+		{
+			tris[numtris*3+0] = first;
+			tris[numtris*3+1] = flip ? first + j + 1 : first + j;
+			tris[numtris*3+2] = flip ? first + j : first + j + 1;
+			numtris++;
+		}
+	}
+
+	*outverts = verts;
+	*outtris = tris;
+	*outnumverts = numverts;
+	return numtris;
+}
+
+/*
+=============================================================================
+
+DOORS AND LIFTS
+
+Every solid brush entity gets a kinematic body made of its own faces,
+moved each frame to where the game has it, so it carries and shoves the
+bodies in its way.
+
+=============================================================================
+*/
+
+typedef struct
+{
+	int			body;		// -1 if none
+	model_t		*model;		// none, and no body, unless the slot holds a brush
+	int			still;		// at rest, its velocity cleared (PHYS_MovePusher)
+} ragbrush_t;
+
+static ragbrush_t	brushes[MAX_EDICTS];
+static int			numbrushslots;		// past the last slot holding a brush
+
+static void Rag_ClearBrushes (void)
+{
+	int		i;
+
+	for (i=0 ; i<MAX_EDICTS ; i++)
+	{
+		brushes[i].body = -1;
+		brushes[i].model = NULL;
+	}
+	numbrushslots = 0;
+}
+
+static void Rag_UpdateBrushes (float dt)
+{
+	ragbrush_t	*b;
+	model_t		*model;
+	edict_t		*e;
+	entity_t	*ent;
+	float		*verts, origin[3];
+	int			*tris, numverts, numtris, i, count, end;
+
+	count = sv.active ? sv.num_edicts : cl.num_entities;
+	if (count > MAX_EDICTS)
+		count = MAX_EDICTS;
+
+	// the slots in use, and those past them still holding a brush to let go
+	end = max (count, numbrushslots);
+	numbrushslots = 0;
+	for (i=1 ; i<end ; i++)
+	{
+		b = &brushes[i];
+		model = NULL;
+		if (i < count)
+		{
+			if (sv.active)
+			{
+				// the game's own state: right even where the client can't see
+				e = EDICT_NUM (i);
+				if (!e->free && e->v.solid == SOLID_BSP && e->v.modelindex > 0 && e->v.modelindex < MAX_MODELS)
+				{
+					model = sv.models[(int)e->v.modelindex];
+					VectorCopy (e->v.origin, origin);
+				}
+			}
+			else
+			{
+				ent = &cl_entities[i];
+				if (ent->model && ent->msgtime == cl.mtime[0])
+				{
+					model = ent->model;
+					VectorCopy (ent->origin, origin);
+				}
+			}
+			if (model && (model->type != mod_brush || model->name[0] != '*'))
+				model = NULL;
+		}
+
+		if (model != b->model)
+		{
+			if (b->body >= 0)
+				PHYS_DestroyBody (b->body);
+			b->body = -1;
+			b->model = model;
+			if (model)
+			{
+				numtris = BuildMesh (model->firstmodelsurface, model->nummodelsurfaces, &verts, &tris, &numverts);
+				if (numtris)
+					b->body = PHYS_CreatePusher (verts, numverts, tris, numtris, origin);
+				b->still = false;
+				free (verts);
+				free (tris);
+			}
+		}
+		if (b->model)
+			numbrushslots = i + 1;
+		if (b->body >= 0)
+			PHYS_MovePusher (b->body, origin, dt, &b->still);
+	}
+}
+
+/*
+================
+Rag_NewMap
+================
+*/
+void Rag_NewMap (void)
+{
+	float	*verts;
+	int		*tris, numverts, numtris, i;
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+	{
+		ragdolls[i].active = false;
+		ragdolls[i].wounds = 0;		// gone with the map's (R_WoundsNewMap)
+	}
+	numevents = 0;
+	memset (lasthit, 0, sizeof(lasthit));
+	memset (vitality, 0, sizeof(vitality));
+
+	PHYS_Clear ();
+	Rag_ClearBrushes ();
+	if (!capstexture)
+		Rag_InitCapTexture ();
+	if (!cl.worldmodel)
+		return;
+
+	// rigs for the map's models worked out now, not at the first death
+	for (i=1 ; i<MAX_MODELS && cl.model_precache[i] ; i++)
+		if (cl.model_precache[i]->type == mod_alias)
+			ProfileFor (cl.model_precache[i], (aliashdr_t *)Mod_Extradata (cl.model_precache[i]));
+
+	numtris = BuildMesh (0, cl.worldmodel->nummodelsurfaces, &verts, &tris, &numverts);
+	if (numtris)
+		PHYS_SetWorldMesh (verts, numverts, tris, numtris);
+	free (verts);
+	free (tris);
+}
+
+/*
+================
+TestGather
+
+"sv_testkill gather [n]": the n nearest living monsters (8 if not said)
+stood facing you in rings round you, each where a straight move from you
+reaches clear, for a crowd of rigs to hit with "sv_testkill all 1"
+================
+*/
+#define	GATHER_MOST		64
+
+static void TestGather (edict_t *player, int n)
+{
+	edict_t		*near[GATHER_MOST], *e;
+	float		dist[GATHER_MOST], d, radius, yaw;
+	vec3_t		delta, spot;
+	trace_t		tr;
+	int			i, j, count = 0, ring, spots, slot;
+
+	if (n < 1)
+		n = 1;
+	if (n > GATHER_MOST)
+		n = GATHER_MOST;
+	for (i=1 ; i<sv.num_edicts ; i++)
+	{
+		e = EDICT_NUM (i);
+		if (e->free || !((int)e->v.flags & FL_MONSTER) || e->v.health <= 0)
+			continue;
+		VectorSubtract (e->v.origin, player->v.origin, delta);
+		d = Length (delta);
+		if (count == n && d >= dist[n-1])
+			continue;
+		if (count < n)
+			count++;
+		for (j=count-1 ; j>0 && dist[j-1] > d ; j--)
+		{
+			near[j] = near[j-1];
+			dist[j] = dist[j-1];
+		}
+		near[j] = e;
+		dist[j] = d;
+	}
+
+	// rings round you, 72 units apart, starting where you look
+	for (ring=0, i=0 ; ring<8 && i<count ; ring++)
+	{
+		radius = 120 + 72 * ring;
+		spots = (int)(2 * M_PI * radius / 72);
+		for (slot=0 ; slot<spots && i<count ; slot++)
+		{
+			yaw = player->v.angles[1] + 360.0f * slot / spots;
+			e = near[i];
+			spot[0] = player->v.origin[0] + radius * cos (yaw * M_PI / 180);
+			spot[1] = player->v.origin[1] + radius * sin (yaw * M_PI / 180);
+			spot[2] = player->v.origin[2];
+			tr = SV_Move (player->v.origin, e->v.mins, e->v.maxs, spot, MOVE_NOMONSTERS, e);
+			if (tr.allsolid || tr.startsolid || tr.fraction < 1)
+				continue;		// a wall in the way, or the spot's in one
+			VectorCopy (spot, e->v.origin);
+			e->v.angles[1] = yaw + 180;
+			SV_LinkEdict (e, false);
+			i++;
+		}
+	}
+	Con_Printf ("sv_testkill: %i of %i gathered\n", i, count);
+}
+
+/*
+================
+Rag_TestKill_f
+
+Developer test: "sv_testkill near [damage]" brings the nearest living
+monster in front of you and kills it ("sv_testkill near damage x y z
+[yaw]" puts it there, facing you or that way; a damage below 0 only
+moves it); "sv_testkill all [damage]" kills
+every monster where it stands; "sv_testkill self [damage]" kills you;
+"sv_testkill gather [n]" stands the nearest round you (TestGather).
+Damage defaults to just enough (no gib).  All go through QuakeC's own
+T_Damage.
+================
+*/
+static void Rag_TestKill_f (void)
+{
+	edict_t		*player, *e, *best = NULL;
+	qboolean	all;
+	float		d, bestd = 1e9, damage;
+	vec3_t		forward, right, up, delta;
+	int			i, killed = 0;
+
+	if (!sv.active || !pr_hookfunctions[PRHOOK_T_DAMAGE])
+	{
+		Con_Printf ("sv_testkill needs a local game\n");
+		return;
+	}
+	all = Cmd_Argc () > 1 && !strcmp (Cmd_Argv (1), "all");
+	damage = Cmd_Argc () > 2 ? Q_atof (Cmd_Argv (2)) : 0;
+	player = EDICT_NUM (1);
+
+	if (Cmd_Argc () > 1 && !strcmp (Cmd_Argv (1), "gather"))
+	{
+		TestGather (player, Cmd_Argc () > 2 ? Q_atoi (Cmd_Argv (2)) : 8);
+		return;
+	}
+
+	if (Cmd_Argc () > 1 && !strcmp (Cmd_Argv (1), "self"))
+	{
+		G_INT (OFS_PARM0) = EDICT_TO_PROG (player);
+		G_INT (OFS_PARM1) = EDICT_TO_PROG (sv.edicts);
+		G_INT (OFS_PARM2) = EDICT_TO_PROG (sv.edicts);
+		G_FLOAT (OFS_PARM3) = damage > 0 ? damage : player->v.health + 10;
+		player->v.flags = (int)player->v.flags & ~FL_GODMODE;
+		PR_ExecuteProgram (pr_hookfunctions[PRHOOK_T_DAMAGE]);
+		Con_Printf ("sv_testkill: you\n");
+		return;
+	}
+
+	for (i=1 ; i<sv.num_edicts ; i++)
+	{
+		e = EDICT_NUM (i);
+		if (e->free || !((int)e->v.flags & FL_MONSTER) || e->v.health <= 0)
+			continue;
+		if (all)
+		{
+			G_INT (OFS_PARM0) = EDICT_TO_PROG (e);
+			G_INT (OFS_PARM1) = EDICT_TO_PROG (player);
+			G_INT (OFS_PARM2) = EDICT_TO_PROG (player);
+			G_FLOAT (OFS_PARM3) = damage > 0 ? damage : e->v.health + 10;
+			PR_ExecuteProgram (pr_hookfunctions[PRHOOK_T_DAMAGE]);
+			killed++;
+			continue;
+		}
+		VectorSubtract (e->v.origin, player->v.origin, delta);
+		d = Length (delta);
+		if (d < bestd)
+		{
+			bestd = d;
+			best = e;
+		}
+	}
+
+	if (!all && best)
+	{
+		AngleVectors (player->v.angles, forward, right, up);
+		forward[2] = 0;
+		VectorNormalize (forward);
+		if (Cmd_Argc () > 5)
+		{
+			// "sv_testkill near damage x y z [yaw]": somewhere in particular
+			best->v.origin[0] = Q_atof (Cmd_Argv (3));
+			best->v.origin[1] = Q_atof (Cmd_Argv (4));
+			best->v.origin[2] = Q_atof (Cmd_Argv (5));
+		}
+		else
+			VectorMA (player->v.origin, 112, forward, best->v.origin);
+		best->v.angles[1] = Cmd_Argc () > 6 ? Q_atof (Cmd_Argv (6)) : player->v.angles[1] + 180;
+		SV_LinkEdict (best, false);
+		if (damage < 0)
+		{
+			Con_Printf ("sv_testkill: placed\n");
+			return;
+		}
+		G_INT (OFS_PARM0) = EDICT_TO_PROG (best);
+		G_INT (OFS_PARM1) = EDICT_TO_PROG (player);
+		G_INT (OFS_PARM2) = EDICT_TO_PROG (player);
+		G_FLOAT (OFS_PARM3) = damage > 0 ? damage : best->v.health + 10;
+		PR_ExecuteProgram (pr_hookfunctions[PRHOOK_T_DAMAGE]);
+		killed = 1;
+	}
+	Con_Printf ("sv_testkill: %i killed\n", killed);
+}
+
+/*
+================
+Rag_Test_f
+
+Developer test: "cl_ragtest shot" fires along the view; "cl_ragtest blast
+[damage]" explodes just above the nearest body
+================
+*/
+static void Rag_Test_f (void)
+{
+	vec3_t	forward, right, up, end, pos, best, d;
+	float	q[4], damage, x, bestd = 1e9;
+	int		i;
+
+	if (Cmd_Argc () < 2)
+	{
+		Con_Printf ("cl_ragtest shot | blast [damage]\n");
+		return;
+	}
+	if (!strcmp (Cmd_Argv (1), "shot"))
+	{
+		AngleVectors (r_refdef.viewangles, forward, right, up);
+		VectorMA (r_refdef.vieworg, 2048, forward, end);
+		Rag_Shot (r_refdef.vieworg, end, Cmd_Argc () > 2 ? Q_atof (Cmd_Argv (2)) : 4, WOUND_PELLET);
+		return;
+	}
+	damage = Cmd_Argc () > 2 ? Q_atof (Cmd_Argv (2)) : 120;
+	VectorClear (best);
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		if (ragdolls[i].active && ragdolls[i].body[ragdolls[i].profile->gibcore] >= 0)
+		{
+			PHYS_GetTransform (ragdolls[i].body[ragdolls[i].profile->gibcore], pos, q);
+			VectorSubtract (pos, r_refdef.vieworg, d);
+			x = Length (d);
+			if (x < bestd)
+			{
+				bestd = x;
+				VectorCopy (pos, best);
+			}
+		}
+	if (bestd < 1e9)
+	{
+		best[2] += 16;
+		Rag_Blast (best, damage);
+	}
+}
+
+/*
+================
+PainInfo
+
+A living rig's pain frames: how they're turned, and where its head is
+from standing, drawn and in the rig, against the hit's way (0 degrees
+along it)
+================
+*/
+static float WayFromHit (ragdoll_t *r, vec3_t d)
+{
+	return RAD2DEG (atan2f (r->hitdir[0] * d[1] - r->hitdir[1] * d[0], r->hitdir[0] * d[0] + r->hitdir[1] * d[1]));
+}
+
+static void PainInfo (ragdoll_t *r)
+{
+	entity_t	*ent = &cl_entities[r->entnum];
+	aliashdr_t	*hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	float		rot[3][3], q[4];
+	vec3_t		sroot, shead, broot, bhead, drawn, rig, hdrawn, hrig, steer;
+	int			root = r->chain[0], top = r->chain[r->chainlen - 1];
+
+	CapturePose (ent, hdr, r->standpose, r->standpose, 0, standverts);
+	PainFit (r, standverts, root, rot, sroot);
+	PainFit (r, standverts, top, rot, shead);
+	PHYS_GetTransform (r->body[root], broot, q);
+	PHYS_GetTransform (r->body[top], bhead, q);
+
+	// from standing, and from the hips
+	VectorSubtract (r->targetpos[top], shead, drawn);
+	VectorSubtract (bhead, shead, rig);
+	VectorSubtract (drawn, r->targetpos[root], hdrawn);
+	VectorAdd (hdrawn, sroot, hdrawn);
+	VectorSubtract (rig, broot, hrig);
+	VectorAdd (hrig, sroot, hrig);
+	VectorSubtract (r->steerpos[top], r->steerpos[root], steer);
+	VectorAdd (steer, sroot, steer);
+	VectorSubtract (steer, shead, steer);
+	drawn[2] = rig[2] = hdrawn[2] = hrig[2] = steer[2] = 0;
+
+	Con_Printf ("   pain: %s, weight %.2f, turned %.0f, bends x%.2f; head from standing: drawn %.1f at %.0f, rig %.1f at %.0f; from the hips: drawn %.1f at %.0f, steered %.1f at %.0f, rig %.1f at %.0f\n",
+		r->painfirst < 0 ? "none" : r->painfall ? "a fall" : "a bend", r->painweight, RAD2DEG (r->painturn), r->painscale,
+		Length (drawn), WayFromHit (r, drawn), Length (rig), WayFromHit (r, rig),
+		Length (hdrawn), WayFromHit (r, hdrawn), Length (steer), WayFromHit (r, steer), Length (hrig), WayFromHit (r, hrig));
+}
+
+static void Rag_Info_f (void)
+{
+	ragdoll_t	*r;
+	float		pos[3], q[4], lin[3], ang[3];
+	int			i, k, awake;
+
+	{
+		vec3_t	s, e;
+
+		VectorCopy (r_refdef.vieworg, s);
+		VectorCopy (s, e);
+		e[2] -= 1000;
+		for (i=0, k=0 ; i<MAX_EDICTS ; i++)
+			k += brushes[i].body >= 0;
+		Con_Printf ("physics: %i bodies, %i doors and lifts; ray down from the view hits at %.3f\n",
+			PHYS_NumBodies (), k, PHYS_RayTest (s, e));
+	}
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+	{
+		r = &ragdolls[i];
+		if (!r->active)
+			continue;
+		k = r->profile->gibcore;
+		if (r->body[k] < 0)
+			continue;
+		PHYS_GetTransform (r->body[k], pos, q);
+		PHYS_GetVelocity (r->body[k], lin, ang);
+		for (awake=0, k=0 ; k<r->numparts ; k++)
+			awake += r->body[k] >= 0 && PHYS_IsActive (r->body[k]);
+		Con_Printf ("%2i %s%s ent %i: core %.0f %.0f %.0f (started %.0f %.0f %.0f) speed %.0f, %i/%i awake%s, burn %.2f\n",
+			i, r->live ? "living " : "", r->model->name, r->entnum, pos[0], pos[1], pos[2],
+			r->startpos[r->profile->gibcore][0], r->startpos[r->profile->gibcore][1], r->startpos[r->profile->gibcore][2],
+			Length (lin), awake, r->numparts, r->resting ? ", resting" : "", r->burn);
+		if (r->live && r->chainlen)
+			PainInfo (r);
+	}
+}
+
+void Rag_Init (void)
+{
+	Cvar_RegisterVariable (&cl_ragdolls);
+	Cvar_RegisterVariable (&cl_corpsedamage);
+	Cvar_RegisterVariable (&cl_corpseblastpush);
+	Cvar_RegisterVariable (&cl_corpsetime);
+	Cvar_RegisterVariable (&cl_killcam);
+	Cvar_RegisterVariable (&cl_hitreactions);
+	Cvar_RegisterVariable (&cl_liverigs);
+	Cvar_RegisterVariable (&cl_painturn);
+	Cvar_RegisterVariable (&cl_physthreads);
+	pr_tracehook = Rag_TraceHook;
+	AR_Init ();
+	PHYS_Init ();
+	pr_functionhook = Rag_FunctionHook;
+	Cmd_AddCommand ("sv_testkill", Rag_TestKill_f);
+	Cmd_AddCommand ("cl_raginfo", Rag_Info_f);
+	Cmd_AddCommand ("cl_ragtest", Rag_Test_f);
+}

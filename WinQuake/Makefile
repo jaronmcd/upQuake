@@ -1,0 +1,169 @@
+# Copyright (C) 2026 the upQuake developers
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the Free
+# Software Foundation; either version 2 of the License, or (at your option)
+# any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
+#
+# Makefile for the SDL2 port of Quake on 64-bit Linux, macOS and Windows
+#
+#   make              build build/glquake (OpenGL) and build/quake (software)
+#   make glquake      just the OpenGL renderer
+#   make quake        just the software renderer
+#   make DEBUG=1      unoptimized build with full debug info
+#   make clean
+#
+# Run with the directory that holds id1/ (any capitalization):
+#   build/glquake -basedir /path/to/quake
+#
+# On Windows, run make in an MSYS2 UCRT64 shell with these installed:
+#   pacman -S make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-SDL2
+# There the programs are build/win/glquake.exe and quake.exe, with the SDL
+# DLLs copied beside them; make-win.cmd runs it from any Windows prompt.
+
+# Windows sets OS; MSYS2's shells set MSYSTEM, and can start without OS
+ifeq ($(OS),Windows_NT)
+WINDOWS   := 1
+endif
+ifdef MSYSTEM
+WINDOWS   := 1
+endif
+
+ifdef WINDOWS
+BUILDDIR  ?= build/win
+else
+BUILDDIR  ?= build
+endif
+
+SDL_CFLAGS := $(shell sdl2-config --cflags)
+SDL_LIBS   := $(shell sdl2-config --libs)
+
+ifeq ($(DEBUG),1)
+OPTFLAGS  ?= -O0 -g3
+else
+OPTFLAGS  ?= -O2 -g
+endif
+
+# gnu99: the code predates C23, where true/false/bool are keywords.
+# Quake type-puns floats and ints and relies on wrapping integer math.
+CFLAGS    += -std=gnu99 $(OPTFLAGS) -fno-strict-aliasing -fwrapv \
+             -Dstricmp=strcasecmp $(SDL_CFLAGS) -MMD -MP
+LDLIBS    += $(SDL_LIBS) -lm
+
+ifdef WINDOWS
+CC        := gcc
+EXE       := .exe
+SYS_SRCS  := sys_win64.c
+GL_LIBS   := -lopengl32 -lglu32
+LDLIBS    += -lws2_32
+# GCC's own runtime goes into the exe, so only the SDL DLLs go beside it
+LDFLAGS   += -static-libgcc -static-libstdc++
+LDLIBS    += -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive,-Bdynamic
+# SDL's DLLs and the MSYS2 ones they load in turn: MSYS2's SDL2 is
+# sdl2-compat, which runs on SDL3.dll, which needs libiconv
+SDL_BINDIR := $(shell sdl2-config --prefix)/bin
+SDL_DLLS  := $(wildcard $(SDL_BINDIR)/SDL2.dll $(SDL_BINDIR)/SDL3.dll)
+SDL_DEPS  := $(notdir $(filter %.dll,$(shell ldd $(SDL_DLLS))))
+SDL_DLLS  += $(wildcard $(addprefix $(SDL_BINDIR)/,$(SDL_DEPS)))
+WIN_DLLS  := $(addprefix $(BUILDDIR)/,$(sort $(notdir $(SDL_DLLS))))
+else
+SYS_SRCS  := sys_linux.c
+ifeq ($(shell uname -s),Darwin)
+GL_LIBS   := -framework OpenGL
+else
+GL_LIBS   := -lGL -lpthread
+BOT_LIBS  := -lpthread
+endif
+endif
+
+# Jolt Physics (ragdolls), vendored in thirdparty/; the GL build links it
+# with the C++ glue in gl_physics.cpp.  Both must see the same defines.
+JOLT_DIR      := thirdparty/JoltPhysics
+JOLT_CXXFLAGS := -std=c++17 -O2 -DNDEBUG -I$(JOLT_DIR) -MMD -MP
+JOLT_SRCS     := $(shell find $(JOLT_DIR)/Jolt -name '*.cpp')
+
+# The bots, in C++ over a small core library (bots/core); sv_botglue.c is
+# their only window on the server.  Both renderers link them.
+# CoreMinimal.h goes first in each, as a precompiled header would.
+# (but not CoreWindows.cpp, which must have windows.h before it).
+BOT_PCH      := -include CoreMinimal.h
+BOT_CXXFLAGS := -std=gnu++23 $(OPTFLAGS) -fno-strict-aliasing -Ibots -Ibots/core -MMD -MP
+BOT_SRCS     := $(wildcard bots/*.cpp bots/core/*.cpp)
+
+# Client, server, QuakeC, networking, sound, and the SDL platform layer
+COMMON_SRCS := \
+	cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
+	cmd.c common.c console.c cputime.c crc.c cvar.c \
+	host.c host_cmd.c keys.c liquid.c menu.c mathlib.c \
+	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
+	pr_cmds.c pr_edict.c pr_exec.c rerelease.c \
+	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_user.c sv_botglue.c sv_spectate.c \
+	view.c wad.c world.c zone.c \
+	snd_dma.c snd_mem.c snd_mix.c snd_rocket.c snd_world.c \
+	snd_music.c snd_vorbis.c \
+	$(SYS_SRCS) in_sdl.c snd_sdl.c
+
+# Software renderer
+SW_SRCS := $(COMMON_SRCS) \
+	draw.c model.c screen.c nonintel.c \
+	d_edge.c d_fill.c d_init.c d_modech.c d_part.c d_polyse.c d_scan.c \
+	d_sky.c d_sprite.c d_surf.c d_vars.c d_zpoint.c \
+	r_aclip.c r_alias.c r_bsp.c r_light.c r_draw.c r_efrag.c r_edge.c \
+	r_misc.c r_main.c r_sky.c r_sprite.c r_surf.c r_part.c r_vars.c \
+	vid_sdl.c vid_sdlmode.c
+
+# OpenGL renderer
+GL_SRCS := $(COMMON_SRCS) \
+	gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
+	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c \
+	gl_shader.c gl_enhance.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
+
+GL_CXX_SRCS := gl_physics.cpp
+
+SW_OBJS := $(SW_SRCS:%.c=$(BUILDDIR)/sw/%.o)
+GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/%.o)
+JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
+BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
+
+.PHONY: all quake glquake clean
+
+all: glquake quake
+
+quake: $(BUILDDIR)/quake$(EXE) $(WIN_DLLS)
+glquake: $(BUILDDIR)/glquake$(EXE) $(WIN_DLLS)
+
+$(BUILDDIR)/quake$(EXE): $(SW_OBJS) $(BOT_OBJS)
+	$(CXX) $(LDFLAGS) -o $@ $(SW_OBJS) $(BOT_OBJS) $(LDLIBS) $(BOT_LIBS)
+
+$(BUILDDIR)/glquake$(EXE): $(GL_OBJS) $(JOLT_OBJS) $(BOT_OBJS)
+	$(CXX) $(LDFLAGS) -o $@ $(GL_OBJS) $(JOLT_OBJS) $(BOT_OBJS) $(LDLIBS) $(GL_LIBS) $(BOT_LIBS)
+
+$(BUILDDIR)/%.dll: $(SDL_BINDIR)/%.dll | $(BUILDDIR)/gl
+	cp $< $@
+
+$(BUILDDIR)/sw/%.o: %.c | $(BUILDDIR)/sw
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILDDIR)/gl/%.o: %.c | $(BUILDDIR)/gl
+	$(CC) $(CFLAGS) -DGLQUAKE -c -o $@ $<
+
+$(BUILDDIR)/gl/%.o: %.cpp | $(BUILDDIR)/gl
+	$(CXX) $(JOLT_CXXFLAGS) -g -c -o $@ $<
+
+$(BUILDDIR)/jolt/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(JOLT_CXXFLAGS) -c -o $@ $<
+
+$(BUILDDIR)/bots/%.o: bots/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(BOT_CXXFLAGS) $(BOT_PCH) -c -o $@ $<
+
+$(BUILDDIR)/bots/core/CoreWindows.o: BOT_PCH :=
+
+$(BUILDDIR)/sw $(BUILDDIR)/gl:
+	mkdir -p $@
+
+clean:
+	rm -rf $(BUILDDIR)
+
+-include $(SW_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(JOLT_OBJS:.o=.d) $(BOT_OBJS:.o=.d)

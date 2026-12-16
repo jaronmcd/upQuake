@@ -1,0 +1,126 @@
+# Console commands
+
+Press the backtick or tilde key to open the console with the default bindings.
+Press Enter to run a command and Tab to complete a name. Enter a setting's
+name by itself to see its current value, or use `cvarlist r_` to see settings
+whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
+
+## Playing
+
+| Command | What it does |
+| --- | --- |
+| `map e1m1` | Start a new game on the named map. |
+| `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
+| `save mysave` / `load mysave` | Save or load a single-player game. |
+| `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
+| `botmatch 4 dm4 spectate` | Watch the same match. |
+| `cd info` / `cd play 2` | Check which music tracks are available or play track 2. Use `cd stop` to stop playback. |
+
+Bot matches need a map with a deathmatch start. Omit the bot count to use
+`sv_bots`, initially `8`. Set `sv_botmemory` to `0` to ignore learned routes,
+`1` to use existing routes, or `2` to use and save them. The default is `2`.
+
+## Pixel water
+
+In `glquake`, enable enhanced video and water, then set the size of each water
+shading cell in texture texels. Try this for a chunkier surface.
+
+```text
+r_enhanced 1
+r_liquids 1
+r_waterpixels 2
+```
+
+`r_waterpixels 0` gives smooth shading, `1` is the default, and `2` through `4`
+give larger cells. This console-only setting applies to water surfaces and
+resets to `1` at startup. The enhanced liquid effects still run at `0`.
+
+Other console-only liquid settings include `r_watertexture` for surface
+texture strength (`0` to `1`), `r_waterwaves` for surface swell
+(`0` to `2`), `r_shorefoam` for foam (`0` to `2`), and `r_wetrim` for the rim
+along liquid edges (`0` to `1`). Use `r_murk` for murk density and `r_waterwarp`
+for how much the view distorts inside liquids.
+
+## Enhanced video settings
+
+Set `r_enhanced 1` to enable enhancements or `r_enhanced 0` for classic mode.
+Choose **Balanced** or **Full** with the **Graphics preset** row in
+**Options → Enhanced video**. The menu shows the settings available in your
+build. Use `0` for off and `1` for on where the table says **Toggle**. Ranges
+show the lowest and highest menu choices. The macOS menu omits **Every light
+live**, **Light once a texel**, and **Glints**.
+
+### Lighting and surfaces
+
+| Menu label | Setting | Values |
+| --- | --- | --- |
+| Lighting | `r_enhancedlighting` | Toggle |
+| Sunlight | `r_sun` | `0` to `1.6` |
+| Sky light | `r_skylight` | `0` to `2` |
+| Light on models | `r_modellight` | Toggle |
+| Shadows | `r_dynshadows` | `0` off, `1` on, `2` finer |
+| Shadowed lights | `r_shadowlights` | `0`, `2`, `4`, `6`, `8`. On macOS use `0`, `1`, or `2`. |
+| Every light live | `r_livelights` | Toggle |
+| Light once a texel | `r_texellight` | Toggle. Requires OpenGL 4.3 and cube-map arrays. |
+| Shadows of flashes | `r_flashshadows` | Toggle |
+| Bounce of flashes | `r_flashbounce` | `0` to `2` |
+| Bounce off doors | `r_bouncemovers` | Toggle |
+| Sun shafts | `r_sunshafts` | `0` to `2` |
+| Relief | `r_relief` | `0` to `2` |
+| Joint relief | `r_reliefjoints` | `0` to `2` |
+| Worn edges | `r_wornedges` | `0` to `2` |
+| Roundness | `r_reliefround` | `0` square, `1` round, `2` rounder, `3` roundest |
+
+For world lighting, `r_pixellight 1` shades on the texture grid and
+`r_pixellight 0` gives smooth shading.
+
+### Liquids
+
+| Menu label | Setting | Values |
+| --- | --- | --- |
+| Water | `r_liquids` | Toggle enhanced liquid rendering |
+| Caustics | `r_caustics` | `0` to `2` |
+| Light in water | `r_waterlight` | `0` to `2` |
+| Blood in water | `r_waterblood` | `0` to `2` |
+| Glints | `r_glints` | `0` to `2` on compatible drivers |
+| Splashes | `r_splashes` | Toggle |
+| Slowed in liquids | `sv_liquiddrag` | Toggle drag on thrown objects in liquids |
+
+### Combat and animation
+
+| Menu label | Setting | Values |
+| --- | --- | --- |
+| Particles | `r_particles` | `0` classic, `1` enhanced |
+| Particle size | `r_particlescale` | `0.25` to `2`, default `1` |
+| Weapon marks | `r_marks` | `0` to `2` |
+| Pellet mark size | `r_impactmarkscale` | `0.25` to `2`, default `1`. Applies to new marks. |
+| Blood amount | `r_blood` | `0` to `2` |
+| Blood stays | `r_bloodtime` | `60`, `120`, `300`, or `600` seconds. Use `0` for always. |
+| Wounds | `r_wounds` | Toggle |
+| Nails left | `r_nails` | Toggle |
+| Spent shells | `r_shells` | Toggle |
+| Ragdolls | `cl_ragdolls` | Toggle |
+| Hit reactions | `cl_hitreactions` | Toggle |
+| Living bodies | `cl_liverigs` | `0` only when hit, or up to `4`, `8`, `12`, or `16` living rigs |
+| Kill cam | `cl_killcam` | Toggle |
+| Smooth animation | `r_lerpmodels` | Toggle |
+| Smooth movement | `r_lerpmove` | Toggle |
+
+### Sound
+
+| Menu label | Setting | Values |
+| --- | --- | --- |
+| Sound voices | `snd_voices` | `8`, `16`, `32`, or `64` simultaneous dynamic sounds |
+| Sounds follow | `snd_follow` | Toggle |
+| Muffled by walls | `snd_occlusion` | `0` to `1` |
+| Dulled by water | `snd_underwater` | `0` to `1` |
+| Room reverb | `snd_reverb` | `0` to `2` |
+| Doppler | `snd_doppler` | `0` to `4` |
+| Rocket motors | `snd_rockets` | `0` to `1` |
+| Splash sounds | `snd_splashes` | Toggle enhanced splash sounds |
+
+## Gamepad
+
+Use `joystick 1` to re-enable the gamepad. In the **Custom** stick layout, run
+`joyadvancedupdate` after changing any `joyadvaxis` mappings. Use `cvarlist joy`
+to find the separate yaw and pitch sensitivity and dead-zone settings.

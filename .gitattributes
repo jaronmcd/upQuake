@@ -1,0 +1,10 @@
+# cmd.exe misreads batch files with Unix line endings
+*.cmd	text eol=crlf
+
+# Legacy game materials are outside the modern source release.
+/QW/client/*.ico export-ignore
+/QW/progs/*.dat export-ignore
+/qw-qc/*.dat export-ignore
+/WinQuake/data export-ignore
+/WinQuake/*.ico export-ignore
+/WinQuake/mpdosock.h export-ignore

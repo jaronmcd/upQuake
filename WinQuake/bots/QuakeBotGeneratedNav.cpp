@@ -1,0 +1,768 @@
+/*
+Copyright (C) 2026 the upQuake developers
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+#include "QuakeBotGeneratedNav.h"
+#include "QuakeBotPlatforms.h"
+#include "QuakeBotWalkProbe.h"
+#include "QuakeCServer.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#endif
+
+namespace
+{
+    using FResult=FQuakeBotGeneratedNav::FResult;
+    bool IsInertSupport(FQuakeCServer& Server,const FQuakeCHullTrace::FCapturedMapBrush& Brush,bool& bInert,FString& Error)
+    {
+        bInert=false; const auto& Program=Server.GetProgram(); auto& Host=Server.GetHost();
+        if (!Host.IsAlive(Brush.Entity) || Host.GetEntityGeneration(Brush.Entity)!=Brush.Generation) return true;
+        auto Word=[&](const TCHAR* Name,uint32& Value) {
+            FQuakeCDefinition Field;
+            return Program.FindField(Name,Field) && Host.ReadEntityField(Brush.Entity,Field.Offset,1,&Value,Error);
+        };
+        auto Number=[&](const TCHAR* Name,float& Value) {
+            uint32 W=0; if (!Word(Name,W)) return false; FMemory::Memcpy(&Value,&W,sizeof(W)); return FMath::IsFinite(Value);
+        };
+        auto ZeroVector=[&](const TCHAR* Name) {
+            FQuakeCDefinition Field; uint32 Words[3]; float V[3];
+            if (!Program.FindField(Name,Field) || !Host.ReadEntityField(Brush.Entity,Field.Offset,3,Words,Error)) return false;
+            FMemory::Memcpy(V,Words,sizeof(V)); return V[0]==0.f && V[1]==0.f && V[2]==0.f;
+        };
+        uint32 Class=0,Model=0,Touch=0,Use=0;
+        float Solid=0,Move=0,NextThink=0,Health=0,Damage=0;
+        if (!Word(TEXT("classname"),Class) || !Word(TEXT("model"),Model) || !Word(TEXT("touch"),Touch) || !Word(TEXT("use"),Use) ||
+            !Number(TEXT("solid"),Solid) || !Number(TEXT("movetype"),Move) || !Number(TEXT("nextthink"),NextThink) ||
+            !Number(TEXT("health"),Health) || !Number(TEXT("takedamage"),Damage)) return Error.IsEmpty();
+        if (Class>MAX_int32 || Model>MAX_int32 || Server.GetRuntime().GetString(int32(Class))!=TEXT("func_wall") ||
+            Server.GetRuntime().GetString(int32(Model))!=FString::Printf(TEXT("*%d"),Brush.ModelIndex) ||
+            Solid!=4.f || Move!=7.f || NextThink>0.f || Health!=0.f || Damage!=0.f ||
+            !ZeroVector(TEXT("velocity")) || !ZeroVector(TEXT("avelocity")) || !ZeroVector(TEXT("angles"))) return Error.IsEmpty();
+        const int32 Null=Program.FindFunction(TEXT("SUB_Null")),WallUse=Program.FindFunction(TEXT("func_wall_use"));
+        bInert=(Touch==0 || (Null>0 && Touch==uint32(Null))) && (Use==0 || (WallUse>0 && Use==uint32(WallUse)));
+        return true;
+    }
+    bool NearExclusion(const FVector& Start,const FVector& End,const TArray<FBox>& Exclusions)
+    {
+        FBox Path(ForceInit); const FVector Lower(-24,-24,-32),Upper(24,24,50);
+        Path+=Start+Lower; Path+=Start+Upper; Path+=End+Lower; Path+=End+Upper;
+        for (const FBox& Box : Exclusions) if (Path.Intersect(Box)) return true;
+        return false;
+    }
+    bool FindFloor(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Around,FVector& Out,FString& Error,bool bAllowWater)
+    {
+        const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+        for (double Rise : {48.0,32.0,16.0,0.0})
+        {
+            const FVector Start=Around+FVector(0,0,Rise); FQuakeCTraceResult Hit;
+            if (!Trace.TraceWorldHull(Start,Around-FVector(0,0,128),Mins,Maxs,Hit,Error)) return false;
+            if (Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction>=1.f || Hit.PlaneNormal.Z<.7) continue;
+            if (Hit.bInWater)
+            {
+                if (!bAllowWater) continue;
+                int32 Feet=0,Middle=0;
+                if (!Trace.PointContents(Hit.EndPosition+FVector(0,0,-23),Feet,Error) ||
+                    !Trace.PointContents(Hit.EndPosition+FVector(0,0,4),Middle,Error)) return false;
+                if ((Feet!=-3 && Middle!=-3) || Feet< -3 || Middle< -3) continue;
+            }
+            Out=Hit.EndPosition; return true;
+        }
+        Error.Reset(); return false;
+    }
+    FIntVector Key(const FVector& Position)
+    {
+        return FIntVector(FMath::RoundToInt(Position.X/64.0),FMath::RoundToInt(Position.Y/64.0),FMath::RoundToInt(Position.Z/8.0));
+    }
+    // A floor under water joins the dry floor beside it at the surface's
+    // height, which a swimmer reaches by rising and QuakeC's water jump over
+    // the lip: a step the walk probes never try, as it is higher than any
+    // stair. Without it a pool was a way in and not out: dm3's deep pool had
+    // walks into it and no route back to the floor round its edge.
+    template<typename FInsert>
+    bool ConnectWaterExits(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,
+        int32 Index,const FVector (&Directions)[4],const TMap<FIntVector,int32>& Indices,FInsert&& Insert)
+    {
+        const FVector Start=Result.Nodes[Index].Origin; FString Error; int32 Contents=0;
+        if (!Trace.PointContents(Start-FVector(0,0,23),Contents,Error)) { Result.Error=Error; return false; }
+        if (Contents!=-3) return true;
+        // The surface over this floor, if open air lies above the water here.
+        double Surface=TNumericLimits<double>::Max();
+        for (double Rise=8.0; Rise<=1024.0; Rise+=8.0)
+        {
+            if (!Trace.PointContents(Start+FVector(0,0,Rise-23),Contents,Error)) { Result.Error=Error; return false; }
+            if (Contents==-3) continue;
+            if (Contents==-1) Surface=Start.Z-23+Rise;
+            break;
+        }
+        if (Surface==TNumericLimits<double>::Max()) return true;
+        for (const FVector& Direction : Directions)
+        {
+            // Dry floor only, found from just over the surface down: a hull
+            // standing with its feet at the surface is 24 over it.
+            const FVector Around(Start.X+Direction.X,Start.Y+Direction.Y,Surface+24.0); FVector End;
+            if (!FindFloor(Trace,Around,End,Error,false)) { if (!Error.IsEmpty()) { Result.Error=Error; return false; } continue; }
+            // A floor within a stair's reach the ordinary probes have joined.
+            if (End.Z-Start.Z<=48.0 || NearExclusion(Start,End,Exclusions)) continue;
+            if (const int32* Existing=Indices.Find(Key(End)))
+            {
+                if (FVector::DistSquared(Result.Nodes[*Existing].Origin,End)>1.0) { ++Result.Stats.KeyMismatches; continue; }
+                if (Result.Nodes[Index].Links.Contains(*Existing)) continue;
+            }
+            bool bArrived=false,bSawWater=false; FBox Bounds(ForceInit);
+            if (!FQuakeBotWalkProbe::SimulateSwim(Trace,Start,End,bArrived,bSawWater,Bounds,Error)) { Result.Error=Error; return false; }
+            if (!bArrived || !bSawWater || !Bounds.IsValid) { ++Result.Stats.SimulationRejects; continue; }
+            const FBox SafeBounds(Bounds.Min+FVector(-8,-8,-8),Bounds.Max+FVector(8,8,0));
+            bool bExcluded=false;
+            for (const FBox& Box : Exclusions) if (SafeBounds.Intersect(Box)) { bExcluded=true; break; }
+            if (bExcluded) { ++Result.Stats.ExclusionRejects; continue; }
+            const int32 Target=Insert(End);
+            if (Target!=INDEX_NONE && Target!=Index && !Result.Nodes[Index].Links.Contains(Target))
+            { Result.Nodes[Index].Links.Add(Target); Result.Nodes[Index].LinkBounds.Add(SafeBounds); ++Result.Stats.WaterExits; }
+        }
+        return true;
+    }
+    void ConnectTeleports(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,
+        const TArray<FQuakeBotGeneratedNav::FTeleportTrigger>& Triggers,const TArray<FQuakeBotGeneratedNav::FTeleportDestination>& Destinations,
+        const FQuakeBotGeneratedNav::FCancelRef& Cancel,bool bAllowWater)
+    {
+        int32 Matched=0,Near=0,Approaches=0,Added=0,Conditional=0;
+        for (const auto& Trigger : Triggers)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            const FQuakeBotGeneratedNav::FTeleportDestination* Destination=nullptr; int32 Matches=0,SameBounds=0;
+            for (const auto& D : Destinations) if (D.Name==Trigger.Target) { Destination=&D; ++Matches; }
+            for (const FBox& Box : Exclusions)
+                if (Box.Min.Equals(Trigger.Bounds.Min,.01) && Box.Max.Equals(Trigger.Bounds.Max,.01)) ++SameBounds;
+            if (Matches!=1 || SameBounds!=1) continue;
+            ++Matched; int32 Goal=INDEX_NONE; double Best=64.0*64.0;
+            for (int32 I=0; I<Result.Nodes.Num(); ++I)
+            {
+                const FVector P=Result.Nodes[I].Origin; const double D=FVector::DistSquared2D(P,Destination->Origin);
+                if (D<Best && FMath::Abs(P.Z-Destination->Origin.Z)<=96) { Goal=I; Best=D; }
+            }
+            if (Goal==INDEX_NONE) continue;
+            ++Near; const FVector Center=Trigger.Bounds.GetCenter();
+            for (int32 I=0; I<Result.Nodes.Num(); ++I)
+            {
+                if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+                auto& Node=Result.Nodes[I]; const FVector Start=Node.Origin;
+                constexpr double Padding=FQuakeBotGeneratedNav::TeleportApproachPadding;
+                if (I==Goal || Node.Links.Contains(Goal) || Node.TeleportLinks.Contains(Goal) ||
+                    Start.X<Trigger.Bounds.Min.X-Padding || Start.X>Trigger.Bounds.Max.X+Padding ||
+                    Start.Y<Trigger.Bounds.Min.Y-Padding || Start.Y>Trigger.Bounds.Max.Y+Padding ||
+                    Start.Z+32<Trigger.Bounds.Min.Z || Start.Z-24>Trigger.Bounds.Max.Z) continue;
+                ++Approaches; bool bArrived=false,bLiquid=false; FBox Bounds(ForceInit); FString Error;
+                if (!FQuakeBotWalkProbe::Simulate(Trace,Start,FVector(Center.X,Center.Y,Start.Z),bArrived,Error,&bLiquid,&Bounds))
+                { Result.Error=Error; return; }
+                if (bLiquid)
+                {
+                    if (!bAllowWater) continue;
+                    bool bSawWater=false;
+                    if (!FQuakeBotWalkProbe::SimulateSwim(Trace,Start,FVector(Center.X,Center.Y,Start.Z),bArrived,bSawWater,Bounds,Error))
+                    { Result.Error=Error; return; }
+                    if (!bSawWater) continue;
+                }
+#if WITH_DEV_AUTOMATION_TESTS
+                if (FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedTeleportDiagnostics")))
+                    UE_LOG(LogTemp,Display,TEXT("Teleport %s approach %d %s to %s: arrived %d liquid %d bounds %d"),
+                        *Trigger.Target,I,*Start.ToString(),*Center.ToString(),bArrived,bLiquid,Bounds.IsValid);
+#endif
+                if (!bArrived || !Bounds.IsValid) continue;
+                Bounds=FBox(Bounds.Min+FVector(-8,-8,-8),Bounds.Max+FVector(8,8,0));
+                bool bUnsafe=false;
+                for (const FBox& Box : Exclusions)
+                    if (!(Box.Min.Equals(Trigger.Bounds.Min,.01) && Box.Max.Equals(Trigger.Bounds.Max,.01)) && Bounds.Intersect(Box))
+                    {
+#if WITH_DEV_AUTOMATION_TESTS
+                        if (FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedTeleportDiagnostics")))
+                            UE_LOG(LogTemp,Display,TEXT("Teleport %s approach %d blocked by %s to %s"),*Trigger.Target,I,*Box.Min.ToString(),*Box.Max.ToString());
+#endif
+                        bUnsafe=true; break;
+                    }
+                // Keep simulated approaches even when captured entities block
+                // them. The navigator requires the current trigger and solid
+                // bounds to be clear before it can use a generated link.
+                Node.TeleportLinks.Add(Goal); Node.TeleportBounds.Add(Bounds);
+                Node.TeleportTriggers.Add(Trigger.Bounds); Node.TeleportDestinations.Add(Destination->Origin); ++Added;
+                if (bUnsafe) ++Conditional;
+            }
+        }
+        UE_LOG(LogTemp,Display,TEXT("Generated teleport links: %d triggers, %d unique destinations, %d near graph, %d approaches, %d links (%d initially obstructed)"),
+            Triggers.Num(),Matched,Near,Approaches,Added,Conditional);
+    }
+    void ConnectPlatforms(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,
+        const TArray<FQuakeBotGeneratedNav::FPlatform>& Platforms,const FQuakeBotGeneratedNav::FCancelRef& Cancel)
+    {
+        int32 Added=0;
+        for (int32 PlatformIndex=0; PlatformIndex<FMath::Min(Platforms.Num(),128); ++PlatformIndex)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            const auto& Platform=Platforms[PlatformIndex]; const FBox& Brush=Platform.Brush.Bounds; const FBox& Trigger=Platform.TriggerBounds;
+            if (!Brush.IsValid || !Trigger.IsValid || Platform.Brush.ModelIndex<=0 || Platform.Brush.Entity<=0 || Platform.Brush.Generation==0 ||
+                Platform.Trigger<=0 || Platform.TriggerGeneration==0 ||
+                Brush.Min.ContainsNaN() || Brush.Max.ContainsNaN() || Trigger.Min.ContainsNaN() || Trigger.Max.ContainsNaN() ||
+                Brush.Min.GetAbsMax()>1000000.0 || Brush.Max.GetAbsMax()>1000000.0 || Trigger.Min.GetAbsMax()>1000000.0 || Trigger.Max.GetAbsMax()>1000000.0 ||
+                Brush.Min.X>Brush.Max.X || Brush.Min.Y>Brush.Max.Y || Brush.Min.Z>Brush.Max.Z ||
+                Trigger.Min.X>Trigger.Max.X || Trigger.Min.Y>Trigger.Max.Y || Trigger.Min.Z>Trigger.Max.Z ||
+                Platform.Brush.Origin.ContainsNaN() || Platform.BottomOrigin.ContainsNaN() || Platform.TopOrigin.ContainsNaN() ||
+                Platform.Brush.Origin.GetAbsMax()>1000000.0 || Platform.BottomOrigin.GetAbsMax()>1000000.0 || Platform.TopOrigin.GetAbsMax()>1000000.0 ||
+                FMath::Abs(Platform.TopOrigin.X-Platform.BottomOrigin.X)>.01 || FMath::Abs(Platform.TopOrigin.Y-Platform.BottomOrigin.Y)>.01 ||
+                Platform.TopOrigin.Z<=Platform.BottomOrigin.Z || Platform.TopOrigin.Z-Platform.BottomOrigin.Z>512) continue;
+            const FVector Center=Brush.GetCenter();
+            const FVector Board(Center.X,Center.Y,Brush.Max.Z+Platform.BottomOrigin.Z-Platform.Brush.Origin.Z+23.0);
+            const FVector Exit(Center.X,Center.Y,Brush.Max.Z+Platform.TopOrigin.Z-Platform.Brush.Origin.Z+23.0);
+            FBox Ride(ForceInit); Ride+=Board+FVector(-16,-16,-24); Ride+=Board+FVector(16,16,32);
+            Ride+=Exit+FVector(-16,-16,-24); Ride+=Exit+FVector(16,16,32);
+            auto Safe=[&](const FBox& Bounds) {
+                int32 OwnBrush=0,OwnTrigger=0;
+                for (const FBox& Box : Exclusions)
+                {
+                    if (Box.Min.Equals(Brush.Min,.01) && Box.Max.Equals(Brush.Max,.01)) { ++OwnBrush; continue; }
+                    if (Box.Min.Equals(Trigger.Min,.01) && Box.Max.Equals(Trigger.Max,.01)) { ++OwnTrigger; continue; }
+                    if (Bounds.Intersect(Box)) return false;
+                }
+                return OwnBrush==1 && OwnTrigger==1;
+            };
+            if (!Safe(Ride))
+            {
+#if WITH_DEV_AUTOMATION_TESTS
+                if (FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedPlatformDiagnostics")))
+                    UE_LOG(LogTemp,Display,TEXT("Platform %d rejected ride bounds %s to %s"),Platform.Brush.Entity,*Ride.Min.ToString(),*Ride.Max.ToString());
+#endif
+                continue;
+            }
+            int32 Low=INDEX_NONE,High=INDEX_NONE,LowTested=0,HighTested=0,LowArrived=0,HighArrived=0; FBox Approach(ForceInit),Departure(ForceInit);
+            for (int32 I=0; I<Result.Nodes.Num() && (Low==INDEX_NONE || High==INDEX_NONE); ++I)
+            {
+                if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+                const FVector P=Result.Nodes[I].Origin;
+                for (int32 Which=0; Which<2; ++Which)
+                {
+                    if ((Which==0 && (Low!=INDEX_NONE || LowTested>=128)) || (Which==1 && (High!=INDEX_NONE || HighTested>=128))) continue;
+                    const FVector Deck=Which==0 ? Board : Exit,Pose=Which==0 ? Platform.BottomOrigin : Platform.TopOrigin;
+                    if (FVector::DistSquared2D(P,Deck)>192.0*192.0 || FMath::Abs(P.Z-Deck.Z)>16) continue;
+                    if (Which==0) ++LowTested; else ++HighTested;
+                    bool bArrived=false,bLiquid=false; FBox Bounds(ForceInit); FString Error; FVector Last=FVector::ZeroVector;
+                    if (!FQuakeBotWalkProbe::SimulateOnBrush(Trace,Platform.Brush.ModelIndex,Pose,Which==0 ? P : Deck,
+                        Which==0 ? Deck : P,bArrived,Error,&bLiquid,&Bounds,&Last)) { Result.Error=Error; return; }
+#if WITH_DEV_AUTOMATION_TESTS
+                    if (FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedPlatformDiagnostics")))
+                        UE_LOG(LogTemp,Display,TEXT("Platform %d %s candidate %d from %s to %s stopped %s arrived %d liquid %d"),
+                            Platform.Brush.Entity,Which==0 ? TEXT("boarding") : TEXT("exit"),I,*(Which==0 ? P : Deck).ToString(),
+                            *(Which==0 ? Deck : P).ToString(),*Last.ToString(),bArrived,bLiquid);
+#endif
+                    if (!bArrived || bLiquid || !Bounds.IsValid) continue;
+                    if (Which==0) ++LowArrived; else ++HighArrived;
+                    Bounds=FBox(Bounds.Min+FVector(-8,-8,-8),Bounds.Max+FVector(8,8,0));
+                    if (!Safe(Bounds)) continue;
+                    if (Which==0) { Low=I; Approach=Bounds; } else { High=I; Departure=Bounds; }
+                }
+            }
+            if (Low==INDEX_NONE || High==INDEX_NONE || Low==High || Result.Nodes[Low].Links.Contains(High) ||
+                Result.Nodes[Low].TeleportLinks.Contains(High))
+            {
+#if WITH_DEV_AUTOMATION_TESTS
+                if (FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedPlatformDiagnostics")))
+                    UE_LOG(LogTemp,Display,TEXT("Platform %d missing link: low %d high %d probes %d/%d arrived %d/%d"),Platform.Brush.Entity,Low,High,LowTested,HighTested,LowArrived,HighArrived);
+#endif
+                continue;
+            }
+            bool bDuplicate=false; for (const auto& Existing : Result.Nodes[Low].PlatformLinks) if (Existing.Target==High) bDuplicate=true;
+            if (bDuplicate) continue;
+            FQuakeBotGeneratedNav::FPlatformLink Link; Link.Target=High; Link.Platform=Platform; Link.Board=Board; Link.Exit=Exit;
+            Link.ApproachBounds=Approach; Link.ExitBounds=Departure; Link.RideBounds=Ride;
+            Result.Nodes[Low].PlatformLinks.Add(MoveTemp(Link)); ++Added;
+#if WITH_DEV_AUTOMATION_TESTS
+            if (FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedPlatformDiagnostics")))
+                UE_LOG(LogTemp,Display,TEXT("Platform %d connects %d -> %d after %d/%d probes"),Platform.Brush.Entity,Low,High,LowTested,HighTested);
+#endif
+        }
+        UE_LOG(LogTemp,Display,TEXT("Generated platform links: %d platforms, %d links"),Platforms.Num(),Added);
+    }
+    // Retain screened crossings between disconnected components even when a
+    // captured entity occupies the path. The normal generated-link guard
+    // checks the current trigger and solid bounds before admitting the link.
+    void ConnectConditionalWalks(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,
+        const TArray<FBox>& Exclusions,const FQuakeBotGeneratedNav::FCancelRef& Cancel)
+    {
+        if (Exclusions.IsEmpty()) return;
+        const int32 Count=Result.Nodes.Num(); TArray<int32> Parent; Parent.Reserve(Count);
+        for (int32 I=0; I<Count; ++I) Parent.Add(I);
+        auto Root=[&](int32 I) { while (Parent[I]!=I) { Parent[I]=Parent[Parent[I]]; I=Parent[I]; } return I; };
+        for (int32 I=0; I<Count; ++I) for (int32 Target : Result.Nodes[I].Links)
+        { const int32 A=Root(I),B=Root(Target); if (A!=B) Parent[B]=A; }
+        struct FPair { int32 A,B; double Distance; }; TArray<FPair> Pairs;
+        for (int32 A=0; A<Count && Pairs.Num()<65536; ++A)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            for (int32 B=A+1; B<Count && Pairs.Num()<65536; ++B)
+            {
+                if (Root(A)==Root(B)) continue;
+                const FVector Start=Result.Nodes[A].Origin,End=Result.Nodes[B].Origin;
+                const double Distance=FVector::DistSquared2D(Start,End);
+                if (Distance>160.0*160.0 || FMath::Abs(Start.Z-End.Z)>64 || !NearExclusion(Start,End,Exclusions)) continue;
+                Pairs.Add({A,B,Distance});
+            }
+        }
+        Pairs.Sort([](const FPair& A,const FPair& B) { return A.Distance<B.Distance; });
+        int32 Added=0;
+        for (int32 I=0; I<FMath::Min(Pairs.Num(),1024) && Added<256; ++I)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            for (int32 Direction=0; Direction<2 && Added<256; ++Direction)
+            {
+                const int32 From=Direction==0 ? Pairs[I].A : Pairs[I].B,To=Direction==0 ? Pairs[I].B : Pairs[I].A;
+                // Uphill predictions over these longer gaps are not yet
+                // validated against real clients; admit level/downhill only.
+                if (Result.Nodes[To].Origin.Z>Result.Nodes[From].Origin.Z+1.0)
+                {
+#if WITH_DEV_AUTOMATION_TESTS
+                    if (!FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedSurveyUphill")) ||
+                        Result.Nodes[To].Origin.Z>Result.Nodes[From].Origin.Z+32.1) continue;
+#else
+                    continue;
+#endif
+                }
+                bool Arrived=false,Liquid=false; FBox Bounds(ForceInit); FString Error;
+                if (!FQuakeBotWalkProbe::Simulate(Trace,Result.Nodes[From].Origin,Result.Nodes[To].Origin,Arrived,Error,&Liquid,&Bounds))
+                { Result.Error=Error; return; }
+                if (!Arrived || Liquid || !Bounds.IsValid) continue;
+                Bounds=FBox(Bounds.Min+FVector(-8,-8,-8),Bounds.Max+FVector(8,8,0));
+                Result.Nodes[From].Links.Add(To); Result.Nodes[From].LinkBounds.Add(Bounds); ++Added;
+            }
+        }
+        UE_LOG(LogTemp,Display,TEXT("Generated conditional walks: %d candidates, %d links"),Pairs.Num(),Added);
+    }
+    void ConnectSupports(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FVector>& Seeds,
+        const TArray<FBox>& Exclusions,const TArray<FQuakeCHullTrace::FCapturedMapBrush>& Supports,int32 MaxNodes,
+        const FQuakeBotGeneratedNav::FCancelRef& Cancel)
+    {
+        Result.Supports=Supports;
+        int32 AddedNodes=0,AddedLinks=0,TotalLinks=0;
+        for (const auto& Node : Result.Nodes) TotalLinks+=Node.Links.Num()+Node.TeleportLinks.Num()+Node.PlatformLinks.Num();
+        const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+        for (int32 SupportIndex=0; SupportIndex<Supports.Num(); ++SupportIndex)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            const auto& Brush=Supports[SupportIndex];
+            auto Safe=[&](const FBox& Bounds) {
+                int32 Own=0;
+                for (const FBox& Box : Exclusions)
+                {
+                    if (Box.Min.Equals(Brush.Bounds.Min,.01) && Box.Max.Equals(Brush.Bounds.Max,.01)) { ++Own; continue; }
+                    if (Bounds.Intersect(Box)) return false;
+                }
+                return Own==1;
+            };
+            TArray<int32> Anchors;
+            auto AddAnchor=[&](const FVector& Around) {
+                if (Anchors.Num()>=32) return true;
+                for (double Rise : {48.0,32.0,16.0,0.0})
+                {
+                    FQuakeCTraceResult Hit;
+                    if (!Trace.TraceWorldAndModelHull(Brush.ModelIndex,Brush.Origin,Around+FVector(0,0,Rise),Around-FVector(0,0,128),Mins,Maxs,Hit,Result.Error)) return false;
+                    if (Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction>=1.f || Hit.PlaneNormal.Z<.7 || Hit.HitEntity!=1 || Hit.bInWater) continue;
+                    const FVector Floor=Hit.EndPosition;
+                    if (!Safe(FBox(Floor+FVector(-24,-24,-32),Floor+FVector(24,24,50)))) return true;
+                    int32 Index=INDEX_NONE;
+                    for (int32 I=0; I<Result.Nodes.Num(); ++I) if (Result.Nodes[I].Origin.Equals(Floor,1.0)) { Index=I; break; }
+                    if (Index==INDEX_NONE)
+                    {
+                        if (Result.Nodes.Num()>=MaxNodes) { Result.bLimited=true; return true; }
+                        Index=Result.Nodes.Add({Floor,{}}); ++AddedNodes;
+                    }
+                    Anchors.AddUnique(Index); return true;
+                }
+                return true;
+            };
+            // Authored spawns and pickups have first claim on the bounded
+            // samples. A real combined hull trace finds ground, never absmax.
+            for (const FVector& Seed : Seeds)
+            {
+                if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+                if (Seed.X<Brush.Bounds.Min.X-24 || Seed.X>Brush.Bounds.Max.X+24 ||
+                    Seed.Y<Brush.Bounds.Min.Y-24 || Seed.Y>Brush.Bounds.Max.Y+24 ||
+                    Seed.Z<Brush.Bounds.Min.Z-64 || Seed.Z>Brush.Bounds.Max.Z+160) continue;
+                if (!AddAnchor(Seed)) return;
+            }
+            const FVector Center=Brush.Bounds.GetCenter();
+            if (!AddAnchor(FVector(Center.X,Center.Y,Brush.Bounds.Max.Z+24))) return;
+            for (int32 Ring=1; Ring<=4 && Anchors.Num()<32; ++Ring)
+                for (int32 X=-Ring; X<=Ring && Anchors.Num()<32; ++X) for (int32 Y=-Ring; Y<=Ring && Anchors.Num()<32; ++Y)
+                {
+                    if (FMath::Max(FMath::Abs(X),FMath::Abs(Y))!=Ring) continue;
+                    if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+                    const FVector P(Center.X+X*64,Center.Y+Y*64,Brush.Bounds.Max.Z+24);
+                    if (P.X<Brush.Bounds.Min.X || P.X>Brush.Bounds.Max.X || P.Y<Brush.Bounds.Min.Y || P.Y>Brush.Bounds.Max.Y) continue;
+                    if (!AddAnchor(P)) return;
+                }
+            struct FPair { int32 From,To; double Distance; }; TArray<FPair> Pairs;
+            for (int32 Anchor : Anchors) for (int32 Other=0; Other<Result.Nodes.Num(); ++Other)
+            {
+                if (Other==Anchor || (Anchors.Contains(Other) && Other<Anchor)) continue;
+                const FVector Delta=Result.Nodes[Other].Origin-Result.Nodes[Anchor].Origin;
+                if (Delta.SizeSquared2D()>192.0*192.0 || FMath::Abs(Delta.Z)>128 || Delta.SizeSquared()<8.0*8.0) continue;
+                Pairs.Add({Anchor,Other,Delta.SizeSquared()});
+            }
+            Pairs.Sort([](const FPair& A,const FPair& B) { return A.Distance==B.Distance ? (A.From==B.From ? A.To<B.To : A.From<B.From) : A.Distance<B.Distance; });
+            int32 Probes=0,Links=0;
+            for (const FPair& Pair : Pairs)
+            {
+                for (int32 Reverse=0; Reverse<2 && Probes<512 && Links<256 && TotalLinks<60000; ++Reverse)
+                {
+                    if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+                    const int32 From=Reverse ? Pair.To : Pair.From,To=Reverse ? Pair.From : Pair.To;
+                    auto& Node=Result.Nodes[From];
+                    if (Node.Links.Contains(To) || Node.TeleportLinks.Contains(To) ||
+                        Node.PlatformLinks.ContainsByPredicate([To](const auto& Link) { return Link.Target==To; })) continue;
+                    bool Arrived=false,Liquid=false; FBox Bounds(ForceInit); ++Probes;
+                    if (!FQuakeBotWalkProbe::SimulateOnBrush(Trace,Brush.ModelIndex,Brush.Origin,Node.Origin,Result.Nodes[To].Origin,
+                        Arrived,Result.Error,&Liquid,&Bounds)) return;
+                    if (!Arrived || Liquid || !Bounds.IsValid) continue;
+                    const FBox SafeBounds(Bounds.Min+FVector(-8,-8,-8),Bounds.Max+FVector(8,8,0));
+                    if (!Safe(SafeBounds)) continue;
+                    while (Node.LinkSupports.Num()<Node.Links.Num()) Node.LinkSupports.Add(INDEX_NONE);
+                    Node.Links.Add(To); Node.LinkBounds.Add(SafeBounds); Node.LinkSupports.Add(SupportIndex);
+                    ++Links; ++TotalLinks; ++AddedLinks;
+                }
+                if (Probes>=512 || Links>=256 || TotalLinks>=60000) break;
+            }
+        }
+        UE_LOG(LogTemp,Display,TEXT("Generated stationary supports: %d brushes, %d nodes, %d links"),Supports.Num(),AddedNodes,AddedLinks);
+    }
+    FResult Build(const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FVector>& Seeds,const TArray<FBox>& Exclusions,
+        int32 MaxNodes,const FQuakeBotGeneratedNav::FCancelRef& Cancel,
+        const TArray<FQuakeBotGeneratedNav::FTeleportTrigger>& Triggers,const TArray<FQuakeBotGeneratedNav::FTeleportDestination>& Destinations,
+        const TArray<FQuakeBotGeneratedNav::FPlatform>& Platforms,const TArray<FQuakeCHullTrace::FCapturedMapBrush>& Supports)
+    {
+        FResult Result;
+        if (MaxNodes<1 || MaxNodes>4096 || Seeds.Num()>4096 || Exclusions.Num()>65536 || Triggers.Num()>65536 || Destinations.Num()>4096 || Supports.Num()>128)
+        { Result.Error=TEXT("Invalid generated navigation bounds"); return Result; }
+        for (const FBox& Box : Exclusions) if (!Box.IsValid || Box.Min.ContainsNaN() || Box.Max.ContainsNaN() ||
+            Box.Min.GetAbsMax()>1000000.0 || Box.Max.GetAbsMax()>1000000.0 ||
+            Box.Min.X>Box.Max.X || Box.Min.Y>Box.Max.Y || Box.Min.Z>Box.Max.Z)
+        { Result.Error=TEXT("Invalid generated navigation exclusion bounds"); return Result; }
+        for (const auto& Trigger : Triggers) if (!Trigger.Bounds.IsValid || Trigger.Bounds.Min.ContainsNaN() || Trigger.Bounds.Max.ContainsNaN() ||
+            Trigger.Bounds.Min.GetAbsMax()>1000000.0 || Trigger.Bounds.Max.GetAbsMax()>1000000.0 ||
+            Trigger.Bounds.Min.X>Trigger.Bounds.Max.X || Trigger.Bounds.Min.Y>Trigger.Bounds.Max.Y || Trigger.Bounds.Min.Z>Trigger.Bounds.Max.Z)
+        { Result.Error=TEXT("Invalid generated teleport bounds"); return Result; }
+        for (const auto& Destination : Destinations) if (Destination.Origin.ContainsNaN() || Destination.Origin.GetAbsMax()>1000000.0)
+        { Result.Error=TEXT("Invalid generated teleport destination"); return Result; }
+        TSet<int32> SupportEntities;
+        for (const auto& Brush : Supports)
+        {
+            if (Brush.Entity<=0 || Brush.Generation==0 || Brush.ModelIndex<=0 || SupportEntities.Contains(Brush.Entity) ||
+                Brush.Origin.ContainsNaN() || Brush.Origin.GetAbsMax()>1000000.0 || !Brush.Bounds.IsValid ||
+                Brush.Bounds.Min.ContainsNaN() || Brush.Bounds.Max.ContainsNaN() ||
+                Brush.Bounds.Min.GetAbsMax()>1000000.0 || Brush.Bounds.Max.GetAbsMax()>1000000.0 ||
+                Brush.Bounds.Min.X>Brush.Bounds.Max.X || Brush.Bounds.Min.Y>Brush.Bounds.Max.Y || Brush.Bounds.Min.Z>Brush.Bounds.Max.Z)
+            { Result.Error=TEXT("Invalid generated stationary support"); return Result; }
+            SupportEntities.Add(Brush.Entity);
+        }
+        bool bAllowWater=true;
+#if WITH_DEV_AUTOMATION_TESTS
+        bAllowWater=!FParse::Param(FCommandLine::Get(),TEXT("QuakeGeneratedNoWater"));
+#endif
+        TMap<FIntVector,int32> Indices;
+        auto Insert=[&](const FVector& Position) -> int32 {
+            const FIntVector K=Key(Position);
+            if (const int32* Existing=Indices.Find(K)) return *Existing;
+            if (Result.Nodes.Num()>=MaxNodes) { Result.bLimited=true; return INDEX_NONE; }
+            const int32 Index=Result.Nodes.Add({Position,{}}); Indices.Add(K,Index); return Index;
+        };
+        for (const FVector& Seed : Seeds)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return Result; }
+            if (Seed.ContainsNaN() || Seed.GetAbsMax()>1000000.0) { Result.Error=TEXT("Invalid generated navigation seed"); return Result; }
+            const FVector Grid(FMath::RoundToInt(Seed.X/64.0)*64.0,FMath::RoundToInt(Seed.Y/64.0)*64.0,Seed.Z);
+            // A rounded cell can land in a trigger, mover, or wall even when
+            // nearby floor is usable. Try neighboring cells only if that first
+            // choice fails; each seed still contributes at most one node.
+            TArray<FVector> Candidates;
+            Candidates.Add(Grid);
+            for (int32 X=-1; X<=1; ++X) for (int32 Y=-1; Y<=1; ++Y)
+                if (X!=0 || Y!=0) Candidates.Add(Grid+FVector(X*64.0,Y*64.0,0));
+            Candidates.Sort([&Seed](const FVector& A,const FVector& B) { return FVector::DistSquared2D(A,Seed)<FVector::DistSquared2D(B,Seed); });
+            bool bSeeded=false;
+            for (const FVector& Candidate : Candidates)
+            {
+                if (Cancel->IsCanceled()) { Result.bCanceled=true; return Result; }
+                FVector Floor; FString ProbeError;
+                if (!FindFloor(Trace,Candidate,Floor,ProbeError,bAllowWater)) { if (!ProbeError.IsEmpty()) { Result.Error=ProbeError; return Result; } continue; }
+                if (NearExclusion(Floor,Floor,Exclusions)) continue;
+                Insert(Floor);
+                bSeeded=true;
+                if (!Candidate.Equals(Grid)) ++Result.Stats.SeedFallbacks;
+                break;
+            }
+            // A narrow passage may miss every grid point. Try its actual map
+            // seed as a final fallback, retaining the usual floor and entity
+            // exclusions before allowing the flood to expand from it.
+            if (!bSeeded && !Result.bLimited)
+            {
+                FVector Floor; FString ProbeError;
+                if (FindFloor(Trace,Seed,Floor,ProbeError,bAllowWater))
+                {
+                    if (!NearExclusion(Floor,Floor,Exclusions) && !Indices.Contains(Key(Floor)))
+                    { Insert(Floor); ++Result.Stats.ExactSeedFallbacks; }
+                }
+                else if (!ProbeError.IsEmpty()) { Result.Error=ProbeError; return Result; }
+            }
+            if (Result.bLimited) break;
+        }
+        const FVector Directions[4]={FVector(64,0,0),FVector(-64,0,0),FVector(0,64,0),FVector(0,-64,0)};
+        for (int32 Index=0; Index<Result.Nodes.Num(); ++Index)
+        {
+            const FVector Start=Result.Nodes[Index].Origin;
+            for (const FVector& Direction : Directions)
+            {
+                if (Cancel->IsCanceled()) { Result.bCanceled=true; return Result; }
+                FVector End; FString ProbeError;
+                if (!FindFloor(Trace,Start+Direction,End,ProbeError,bAllowWater)) { if (!ProbeError.IsEmpty()) { Result.Error=ProbeError; return Result; } ++Result.Stats.FloorMisses; continue; }
+                const double Height=End.Z-Start.Z;
+                if (Height>48 || Height< -128) { ++Result.Stats.HeightRejects; continue; }
+                if (NearExclusion(Start,End,Exclusions)) { ++Result.Stats.ExclusionRejects; continue; }
+                const int32* Existing=Indices.Find(Key(End));
+                if (!Existing && Result.Nodes.Num()>=MaxNodes) { Result.bLimited=true; continue; }
+                // A quantized key may represent a slightly different floor.
+                // Never validate against one endpoint and link to another.
+                if (Existing)
+                {
+                    const FVector Actual=Result.Nodes[*Existing].Origin;
+                    if (FVector::DistSquared(Actual,End)>1.0)
+                    {
+                        // Different seed alignments can meet in one grid cell.
+                        // Only bridge a nearly level, directly clear path and
+                        // simulate to the actual existing node below.
+                        if (FMath::Abs(Actual.Z-Start.Z)>2 || NearExclusion(Start,Actual,Exclusions))
+                        { ++Result.Stats.KeyMismatches; continue; }
+                        FQuakeCTraceResult Hit;
+                        if (!Trace.TraceWorldHull(Start,Actual,FVector(-16,-16,-24),FVector(16,16,32),Hit,ProbeError))
+                        { Result.Error=ProbeError; return Result; }
+                        if (Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction<1.f) { ++Result.Stats.KeyMismatches; continue; }
+                    }
+                    End=Actual;
+                }
+                bool bArrived=false,bLiquid=false; FBox WalkBounds(ForceInit);
+                if (!FQuakeBotWalkProbe::Simulate(Trace,Start,End,bArrived,ProbeError,&bLiquid,&WalkBounds)) { Result.Error=ProbeError; return Result; }
+                if (bLiquid)
+                {
+                    if (!bAllowWater) { ++Result.Stats.LiquidRejects; continue; }
+                    bool bSawWater=false;
+                    if (!FQuakeBotWalkProbe::SimulateSwim(Trace,Start,End,bArrived,bSawWater,WalkBounds,ProbeError))
+                    { Result.Error=ProbeError; return Result; }
+                    if (!bSawWater) { ++Result.Stats.LiquidRejects; continue; }
+                }
+                if (!bArrived) { ++Result.Stats.SimulationRejects; continue; }
+                FBox SafeBounds(WalkBounds.Min+FVector(-8,-8,-8),WalkBounds.Max+FVector(8,8,0));
+                bool bExcluded=false;
+                for (const FBox& Box : Exclusions) if (SafeBounds.Intersect(Box)) { bExcluded=true; break; }
+                if (bExcluded) { ++Result.Stats.ExclusionRejects; continue; }
+                const int32 Target=Insert(End);
+                if (Target!=INDEX_NONE && Target!=Index && !Result.Nodes[Index].Links.Contains(Target))
+                { Result.Nodes[Index].Links.Add(Target); Result.Nodes[Index].LinkBounds.Add(SafeBounds); }
+            }
+            if (bAllowWater && !ConnectWaterExits(Result,Trace,Exclusions,Index,Directions,Indices,Insert)) return Result;
+        }
+        ConnectConditionalWalks(Result,Trace,Exclusions,Cancel);
+        if (!Result.bCanceled && Result.Error.IsEmpty()) ConnectTeleports(Result,Trace,Exclusions,Triggers,Destinations,Cancel,bAllowWater);
+        if (!Result.bCanceled && Result.Error.IsEmpty()) ConnectPlatforms(Result,Trace,Exclusions,Platforms,Cancel);
+        if (!Result.bCanceled && Result.Error.IsEmpty() && !Supports.IsEmpty()) ConnectSupports(Result,Trace,Seeds,Exclusions,Supports,MaxNodes,Cancel);
+        return Result;
+    }
+}
+
+bool FQuakeBotGeneratedNav::CapturePlatforms(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,TArray<FPlatform>& Out,FString& Error)
+{
+    Error.Reset(); TArray<FPlatform> Platforms; TArray<FQuakeCHullTrace::FCapturedMapBrush> Brushes;
+    if (!Trace.CaptureMapBrushes(Brushes,Error)) return false;
+    const auto& Program=Server.GetProgram(); auto& Host=Server.GetHost();
+    FQuakeCDefinition Class,Pos1,Pos2,Solid,Enemy,Touch,Min,Max;
+    if (!Program.FindField(TEXT("classname"),Class) || !Program.FindField(TEXT("pos1"),Pos1) ||
+        !Program.FindField(TEXT("pos2"),Pos2) || !Program.FindField(TEXT("solid"),Solid) ||
+        !Program.FindField(TEXT("enemy"),Enemy) || !Program.FindField(TEXT("touch"),Touch) ||
+        !Program.FindField(TEXT("absmin"),Min) || !Program.FindField(TEXT("absmax"),Max))
+    { Out=MoveTemp(Platforms); return true; }
+    auto Vector=[&](int32 Entity,const FQuakeCDefinition& Field,FVector& Value) {
+        uint32 W[3]; float V[3]; if (!Host.ReadEntityField(Entity,Field.Offset,3,W,Error)) return false;
+        FMemory::Memcpy(V,W,sizeof(V)); Value=FVector(V[0],V[1],V[2]);
+        return !Value.ContainsNaN() && Value.GetAbsMax()<=1000000.0;
+    };
+    for (const auto& Brush : Brushes)
+    {
+        uint32 NameWord=0;
+        if (!Host.ReadEntityField(Brush.Entity,Class.Offset,1,&NameWord,Error) || NameWord>MAX_int32) return false;
+        if (!QuakeBotDevices::IsPlat(Server.GetRuntime().GetString(static_cast<int32>(NameWord)))) continue;
+        FPlatform Platform; Platform.Brush=Brush;
+        if (!Vector(Brush.Entity,Pos1,Platform.TopOrigin) || !Vector(Brush.Entity,Pos2,Platform.BottomOrigin))
+        { if (Error.IsEmpty()) Error=TEXT("Invalid platform endpoints"); return false; }
+        const FVector Travel=Platform.TopOrigin-Platform.BottomOrigin;
+        if (FMath::Abs(Travel.X)>.01 || FMath::Abs(Travel.Y)>.01 || Travel.Z<=0 || Travel.Z>512 ||
+            FMath::Abs(Brush.Origin.X-Platform.BottomOrigin.X)>.01 || FMath::Abs(Brush.Origin.Y-Platform.BottomOrigin.Y)>.01 ||
+            Brush.Origin.Z<Platform.BottomOrigin.Z-1 || Brush.Origin.Z>Platform.TopOrigin.Z+1) continue;
+        int32 Matches=0;
+        for (int32 E=Server.GetMaxClients()+1; E<Host.GetEntityCount(); ++E)
+        {
+            if (!Host.IsAlive(E)) continue;
+            uint32 SolidWord=0,EnemyWord=0,TouchWord=0; float Solidity=0;
+            if (!Host.ReadEntityField(E,Solid.Offset,1,&SolidWord,Error) || !Host.ReadEntityField(E,Enemy.Offset,1,&EnemyWord,Error) ||
+                !Host.ReadEntityField(E,Touch.Offset,1,&TouchWord,Error)) return false;
+            FMemory::Memcpy(&Solidity,&SolidWord,sizeof(Solidity));
+            if (Solidity!=1.f || EnemyWord!=static_cast<uint32>(Brush.Entity) || TouchWord==0) continue;
+            FVector A,B; if (!Vector(E,Min,A) || !Vector(E,Max,B) || A.X>B.X || A.Y>B.Y || A.Z>B.Z)
+            { if (Error.IsEmpty()) Error=TEXT("Invalid platform trigger bounds"); return false; }
+            ++Matches; Platform.Trigger=E; Platform.TriggerGeneration=Host.GetEntityGeneration(E); Platform.TriggerBounds=FBox(A,B);
+        }
+        if (Matches==1) Platforms.Add(MoveTemp(Platform));
+    }
+    Out=MoveTemp(Platforms); return true;
+}
+
+bool FQuakeBotGeneratedNav::CaptureInputs(FQuakeCServer& Server,FInputs& Out,FString& Error)
+{
+    Error.Reset(); FInputs Inputs; auto& Host=Server.GetHost(); const auto& Program=Server.GetProgram();
+    TArray<FBox> UnsafeTriggers;
+    if (!FQuakeBotWalkProbe::CaptureUnsafeTriggerBounds(Server,UnsafeTriggers,Error)) return false;
+    FQuakeCDefinition Class,Origin,Min,Max,Solid,Touch,Target,TargetName;
+    if (!Program.FindField(TEXT("classname"),Class) || !Program.FindField(TEXT("origin"),Origin) ||
+        !Program.FindField(TEXT("absmin"),Min) || !Program.FindField(TEXT("absmax"),Max) || !Program.FindField(TEXT("solid"),Solid) ||
+        !Program.FindField(TEXT("touch"),Touch))
+    { Error=TEXT("Generated navigation requires entity positions and bounds"); return false; }
+    const bool bTeleportFields=Program.FindField(TEXT("target"),Target) && Program.FindField(TEXT("targetname"),TargetName);
+    auto Text=[&](int32 Entity,const FQuakeCDefinition& Field,FString& Value) {
+        uint32 W=0; if (!Host.ReadEntityField(Entity,Field.Offset,1,&W,Error) || W>MAX_int32) return false;
+        Value=Server.GetRuntime().GetString(static_cast<int32>(W)); return true;
+    };
+    auto Vector=[&](int32 Entity,const FQuakeCDefinition& Field,FVector& Value) {
+        uint32 W[3]; float V[3]; if (!Host.ReadEntityField(Entity,Field.Offset,3,W,Error)) return false;
+        FMemory::Memcpy(V,W,sizeof(V)); Value=FVector(V[0],V[1],V[2]);
+        if (Value.ContainsNaN() || Value.GetAbsMax()>1000000.0) { Error=TEXT("Invalid generated navigation entity position"); return false; }
+        return true;
+    };
+    for (int32 Entity=Server.GetMaxClients()+1; Entity<Host.GetEntityCount(); ++Entity)
+    {
+        if (!Host.IsAlive(Entity)) continue;
+        uint32 NameWord=0,SolidWord=0,TouchWord=0; float Solidity=0;
+        if (!Host.ReadEntityField(Entity,Class.Offset,1,&NameWord,Error) ||
+            !Host.ReadEntityField(Entity,Solid.Offset,1,&SolidWord,Error) || !Host.ReadEntityField(Entity,Touch.Offset,1,&TouchWord,Error)) return false;
+        if (NameWord>MAX_int32) { Error=TEXT("Invalid generated navigation entity class"); return false; }
+        FMemory::Memcpy(&Solidity,&SolidWord,sizeof(Solidity));
+        if (!FMath::IsFinite(Solidity)) { Error=TEXT("Invalid generated navigation entity solidity"); return false; }
+        const FString Name=Server.GetRuntime().GetString(static_cast<int32>(NameWord));
+        const bool bPickup=Name.StartsWith(TEXT("item_")) || Name.StartsWith(TEXT("weapon_"));
+        if (bPickup || Name==TEXT("info_player_deathmatch") || Name==TEXT("info_player_start") || Name==TEXT("info_teleport_destination"))
+        {
+            FVector Position; if (!Vector(Entity,Origin,Position)) return false;
+            if (Inputs.Seeds.Num()>=4096) { Error=TEXT("Too many generated navigation seeds"); return false; }
+            Inputs.Seeds.Add(Position);
+            if (bTeleportFields && Name==TEXT("info_teleport_destination"))
+            {
+                FString TargetValue; if (!Text(Entity,TargetName,TargetValue)) return false;
+                if (!TargetValue.IsEmpty()) Inputs.TeleportDestinations.Add({MoveTemp(TargetValue),Position});
+            }
+        }
+        if ((Solidity==1.f && TouchWord!=0 && !bPickup) || Solidity==4.f)
+        {
+            FVector A,B; if (!Vector(Entity,Min,A) || !Vector(Entity,Max,B)) return false;
+            if (A.X>B.X || A.Y>B.Y || A.Z>B.Z || Inputs.ExclusionBounds.Num()>=65536)
+            { Error=TEXT("Invalid generated navigation entity bounds"); return false; }
+            // Reuse the live trigger classifier: verified inert path corners
+            // need not split the worker graph. Generated links still check
+            // current trigger state when planned; walks also recheck in motion.
+            if (Solidity==1.f && !UnsafeTriggers.ContainsByPredicate([&](const FBox& Box) {
+                return Box.Min.Equals(A,.01) && Box.Max.Equals(B,.01);
+            })) continue;
+            Inputs.ExclusionBounds.Add(FBox(A,B));
+            if (bTeleportFields && Name==TEXT("trigger_teleport") && Solidity==1.f)
+            {
+                FString TargetValue; if (!Text(Entity,Target,TargetValue)) return false;
+                if (!TargetValue.IsEmpty()) Inputs.Teleports.Add({MoveTemp(TargetValue),FBox(A,B)});
+            }
+        }
+    }
+    Out=MoveTemp(Inputs); return true;
+}
+
+bool FQuakeBotGeneratedNav::CaptureSupports(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
+    TArray<FQuakeCHullTrace::FCapturedMapBrush>& Out,FString& Error)
+{
+    Out.Reset(); Error.Reset(); TArray<FQuakeCHullTrace::FCapturedMapBrush> Brushes;
+    if (!Trace.IsOwnedBy(Server)) { Error=TEXT("Stationary support capture requires the owning server"); return false; }
+    if (!Trace.CaptureMapBrushes(Brushes,Error)) return false;
+    for (const auto& Brush : Brushes)
+    {
+        bool Inert=false; if (!IsInertSupport(Server,Brush,Inert,Error)) return false;
+        if (Inert) { Out.Add(Brush); if (Out.Num()>=128) break; }
+    }
+    return true;
+}
+
+bool FQuakeBotGeneratedNav::IsSupportCurrent(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
+    const FQuakeCHullTrace::FCapturedMapBrush& Support,bool& bCurrent,FString& Error)
+{
+    bCurrent=false; Error.Reset(); bool Inert=false;
+    if (!Trace.IsOwnedBy(Server)) { Error=TEXT("Stationary support validation requires the owning server"); return false; }
+    if (!IsInertSupport(Server,Support,Inert,Error)) return false;
+    if (!Inert) return true;
+    TArray<FQuakeCHullTrace::FCapturedMapBrush> Brushes;
+    if (!Trace.CaptureMapBrushes(Brushes,Error)) return false;
+    bCurrent=Brushes.ContainsByPredicate([&](const auto& Brush) {
+        return Brush.Entity==Support.Entity && Brush.Generation==Support.Generation && Brush.ModelIndex==Support.ModelIndex &&
+            Brush.Origin.Equals(Support.Origin,.01) && Brush.Bounds.Min.Equals(Support.Bounds.Min,.01) && Brush.Bounds.Max.Equals(Support.Bounds.Max,.01);
+    });
+    return true;
+}
+
+int32 FQuakeBotGeneratedNav::AddPlatformSeeds(TConstArrayView<FPlatform> Platforms,FInputs& Inputs)
+{
+    const int32 Initial=Inputs.Seeds.Num();
+    for (const FPlatform& Platform : Platforms)
+    {
+        const FBox& Bounds=Platform.Brush.Bounds;
+        if (!Bounds.IsValid || Bounds.Min.ContainsNaN() || Bounds.Max.ContainsNaN() ||
+            Platform.Brush.Origin.ContainsNaN() || Platform.BottomOrigin.ContainsNaN() || Platform.TopOrigin.ContainsNaN()) continue;
+        const FVector Center=Bounds.GetCenter(),Extent=Bounds.GetExtent();
+        if (Extent.X<0 || Extent.Y<0 || Extent.Z<0 || Extent.GetAbsMax()>100000.0) continue;
+        const FVector Offsets[4]={FVector(Extent.X+64,0,0),FVector(-Extent.X-64,0,0),
+            FVector(0,Extent.Y+64,0),FVector(0,-Extent.Y-64,0)};
+        for (const FVector& Pose : {Platform.BottomOrigin,Platform.TopOrigin})
+            for (const FVector& Offset : Offsets)
+            {
+                if (Inputs.Seeds.Num()>=4096) return Inputs.Seeds.Num()-Initial;
+                const FVector Shift=Pose-Platform.Brush.Origin;
+                const FVector Seed(Center.X+Shift.X+Offset.X,Center.Y+Shift.Y+Offset.Y,Bounds.Max.Z+Shift.Z+23.0);
+                if (!Seed.ContainsNaN() && Seed.GetAbsMax()<=1000000.0) Inputs.Seeds.Add(Seed);
+            }
+    }
+    return Inputs.Seeds.Num()-Initial;
+}
+
+UE::Tasks::TTask<FQuakeBotGeneratedNav::FResult> FQuakeBotGeneratedNav::Begin(
+    TUniquePtr<const FQuakeCHullTrace::FStaticSnapshot> Snapshot,
+    TArray<FVector> Seeds,TArray<FBox> ExclusionBounds,int32 MaxNodes,FCancelRef Cancel,
+    TArray<FTeleportTrigger> Teleports,TArray<FTeleportDestination> Destinations,TArray<FPlatform> Platforms,
+    TArray<FQuakeCHullTrace::FCapturedMapBrush> Supports)
+{
+    return UE::Tasks::Launch(TEXT("QuakeBotGenerateNavigation"),[Trace=MoveTemp(Snapshot),Inputs=MoveTemp(Seeds),Exclusions=MoveTemp(ExclusionBounds),
+        Triggers=MoveTemp(Teleports),Destinations=MoveTemp(Destinations),Platforms=MoveTemp(Platforms),Supports=MoveTemp(Supports),MaxNodes,Cancel] {
+        if (Cancel->IsCanceled()) { FResult Result; Result.bCanceled=true; return Result; }
+        if (!Trace) { FResult Result; Result.Error=TEXT("Generated navigation requires a BSP snapshot"); return Result; }
+        return Build(*Trace,Inputs,Exclusions,MaxNodes,Cancel,Triggers,Destinations,Platforms,Supports);
+    }, UE::Tasks::ETaskPriority::BackgroundNormal);
+}
