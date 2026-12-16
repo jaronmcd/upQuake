@@ -5,6 +5,8 @@ Linux, x86-64 Windows, and Apple Silicon Macs. It adds bounce lighting, dynamic
 shadows, ragdolls, rippling liquids, positional sound, and offline deathmatch
 bots. Bring your own original or 2021 rerelease game data.
 
+[Watch the upQuake graphics showcase on YouTube (3:51)](https://youtu.be/_67xUyskfdM)
+
 upQuake is not made or endorsed by id Software, ZeniMax or Bethesda.
 Quake is their trademark.
 
