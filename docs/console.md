@@ -22,8 +22,11 @@ Bot matches need a map with a deathmatch start. Omit the bot count to use
 
 ## Pixel water
 
-In `glquake`, enable enhanced video and water, then set the size of each water
-shading cell in texture texels. Try this for a chunkier surface.
+Enhanced water uses one pixel per texture texel by default (`r_waterpixels 1`).
+The pixels move with the surface texture and soften in the distance.
+Reflections, refraction and underwater lighting stay smooth at every setting.
+
+For a chunkier texture, try the following in `glquake`.
 
 ```text
 r_enhanced 1
@@ -31,13 +34,17 @@ r_liquids 1
 r_waterpixels 2
 ```
 
-`r_waterpixels 0` gives smooth shading, `1` is the default, and `2` through `4`
-give larger cells. This console-only setting applies to water surfaces and
-resets to `1` at startup. The enhanced liquid effects still run at `0`.
+Use `0` for ordinary texture filtering or `2` through `4` for larger pixels.
+This console setting affects only water and resets to `1` at startup.
+
+Deeper water takes on more of the water texture’s color. This tint leaves
+the fog density unchanged. Foam gathers in patches as waves reach walls
+and objects. Water foam picks up local lighting and wall color.
+Set `r_shorefoam 0` to disable it or `2` for stronger foam.
 
 Other console-only liquid settings include `r_watertexture` for surface
 texture strength (`0` to `1`), `r_waterwaves` for surface swell
-(`0` to `2`), `r_shorefoam` for foam (`0` to `2`), and `r_wetrim` for the rim
+(`0` to `2`), and `r_wetrim` for the rim
 along liquid edges (`0` to `1`). Use `r_murk` for murk density and `r_waterwarp`
 for how much the view distorts inside liquids.
 

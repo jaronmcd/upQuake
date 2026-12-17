@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-16 to limit pixelation to the water texture.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -70,7 +71,7 @@ cvar_t	r_waterwarp = {"r_waterwarp", "1", true};	// how much the view swims insi
 cvar_t	r_caustics = {"r_caustics", "1", true};		// how strongly water's surface gathers light onto what's under it
 cvar_t	r_glints = {"r_glints", "1", true};			// how strongly the lights glint off water and slime
 cvar_t	r_watertexture = {"r_watertexture", "0.3", true};	// how much of water's own texture lies over it, from above and from below (0 to 1; slime a third more)
-cvar_t	r_waterpixels = {"r_waterpixels", "1"};		// experimental water shading cell size, in texture texels
+cvar_t	r_waterpixels = {"r_waterpixels", "1"};		// water texture cell size in texels (0 for ordinary filtering)
 cvar_t	r_waterwaves = {"r_waterwaves", "1", true};	// how far water's and slime's surface rises and falls of its own (0 to 2)
 cvar_t	r_wetrim = {"r_wetrim", "1", true};			// how strongly the stone shows where a liquid meets it: wet, stained or glowing (0 to 1)
 cvar_t	r_shorefoam = {"r_shorefoam", "1", true};	// how much foam where water or slime meets what holds it or stands in it (0 to 2)
