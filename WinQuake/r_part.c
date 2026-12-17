@@ -913,7 +913,14 @@ void R_DrawParticles (void)
 				scale = 1;
 			else
 				scale = 1 + scale * 0.004;
-			glColor3ubv ((byte *)&d_8to24table[(int)p->color]);
+			if (p->type == pt_waterbubble || p->type == pt_watergrit)
+			{
+				byte water[3];
+				R_WaterParticleColor (p, water);
+				glColor3ubv (water);
+			}
+			else
+				glColor3ubv ((byte *)&d_8to24table[(int)p->color]);
 			glTexCoord2f (0,0);
 			glVertex3fv (p->org);
 			glTexCoord2f (1,0);

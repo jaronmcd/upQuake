@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-17 for underwater particle lighting.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -164,6 +165,36 @@ void R_PartLight (particle_t *p, int row)
 	p->shade = row + 1;
 }
 
+// Use the palette as the material colour. The light at the blast gives
+// the ambient level, and each particle samples lamps and moving flashes
+// where it is now. The liquid pass handles absorption along the view ray.
+void R_WaterParticleColor (particle_t *p, byte *rgb)
+{
+	const byte *base = (const byte *)&d_8to24table[(int)p->color & 255];
+	const float *light = R_WaterLightAt (p->org);
+	float ambient = 0.23f + 0.42f * (64 - p->shade) / 32.0f;
+	float depth = p->waterline - p->org[2];
+	float near = 0;
+	int i;
+
+	if (p->type == pt_waterbubble && depth >= 0 && depth < 96)
+	{
+		vec3_t above;
+		VectorCopy (p->org, above);
+		above[2] = p->waterline + 1;
+		if (Mod_PointInLeaf (above, cl.worldmodel)->contents == CONTENTS_EMPTY)
+			near = 1 - depth / 96;
+	}
+	for (i=0 ; i<3 ; i++)
+	{
+		float energy = light ? fmaxf (0, light[i]) : 0;
+		float lit = ambient + (1 - ambient) * energy / (2 + energy);
+		// Let the bubbles catch more light as the water above thins.
+		lit += (1 - lit) * near * near * 0.55f;
+		rgb[i] = (byte)(base[i] * lit + 0.5f);
+	}
+}
+
 /*
 ===============
 Shown
@@ -236,7 +267,7 @@ void R_PartDraw (particle_t *p)
 	vec3_t	d, r, u;
 	float	z, px, half, shown, t, seed;
 	int		c, row;
-	byte	*rgb;
+	byte	*rgb, water[3];
 
 	shown = Shown (p, &t);		// first, so its life is from when it was made, seen or not
 	VectorSubtract (p->org, r_origin, d);
@@ -247,17 +278,25 @@ void R_PartDraw (particle_t *p)
 	px = px < 1 ? 1 : px > 4 ? 4 : px;
 	half = 0.5f * px * pixel * z;
 	c = (int)p->color & 255;
-	if (p->style == ps_ember)
-	{	// cooling as it flies
-		row = (int)(t * EMBER_RAMP);
-		c = embers[row < EMBER_RAMP ? row : EMBER_RAMP - 1];
-	}
-	else if (p->shade)
+	if (p->type == pt_waterbubble || p->type == pt_watergrit)
 	{
-		row = p->shade - 1 + (int)(styles[p->style].darken * t + 0.5f);
-		c = host_colormap[(row > 63 ? 63 : row) * 256 + c];
+		R_WaterParticleColor (p, water);
+		rgb = water;
 	}
-	rgb = (byte *)&d_8to24table[c];
+	else
+	{
+		if (p->style == ps_ember)
+		{	// cooling as it flies
+			row = (int)(t * EMBER_RAMP);
+			c = embers[row < EMBER_RAMP ? row : EMBER_RAMP - 1];
+		}
+		else if (p->shade)
+		{
+			row = p->shade - 1 + (int)(styles[p->style].darken * t + 0.5f);
+			c = host_colormap[(row > 63 ? 63 : row) * 256 + c];
+		}
+		rgb = (byte *)&d_8to24table[c];
+	}
 	glColor4ub (rgb[0], rgb[1], rgb[2], shown >= 1 ? 255 : (byte)(shown * 255));
 	seed = (p - particles) * 0.6180339887f;
 	seed -= floor (seed);

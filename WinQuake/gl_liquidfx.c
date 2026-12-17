@@ -1914,7 +1914,10 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 {
 	static const byte colors[] = {11, 13, 15, 46, 47, 244, 245, 246};
 	float reach = quad ? QUAD_REACH : 1;
-	vec3_t dir;
+	int row = R_PartRow (org);
+	vec3_t dir, surface;
+	// One depth probe for the burst. Individual exits use the actual BSP.
+	float top = SurfaceAbove (org, 192, surface) ? surface[2] : -32768;
 	particle_t *p;
 	int i, j;
 
@@ -1933,8 +1936,10 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 		VectorCopy (org, p->org);
 		VectorScale (dir, (100 + 260 * WaterRandom ()) * reach, p->vel);
 		p->type = grit ? pt_watergrit : pt_waterbubble;
+		R_PartLight (p, row);
+		p->waterline = (short)Within (-32768, top, 32767);
 		p->color = grit ? 4 + (int)(WaterRandom () * 5) : colors[(int)(WaterRandom () * 8)];
-		p->die = cl.time + 0.45f + WaterRandom () * 1.05f;
+		p->die = cl.time + 0.45f + WaterRandom () * (grit ? 1.05f : 1.8f);
 		p->ramp = grit ? -8 - 16 * WaterRandom () : 18 + 32 * WaterRandom ();
 	}
 }
@@ -1943,12 +1948,13 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 // rise or settling speed. The burst travels the same distance at low FPS.
 void R_MoveWaterParticle (particle_t *p, float dt)
 {
-	vec3_t flow;
+	vec3_t flow, from, at;
 	float drag = p->type == pt_watergrit ? 5 : 7;
 	float change = 1 - expf (-drag * dt);
 	int contents = Mod_PointInLeaf (p->org, cl.worldmodel)->contents;
 	int j;
 
+	VectorCopy (p->org, from);
 	R_WaterCurrent (contents, flow);
 	flow[2] += p->ramp;
 	for (j=0 ; j<3 ; j++)
@@ -1957,8 +1963,17 @@ void R_MoveWaterParticle (particle_t *p, float dt)
 		p->org[j] += flow[j] * dt + delta / drag;
 		p->vel[j] -= delta;
 	}
-	if (Contents (p->org) != CONTENTS_WATER)
-		p->die = -1;
+	contents = Contents (p->org);
+	if (contents == CONTENTS_WATER)
+		return;
+	// Sample the cluster of pops so it cannot crowd out larger rings.
+	if (contents == CONTENTS_EMPTY && p->type == pt_waterbubble
+		&& p->org[2] > from[2] && WaterRandom () < 0.15f)
+	{
+		Crossing (from, p->org, at);
+		ContactRipple (at, 0.35f);
+	}
+	p->die = -1;
 }
 
 /*

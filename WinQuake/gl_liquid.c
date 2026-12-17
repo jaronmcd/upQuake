@@ -702,9 +702,8 @@ static void DrawTeleporters (qboolean under, float *fog)
 	}
 }
 
-// Caustics run before the liquid pass. Share one light field update
-// across both passes, but fetch blood only after R_WaterBloodFrame.
-static qboolean BindWaterLighting (void)
+// Caustics, particles and the liquid pass share one field per frame.
+static void UpdateWaterLighting (void)
 {
 	if (waterlightframe != r_framecount)
 	{
@@ -713,6 +712,11 @@ static qboolean BindWaterLighting (void)
 		liquidlighttex = R_WaterLightFrame () ?
 			R_WaterLightField (liquidlightfield, liquidlightfield + 3, liquidlightfield + 6) : 0;
 	}
+}
+
+static qboolean BindWaterLighting (void)
+{
+	UpdateWaterLighting ();
 	if (liquidlighttex)
 		GLSL_BindWaterLight (liquidlighttex);
 	return liquidlighttex != 0;
@@ -1068,6 +1072,11 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 
 void R_DrawCaustics (void)
 {
+	// Particles draw before the water. Keep their lamp and flash samples
+	// current even when caustics are disabled or no lit floor is visible.
+	if (ENHANCED (r_liquids) && (waterchain || numentityliquids
+		|| (r_viewleaf && R_LiquidMedium (r_viewleaf->contents) == CONTENTS_WATER)))
+		UpdateWaterLighting ();
 	DrawWaterOnSurfaces (false, false);
 }
 

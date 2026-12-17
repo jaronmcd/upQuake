@@ -762,6 +762,7 @@ typedef struct particle_s
 	float		life;		// how long it had to last when first drawn
 	byte		style;		// pstyle_t
 	byte		shade;		// the colormap row it's lit by, plus one; 0: its own colour
+	short		waterline;	// bubble lighting reference, in world units
 } particle_t;
 
 // enhanced particles (gl_part.c)
@@ -769,6 +770,7 @@ extern cvar_t	r_particles;
 void R_PartInit (void);
 qboolean R_PartEnhanced (void);			// r_particles is on
 void R_MoveWaterParticle (particle_t *p, float dt);
+void R_WaterParticleColor (particle_t *p, byte *rgb);
 particle_t *R_PartNew (void);			// one taken from the free ones, its fields 0; NULL if none
 void R_PartFreed (particle_t *p);		// one given back: its enhanced fields 0 again
 void R_PartLight (particle_t *p, int light);	// lit by the colormap row light (R_PartRow)
