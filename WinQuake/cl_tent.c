@@ -259,11 +259,11 @@ void CL_ParseTEnt (void)
 		if (submerged)
 		{
 			VectorCopy (blast, dl->origin);
-			dl->color[0] = 0.48f;
-			dl->color[1] = 0.81f;
-			dl->color[2] = 1;
-			dl->die = cl.time + 0.24;
-			dl->decay = 1450;
+			dl->color[0] = 0.72f;
+			dl->color[1] = 1.18f;
+			dl->color[2] = 1.5f;
+			dl->die = cl.time + 0.35;
+			dl->decay = 1000;
 		}
 #endif
 		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);

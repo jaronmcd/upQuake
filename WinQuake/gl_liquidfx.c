@@ -135,7 +135,7 @@ SPRITES
 =============================================================================
 */
 
-typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT, FX_SEDIMENT, FX_SHEET} fxtype_t;
+typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT, FX_SEDIMENT, FX_SHEET, FX_WATERFLASH} fxtype_t;
 
 typedef struct fx_s
 {
@@ -153,7 +153,7 @@ typedef struct fx_s
 	vec3_t		impulse;	// blast velocity or sheet base
 	int			medium;		// last leaf, including directional currents
 	float		relight;		// a bubble's next light and blood sample
-	float		ramp;			// soot ramp, bubble split time or sheet rise speed
+	float		ramp;			// soot ramp, bubble split time, sheet speed or flash lifetime
 	struct fx_s	*next;
 } fx_t;
 
@@ -195,7 +195,7 @@ static fx_t *NewFx (int type, vec3_t org, float life)
 	f->type = type;
 	VectorCopy (org, f->org);
 	f->die = cl.time + life;
-	f->seed = (type == FX_SHEET || type == FX_DRIP ? WaterRandom () : Random ()) * 100;
+	f->seed = (type == FX_SHEET || type == FX_DRIP || type == FX_WATERFLASH ? WaterRandom () : Random ()) * 100;
 	f->color[3] = 1;
 	return f;
 }
@@ -412,6 +412,23 @@ static fx_t *Bubble (vec3_t org, float size, float light)
 	return f;
 }
 
+// Light scattered by the short-lived exhaust and impact plume. Keep
+// it in the existing additive pass and let the water absorb it.
+static void WaterFlash (vec3_t org, float radius, float life, float strength)
+{
+	fx_t *f = NewFx (FX_WATERFLASH, org, life);
+
+	if (!f)
+		return;
+	f->inliquid = true;
+	f->size = radius;
+	f->ramp = life;
+	f->color[0] = 0.46f;
+	f->color[1] = 0.82f;
+	f->color[2] = 1;
+	f->color[3] = strength;
+}
+
 // Trade the rocket fire particles in water for bubbles. The exhaust
 // spreads sideways and slows in the same current as blast debris.
 qboolean R_WaterRocketTrail (vec3_t start, vec3_t end)
@@ -449,6 +466,17 @@ qboolean R_WaterRocketTrail (vec3_t start, vec3_t end)
 	length = VectorNormalize (axis);
 	if (length <= 0 || length > 400)
 		return wetstart && wetend;
+	// Space light along the wet segment, so a fast rocket still has a
+	// continuous tail. Scale by distance to keep its brightness stable.
+	count = (int)ceilf (length / 10);
+	if (count > 6)
+		count = 6;
+	for (i=0 ; i<count ; i++)
+	{
+		VectorMA (b, -(i + 0.5f) * length / count, axis, p);
+		if (Contents (p) == CONTENTS_WATER)
+			WaterFlash (p, 8, 0.11f, 0.045f * fminf (10, length / count));
+	}
 	count = (int)(length / 6 + WaterRandom ());
 	if (count > 12)
 		count = 12;
@@ -1921,6 +1949,10 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 	particle_t *p;
 	int i, j;
 
+	// The core collapses first, leaving the expanding cloud lit for
+	// another fraction of a second.
+	WaterFlash (org, 24 * reach, 0.12f, 1);
+	WaterFlash (org, 58 * reach, 0.29f, 0.65f);
 	for (i=0 ; i<192 ; i++)
 	{
 		qboolean grit = (i % 4 == 0);
@@ -1934,7 +1966,7 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 		} while (DotProduct (dir, dir) > 1 || DotProduct (dir, dir) < 0.01f);
 		VectorNormalize (dir);
 		VectorCopy (org, p->org);
-		VectorScale (dir, (100 + 260 * WaterRandom ()) * reach, p->vel);
+		VectorScale (dir, (140 + 340 * WaterRandom ()) * reach, p->vel);
 		p->type = grit ? pt_watergrit : pt_waterbubble;
 		R_PartLight (p, row);
 		p->waterline = (short)Within (-32768, top, 32767);
@@ -3223,6 +3255,10 @@ static void MoveFx (float frametime)
 
 		switch (f->type)
 		{
+		case FX_WATERFLASH:
+			// Evaluate expansion and decay by age when drawn.
+			prev = &f->next;
+			continue;
 		case FX_SHEET:
 			f->ramp -= grav;
 			f->org[2] += (f->ramp + 0.5f * grav) * frametime;
@@ -3417,7 +3453,7 @@ static int DrawPass (int type)
 {
 	if (type == FX_BUBBLE)
 		return 0;
-	if (type == FX_EMBER || type == FX_RISINGEMBER)
+	if (type == FX_EMBER || type == FX_RISINGEMBER || type == FX_WATERFLASH)
 		return 2;
 	return 1;
 }
@@ -3516,11 +3552,26 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 			{
 				VectorSubtract (f->org, r_origin, d);
 				keep = exp (-Length (d) * fog[3]);
-				c[0] = fog[0] + (c[0] - fog[0]) * keep;
-				c[1] = fog[1] + (c[1] - fog[1]) * keep;
-				c[2] = fog[2] + (c[2] - fog[2]) * keep;
+				if (f->type == FX_WATERFLASH)
+					c[3] *= keep;	// additive light fades to zero in the murk
+				else
+				{
+					c[0] = fog[0] + (c[0] - fog[0]) * keep;
+					c[1] = fog[1] + (c[1] - fog[1]) * keep;
+					c[2] = fog[2] + (c[2] - fog[2]) * keep;
+				}
 			}
-			if (pass == 2)		// embers flicker as they cool
+			s = f->size;
+			if (f->type == FX_WATERFLASH)
+			{
+				float left = (f->die - cl.time) / f->ramp;
+				if (!ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+					continue;
+				VectorSubtract (f->org, r_origin, d);
+				s *= 2 - left;
+				c[3] *= left * fminf (1, DotProduct (d, d) / (48 * 48));
+			}
+			else if (pass == 2)		// embers flicker as they cool
 				c[3] *= 0.6 + 0.4 * sin (cl.time * 23 + f->seed);
 			glColor4fv (c);
 			if (f->type == FX_SHEET)
@@ -3528,7 +3579,6 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 				DrawSheet (f);
 				continue;
 			}
-			s = f->size;
 			VectorScale (vright, s, right);
 			VectorScale (vup, s, up);
 			glTexCoord2f (0, 0); glVertex3f (f->org[0] - right[0] - up[0], f->org[1] - right[1] - up[1], f->org[2] - right[2] - up[2]);

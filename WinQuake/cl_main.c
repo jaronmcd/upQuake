@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -705,6 +705,14 @@ void CL_RelinkEntities (void)
 			VectorCopy (ent->origin, dl->origin);
 			dl->radius = 200;
 			dl->die = cl.time + 0.01;
+#ifdef GLQUAKE
+			if (ENHANCED (r_liquids) && R_LiquidMedium (Mod_PointInLeaf (ent->origin, cl.worldmodel)->contents) == CONTENTS_WATER)
+			{
+				dl->color[0] = 0.55f;
+				dl->color[1] = 1.05f;
+				dl->color[2] = 1.4f;
+			}
+#endif
 		}
 		else if (ent->model->flags & EF_GRENADE)
 			R_RocketTrail (oldorg, ent->origin, 1);

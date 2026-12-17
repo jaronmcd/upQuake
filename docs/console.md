@@ -62,8 +62,9 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   particles for silver and blue bubbles that rise and dark grit that sinks.
   Set `r_splashes 0` to restore the usual fireball underwater.
   Hard entries throw a curved sheet of water.
-  Underwater rockets trail bubbles that spread behind the rocket and
-  drift with the current. Bubbles can split as they rise. Small surface
+  Underwater rockets leave a short blue-white glow among the bubbles.
+  The impact flash expands and fades while the bubbles drift with the
+  current. Bubbles can split as they rise. Small surface
   contacts and drips from overhead stone bend reflections without waking
   the whole pool.
   Disturbed water spreads reflected light until the waves settle.
