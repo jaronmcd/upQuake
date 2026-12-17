@@ -207,6 +207,10 @@ void R_DrawSpriteModel (entity_t *e)
 	vec3_t		v_forward, v_right, v_up;
 	msprite_t		*psprite;
 
+	// QuakeC also sends a fireball sprite with a rocket or grenade.
+	if (!strcmp (e->model->name, "progs/s_explod.spr") && R_WaterBlastAt (e->origin, point))
+		return;
+
 	// don't even bother culling, because it's just a single
 	// polygon without a surface cache
 	frame = R_GetSpriteFrame (e);

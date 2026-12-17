@@ -921,6 +921,11 @@ void R_DrawParticles (void)
 			glTexCoord2f (0,1);
 			glVertex3f (p->org[0] + right[0]*scale, p->org[1] + right[1]*scale, p->org[2] + right[2]*scale);
 		}
+		if (p->type == pt_waterbubble || p->type == pt_watergrit)
+		{
+			R_MoveWaterParticle (p, frametime);
+			continue;
+		}
 		VectorCopy (p->org, from);
 #else
 		D_DrawParticle (p);

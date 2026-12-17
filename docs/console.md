@@ -58,7 +58,10 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   Submerged swimming still moves the water.
   `r_splashes 0` disables wakes and suspended sediment along with splashes.
   Larger bodies leave wider wakes, and underwater blasts push bubbles
-  and sediment outward. Hard entries throw a curved sheet of water.
+  and sediment outward. Underwater rocket and grenade blasts use Quake
+  particles for silver and blue bubbles that rise and dark grit that sinks.
+  Set `r_splashes 0` to restore the usual fireball underwater.
+  Hard entries throw a curved sheet of water.
   Underwater rockets trail bubbles that spread behind the rocket and
   drift with the current. Bubbles can split as they rise. Small surface
   contacts and drips from overhead stone bend reflections without waking

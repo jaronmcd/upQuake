@@ -412,6 +412,8 @@ qboolean R_WaterRocketTrail (vec3_t start, vec3_t end);
 void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning);
 void R_WaterBolt (vec3_t p);
 void R_LiquidExplosion (vec3_t org, qboolean quad);
+qboolean R_WaterBlastAt (vec3_t at, vec3_t origin);
+void R_WaterBlastParticles (vec3_t org, qboolean quad);
 qboolean R_LiquidSound (int entnum, int channel, sfx_t *sfx);	// the server's splash, made here instead
 qboolean R_LiquidBlood (vec3_t org, vec3_t dir, int color, int count);
 enum {ENTER_QUIET, ENTER_BODY, ENTER_PIECE};		// how a part going into a liquid sounds
@@ -726,7 +728,8 @@ typedef struct
 typedef enum {
 	pt_static, pt_grav, pt_slowgrav, pt_fire, pt_explode, pt_explode2, pt_blob, pt_blob2,
 	pt_blooddrop,		// blood falling to the floor, which marks where it lands (gl_marks.c)
-	pt_bloodtrace		// the same, a shot's, thrown on the way it went: unseen but with r_particles
+	pt_bloodtrace,		// the same, a shot's, thrown on the way it went: unseen but with r_particles
+	pt_waterbubble, pt_watergrit
 } ptype_t;
 
 // how an enhanced particle moves and shows (gl_part.c); ps_quake is
@@ -765,6 +768,7 @@ typedef struct particle_s
 extern cvar_t	r_particles;
 void R_PartInit (void);
 qboolean R_PartEnhanced (void);			// r_particles is on
+void R_MoveWaterParticle (particle_t *p, float dt);
 particle_t *R_PartNew (void);			// one taken from the free ones, its fields 0; NULL if none
 void R_PartFreed (particle_t *p);		// one given back: its enhanced fields 0 again
 void R_PartLight (particle_t *p, int light);	// lit by the colormap row light (R_PartRow)

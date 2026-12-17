@@ -1896,6 +1896,71 @@ static qboolean OutOfSolid (vec3_t org)
 	return false;
 }
 
+// Use the same water test for the fire sprite, the particles and the
+// light, including grenade origins rounded into the bottom of a pool.
+qboolean R_WaterBlastAt (vec3_t at, vec3_t origin)
+{
+	if (!cl.worldmodel || !ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+		return false;
+	VectorCopy (at, origin);
+	if (Contents (origin) == CONTENTS_SOLID && !OutOfSolid (origin))
+		return false;
+	return Contents (origin) == CONTENTS_WATER;
+}
+
+// The same Quake particle pool and palette as a dry explosion. The
+// smaller bubbles shine blue and silver among the round ones from Burst.
+void R_WaterBlastParticles (vec3_t org, qboolean quad)
+{
+	static const byte colors[] = {11, 13, 15, 46, 47, 244, 245, 246};
+	float reach = quad ? QUAD_REACH : 1;
+	vec3_t dir;
+	particle_t *p;
+	int i, j;
+
+	for (i=0 ; i<192 ; i++)
+	{
+		qboolean grit = (i % 4 == 0);
+		p = R_PartNew ();
+		if (!p)
+			break;
+		do
+		{
+			for (j=0 ; j<3 ; j++)
+				dir[j] = 2 * WaterRandom () - 1;
+		} while (DotProduct (dir, dir) > 1 || DotProduct (dir, dir) < 0.01f);
+		VectorNormalize (dir);
+		VectorCopy (org, p->org);
+		VectorScale (dir, (100 + 260 * WaterRandom ()) * reach, p->vel);
+		p->type = grit ? pt_watergrit : pt_waterbubble;
+		p->color = grit ? 4 + (int)(WaterRandom () * 5) : colors[(int)(WaterRandom () * 8)];
+		p->die = cl.time + 0.45f + WaterRandom () * 1.05f;
+		p->ramp = grit ? -8 - 16 * WaterRandom () : 18 + 32 * WaterRandom ();
+	}
+}
+
+// Integrate drag toward the local current plus each particle's terminal
+// rise or settling speed. The burst travels the same distance at low FPS.
+void R_MoveWaterParticle (particle_t *p, float dt)
+{
+	vec3_t flow;
+	float drag = p->type == pt_watergrit ? 5 : 7;
+	float change = 1 - expf (-drag * dt);
+	int contents = Mod_PointInLeaf (p->org, cl.worldmodel)->contents;
+	int j;
+
+	R_WaterCurrent (contents, flow);
+	flow[2] += p->ramp;
+	for (j=0 ; j<3 ; j++)
+	{
+		float delta = (p->vel[j] - flow[j]) * change;
+		p->org[j] += flow[j] * dt + delta / drag;
+		p->vel[j] -= delta;
+	}
+	if (Contents (p->org) != CONTENTS_WATER)
+		p->die = -1;
+}
+
 /*
 ===============
 R_LiquidExplosion
