@@ -48,7 +48,9 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   reflected onto nearby walls and low ceilings. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.
   With `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
-  a brief blue pulse through nearby water.
+  a brief blue pulse through nearby water. With `r_splashes` enabled,
+  the lightning gun throws a spray of Quake particles where the beam
+  crosses water or slime. The spray catches the light at the surface.
 - `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
   With enhanced lighting, the wet surface above water catches highlights
   as the viewing angle changes. The same setting controls the sheen on

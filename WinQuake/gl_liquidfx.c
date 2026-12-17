@@ -50,7 +50,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // - a splash's own drops falling back in, and a body's drips;
 // - a shotgun pellet that crosses one (QuakeC's traceline in a game run
 //   here; in one only watched, its path from whoever fired to where it
-//   struck), and a lightning beam that raises steam or soot where it
+//   struck), and a lightning beam that throws particles where it
 //   crosses one;
 // - a player or a monster wading, or swimming at the surface, pushing a
 //   wave ahead of it as it goes and stirring it at each stride; and
@@ -1431,6 +1431,33 @@ void R_LiquidRipple (vec3_t a, vec3_t b, float speed, float size)
 #define	QUAD_REACH		1.587f		// cbrt (4)
 #define	QUAD_FALL		4.0f
 
+// Keep R_PartNew's stock Quake style and palette with slow gravity.
+static void LightningSpray (vec3_t org, int contents, float fall)
+{
+	static const byte water[] = {11, 13, 14, 15, 46, 47, 244, 245};
+	static const byte slime[] = {176, 177, 178, 179, 180, 181, 11, 13};
+	const byte *colors = contents == CONTENTS_SLIME ? slime : water;
+	float way = OpenWay (org);
+	int i, row = R_PartRow (org), count = 8 + 4 * sqrtf (fall);
+
+	for (i=0 ; i<count ; i++)
+	{
+		particle_t *p = R_PartNew ();
+		if (!p)
+			break;
+		p->type = pt_waterspray;
+		R_PartLight (p, row);
+		p->waterline = (short)Within (-32768, org[2] - 2 * way, 32767);
+		p->color = colors[(int)(WaterRandom () * 8)];
+		p->die = cl.time + 0.22f + WaterRandom () * 0.28f;
+		VectorCopy (org, p->org);
+		p->org[2] += 2 * way;
+		p->vel[0] = 60 * WaterRandom () - 30;
+		p->vel[1] = 60 * WaterRandom () - 30;
+		p->vel[2] = (28 + 46 * WaterRandom ()) * way;
+	}
+}
+
 // Steam or soot where a beam crosses the surface.
 static void BeamVapour (vec3_t org, int contents, float fall)
 {
@@ -1517,7 +1544,9 @@ static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int m
 			liquid = IsLiquid (cb) ? cb : ca;
 			SplashAlong (cross, liquid, strength, fall, IsLiquid (cb) ? SPLASH_IN : SPLASH_OUT, IsLiquid (cb) ? NULL : dir, 1);
 			SplashSound (cross, liquid, heard, 0);
-			if (kind != SHOT_PELLET)
+			if (kind == SHOT_LIGHTNING && liquid != CONTENTS_LAVA)
+				LightningSpray (cross, liquid, fall);
+			else if (kind != SHOT_PELLET)
 				BeamVapour (cross, liquid, fall);
 			crossed++;
 			if (IsLiquid (cb) && spatter > 0)

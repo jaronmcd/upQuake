@@ -729,7 +729,7 @@ typedef enum {
 	pt_static, pt_grav, pt_slowgrav, pt_fire, pt_explode, pt_explode2, pt_blob, pt_blob2,
 	pt_blooddrop,		// blood falling to the floor, which marks where it lands (gl_marks.c)
 	pt_bloodtrace,		// the same, a shot's, thrown on the way it went: unseen but with r_particles
-	pt_waterbubble, pt_watergrit
+	pt_waterbubble, pt_watergrit, pt_waterspray
 } ptype_t;
 
 // how an enhanced particle moves and shows (gl_part.c); ps_quake is
@@ -762,7 +762,7 @@ typedef struct particle_s
 	float		life;		// how long it had to last when first drawn
 	byte		style;		// pstyle_t
 	byte		shade;		// the colormap row it's lit by, plus one; 0: its own colour
-	short		waterline;	// bubble lighting reference, in world units
+	short		waterline;	// bubble or spray lighting reference, in world units
 } particle_t;
 
 // enhanced particles (gl_part.c)

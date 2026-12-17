@@ -913,7 +913,7 @@ void R_DrawParticles (void)
 				scale = 1;
 			else
 				scale = 1 + scale * 0.004;
-			if (p->type == pt_waterbubble || p->type == pt_watergrit)
+			if (p->type == pt_waterbubble || p->type == pt_watergrit || p->type == pt_waterspray)
 			{
 				byte water[3];
 				R_WaterParticleColor (p, water);
@@ -1000,6 +1000,9 @@ void R_DrawParticles (void)
 #ifdef QUAKE2
 			p->vel[2] -= grav * 20;
 			break;
+#endif
+#ifdef GLQUAKE
+		case pt_waterspray:
 #endif
 		case pt_slowgrav:
 			p->vel[2] -= grav;

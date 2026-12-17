@@ -171,12 +171,20 @@ void R_PartLight (particle_t *p, int row)
 void R_WaterParticleColor (particle_t *p, byte *rgb)
 {
 	const byte *base = (const byte *)&d_8to24table[(int)p->color & 255];
-	const float *light = R_WaterLightAt (p->org);
+	const float *light;
 	float ambient = 0.23f + 0.42f * (64 - p->shade) / 32.0f;
 	float depth = p->waterline - p->org[2];
 	float near = 0;
 	int i;
 
+	// Airborne spray catches the moving light just inside the surface.
+	if (p->type == pt_waterspray)
+	{
+		vec3_t surface = {p->org[0], p->org[1], p->waterline};
+		light = R_WaterLightAt (surface);
+	}
+	else
+		light = R_WaterLightAt (p->org);
 	if (p->type == pt_waterbubble && depth >= 0 && depth < 96)
 	{
 		vec3_t above;
@@ -278,7 +286,7 @@ void R_PartDraw (particle_t *p)
 	px = px < 1 ? 1 : px > 4 ? 4 : px;
 	half = 0.5f * px * pixel * z;
 	c = (int)p->color & 255;
-	if (p->type == pt_waterbubble || p->type == pt_watergrit)
+	if (p->type == pt_waterbubble || p->type == pt_watergrit || p->type == pt_waterspray)
 	{
 		R_WaterParticleColor (p, water);
 		rgb = water;
