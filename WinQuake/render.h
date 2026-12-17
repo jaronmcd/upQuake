@@ -79,6 +79,10 @@ typedef struct entity_s
 	float					lerpinterval;
 	double					lerpseen;		// cl.time it was last drawn
 	double					viewseen;		// and drawn in the view, not as a shadow
+	qboolean				running;		// player run cycle driven by distance
+	float					runphase;		// fractional frame in the six-frame loop
+	float					runremainder;	// sub-unit rounding at full speed
+	vec3_t					runorigin;
 
 // smooth stepping movement: monsters move and turn in steps at each think
 // (the server flags them U_NOLERP), so each step glides from where it was
