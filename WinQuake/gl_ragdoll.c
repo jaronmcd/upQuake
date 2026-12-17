@@ -100,7 +100,7 @@ typedef struct
 	int			shoulder;
 	float		yaw, trail;
 	float		weight, phase, effort, pitch, roll, upper;
-	float		bob;
+	float		bob, entry;
 } swim_t;
 
 typedef struct
@@ -126,7 +126,9 @@ typedef struct
 	qboolean	tracking;
 	vec3_t		velocity, lean, lag, shift;
 	float		descent, landing, landtime, takeoff, preload, groundz;
-	float		gripyaw, trail, load;
+	float		gripyaw, trail, load, exchange, cadence;
+	int			carried;
+	qboolean	reversing;
 	contact_t	contact[2];
 	qboolean	grounded, turning;
 	float		yaw, twist[2], step;
@@ -2191,6 +2193,13 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 			VectorSubtract (liveang[i], r->animang[i], liveang[i]);
 			if (carrystride)
 			{
+				// A flinch can leave a limb chasing an animation target at
+				// death. Bound that residual before adding stride and Launch.
+				float speed = Length (livelin[i]), spin = Length (liveang[i]);
+				if (speed > 160)
+					VectorScale (livelin[i], 160 / speed, livelin[i]);
+				if (spin > 9)
+					VectorScale (liveang[i], 9 / spin, liveang[i]);
 				VectorSubtract (r->animlin[i], r->animlin[profile->gibcore], stride[i]);
 				VectorScale (stride[i], 0.45f * min (1, 160 / max (1, Length (stride[i]))), stride[i]);
 			}
@@ -3404,7 +3413,7 @@ static void PainSteer (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float w)
 		}
 }
 
-static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr);
+static void PlayerBalanceInit (ragdoll_t *r, aliashdr_t *hdr);
 
 /*
 ================
@@ -3456,7 +3465,7 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	memcpy (r->animverts, r->verts, r->numverts * sizeof(vec3_t));
 	if (entnum <= cl.maxclients && !Q_strcasecmp (r->model->name, "progs/player.mdl")
 		&& R_HeldParts (r->model))
-		PlayerBalanceInit (r, ent, hdr);
+		PlayerBalanceInit (r, hdr);
 	for (i=0 ; i<r->numparts ; i++)
 	{
 		r->tone[i] = 1;
@@ -3489,7 +3498,8 @@ static unsigned LivePlant (ragdoll_t *r)
 	vec3_t		from, to;
 	trace_t		tr;
 
-	CapturePose (ent, hdr, pose, pose, 0, standverts);
+	entity_t level = {0};
+	CapturePose (r->balance.legs ? &level : ent, hdr, pose, pose, 0, standverts);
 	for (v=0 ; v<r->numverts ; v++)
 		bottom = min (bottom, standverts[v][2]);
 	for (i=0 ; i<r->numparts ; i++)
@@ -3606,14 +3616,16 @@ static void SwimArm (ragdoll_t *r)
 
 // Find the shared hip joint from the standing model, independent of the
 // pose the player happened to be in when the rig was created.
-static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
+static void PlayerBalanceInit (ragdoll_t *r, aliashdr_t *hdr)
 {
 	balance_t *b = &r->balance;
 	int		pose = StandPose (hdr), i, j, v, n = 0;
 	unsigned feet = 0, legs, support;
 	float	bottom = 1e9f;
 
-	CapturePose (ent, hdr, pose, pose, 0, standverts);
+	// Identify both soles in model space even when first seen looking straight up.
+	entity_t level = {0};
+	CapturePose (&level, hdr, pose, pose, 0, standverts);
 	for (v=0 ; v<r->numverts ; v++)
 		bottom = min (bottom, standverts[v][2]);
 	for (v=0 ; v<r->numverts ; v++)
@@ -3646,6 +3658,8 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 		b->hips = at;
 	}
 	b->legs = legs;
+	// Stable per player. Never vary distance traveled, aim or fire timing.
+	b->cadence = 0.96f + 0.01f * ((r->entnum * 5) % 9);
 	b->settle = 1;
 	SwimArm (r);
 	b->fire.pose = -1;
@@ -3738,8 +3752,10 @@ static void AimPoint (vec3_t origin, vec3_t forward, vec3_t side,
 	float c, float sn, float pull, vec3_t point, vec3_t out)
 {
 	float x = point[0] + 5, z = point[2] - 14;
+	// Reach forward when aiming down so the grip clears the hip.
+	float reach = sn < 0 ? 4 * sn * sn : 0;
 
-	VectorMA (origin, x * c - z * sn - 5 - pull * c, forward, out);
+	VectorMA (origin, x * c - z * sn - 5 - pull * c + reach, forward, out);
 	VectorMA (out, point[1], side, out);
 	out[2] += 14 + x * sn + z * c - pull * sn;
 }
@@ -3770,6 +3786,29 @@ qboolean Rag_LightningMuzzle (entity_t *ent, vec3_t point, vec3_t out)
 	return true;
 }
 
+// Linear interpolation between the firing pose and a gun carried
+// across the chest can collapse the barrel. Restore its rigid shape
+// around the interpolated center while the arms return to the run.
+static void RecoverGun (ragdoll_t *r, const byte *parts)
+{
+	int list[MAX_RAGVERTS], n = 0, v;
+	float rot[3][3];
+	vec3_t from, to, d, p;
+
+	for (v=0 ; v<r->numverts ; v++)
+		if (parts[v] == HP_GUN)
+			list[n++] = v;
+	if (n < 3)
+		return;
+	Rag_FitRigid (standverts, r->animverts, list, n, rot, from, to);
+	for (v=0 ; v<n ; v++)
+	{
+		VectorSubtract (standverts[list[v]], from, d);
+		MatVec (rot, d, p);
+		VectorAdd (to, p, r->animverts[list[v]]);
+	}
+}
+
 // Use shotatt1's two-handed grip as the reference for all guns. The
 // server tilts the whole player by only a third of the view pitch.
 // Aim the arms independently about the shoulder line, then let the
@@ -3783,7 +3822,7 @@ static void PlayerFire (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int oldpos
 	const byte *parts;
 	char name[16];
 	vec3_t forward, side, d, p;
-	float pitch, yaw, rise, back, duration, t, kick, body;
+	float pitch, yaw, rise, back, duration, t, kick, body, blend;
 	float angle[3], c[3], sn[3], pull[3];
 	int i = r->entnum - 1, v, weapon;
 	qboolean attack, flash, first;
@@ -3848,6 +3887,7 @@ static void PlayerFire (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int oldpos
 	if (!f->weight)
 		return;
 
+	blend = f->weight * f->weight * (3 - 2 * f->weight);
 	t = Clamp (f->age / duration, 0, 1);
 	kick = t < 0.2f ? t / 0.2f : (1 - t) / 0.8f;
 	kick = kick * kick * (3 - 2 * kick) * f->variation;
@@ -3887,8 +3927,10 @@ static void PlayerFire (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int oldpos
 		}
 		AimPoint (ent->origin, forward, side, c[group], sn[group], pull[group], standverts[v], p);
 		VectorSubtract (p, r->animverts[v], d);
-		VectorMA (r->animverts[v], f->weight, d, r->animverts[v]);
+		VectorMA (r->animverts[v], blend, d, r->animverts[v]);
 	}
+	if (blend < 1)
+		RecoverGun (r, parts);
 	// Don't let action inertia move the barrel off the shot.
 	if (!f->age)
 		b->settle = 1;
@@ -3940,6 +3982,48 @@ static void PlayerStance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	{
 		VectorSubtract (standverts[v], r->animverts[v], d);
 		VectorMA (r->animverts[v], b->stance, d, r->animverts[v]);
+	}
+}
+
+// The server tilts the entire model to look up or down. Undo that
+// rotation below the belt and let the chest take a limited share.
+static void PlayerLook (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
+{
+	balance_t *b = &r->balance;
+	edict_t *e;
+	float pitch, yaw, amount, c[2], sn[2], x, dx;
+	vec3_t forward, d;
+	int v, i;
+
+	if (!r->kept || !ENHANCED (cl_playeraim) || !ENHANCED (r_lerpmodels)
+		|| !CanPlantFeet (r->entnum) || dt > 0.1f || r->painwaiting || r->painfirst >= 0
+		|| ent->frame < 0 || ent->frame >= hdr->numframes
+		|| (!ent->runloop && strncmp (hdr->frames[ent->frame].name, "stand", 5)))
+		return;
+	e = EDICT_NUM (r->entnum);
+	pitch = remainderf (ent->angles[PITCH], 360);
+	if (!pitch || !((int)e->v.flags & FL_ONGROUND))
+		return;
+	amount = Clamp ((280 - hypotf (e->v.velocity[0], e->v.velocity[1])) / 80, 0, 1);
+	if (!amount)
+		return;
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	for (i=0 ; i<2 ; i++)
+	{
+		float angle = DEG2RAD (amount * (pitch - (i ? Clamp (pitch, -12, 12) : 0)));
+		c[i] = cosf (angle);
+		sn[i] = sinf (angle);
+	}
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		int part = r->influence[v].part[0];
+		i = !(b->legs & (1u << part)) && part != b->hips;
+		VectorSubtract (r->animverts[v], ent->origin, d);
+		x = DotProduct (forward, d);
+		dx = x * (c[i] - 1) + d[2] * sn[i];
+		VectorMA (r->animverts[v], dx, forward, r->animverts[v]);
+		r->animverts[v][2] += d[2] * (c[i] - 1) - x * sn[i];
 	}
 }
 
@@ -4034,6 +4118,8 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 	if (!s->weight)
 	{
 		s->effort = s->pitch = s->roll = s->bob = 0;
+		// Carry the plunge briefly before settling into a stroke.
+		s->entry = Clamp ((-e->v.velocity[2] - 120) / 300, 0, 1);
 		s->upper = moving;
 		s->yaw = yaw;
 		s->trail = 0;
@@ -4050,10 +4136,16 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 		s->weight = 0;
 		return;
 	}
+	s->entry *= expf (-dt * 6);
+	if (!swimming)
+	{
+		pitch = roll = effort = 0;
+		s->entry = 0;
+	}
 	s->effort += k * (effort - s->effort);
 	s->pitch += k * (DEG2RAD (pitch) - s->pitch);
 	s->roll += k * (DEG2RAD (15) * roll - s->roll);
-	s->phase = fmodf (s->phase + dt * (4 + 8 * s->effort), 4 * M_PI);
+	s->phase = fmodf (s->phase + dt * b->cadence * (4 + 8 * s->effort), 4 * M_PI);
 	// One shoulder cycle per two kicks. Keep both hands on the gun.
 	stroke = 0.5f * s->phase;
 	// A small rise follows the pull, strongest when treading at the surface.
@@ -4085,6 +4177,10 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 		{
 			VectorSubtract (legs[v], ent->origin, d);
 			weight = s->weight;
+			// Put the soles back under a wading player before the
+			// shoulders finish straightening.
+			if (!swimming && ((int)e->v.flags & FL_ONGROUND))
+				weight *= 1 - (1 - s->weight) * (1 - b->legheight[v] / 255.0f);
 		}
 		else
 		{
@@ -4123,7 +4219,7 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 		}
 		VectorMA (ent->origin, tx, forward, p);
 		VectorMA (p, ty, side, p);
-		p[2] += z + s->bob * s->upper;
+		p[2] += z + (s->bob - 2 * s->entry) * s->upper;
 		VectorSubtract (p, r->animverts[v], d);
 		VectorMA (r->animverts[v], weight, d, r->animverts[v]);
 	}
@@ -4340,7 +4436,7 @@ static void PlayerContact (contact_t *foot, vec3_t center, float height,
 			VectorCopy (d, foot->correction);
 	}
 	if (!foot->time)
-		VectorScale (foot->correction, max (0, 1 - dt * 18), foot->correction);
+		VectorScale (foot->correction, expf (-dt * 23), foot->correction);
 	VectorMA (offset, scale, foot->correction, offset);
 }
 
@@ -4357,7 +4453,10 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 
 	scale = Clamp ((280 - speed) / 80, 0, 1);
 	if (!scale || !contacts)
+	{
+		b->reversing = false;
 		memset (b->contact, 0, sizeof(b->contact));
+	}
 	if (!scale)
 	{
 		b->floor[0] = b->floor[1] = b->lateral = b->shorten = 0;
@@ -4392,6 +4491,16 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 		return;
 	for (i=0 ; i<2 ; i++)
 		VectorScale (center[i], 1.0f / count[i], center[i]);
+	// A reversal can start a new support interval without a visible
+	// swing. Re-arm only the lower boot, once per change of direction.
+	if (contacts && reverse > 0.25f && !b->reversing)
+	{
+		i = sole[1] < sole[0];
+		b->contact[i].released = false;
+		b->reversing = true;
+	}
+	else if (reverse < 0.05f)
+		b->reversing = false;
 	VectorSubtract (center[0], center[1], d);
 	reach = Clamp (DotProduct (forward, d) * 0.5f, -16, 16);
 	for (i=0 ; i<2 ; i++)
@@ -4488,7 +4597,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	edict_t *e;
 	const char *name;
 	vec3_t vel, side, delta;
-	float speed, pulse, breath, sway, yaw, h, follow, turn, c, sn, lower;
+	float speed, pulse, breath, sway, yaw, h, follow, turn, c, sn, lower, dip = 0;
 	int v;
 
 	if (!r->kept || !ENHANCED (r_lerpmodels) || !CanPlantFeet (r->entnum)
@@ -4502,6 +4611,8 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	if (!((int)e->v.flags & FL_ONGROUND))
 	{
 		memset (b->contact, 0, sizeof(b->contact));
+		b->carried = 0;
+		b->exchange = 0;
 		if (ENHANCED (cl_playerland))
 			PlayerAir (r, ent, e->v.velocity[2], dt);
 		b->idle = b->load = b->trail = 0;
@@ -4515,6 +4626,19 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	vel[2] = 0;
 	speed = Length (vel);
 	PlayerStride (r, ent, e, speed, dt);
+	// Dip the grip once on a weapon change. A shot takes priority.
+	if (b->carried != (int)e->v.weapon)
+	{
+		b->exchange = b->carried && PlayerLoad ((int)e->v.weapon) ? 0.24f : 0;
+		b->carried = (int)e->v.weapon;
+	}
+	if (b->fire.weight || !ENHANCED (cl_playerinertia) || !ENHANCED (cl_playerlean))
+		b->exchange = 0;
+	if (b->exchange > 0)
+	{
+		b->exchange = max (0, b->exchange - dt * b->cadence);
+		dip = sinf (M_PI * b->exchange / 0.24f) * (0.65f + PlayerLoad (b->carried));
+	}
 	if (ent->runloop && speed >= 280)
 		b->settle = 1;
 	if (b->fire.weight || (!ent->runloop && strncmp (name, "stand", 5) && strncmp (name, "axstnd", 6)))
@@ -4555,7 +4679,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 		if (fabsf (turn) > DEG2RAD (60) || !mass)
 			b->trail = 0;
 		else
-			b->trail = Clamp (b->trail * expf (-dt * (22 - 10 * mass)) + turn * 0.24f,
+			b->trail = Clamp (b->trail * expf (-dt * b->cadence * (22 - 10 * mass)) + turn * 0.24f,
 				-DEG2RAD (3), DEG2RAD (3));
 		VectorSubtract (b->velocity, vel, delta);
 		h = 0.65f / max (160, Length (delta));
@@ -4567,7 +4691,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	VectorMA (b->drift, 1 - expf (-dt * 14), delta, b->drift);
 	follow = Clamp ((280 - speed) / 80, 0, 1);
 	turn = b->trail * b->load * follow;
-	lower = 0.55f * b->load * follow * Clamp (speed / 130, 0, 1);
+	lower = follow * (dip + 0.55f * b->load * Clamp (speed / 130, 0, 1));
 	if (!follow || (!pulse && !lower && fabsf (turn) < 0.0001f && DotProduct (b->drift, b->drift) < 0.000001f))
 		return;
 	c = cosf (turn);
@@ -4597,7 +4721,8 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 
 reset:
 	memset (b->contact, 0, sizeof(b->contact));
-	b->idle = b->airtime = b->load = b->trail = 0;
+	b->idle = b->airtime = b->load = b->trail = b->exchange = 0;
+	b->carried = 0;
 	b->floor[0] = b->floor[1] = b->lateral = b->shorten = 0;
 	VectorClear (b->drift);
 }
@@ -5027,6 +5152,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 		if (Length (travel) > 48)
 			memset (r->balance.contact, 0, sizeof(r->balance.contact));
 		PlayerStance (r, ent, hdr, dt);
+		PlayerLook (r, ent, hdr, dt);
 		PlayerSwim (r, ent, hdr, dt);
 		PlayerFire (r, ent, hdr, oldpose, dt);
 		PlayerLanding (r, ent, dt);
