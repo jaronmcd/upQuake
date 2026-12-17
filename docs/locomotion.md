@@ -16,11 +16,16 @@ For a visual comparison, follow a player in a local match with `cl_playerjoints 
 - Run or swim for several seconds, then stand still on dry ground. Look for a quiet pause before the first deeper breath and a gradual return to the normal rhythm. Compare with `cl_playeridle 0`.
 - Check remote clients and demo playback separately. The additional posture effects use the local server's movement and weapon state. Ordinary network and demo playback still use the existing model animation path.
 
-## Future monster work
+## Monster checks
 
-These are animation ideas for a later pass. The current joint corrections apply only to the player model.
+Use a locally hosted OpenGL game with `cl_liverigs 16`. Compare `cl_monstermotion 1` and `0` on the same encounter. The stock frames set the gait and attack timing. The engine checks model names, vertex and frame counts, and the current animation before adding motion. Remote clients and demos lack the local movement flags used for these adjustments.
 
-| Movement | What to look for | Suggested first test |
+- Try `map e1m1` and watch a Grunt turn, stop and fire. Look for foot sliding, especially when a hit interrupts a step.
+- Check the Ogre’s saw and the Fiend’s tail during a hit. Neither should act as a foot. Watch the Fiend land after a leap.
+- Check the Vore’s rear foot separately from its front pair. On moving platforms, feet should follow the platform without sticking to a fixed point in the world.
+- Watch a Spawn jump and land. It should stretch during vertical travel and briefly flatten on impact without acquiring foot contacts.
+
+| Movement | What to look for | In-game check |
 | --- | --- | --- |
 | Grounded quadruped | The fraction of a stride spent on the ground and the relative timing of fore and hind contacts distinguish gaits. [Mammalian locomotion review](https://pmc.ncbi.nlm.nih.gov/articles/PMC9159344/) | Track four paw contacts separately on the dog. Check a turn, a stop and the first airborne frame of a leap. Release every paw when airborne. |
 | Swimming | In steady undulatory swimming, a bend travels toward the tail and typically increases in amplitude. [Fish swimming kinematics](https://pmc.ncbi.nlm.nih.gov/articles/PMC3851150/) | Keep the fish's head relatively steady during a slow cruise. Check that turns propagate down the body and the tail finishes the turn last. |
