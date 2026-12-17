@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-16 to limit pixelation to the water texture.
+Modified 2026-12-16 for water texture filtering, caustics and surfacing.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -194,7 +194,10 @@ static float *HangBox (int i)
 
 static GLuint	scenetex, depthtex;
 static int		scenewidth, sceneheight;
-static qboolean	liquid_lighting_ready, translucent_depth_ready;
+static qboolean	blood_ready, translucent_depth_ready;
+static int		waterlightframe = -1, lastwaterframe = -1;
+static double	waterexit;
+static vec3_t	lastwaterpos;
 static GLuint	liquidlighttex, liquidbloodtex;
 static float	liquidlightfield[7];
 
@@ -483,16 +486,19 @@ DrawUnderwater
 The view from inside a liquid, over everything drawn so far
 ===============
 */
-static void DrawUnderwater (float *viewport, float *depthrange, float *murk, int lightsteps, float *lightfield, float light)
+static void DrawUnderwater (float *viewport, float *depthrange, float *murk, int lightsteps, float *lightfield, float light, float emerging)
 {
 	float		tanhalf[2];
 	qboolean	cull;
 
 	tanhalf[0] = tan (r_refdef.fov_x * M_PI / 360.0);
 	tanhalf[1] = tan (r_refdef.fov_y * M_PI / 360.0);
-	GLSL_UseUnderwater (viewport, depthrange, animtime, murk, tanhalf, ENHANCED (r_waterwarp), r_origin, vpn, vright, vup);
-	GLSL_SetWaterLight (lightfield, lightfield + 3, lightsteps, lightfield[6]);
-	SetBlood (light);
+	GLSL_UseUnderwater (viewport, depthrange, animtime, murk, tanhalf, ENHANCED (r_waterwarp), emerging, r_origin, vpn, vright, vup);
+	if (!emerging)
+	{
+		GLSL_SetWaterLight (lightfield, lightfield + 3, lightsteps, lightfield[6]);
+		SetBlood (light);
+	}
 
 	cull = glIsEnabled (GL_CULL_FACE);
 	glDisable (GL_CULL_FACE);
@@ -510,6 +516,49 @@ static void DrawUnderwater (float *viewport, float *depthrange, float *murk, int
 		glEnable (GL_CULL_FACE);
 
 	GLSL_Disable ();
+}
+
+static void SceneDimensions (const GLint *vp, float *viewport, float *depthrange)
+{
+	int i;
+
+	for (i=0 ; i<4 ; i++)
+		viewport[i] = vp[i];
+	depthrange[0] = gldepthmin;
+	depthrange[1] = gldepthmax;
+	depthrange[2] = R_NEAR_CLIP;
+	depthrange[3] = r_farclip;
+}
+
+// Refract the completed world briefly on surfacing, before the weapon
+// and HUD. Ignore discontinuities from map changes and spectator jumps.
+void R_DrawWaterExit (void)
+{
+	GLint	vp[4];
+	float	viewport[4], depthrange[4], remaining;
+	vec3_t	move;
+
+	VectorSubtract (r_origin, lastwaterpos, move);
+	VectorCopy (r_origin, lastwaterpos);
+	if (eyein || r_viewleaf->contents != CONTENTS_EMPTY || DotProduct (move, move) > 96*96)
+	{
+		lastwaterframe = eyein == 1 ? r_framecount : -1;
+		waterexit = -1;
+		return;
+	}
+	if (lastwaterframe == r_framecount - 1)
+		waterexit = cl.time;
+	lastwaterframe = -1;
+	remaining = 1 - (cl.time - waterexit) / 0.32;
+	if (waterexit < 0 || remaining <= 0 || remaining > 1 || ENHANCED (r_waterwarp) <= 0)
+		return;
+
+	GL_DisableMultitexture ();
+	glGetIntegerv (GL_VIEWPORT, vp);
+	CopyScene (vp, false);
+	GLSL_BindLiquidScene (scenetex, depthtex);
+	SceneDimensions (vp, viewport, depthrange);
+	DrawUnderwater (viewport, depthrange, eyemurk, 0, liquidlightfield, 0, remaining);
 }
 
 // how a kind is seen, with as much of its texture over what's seen
@@ -653,11 +702,26 @@ static void DrawTeleporters (qboolean under, float *fog)
 	}
 }
 
+// Caustics run before the liquid pass. Share one light field update
+// across both passes, but fetch blood only after R_WaterBloodFrame.
+static qboolean BindWaterLighting (void)
+{
+	if (waterlightframe != r_framecount)
+	{
+		waterlightframe = r_framecount;
+		memset (liquidlightfield, 0, sizeof(liquidlightfield));
+		liquidlighttex = R_WaterLightFrame () ?
+			R_WaterLightField (liquidlightfield, liquidlightfield + 3, liquidlightfield + 6) : 0;
+	}
+	if (liquidlighttex)
+		GLSL_BindWaterLight (liquidlighttex);
+	return liquidlighttex != 0;
+}
+
 static qboolean BeginLiquidScene (float *viewport, float *depthrange, float *lightfield,
 	qboolean refraction, qboolean translucent)
 {
 	GLint		vp[4];
-	int			i;
 
 	GL_DisableMultitexture ();
 	glGetIntegerv (GL_VIEWPORT, vp);
@@ -669,27 +733,18 @@ static qboolean BeginLiquidScene (float *viewport, float *depthrange, float *lig
 		if (translucent)
 			translucent_depth_ready = true;
 	}
-	for (i=0 ; i<4 ; i++)
-		viewport[i] = vp[i];
-	depthrange[0] = gldepthmin;
-	depthrange[1] = gldepthmax;
-	depthrange[2] = R_NEAR_CLIP;
-	depthrange[3] = r_farclip;
+	SceneDimensions (vp, viewport, depthrange);
 	GLSL_BindLiquidScene (scenetex, depthtex);
 
-	if (!liquid_lighting_ready)
+	BindWaterLighting ();
+	if (!blood_ready)
 	{
-		liquid_lighting_ready = true;
-		memset (liquidlightfield, 0, sizeof(liquidlightfield));
-		liquidlighttex = R_WaterLightFrame () ?
-			R_WaterLightField (liquidlightfield, liquidlightfield + 3, liquidlightfield + 6) : 0;
+		blood_ready = true;
 		memset (bloodfield, 0, sizeof(bloodfield));
 		liquidbloodtex = R_WaterBloodField (bloodfield, bloodfield + 3, bloodfield + 6);
 		bloodsteps = liquidbloodtex ? WATERBLOOD_STEPS : 0;
 	}
 	memcpy (lightfield, liquidlightfield, sizeof(liquidlightfield));
-	if (liquidlighttex)
-		GLSL_BindWaterLight (liquidlighttex);
 	if (liquidbloodtex)
 		GLSL_BindWaterBlood (liquidbloodtex, R_WaterBloodGrain ());
 	return liquidlighttex != 0;
@@ -743,7 +798,7 @@ void R_DrawLiquids (void)
 	int				i, eyekind, laststeps;
 	qboolean		under, lit, cutaway;
 
-	liquid_lighting_ready = translucent_depth_ready = false;
+	blood_ready = translucent_depth_ready = false;
 	R_LiquidFxFrame ();
 	R_WaterLightBake ();		// as soon as the bake's done, before the water's seen
 
@@ -808,7 +863,7 @@ void R_DrawLiquids (void)
 		DrawWaterOnSurfaces (true, lit);
 
 	if (under)
-		DrawUnderwater (viewport, depthrange, fog, lit && eyekind == LIQUID_WATER ? WATERLIGHT_STEPS : 0, lightfield, eyelight);
+		DrawUnderwater (viewport, depthrange, fog, lit && eyekind == LIQUID_WATER ? WATERLIGHT_STEPS : 0, lightfield, eyelight, 0);
 
 	if (waterchain || numentityliquids)
 	{
@@ -942,12 +997,14 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 		if (!drawn++)
 		{
 			GL_DisableMultitexture ();
+			if (!cutaway)
+				lit = BindWaterLighting ();
 			GLSL_UseCaustics (animtime, strength, cutaway, opentex ? openplace : NULL, opentex);
 			glDepthMask (GL_FALSE);
 			glEnable (GL_BLEND);
+			GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
 			if (cutaway)
 			{
-				GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
 				alphatest = glIsEnabled (GL_ALPHA_TEST);
 				glDisable (GL_ALPHA_TEST);
 				glLoadMatrixf (r_world_matrix);
@@ -1948,6 +2005,8 @@ void R_LiquidsNewMap (void)
 {
 	int		i;
 
+	waterlightframe = lastwaterframe = -1;
+	waterexit = -1;
 	numliquidtextures = 0;
 	numentityliquids = 0;
 	free (surflight);

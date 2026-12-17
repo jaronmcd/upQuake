@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-16 for swimming wakes and illuminated sediment.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -110,7 +111,7 @@ SPRITES
 =============================================================================
 */
 
-typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT} fxtype_t;
+typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT, FX_SEDIMENT} fxtype_t;
 
 typedef struct fx_s
 {
@@ -368,6 +369,7 @@ typedef struct
 	vec3_t	org;
 	double	start;
 	float	size, strength, life;
+	float	along[2];		// unit heading for a wake, zero for an impact
 	int		contents;
 } foamring_t;
 
@@ -385,7 +387,7 @@ static void LiquidFoam (vec3_t org, int contents, float size, float strength)
 	// A shotgun blast can put several pellets through the same patch.
 	for (i=0, r=foamrings ; i<FOAM_RINGS ; i++, r++)
 	{
-		if (!r->life || r->contents != contents || cl.time < r->start || cl.time - r->start > 0.055)
+		if (r->along[0] || r->along[1] || !r->life || r->contents != contents || cl.time < r->start || cl.time - r->start > 0.055)
 			continue;
 		VectorSubtract (org, r->org, d);
 		if (fabsf (d[2]) < 1 && DotProduct (d, d) < r->size * r->size * 0.25f)
@@ -399,9 +401,29 @@ static void LiquidFoam (vec3_t org, int contents, float size, float strength)
 	VectorCopy (org, r->org);
 	r->start = cl.time;
 	r->size = size;
+	r->along[0] = r->along[1] = 0;
 	r->strength = fminf (1, strength);
 	r->life = 0.35f + fminf (size / 65, 0.65f);
 	r->contents = contents;
+}
+
+// Each stride leaves a widening patch at its world position. The
+// simulation supplies the bow wave and the trough below the bubbles.
+static void SwimWake (vec3_t surface, vec3_t vel, float speed, float depth)
+{
+	foamring_t *r;
+
+	if (speed < 70 || depth >= 16 || !ENHANCED (r_shorefoam))
+		return;
+	r = &foamrings[nextfoam++ % FOAM_RINGS];
+	VectorCopy (surface, r->org);
+	r->along[0] = vel[0] / speed;
+	r->along[1] = vel[1] / speed;
+	r->start = cl.time;
+	r->life = 1.45f;
+	r->size = fminf (32, speed * 0.17f);
+	r->strength = 0.32f * fminf (1, speed / 200) * (1 - fmaxf (0, depth) / 16);
+	r->contents = CONTENTS_WATER;
 }
 
 int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[LIQUID_DRAW_RINGS][4])
@@ -420,6 +442,9 @@ int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[
 		age = (cl.time - r->start) / r->life;
 		VectorSubtract (eye, r->org, d);
 		dist = DotProduct (d, d);
+		// Let fresh impacts displace old patches even a little farther away.
+		if (r->along[0] || r->along[1])
+			dist += 16384 * (1 + age);
 		if (count < LIQUID_DRAW_RINGS)
 			slot = count++;
 		else
@@ -432,6 +457,17 @@ int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[
 		}
 		nearest[slot] = dist;
 		VectorCopy (r->org, pos[slot]);
+		if (r->along[0] || r->along[1])
+		{
+			// Negative radius encodes half-length. The fourth component
+			// of shape normally unused by rings holds the wake's opacity.
+			pos[slot][3] = -r->size;
+			shape[slot][0] = r->along[0];
+			shape[slot][1] = r->along[1];
+			shape[slot][2] = r->contents;
+			shape[slot][3] = r->strength * (1 - age) * (1 - age);
+			continue;
+		}
 		pos[slot][3] = r->size * (0.3f + 2.7f * age);
 		shape[slot][0] = 1 + r->size * (0.07f + 0.05f * age);
 		shape[slot][1] = r->strength * (1 - age) * (1 - age);
@@ -2135,9 +2171,13 @@ static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, float framet
 	surface[0] = org[0];
 	surface[1] = org[1];
 	R_LiquidPush (surface, vel, 16, depth, frametime);
-	if (depth > 0 || cl.time - *laststride < 0.35 - (speed > 200 ? 0.15 : 0))
+	if (depth >= 16 || cl.time - *laststride < 0.35 - (speed > 200 ? 0.15 : 0))
 		return;
+	if (body && Contents (feet) == CONTENTS_WATER)
+		SwimWake (surface, vel, speed, depth);
 	*laststride = cl.time;
+	if (depth > 0)
+		return;
 	surface[0] += vel[0] * 0.05;
 	surface[1] += vel[1] * 0.05;
 	R_LiquidDisturb (surface, -(1.5 + speed / 320 * 3), 8, 0.05);
@@ -2777,6 +2817,10 @@ static void MoveFx (float frametime)
 			f->vel[0] += sin (cl.time * 5 + f->seed) * 30 * frametime;
 			f->vel[1] += cos (cl.time * 4 + f->seed) * 30 * frametime;
 			break;
+		case FX_SEDIMENT:
+			f->vel[0] = 2 * sin (cl.time * 0.6 + f->seed);
+			f->vel[1] = 2 * cos (cl.time * 0.5 + f->seed);
+			break;
 		case FX_BUBBLE:
 			f->vel[0] = sin (cl.time * 7 + f->seed) * 10;
 			f->vel[1] = cos (cl.time * 6 + f->seed * 1.3) * 10;
@@ -2817,12 +2861,48 @@ static void MoveFx (float frametime)
 		}
 		f->inliquid = IsLiquid (contents);
 		if (contents == CONTENTS_SOLID
+			|| (f->type == FX_SEDIMENT && contents != CONTENTS_WATER)
 			|| (f->type == FX_BUBBLE && !f->inliquid)		// out at the surface
 			|| ((f->type == FX_DROP || f->type == FX_EMBER || f->type == FX_DRIP) && f->inliquid && f->vel[2] < 0)	// fallen back in
 			|| ((f->type == FX_RISINGEMBER || f->type == FX_STEAM || f->type == FX_SOOT) && f->inliquid))
 			f->die = 0;
 
 		prev = &f->next;
+	}
+}
+
+// Spawn in world space around the swimmer. Keep the budget independent
+// of frame rate and fade both ends of each mote's life.
+static float sedimentbudget;
+
+static void Sediment (float dt)
+{
+	vec3_t p;
+	fx_t *f;
+	float light;
+	int j;
+
+	if (r_viewleaf->contents != CONTENTS_WATER)
+		return;
+	sedimentbudget += 64 * dt;
+	while (sedimentbudget >= 1)
+	{
+		sedimentbudget -= 1;
+		for (j=0 ; j<3 ; j++)
+			p[j] = r_origin[j] + 100 * Crandom () + 60 * vpn[j];
+		if (Contents (p) != CONTENTS_WATER)
+			continue;
+		light = R_AirLight (p);
+		f = NewFx (FX_SEDIMENT, p, 3.5f);
+		if (!f)
+		{
+			sedimentbudget = 0;
+			return;
+		}
+		f->size = 0.28f + Random () * 0.32f;
+		f->vel[2] = -0.6f - Random ();
+		f->color[0] = f->color[1] = f->color[2] = 0.82f;
+		f->color[3] = 0.18f * light;
 	}
 }
 
@@ -2852,6 +2932,7 @@ void R_LiquidFxFrame (void)
 		EntityCrossings (frametime);
 		PlayerInLiquid (frametime);
 		LivingInLiquid (frametime);
+		Sediment (frametime);
 	}
 	EatenPieces (frametime);
 	MoveFx (frametime);
@@ -2907,6 +2988,17 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 				continue;
 			VectorCopy (f->color, c);
 			c[3] = f->color[3];
+			if (f->type == FX_SEDIMENT)
+			{
+				float left = f->die - cl.time, energy;
+				if (!fog || r_viewleaf->contents != CONTENTS_WATER || !ENHANCED (r_splashes))
+					continue;
+				energy = R_WaterLightAt (f->org);
+				c[3] += 0.24f * energy / (0.3f + energy);
+				VectorSubtract (f->org, r_origin, d);
+				c[3] *= fminf (1, fminf (left, 3.5f - left) * 2);
+				c[3] *= fminf (1, DotProduct (d, d) / 625);
+			}
 			if (fog && fog[3] > 0)
 			{
 				VectorSubtract (f->org, r_origin, d);
@@ -2956,7 +3048,9 @@ void R_LiquidFxNewMap (void)
 	FindLiquidFaces ();
 	memset (foamrings, 0, sizeof(foamrings));
 	nextfoam = bubbleburst = 0;
+	sedimentbudget = 0;
 	memset (lastvalid, 0, sizeof(lastvalid));
+	memset (lastwading, 0, sizeof(lastwading));
 	memset (lastsplash, 0, sizeof(lastsplash));
 	memset (splashheld, 0, sizeof(splashheld));
 	memset (wetsince, 0, sizeof(wetsince));

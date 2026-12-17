@@ -20,7 +20,7 @@ Bot matches need a map with a deathmatch start. Omit the bot count to use
 `sv_bots`, initially `8`. Set `sv_botmemory` to `0` to ignore learned routes,
 `1` to use existing routes, or `2` to use and save them. The default is `2`.
 
-## Pixel water
+## Water appearance
 
 Enhanced water uses one pixel per texture texel by default (`r_waterpixels 1`).
 The pixels move with the surface texture and soften in the distance.
@@ -37,16 +37,22 @@ r_waterpixels 2
 Use `0` for ordinary texture filtering or `2` through `4` for larger pixels.
 This console setting affects only water and resets to `1` at startup.
 
-Deeper water takes on more of the water texture’s color. This tint leaves
-the fog density unchanged. Foam gathers in patches as waves reach walls
-and objects. Water foam picks up local lighting and wall color.
-Set `r_shorefoam 0` to disable it or `2` for stronger foam.
+Longer views through water lose warm colors first. Deeper water also takes
+on more of the texture’s color. Use `r_murk` to adjust fog density separately.
 
-Other console-only liquid settings include `r_watertexture` for surface
-texture strength (`0` to `1`), `r_waterwaves` for surface swell
-(`0` to `2`), and `r_wetrim` for the rim
-along liquid edges (`0` to `1`). Use `r_murk` for murk density and `r_waterwarp`
-for how much the view distorts inside liquids.
+- `r_watertexture` controls surface texture strength from `0` to `1`.
+  `r_waterwaves` controls surface swell from `0` to `2`.
+- With `r_waterlight` enabled, nearby lamps and flashes affect the strength
+  of caustics and the brightness of drifting sediment. Use `r_caustics` to
+  adjust the patterns on submerged walls and floors.
+- `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
+  With enhanced lighting, the wet surface above water catches highlights
+  as the viewing angle changes.
+- `r_shorefoam` controls foam along walls and in wakes from `0` to `2`.
+  Swimmers leave a faint trail that fades in about a second and a half.
+  `r_splashes 0` disables wakes and suspended sediment along with splashes.
+- `r_waterwarp` controls underwater distortion and the brief ripple across
+  the view when you surface. Set it to `0` to disable both.
 
 ## Enhanced video settings
 

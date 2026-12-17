@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-16 for sediment lighting.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -859,6 +860,34 @@ GLuint R_WaterLightField (float *from, float *per, float *scatter)
 	return wl_tex;
 }
 
+static int WaterCellAt (const vec3_t p)
+{
+	int j, cell[3];
+
+	if (!wl_numcells)
+		return -1;
+	for (j=0 ; j<3 ; j++)
+	{
+		cell[j] = (int)floorf ((p[j] - wl_origin[j]) / wl_cell);
+		if (cell[j] < 0 || cell[j] >= wl_size[j])
+			return -1;
+	}
+	return wl_cellat[cell[0] + wl_size[0] * (cell[1] + wl_size[1] * cell[2])];
+}
+
+// The same lamp and flash lighting as the shader, for small suspended
+// particles. Read only after R_WaterLightFrame has updated the field.
+float R_WaterLightAt (const vec3_t p)
+{
+	const float *rgb;
+	int cell;
+
+	if (!ENHANCED (r_waterlight) || !E_Active () || (cell = WaterCellAt (p)) < 0)
+		return 0;
+	rgb = wl_light + 3 * cell;
+	return 0.30f * rgb[0] + 0.59f * rgb[1] + 0.11f * rgb[2];
+}
+
 /*
 ===============
 R_WaterLightInfo_f
@@ -868,8 +897,7 @@ How the field came out, and the light in the cell at the view
 */
 static void R_WaterLightInfo_f (void)
 {
-	vec3_t	p;
-	int		j, g, c;
+	int		j, c;
 
 	Con_Printf ("%i water cells of %i units, %i x %i x %i; %i lights reach it with %i samples\n",
 		wl_numcells, (int)wl_cell, wl_size[0], wl_size[1], wl_size[2], wl_numlights, wl_numsamples);
@@ -882,16 +910,7 @@ static void R_WaterLightInfo_f (void)
 			c = j;
 	Con_Printf ("the brightest cell, by the bake's lights, at %.0f %.0f %.0f: light %.3f %.3f %.3f\n", wl_pos[c][0], wl_pos[c][1], wl_pos[c][2],
 		wl_static[c*3], wl_static[c*3+1], wl_static[c*3+2]);
-	VectorCopy (r_refdef.vieworg, p);
-	for (j=0 ; j<3 ; j++)
-	{
-		g = (int)floorf ((p[j] - wl_origin[j]) / wl_cell);
-		if (g < 0 || g >= wl_size[j])
-			return;
-	}
-	g = (int)floorf ((p[0] - wl_origin[0]) / wl_cell) + wl_size[0] * ((int)floorf ((p[1] - wl_origin[1]) / wl_cell)
-		+ wl_size[1] * (int)floorf ((p[2] - wl_origin[2]) / wl_cell));
-	c = wl_cellat[g];
+	c = WaterCellAt (r_refdef.vieworg);
 	if (c < 0)
 		Con_Printf ("the view's cell holds no water\n");
 	else

@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-16 for water texture filtering, depth tint, shore foam and reflections.
+Modified 2026-12-16 for water texture filtering, lighting, shore foam, absorption and surfacing.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -913,7 +913,7 @@ static const char *world_fragment_source =
 	// driver to draw 8 pixels at a time, not 16.  Taken at the texel's
 	// centre, as the light is (below), worked out here on its own: kept from
 	// here for the light, the slopes across the screen tipped it too.
-	"	float wet = 0.0;\n"
+	"	float sheen = 0.0, wet = 0.0;\n"
 	"	if (waterline.x > -60000.0)\n"
 	"	{\n"
 	"		vec2 wx = dFdx (st), wy = dFdy (st);\n"
@@ -993,6 +993,15 @@ static const char *world_fragment_source =
 	"		{\n"
 	"			vec4 bd = texture2D (bakedir, lc);\n"
 	"			vec3 bl = bd.rgb * 2.0 - 1.0;\n"
+	// The wet film above the water reflects the dominant light. Use the
+	// relief normal for broken highlights and the final shadowed light below.
+	"			if (wet > 0.0 && lineglow.w == 0.0 && worldpos.z >= waterline.x)\n"
+	"			{\n"
+	"				vec3 v = normalize (campos - p), normal = normalize (nr);\n"
+	"				float spec = clamp (dot (reflect (-v, normal), bl), 0.0, 1.0);\n"
+	"				float grazing = 1.0 - clamp (dot (v, normal), 0.0, 1.0);\n"
+	"				sheen = wet * bd.a * (0.75 * pow (spec, 16.0) + 0.14 * grazing * grazing);\n"
+	"			}\n"
 	"			shape = mix (1.0, clamp (dot (nr, bl) / max (side * dot (facenormal, bl), 0.2 * length (bl)), 0.0, 2.0), bd.a);\n"
 	"		}\n"
 	// lit once a texel (TEXEL): all but worn corners' roundings, which lie
@@ -1146,6 +1155,7 @@ static const char *world_fragment_source =
 	"	c *= 1.0 + 0.25 * min (wornedges, 2.0) * clamp (wear, 0.0, 1.0) * (1.0 - glow);\n"
 	// where it's wet, the stone darker, stained or charred
 	"	c *= mix (vec3 (1.0), linestain.rgb, wet * (1.0 - glow)) * (1.0 + hot);\n"
+	"	if (sheen > 0.0) c += sheen * (1.0 - glow) * light / (1.0 + light);\n"
 	"	gl_FragColor = vec4 (mix (gl_Fog.color.rgb, c, " FOG_KEPT "), 1.0);\n"
 	"}\n"
 	"#endif\n";
@@ -3141,7 +3151,7 @@ static const char *liquid_vertex_source =
 
 // Tint light travelling through deep water without changing fog density.
 // waterDepth is zero at the surface, the eye's depth when submerged,
-// and negative for other liquids. Keep neutral pools neutral.
+// and negative for other liquids.
 #define WATER_TINT \
 	"uniform float waterDepth;\n" \
 	"vec3 WaterTint (vec3 color, vec3 tint, float depth, float path)\n" \
@@ -3150,7 +3160,10 @@ static const char *liquid_vertex_source =
 	"	vec3 hue = tint / max (max (tint.r, tint.g), max (tint.b, 0.001));\n" \
 	"	float level = dot (hue, vec3 (0.30, 0.59, 0.11));\n" \
 	"	float amount = smoothstep (16.0, 176.0, depth) * smoothstep (0.0, 96.0, path);\n" \
-	"	return color * (1.0 + 0.32 * amount * (hue - level));\n" \
+	/* Red light is absorbed first. Cap the optical path so distant
+	   silhouettes keep their contrast against the existing fog. */ \
+	"	vec3 transmission = exp (-vec3 (0.00068, 0.00024, 0.00009) * min (path, 480.0));\n" \
+	"	return color * transmission * (1.0 + 0.32 * amount * (hue - level));\n" \
 	"}\n"
 
 // A liquid's surface.  gl_Color is the light it's in.  Water and slime are
@@ -3303,15 +3316,26 @@ static const char *liquid_fragment_source =
 	"	float white = (max (lift - 3.0, 0.0) / 24.0 + max (length (moved.xy) - 0.35, 0.0) * 1.5) * motion.y * motion.w;\n"
 	"	if (white > 0.0)\n"
 	"		surf = mix (surf, clamp (surf * 1.9 + 0.035, 0.0, 1.0), min (white, 0.6) * smoothstep (0.3, 0.7, LiquidNoise (wpos.xy * 0.15 + lift * 0.05).x));\n"
-	"	float impact = 0.0;\n"
+	"	float impact = 0.0, wake = 0.0;\n"
 	"	if (under < 0.5 && abs (n.z) > 0.75)\n"
 	"		for (int i = 0; i < 8; i++)\n"
 	"		{\n"
 	"			if (i >= foamCount) break;\n"
 	"			if (foamShape[i].z != float (liquidContents) || abs (foamPos[i].z - plainz) > 1.5) continue;\n"
+	"			if (foamPos[i].w < 0.0)\n"
+	"			{\n"
+	"				vec2 heading = foamShape[i].xy, d = wpos.xy - foamPos[i].xy + carry;\n"
+	"				float along = dot (d, heading) / -foamPos[i].w;\n"
+	"				float across = abs (dot (d, vec2 (-heading.y, heading.x)));\n"
+	"				float trail = (1.0 - smoothstep (0.25, 1.0, abs (along)))\n"
+	"					* (1.0 - smoothstep (0.0, 10.0, abs (across - (9.0 - 5.0 * along))));\n"
+	"				wake = max (wake, trail * foamShape[i].w);\n"
+	"				continue;\n"
+	"			}\n"
 	"			float band = abs (distance (foamPos[i].xy, wpos.xy) - foamPos[i].w);\n"
 	"			impact = max (impact, foamShape[i].y * (1.0 - smoothstep (0.0, foamShape[i].x, band)));\n"
 	"		}\n"
+	"	impact = max (impact, wake);\n"
 	"	if (impact > 0.0)\n"
 	"		impact *= mix (0.42, 1.0, LiquidNoise (wpos.xy * 0.3).x);\n"
 	"	float air = under > 0.5 ? 1.0 : " FOG_KEPT ";\n"
@@ -3431,7 +3455,7 @@ static const char *liquid_fragment_source =
 	"		{\n"
 	"			float detail = 1.0 - smoothstep (1.0, 4.0, max (length (dpx), length (dpy)));\n"
 	"			vec2 grad = LiquidNoise ((wpos.xy + carry) * 0.12 + time * vec2 (0.26, -0.19)).yz;\n"
-	"			vec3 micro = normalize (nw - vec3 (grad, 0.0) * (0.017 * waves * detail));\n"
+	"			vec3 micro = normalize (nw - vec3 (grad, 0.0) * ((0.017 * waves + 0.22 * wake) * detail));\n"
 	"			reflected = reflect (-v, micro);\n"
 	"		}\n"
 	"		vec4 m = Mirror (wpos, reflected);\n"
@@ -3549,7 +3573,7 @@ static const char *underwater_fragment_source =
 	WATER_TINT
 	"uniform vec4 murk;\n"
 	"uniform vec2 tanhalf;\n"
-	"uniform float time, warp;\n"
+	"uniform float time, warp, emerging;\n"
 	"uniform vec3 eye, viewforward, viewright, viewup;\n"
 	LIQUID_LIGHT
 	LIQUID_BLOOD
@@ -3557,6 +3581,15 @@ static const char *underwater_fragment_source =
 	"void main ()\n"
 	"{\n"
 	"	vec2 uv = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
+	// A film drains down the view for a fraction of a second on exit.
+	"	if (emerging > 0.0)\n"
+	"	{\n"
+	"		float front = uv.y - emerging + 0.035 * sin (uv.x * 21.0 + time * 3.0);\n"
+	"		vec2 bend = vec2 (0.002 * sin (uv.x * 38.0 + front * 9.0), 0.006 * cos (front * 19.0));\n"
+	"		vec2 through = uv + bend * warp * emerging * (1.0 - smoothstep (-0.15, 0.15, front));\n"
+	"		gl_FragColor = vec4 (texture2D (scene, through).rgb, 1.0);\n"
+	"		return;\n"
+	"	}\n"
 	"	vec2 w = uv + warp * 0.003 * vec2 (sin (uv.y * 23.0 + time * 2.0), sin (uv.x * 19.0 + time * 1.6));\n"
 	"	w = clamp (w, vec2 (0.002), vec2 (0.998));\n"
 	"	vec3 c = texture2D (scene, w).rgb;\n"
@@ -3706,6 +3739,15 @@ static const char *caustics_fragment_source =
 	"		if (fade <= 0.0)\n"
 	"			return 1.0;\n"
 	"	}\n"
+	// Sample on the water side of the receiver, away from the solid cell.
+	"	if (lightsteps > 0)\n"
+	"	{\n"
+	"		vec3 samplepos = p + facing * 10.0;\n"
+	"		samplepos.z = min (samplepos.z, top - 2.0);\n"
+	"		vec4 cell = texture3D (waterlight, (samplepos - lightfrom) * lightper);\n"
+	"		float energy = dot (cell.rgb, vec3 (0.30, 0.59, 0.11)) / max (cell.a, 0.25);\n"
+	"		fade *= mix (0.42, 1.35, energy / (energy + 0.14));\n"
+	"	}\n"
 	"	mat2 here = mat2 (0.0), bend = mat2 (0.0);\n"
 	"	vec2 slope = Breeze (at, time, body, stir, here);\n"
 	"	if (simplace.x != 0.0)\n"
@@ -3766,7 +3808,7 @@ static const char *caustics_fragment_source =
 typedef struct
 {
 	GLuint	program;
-	GLint	u_viewport, u_depthrange, u_eye, u_fog, u_murk, u_look, u_motion, u_body, u_texaxes, u_time, u_under, u_tanhalf, u_warp;
+	GLint	u_viewport, u_depthrange, u_eye, u_fog, u_murk, u_look, u_motion, u_body, u_texaxes, u_time, u_under, u_tanhalf, u_warp, u_emerging;
 	GLint	u_paint;
 	GLint	u_boxmin, u_boxmax;
 	GLint	u_waves, u_shorefoam, u_waterpixels, u_waterdepth;
@@ -3849,6 +3891,7 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_time = qglGetUniformLocation (prog->program, "time");
 	prog->u_under = qglGetUniformLocation (prog->program, "under");
 	prog->u_tanhalf = qglGetUniformLocation (prog->program, "tanhalf");
+	prog->u_emerging = qglGetUniformLocation (prog->program, "emerging");
 	prog->u_warp = qglGetUniformLocation (prog->program, "warp");
 	prog->u_simplace = qglGetUniformLocation (prog->program, "simplace");
 	prog->u_top = qglGetUniformLocation (prog->program, "top");
@@ -4100,13 +4143,14 @@ void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float
 
 // for the view from inside a liquid, drawn over the whole view: where the
 // eye is, and the view's axes
-void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp,
+void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp, float emerging,
 	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up)
 {
 	GLSL_UseLiquidProgram (&underwater_program, viewport, depthrange, time);
 	qglUniform4f (underwater_program.u_murk, murk[0], murk[1], murk[2], murk[3]);
 	qglUniform2f (underwater_program.u_tanhalf, tanhalf[0], tanhalf[1]);
 	qglUniform1f (underwater_program.u_warp, warp);
+	qglUniform1f (underwater_program.u_emerging, emerging);
 	qglUniform1f (underwater_program.u_waterdepth, r_viewleaf->contents == CONTENTS_WATER ?
 		fmaxf (0, R_LiquidTop (eye) - eye[2]) : -1);
 	qglUniform3f (underwater_program.u_eye, eye[0], eye[1], eye[2]);

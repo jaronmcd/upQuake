@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -300,7 +300,7 @@ void GLSL_Disable (void);
 #define	AIR_UNIT			(CAUSTIC_OPEN_UNIT + 1)	// the walls' colour and the sky in the air, for the sun's shafts (gl_atmosphere.c), and how thick it is on the next
 void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye, qboolean under, vec3_t fog, float glints);
 void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, int contents);
-void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp,
+void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp, float emerging,
 	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up);
 void GLSL_SetWaterLight (float *from, float *per, int steps, float scatter);
 void GLSL_BindWaterLight (GLuint tex);
@@ -511,6 +511,7 @@ extern msurface_t	*waterchain;	// the world's liquid surfaces in view (gl_rsurf.
 void R_LiquidsInit (void);
 void R_LiquidsNewMap (void);
 void R_DrawLiquids (void);
+void R_DrawWaterExit (void);
 void R_DrawTranslucentBrushLiquids (void);
 void R_DrawCaustics (void);
 int R_LiquidEye (float *murk, float *surface);	// 0 in the air, 1 in water, 2 in slime or lava
@@ -520,6 +521,7 @@ void R_WaterLightInit (void);
 void R_WaterLightNewMap (void);
 qboolean R_WaterLightBake (void);
 qboolean R_WaterLightFrame (void);
+float R_WaterLightAt (const vec3_t p);
 GLuint R_WaterLightField (float *from, float *per, float *scatter);
 #define	WATERLIGHT_STEPS	12		// along each view ray through the water
 

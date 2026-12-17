@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
-2026-12-13, 2026-12-15.
+2026-12-13, 2026-12-15, 2026-12-16.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -2123,6 +2123,8 @@ void R_RenderView (void)
 	GpuStamp (GPU_LIQUIDS);
 	R_DrawAtmosphere ();		// sunlight in the air, before the gun too
 	GpuStamp (GPU_ATMOSPHERE);
+	if (ENHANCED (r_liquids))
+		R_DrawWaterExit ();
 	R_DrawViewModel ();
 	if (!ENHANCED (r_liquids))
 	{
