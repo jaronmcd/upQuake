@@ -1936,13 +1936,60 @@ qboolean R_WaterBlastAt (vec3_t at, vec3_t origin)
 	return Contents (origin) == CONTENTS_WATER;
 }
 
-// A pressure front and its weaker return share the underwater pass.
+// The leading pressure front moves bubbles. Its weaker echoes only bend and scatter light.
 static struct
 {
 	vec3_t org;
 	double start;
+	float reach, strength;
 } shocks[WATER_SHOCKS];
 static unsigned nextshock;
+
+static qboolean WaterPath (vec3_t from, vec3_t to)
+{
+	trace_t trace = {0};
+	trace.fraction = 1;
+	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, from, to, &trace);
+	return !trace.inopen && !trace.startsolid && trace.fraction == 1;
+}
+
+// Test both ends of the step so a moving bubble gets one kick as the
+// front overtakes it. Only trace through the world on an actual crossing.
+static void PushBubble (vec3_t from, vec3_t to, double previousTime, vec3_t velocity)
+{
+	unsigned i;
+
+	if (!nextshock || cl.time <= previousTime ||
+		previousTime - shocks[(nextshock - 1) % WATER_SHOCKS].start >
+			(BLAST_REACH * QUAD_REACH - WATER_SHOCK_RADIUS) / WATER_SHOCK_SPEED)
+		return;
+	for (i=0 ; i<WATER_SHOCKS && i<nextshock ; i++)
+	{
+		float age = cl.time - shocks[i].start;
+		float radius = WATER_SHOCK_RADIUS + WATER_SHOCK_SPEED * age;
+		// Recompute both radii from timestamps so adjacent steps share
+		// the same boundary even when the frame interval rounds down.
+		float prior = previousTime - shocks[i].start;
+		float before = prior < 0 ? 0 : WATER_SHOCK_RADIUS + WATER_SHOCK_SPEED * prior;
+		float distance, k;
+		vec3_t delta, old;
+
+		if (age < 0 || before >= shocks[i].reach)
+			continue;
+		VectorSubtract (to, shocks[i].org, delta);
+		if (DotProduct (delta, delta) > radius * radius)
+			continue;
+		// Particles born at the center already have their launch velocity.
+		VectorSubtract (from, shocks[i].org, old);
+		if (DotProduct (old, old) <= before * before)
+			continue;
+		distance = Length (delta);
+		if (distance < 1 || distance >= shocks[i].reach || !WaterPath (shocks[i].org, to))
+			continue;
+		k = 1 - distance / shocks[i].reach;
+		VectorMA (velocity, shocks[i].strength * k * k / distance, delta, velocity);
+	}
+}
 
 int R_WaterShocks (vec3_t eye, float waves[WATER_SHOCKS][4])
 {
@@ -1953,7 +2000,6 @@ int R_WaterShocks (vec3_t eye, float waves[WATER_SHOCKS][4])
 	{
 		float age = cl.time - shocks[i].start;
 		vec3_t delta;
-		trace_t trace = {0};
 
 		if (age < 0 || age >= 0.44f)
 			continue;
@@ -1961,9 +2007,7 @@ int R_WaterShocks (vec3_t eye, float waves[WATER_SHOCKS][4])
 		if (DotProduct (delta, delta) >= 640 * 640)
 			continue;
 		// Do not refract the view through a wall or across an air gap.
-		trace.fraction = 1;
-		SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, eye, shocks[i].org, &trace);
-		if (trace.inopen || trace.startsolid || trace.fraction < 1)
+		if (!WaterPath (eye, shocks[i].org))
 			continue;
 		VectorCopy (delta, waves[count]);
 		waves[count][3] = age;
@@ -1987,6 +2031,8 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 
 	VectorCopy (org, shocks[slot].org);
 	shocks[slot].start = cl.time;
+	shocks[slot].reach = BLAST_REACH * reach;
+	shocks[slot].strength = 200 * (quad ? QUAD_HEIGHT : 1);
 
 	// The core collapses first, leaving the expanding cloud lit for
 	// another fraction of a second.
@@ -2036,7 +2082,11 @@ void R_MoveWaterParticle (particle_t *p, float dt)
 	}
 	contents = Contents (p->org);
 	if (contents == CONTENTS_WATER)
+	{
+		if (p->type == pt_waterbubble)
+			PushBubble (from, p->org, cl.oldtime, p->vel);
 		return;
+	}
 	// Sample the cluster of pops so it cannot crowd out larger rings.
 	if (contents == CONTENTS_EMPTY && p->type == pt_waterbubble
 		&& p->org[2] > from[2] && WaterRandom () < 0.15f)
@@ -2066,7 +2116,7 @@ times as wide, and its spray is thrown as from a strike four times as
 hard; in the air it presses twice as hard and reaches 1.6 times as far.
 ===============
 */
-void R_LiquidExplosion (vec3_t at, qboolean quad)
+void R_LiquidExplosion (vec3_t at, qboolean quad, qboolean shock)
 {
 	vec3_t		org, p, surface;
 	float		depth, k, way, height, reach, fall, deepest;
@@ -2106,7 +2156,10 @@ void R_LiquidExplosion (vec3_t at, qboolean quad)
 		fx_t *f;
 		for (f=activefx ; f ; f=f->next)
 		{
-			if ((f->type != FX_SEDIMENT && f->type != FX_BUBBLE) || R_LiquidMedium (f->medium) != CONTENTS_WATER)
+			// Rocket and grenade waves reach the bubbles as they travel.
+			if (f->type != FX_SEDIMENT && (shock || f->type != FX_BUBBLE))
+				continue;
+			if (R_LiquidMedium (f->medium) != CONTENTS_WATER)
 				continue;
 			VectorSubtract (f->org, org, p);
 			depth = Length (p);
@@ -2129,7 +2182,10 @@ void R_LiquidExplosion (vec3_t at, qboolean quad)
 	if (found)
 	{
 		depth = fabs (surface[2] - org[2]);
-		R_LiquidDisturb (surface, 30 * (1 - depth / deepest) * height, (24 + depth * 0.4) * reach, 0.15);
+		// Shallow water lifts as a broad cap before the trough pulls it back.
+		k = contents == CONTENTS_WATER ? fmaxf (0, 1 - depth / (96 * reach)) : 0;
+		R_LiquidDisturb (surface, (30 + 10 * k) * (1 - depth / deepest) * height,
+			(24 + depth * 0.4 + 16 * k) * reach, 0.15 - 0.07 * k);
 		if (depth < 48 * reach)
 		{
 			Splash (surface, contents, 1.5 * (1 - depth / (48 * reach)), fall, SPLASH_STRUCK);
@@ -3274,7 +3330,7 @@ static void SplitBubble (fx_t *f)
 	child->relight = f->relight;
 }
 
-static void MoveFx (float frametime)
+static void MoveFx (float frametime, double previousTime)
 {
 	fx_t		*f, **prev;
 	float		grav, fall;
@@ -3358,6 +3414,8 @@ static void MoveFx (float frametime)
 		contents = R_LiquidMedium (f->medium);
 		if (f->type == FX_BUBBLE)
 		{
+			if (contents == CONTENTS_WATER)
+				PushBubble (previous, f->org, previousTime, f->impulse);
 			if (IsLiquid (contents) && cl.time >= f->relight)
 				BubbleShade (f, contents, contents == CONTENTS_LAVA ? 1 : LightAt (f->org));
 			else if (f->inliquid && contents == CONTENTS_EMPTY)
@@ -3448,6 +3506,7 @@ Once a frame, before anything's drawn
 void R_LiquidFxFrame (void)
 {
 	static double	lasttime;
+	double		previousTime = lasttime;
 	float			frametime;
 
 	frametime = cl.time - lasttime;
@@ -3474,7 +3533,7 @@ void R_LiquidFxFrame (void)
 			LedgeDrip ();
 	}
 	EatenPieces (frametime);
-	MoveFx (frametime);
+	MoveFx (frametime, previousTime);
 }
 
 /*

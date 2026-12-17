@@ -57,8 +57,10 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   Players have a thin foam ring only where they cross the surface.
   Submerged swimming still moves the water.
   `r_splashes 0` disables wakes and suspended sediment along with splashes.
-  Larger bodies leave wider wakes, and underwater blasts push bubbles
-  and sediment outward. Underwater rocket and grenade blasts use Quake
+  Larger bodies leave wider wakes. Underwater blasts stir sediment.
+  A rocket or grenade pressure wave pushes bubbles outward as it passes,
+  then they resume rising. Shallow blasts lift a broader patch of water
+  before it settles into ripples. Underwater rocket and grenade blasts use Quake
   particles for silver and blue bubbles that rise and dark grit that sinks.
   Set `r_splashes 0` to restore the usual fireball underwater.
   Hard entries throw a curved sheet of water.
@@ -75,7 +77,8 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
 - `r_waterwarp` controls underwater distortion and the brief ripple across
   the view when you surface. A submerged rocket or grenade blast sends out
   a luminous pressure wave followed by two weaker waves timed to the
-  echoes. Set `r_waterwarp 0` to disable these effects while keeping the surface waves.
+  echoes. Set `r_waterwarp 0` to hide the distortion and pressure waves
+  while keeping bubble motion and surface waves.
 
 Sediment, bubbles and blood follow the map's water currents. In still
 water they drift gently. This effect leaves player movement unchanged.

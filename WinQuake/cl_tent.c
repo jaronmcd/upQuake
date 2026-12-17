@@ -244,7 +244,7 @@ void CL_ParseTEnt (void)
 			R_ParticleExplosion (pos);
 #ifdef GLQUAKE
 		quad = R_QuadBlast (pos);
-		R_LiquidExplosion (pos, quad);
+		R_LiquidExplosion (pos, quad, submerged);
 		if (submerged)
 			R_WaterBlastParticles (blast, quad);
 		R_BloodBlastAt (pos, quad);		// bodies near it bleed, in a game only watched
@@ -276,7 +276,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_BlobExplosion (pos);
 #ifdef GLQUAKE
-		R_LiquidExplosion (pos, false);
+		R_LiquidExplosion (pos, false, false);
 		R_MarkBlast (pos, MARK_TAR);
 #endif
 
