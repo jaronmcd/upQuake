@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -284,6 +284,7 @@ void RagRev_Draw (void);
 void GLSL_Init (void);
 void GLSL_UseWorld (void);
 void GLSL_UseAlias (void);
+void GLSL_SetModelWet (float amount, float line);
 void GLSL_SetModelBurn (float amount, float line, int contents);
 void GLSL_SetModelWounds (GLuint tex);
 void GLSL_UseLitter (void);
@@ -300,7 +301,7 @@ void GLSL_Disable (void);
 #define	AIR_UNIT			(CAUSTIC_OPEN_UNIT + 1)	// the walls' colour and the sky in the air, for the sun's shafts (gl_atmosphere.c), and how thick it is on the next
 void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye, qboolean under, vec3_t fog, float glints);
 void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, int contents);
-void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp,
+void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp, float emerging,
 	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up);
 void GLSL_SetWaterLight (float *from, float *per, int steps, float scatter);
 void GLSL_BindWaterLight (GLuint tex);
@@ -388,7 +389,18 @@ void R_AddLiquidEntitySurface (msurface_t *s);
 // splashes and bubbles (gl_liquidfx.c)
 void R_LiquidFxInit (void);
 void R_LiquidFxNewMap (void);
+void R_WaterLedge (vec3_t p);
 void R_LiquidFxFrame (void);
+void R_ModelWet (int entnum, qboolean gun);
+// Keep the original leaf tag for transport, but treat a current as
+// water for surface crossings, lighting, simulation and the view.
+static inline int R_LiquidMedium (int c)
+{
+	return c <= CONTENTS_CURRENT_0 && c >= CONTENTS_CURRENT_DOWN ? CONTENTS_WATER : c;
+}
+void R_WaterCurrent (int contents, vec3_t flow);
+#define WATER_CASTERS 4
+int R_WaterCasters (float spheres[WATER_CASTERS][4]);
 void R_LiquidFxDraw (qboolean inliquid, float *fog);
 #define LIQUID_DRAW_RINGS 8
 int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[LIQUID_DRAW_RINGS][4]);
@@ -396,8 +408,12 @@ void R_LiquidShot (vec3_t start, vec3_t end, qboolean quad);
 void R_LiquidShotHit (vec3_t hit);
 entity_t *R_ShotFrom (vec3_t hit, vec3_t start);
 qboolean R_LiquidQuakeBubble (int entnum, entity_t *ent);	// QuakeC's bubble: shown as the liquids' own, its sprite left out
-void R_LiquidBeam (int ent, vec3_t start, vec3_t end);
-void R_LiquidExplosion (vec3_t org, qboolean quad);
+qboolean R_WaterRocketTrail (vec3_t start, vec3_t end);
+void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning);
+void R_WaterBolt (vec3_t p);
+void R_LiquidExplosion (vec3_t org, qboolean quad, qboolean shock);
+qboolean R_WaterBlastAt (vec3_t at, vec3_t origin);
+void R_WaterBlastParticles (vec3_t org, qboolean quad);
 qboolean R_LiquidSound (int entnum, int channel, sfx_t *sfx);	// the server's splash, made here instead
 qboolean R_LiquidBlood (vec3_t org, vec3_t dir, int color, int count);
 enum {ENTER_QUIET, ENTER_BODY, ENTER_PIECE};		// how a part going into a liquid sounds
@@ -506,11 +522,12 @@ void R_LiquidPush (vec3_t org, vec3_t vel, float size, float depth, float framet
 void R_LiquidPress (vec3_t org, float volume, float size, int key);
 
 // liquids seen through, with waves, and the view from inside them (gl_liquid.c)
-extern cvar_t	r_liquids, r_waterpixels, r_waterwaves, r_wetrim, r_shorefoam;
+extern cvar_t	r_liquids, r_caustics, r_waterpixels, r_waterwaves, r_wetrim, r_shorefoam;
 extern msurface_t	*waterchain;	// the world's liquid surfaces in view (gl_rsurf.c)
 void R_LiquidsInit (void);
 void R_LiquidsNewMap (void);
 void R_DrawLiquids (void);
+void R_DrawWaterExit (void);
 void R_DrawTranslucentBrushLiquids (void);
 void R_DrawCaustics (void);
 int R_LiquidEye (float *murk, float *surface);	// 0 in the air, 1 in water, 2 in slime or lava
@@ -520,6 +537,7 @@ void R_WaterLightInit (void);
 void R_WaterLightNewMap (void);
 qboolean R_WaterLightBake (void);
 qboolean R_WaterLightFrame (void);
+const float *R_WaterLightAt (const vec3_t p);
 GLuint R_WaterLightField (float *from, float *per, float *scatter);
 #define	WATERLIGHT_STEPS	12		// along each view ray through the water
 
@@ -710,7 +728,8 @@ typedef struct
 typedef enum {
 	pt_static, pt_grav, pt_slowgrav, pt_fire, pt_explode, pt_explode2, pt_blob, pt_blob2,
 	pt_blooddrop,		// blood falling to the floor, which marks where it lands (gl_marks.c)
-	pt_bloodtrace		// the same, a shot's, thrown on the way it went: unseen but with r_particles
+	pt_bloodtrace,		// the same, a shot's, thrown on the way it went: unseen but with r_particles
+	pt_waterbubble, pt_watergrit, pt_waterspray
 } ptype_t;
 
 // how an enhanced particle moves and shows (gl_part.c); ps_quake is
@@ -743,12 +762,15 @@ typedef struct particle_s
 	float		life;		// how long it had to last when first drawn
 	byte		style;		// pstyle_t
 	byte		shade;		// the colormap row it's lit by, plus one; 0: its own colour
+	short		waterline;	// bubble or spray lighting reference, in world units
 } particle_t;
 
 // enhanced particles (gl_part.c)
 extern cvar_t	r_particles;
 void R_PartInit (void);
 qboolean R_PartEnhanced (void);			// r_particles is on
+void R_MoveWaterParticle (particle_t *p, float dt);
+void R_WaterParticleColor (particle_t *p, byte *rgb);
 particle_t *R_PartNew (void);			// one taken from the free ones, its fields 0; NULL if none
 void R_PartFreed (particle_t *p);		// one given back: its enhanced fields 0 again
 void R_PartLight (particle_t *p, int light);	// lit by the colormap row light (R_PartRow)

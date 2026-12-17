@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-17 for underwater shadow bounds.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -779,6 +780,53 @@ static void AddCaster (castkind_t kind, entity_t *e, vec3_t mins, vec3_t maxs)
 	VectorScale (c->center, 0.5f, c->center);
 	VectorSubtract (maxs, c->center, d);
 	c->radius = Length (d);
+}
+
+// Reuse the moving shadow list for the caustic pass. Only the closest
+// few submerged silhouettes matter, and no extra shadow maps are drawn.
+int R_WaterCasters (float spheres[WATER_CASTERS][4])
+{
+	float score[WATER_CASTERS], distance, radius;
+	int count = 0, i, j, slot;
+	vec3_t delta, p;
+
+	if (!shadow_ok || !ENHANCED (r_dynshadows) || !E_Active () || envmap)
+		return 0;
+	for (i=0 ; i<numcasters ; i++)
+	{
+		caster_t *c = &casters[i];
+
+		if (c->radius < 6 || c->radius > 140)
+			continue;
+		VectorSubtract (c->center, r_origin, delta);
+		distance = DotProduct (delta, delta);
+		if (distance > 768 * 768)
+			continue;
+		slot = count;
+		if (count == WATER_CASTERS)
+		{
+			for (slot=0, j=1 ; j<count ; j++)
+				if (score[j] > score[slot])
+					slot = j;
+			if (score[slot] <= distance)
+				continue;
+		}
+		radius = c->radius * 0.57f;
+		VectorCopy (c->center, p);
+		if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_WATER)
+		{
+			p[2] -= radius;
+			if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_WATER)
+				continue;
+			radius *= 0.75f;
+		}
+		score[slot] = distance;
+		VectorCopy (p, spheres[slot]);
+		spheres[slot][3] = radius;
+		if (count < WATER_CASTERS)
+			count++;
+	}
+	return count;
 }
 
 /*

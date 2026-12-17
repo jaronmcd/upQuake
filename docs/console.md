@@ -20,10 +20,13 @@ Bot matches need a map with a deathmatch start. Omit the bot count to use
 `sv_bots`, initially `8`. Set `sv_botmemory` to `0` to ignore learned routes,
 `1` to use existing routes, or `2` to use and save them. The default is `2`.
 
-## Pixel water
+## Water appearance
 
-In `glquake`, enable enhanced video and water, then set the size of each water
-shading cell in texture texels. Try this for a chunkier surface.
+Enhanced water uses one pixel per texture texel by default (`r_waterpixels 1`).
+The pixels move with the surface texture and soften in the distance.
+Reflections, refraction and underwater lighting stay smooth at every setting.
+
+For a chunkier texture, try the following in `glquake`.
 
 ```text
 r_enhanced 1
@@ -31,15 +34,54 @@ r_liquids 1
 r_waterpixels 2
 ```
 
-`r_waterpixels 0` gives smooth shading, `1` is the default, and `2` through `4`
-give larger cells. This console-only setting applies to water surfaces and
-resets to `1` at startup. The enhanced liquid effects still run at `0`.
+Use `0` for ordinary texture filtering or `2` through `4` for larger pixels.
+This console setting affects only water and resets to `1` at startup.
 
-Other console-only liquid settings include `r_watertexture` for surface
-texture strength (`0` to `1`), `r_waterwaves` for surface swell
-(`0` to `2`), `r_shorefoam` for foam (`0` to `2`), and `r_wetrim` for the rim
-along liquid edges (`0` to `1`). Use `r_murk` for murk density and `r_waterwarp`
-for how much the view distorts inside liquids.
+Longer views through water lose warm colors first. Deeper water also takes
+on more of the texture’s color. Use `r_murk` to adjust fog density separately.
+
+- `r_watertexture` controls surface texture strength from `0` to `1`.
+  `r_waterwaves` controls surface swell from `0` to `2`.
+- With `r_waterlight` enabled, nearby lamps and flashes affect the strength
+  of caustics and the brightness of drifting sediment. Use `r_caustics` to
+  adjust the patterns on submerged walls and floors and the moving light
+  reflected onto nearby walls and low ceilings. With `r_dynshadows` enabled,
+  up to four nearby submerged models can interrupt the light patterns.
+  With `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
+  a brief blue pulse through nearby water. With `r_splashes` enabled,
+  the lightning gun throws a spray of Quake particles where the beam
+  crosses water or slime. The spray catches the light at the surface.
+- `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
+  With enhanced lighting, the wet surface above water catches highlights
+  as the viewing angle changes. The same setting controls the sheen on
+  monsters and weapons as they dry after leaving the water.
+- `r_shorefoam` controls foam along walls and in wakes from `0` to `2`.
+  Players have a thin foam ring only where they cross the surface.
+  Submerged swimming still moves the water.
+  `r_splashes 0` disables wakes and suspended sediment along with splashes.
+  Larger bodies leave wider wakes. Underwater blasts stir sediment.
+  A rocket or grenade pressure wave pushes bubbles outward as it passes,
+  then they resume rising. Shallow blasts lift a broader patch of water
+  before it settles into ripples. Underwater rocket and grenade blasts use Quake
+  particles for silver and blue bubbles that rise and dark grit that sinks.
+  Set `r_splashes 0` to restore the usual fireball underwater.
+  Hard entries throw a curved sheet of water.
+  Underwater rockets leave a short blue-white glow among the bubbles.
+  The impact flash expands and fades while the bubbles drift with the
+  current. Bubbles can split as they rise. Small surface
+  contacts and drips from overhead stone bend reflections without waking
+  the whole pool.
+  Disturbed water spreads reflected light until the waves settle.
+- `snd_underwater` controls how much sound is muffled from `0` to `1`.
+  High frequencies fade further as the listener dives deeper. When both
+  the listener and the explosion are underwater, `snd_underwater` and
+  `snd_reverb` also control two low echoes. Set either to `0` to mute them.
+- `r_waterwarp` controls underwater distortion and the brief ripple across
+  the view when you surface. Bubble motion and surface waves continue
+  with `r_waterwarp 0`.
+
+Sediment, bubbles and blood follow the map's water currents. In still
+water they drift gently. This effect leaves player movement unchanged.
 
 ## Enhanced video settings
 

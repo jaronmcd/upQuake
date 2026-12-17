@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-17 for water on animated models.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -7467,6 +7468,8 @@ static void DrawRagdoll (ragdoll_t *r)
 	glShadeModel (GL_SMOOTH);
 	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	GLSL_UseAlias ();
+	GLSL_SetModelWet (r->wettime > 0 && !r->burnin && r->playerslot < 0
+		&& Q_strcasecmp (r->model->name, "progs/player.mdl") ? 1 - (cl.time - r->wettime) / 4 : 0, 1e6f);
 	R_WoundsBind (r->wounds);
 	if (r->burnin)
 		GLSL_SetModelBurn (r->burn, r->burnline, r->burnin);
@@ -7598,6 +7601,7 @@ static void DrawLiveRig (ragdoll_t *r)
 	glShadeModel (GL_SMOOTH);
 	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	GLSL_UseAlias ();
+	R_ModelWet (r->entnum, false);
 	GLSL_SetModelLight (enhlight, r_modelcubed ? r_modelcube : NULL);
 	GLSL_SetModelShadow (share);
 	R_WoundsBind (R_WoundsOf (r->entnum, r->model));

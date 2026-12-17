@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -103,7 +103,7 @@ void CL_ParseBeam (model_t *m)
 	end[2] = MSG_ReadCoord (cl.protocolflags);
 
 #ifdef GLQUAKE
-	R_LiquidBeam (ent, start, end);		// into a liquid, it boils up
+	R_LiquidBeam (ent, start, end, !strcmp (m->name, "progs/bolt2.mdl"));		// into a liquid, it boils up
 	R_MarkBeam (ent, start, end, m);	// on a wall, it welds
 #endif
 
@@ -143,7 +143,8 @@ void CL_ParseTEnt (void)
 	int		rnd;
 	int		colorStart, colorLength;
 #ifdef GLQUAKE
-	qboolean	quad;
+	qboolean	quad, submerged;
+	vec3_t		blast;
 #endif
 
 	type = MSG_ReadByte ();
@@ -236,10 +237,16 @@ void CL_ParseTEnt (void)
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
-		R_ParticleExplosion (pos);
+#ifdef GLQUAKE
+		submerged = R_WaterBlastAt (pos, blast);
+		if (!submerged)
+#endif
+			R_ParticleExplosion (pos);
 #ifdef GLQUAKE
 		quad = R_QuadBlast (pos);
-		R_LiquidExplosion (pos, quad);	// under a liquid, a burst of bubbles
+		R_LiquidExplosion (pos, quad, submerged);
+		if (submerged)
+			R_WaterBlastParticles (blast, quad);
 		R_BloodBlastAt (pos, quad);		// bodies near it bleed, in a game only watched
 		R_MarkBlast (pos, MARK_SCORCH);
 #endif
@@ -248,6 +255,18 @@ void CL_ParseTEnt (void)
 		dl->radius = 350;
 		dl->die = cl.time + 0.5;
 		dl->decay = 300;
+#ifdef GLQUAKE
+		if (submerged)
+		{
+			VectorCopy (blast, dl->origin);
+			dl->color[0] = 0.72f;
+			dl->color[1] = 1.18f;
+			dl->color[2] = 1.5f;
+			dl->die = cl.time + 0.35;
+			dl->decay = 1000;
+			VectorCopy (blast, pos);	// sound starts on the water side of a floor hit
+		}
+#endif
 		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
 		break;
 
@@ -257,7 +276,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_BlobExplosion (pos);
 #ifdef GLQUAKE
-		R_LiquidExplosion (pos, false);
+		R_LiquidExplosion (pos, false, false);
 		R_MarkBlast (pos, MARK_TAR);
 #endif
 
