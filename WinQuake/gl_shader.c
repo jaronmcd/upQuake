@@ -3638,8 +3638,6 @@ static const char *underwater_fragment_source =
 	"uniform vec4 murk;\n"
 	"uniform vec2 tanhalf;\n"
 	"uniform float time, warp, emerging;\n"
-	"uniform int shockCount;\n"
-	"uniform vec4 shock[" GLSL_STRING (WATER_SHOCKS) "];\n"
 	"uniform vec3 eye, viewforward, viewright, viewup;\n"
 	LIQUID_LIGHT
 	LIQUID_BLOOD
@@ -3657,36 +3655,6 @@ static const char *underwater_fragment_source =
 	"		return;\n"
 	"	}\n"
 	"	vec2 w = uv + warp * 0.003 * vec2 (sin (uv.y * 23.0 + time * 2.0), sin (uv.x * 19.0 + time * 1.6));\n"
-	// Find the closest point on each visible ray segment to the blast.
-	// Scatter light at the crest even when there is little detail to refract.
-	// The two returns follow the underwater echo delays in snd_world.c.
-	"	float pressure = 0.0;\n"
-	"	if (shockCount > 0)\n"
-	"	{\n"
-	"		vec2 slope = (uv * 2.0 - 1.0) * tanhalf;\n"
-	"		vec3 ray = viewforward + viewright * slope.x + viewup * slope.y;\n"
-	"		float stop = EyeDepth (texture2D (scenedepth, uv).r);\n"
-	"		vec2 bend = vec2 (0.0);\n"
-	"		for (int i = 0; i < shockCount; ++i)\n"
-	"		{\n"
-	"			vec3 to = shock[i].xyz;\n"
-	"			float z = clamp (dot (to, ray) / dot (ray, ray), 0.0, stop);\n"
-	"			vec3 offset = z * ray - to;\n"
-	"			float r = length (offset), age = shock[i].w;\n"
-	"			vec3 elapsed = age - vec3 (0.0, 0.105, 0.215);\n"
-	// Sample in world space so the ripples stay with the blast as the camera turns.
-	"			vec2 ripple = sin (vec2 (dot (offset, vec3 (0.09, -0.07, 0.13)), dot (offset, vec3 (-0.15, 0.11, 0.08))));\n"
-	"			float rough = ripple.x * ripple.y;\n"
-	"			vec3 bands = (elapsed * " GLSL_STRING (WATER_SHOCK_SPEED) " + " GLSL_STRING (WATER_SHOCK_RADIUS) " - r) / (12.0 + 0.10 * r) + 0.22 * rough;\n"
-	"			vec3 pulse = 1.0 - smoothstep (vec3 (0.0), vec3 (1.0), abs (bands));\n"
-	"			pulse *= vec3 (1.0, 0.62, 0.38) * step (vec3 (0.0), elapsed);\n"
-	"			pulse *= smoothstep (0.0, 16.0, z) * (1.0 - smoothstep (0.20, 0.44, age))\n"
-	"				* (1.0 - smoothstep (240.0, 640.0, length (to)));\n"
-	"			pressure += (pulse.x + pulse.y + pulse.z) * (0.85 + 0.30 * rough);\n"
-	"			bend += vec2 (dot (offset, viewright), dot (offset, viewup)) * (dot (pulse, bands) / max (r, 6.0));\n"
-	"		}\n"
-	"		w += clamp (0.038 * warp * bend / tanhalf, vec2 (-0.025), vec2 (0.025));\n"
-	"	}\n"
 	"	w = clamp (w, vec2 (0.002), vec2 (0.998));\n"
 	"	vec3 c = texture2D (scene, w).rgb;\n"
 	"	vec2 at = (w * 2.0 - 1.0) * tanhalf;\n"
@@ -3699,8 +3667,6 @@ static const char *underwater_fragment_source =
 	"		vec3 hue = murk.rgb / max (max (murk.r, murk.g), max (murk.b, 0.001));\n"
 	"		c = Glow (c, WaterLight (eye, dir, d, murk.a) * hue);\n"
 	"	}\n"
-	"	if (pressure > 0.0)\n"
-	"		c += (1.0 - c) * (vec3 (0.11, 0.21, 0.26) + 0.25 * c) * min (pressure * warp, 1.0);\n"
 	"	if (bloodsteps > 0)\n"
 	"		c = Blood (c, eye, dir, d);\n"
 	"	gl_FragColor = vec4 (c, 1.0);\n"
@@ -3922,7 +3888,7 @@ typedef struct
 	GLint	u_boxmin, u_boxmax;
 	GLint	u_waves, u_shorefoam, u_waterpixels, u_waterdepth;
 	GLint	u_foamcount, u_foampos, u_foamshape, u_contents;
-	GLint	u_casters, u_castercount, u_shock, u_shockcount;
+	GLint	u_casters, u_castercount;
 	GLint	u_top, u_stir, u_strength, u_simplace, u_pixellight, u_openplace, u_cutaway;
 	GLint	u_lightfrom, u_lightper, u_lightsteps, u_scatter, u_viewforward, u_viewright, u_viewup;
 	GLint	u_bloodfrom, u_bloodper, u_bloodsteps, u_blood;
@@ -4002,8 +3968,6 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_under = qglGetUniformLocation (prog->program, "under");
 	prog->u_tanhalf = qglGetUniformLocation (prog->program, "tanhalf");
 	prog->u_emerging = qglGetUniformLocation (prog->program, "emerging");
-	prog->u_shock = qglGetUniformLocation (prog->program, "shock[0]");
-	prog->u_shockcount = qglGetUniformLocation (prog->program, "shockCount");
 	prog->u_warp = qglGetUniformLocation (prog->program, "warp");
 	prog->u_simplace = qglGetUniformLocation (prog->program, "simplace");
 	prog->u_casters = qglGetUniformLocation (prog->program, "caster[0]");
@@ -4267,14 +4231,7 @@ void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float
 void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp, float emerging,
 	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up)
 {
-	float waves[WATER_SHOCKS][4];
-	int count = !emerging && warp > 0 && R_LiquidMedium (r_viewleaf->contents) == CONTENTS_WATER
-		? R_WaterShocks (eye, waves) : 0;
-
 	GLSL_UseLiquidProgram (&underwater_program, viewport, depthrange, time);
-	qglUniform1i (underwater_program.u_shockcount, count);
-	if (count)
-		qglUniform4fv (underwater_program.u_shock, count, waves[0]);
 	qglUniform4f (underwater_program.u_murk, murk[0], murk[1], murk[2], murk[3]);
 	qglUniform2f (underwater_program.u_tanhalf, tanhalf[0], tanhalf[1]);
 	qglUniform1f (underwater_program.u_warp, warp);

@@ -1936,7 +1936,10 @@ qboolean R_WaterBlastAt (vec3_t at, vec3_t origin)
 	return Contents (origin) == CONTENTS_WATER;
 }
 
-// The leading pressure front moves bubbles. Its weaker echoes only bend and scatter light.
+// Track recent blasts until their pressure has reached nearby bubbles.
+#define WATER_SHOCKS 3
+#define WATER_SHOCK_SPEED 500.0
+#define WATER_SHOCK_RADIUS 10.0
 static struct
 {
 	vec3_t org;
@@ -1989,31 +1992,6 @@ static void PushBubble (vec3_t from, vec3_t to, double previousTime, vec3_t velo
 		k = 1 - distance / shocks[i].reach;
 		VectorMA (velocity, shocks[i].strength * k * k / distance, delta, velocity);
 	}
-}
-
-int R_WaterShocks (vec3_t eye, float waves[WATER_SHOCKS][4])
-{
-	unsigned i;
-	int count = 0;
-
-	for (i=0 ; i<WATER_SHOCKS && i<nextshock ; i++)
-	{
-		float age = cl.time - shocks[i].start;
-		vec3_t delta;
-
-		if (age < 0 || age >= 0.44f)
-			continue;
-		VectorSubtract (shocks[i].org, eye, delta);
-		if (DotProduct (delta, delta) >= 640 * 640)
-			continue;
-		// Do not refract the view through a wall or across an air gap.
-		if (!WaterPath (eye, shocks[i].org))
-			continue;
-		VectorCopy (delta, waves[count]);
-		waves[count][3] = age;
-		count++;
-	}
-	return count;
 }
 
 // The same Quake particle pool and palette as a dry explosion. The

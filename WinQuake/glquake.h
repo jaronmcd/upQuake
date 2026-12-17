@@ -414,10 +414,6 @@ void R_WaterBolt (vec3_t p);
 void R_LiquidExplosion (vec3_t org, qboolean quad, qboolean shock);
 qboolean R_WaterBlastAt (vec3_t at, vec3_t origin);
 void R_WaterBlastParticles (vec3_t org, qboolean quad);
-#define WATER_SHOCKS 3
-#define WATER_SHOCK_SPEED 500.0
-#define WATER_SHOCK_RADIUS 10.0
-int R_WaterShocks (vec3_t eye, float waves[WATER_SHOCKS][4]);
 qboolean R_LiquidSound (int entnum, int channel, sfx_t *sfx);	// the server's splash, made here instead
 qboolean R_LiquidBlood (vec3_t org, vec3_t dir, int color, int count);
 enum {ENTER_QUIET, ENTER_BODY, ENTER_PIECE};		// how a part going into a liquid sounds
