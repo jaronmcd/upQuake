@@ -46,6 +46,7 @@ cvar_t	cl_corpsetime = {"cl_corpsetime", "0", true};			// seconds a body outlive
 cvar_t	cl_killcam = {"cl_killcam", "0", true};					// follow your own body when you die
 cvar_t	cl_hitreactions = {"cl_hitreactions", "1", true};		// living monsters react to hits
 cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their rigs, nearest first; 0 only while hit
+cvar_t	cl_playerlean = {"cl_playerlean", "1", true};	// movement of the live player's upper body
 cvar_t	cl_painturn = {"cl_painturn", "1", true};				// and their pain frames turn toward the hit
 cvar_t	cl_physthreads = {"cl_physthreads", "-1", true};		// Jolt's workers: below 0, one fewer than the CPUs, 8 at most
 
@@ -86,6 +87,14 @@ typedef struct
 	int		part[4];
 	float	weight[4];
 } influence_t;
+
+typedef struct
+{
+	unsigned	legs;
+	int			foot[2], hips;
+	qboolean	tracking;
+	vec3_t		velocity, lean, lag, shift;
+} balance_t;
 
 #define	MAX_RAGWEAPONS	4
 #define	MAX_CAPTRIS		384
@@ -209,6 +218,7 @@ typedef struct
 	vec3_t		plantpose[MAX_RAGVERTS];
 	int			sole[RAG_MAXPARTS];
 	float		plant[RAG_MAXPARTS];
+	balance_t	balance;
 
 	// pain frames turned toward the hit (PAIN BY DIRECTION)
 	vec3_t		steerpos[RAG_MAXPARTS];		// where each part is steered: its fit, turned
@@ -3283,6 +3293,8 @@ static void PainSteer (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float w)
 		}
 }
 
+static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr);
+
 /*
 ================
 Rag_StartLive
@@ -3331,6 +3343,9 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	r->pose1 = pose1;
 	r->blend = blend;
 	memcpy (r->animverts, r->verts, r->numverts * sizeof(vec3_t));
+	if (entnum <= cl.maxclients && !Q_strcasecmp (r->model->name, "progs/player.mdl")
+		&& R_HeldParts (r->model))
+		PlayerBalanceInit (r, ent, hdr);
 	for (i=0 ; i<r->numparts ; i++)
 	{
 		r->tone[i] = 1;
@@ -3428,6 +3443,149 @@ static void PlayerLegs (ragdoll_t *r, unsigned feet, unsigned *legs, unsigned *s
 		}
 	*legs &= ~shared;
 	*support &= ~shared;
+}
+
+// Find the shared hip joint from the standing model, independent of the
+// pose the player happened to be in when the rig was created.
+static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
+{
+	balance_t *b = &r->balance;
+	int		pose = StandPose (hdr), i, j, v, n = 0;
+	unsigned feet = 0, legs, support;
+	float	bottom = 1e9f;
+
+	CapturePose (ent, hdr, pose, pose, 0, standverts);
+	for (v=0 ; v<r->numverts ; v++)
+		bottom = min (bottom, standverts[v][2]);
+	for (v=0 ; v<r->numverts ; v++)
+		if (standverts[v][2] < bottom + 5)
+			feet |= 1u << r->influence[v].part[0];
+	for (i=0 ; i<r->numparts ; i++)
+		if (feet & (1u << i))
+		{
+			if (n == 2)
+				return;
+			b->foot[n++] = i;
+		}
+	if (n != 2)
+		return;
+	PlayerLegs (r, feet, &legs, &support);
+	for (i=0 ; i<2 ; i++)
+	{
+		int at = b->foot[i];
+		for (j=0 ; j<r->numparts && (legs & (1u << at)) ; j++)
+		{
+			int joint = HangsFrom (r->profile, at);
+			if (joint < 0)
+				return;
+			at = r->profile->joints[joint].proximal;
+		}
+		if (j == r->numparts || at == r->profile->gibcore || (i && at != b->hips))
+			return;
+		b->hips = at;
+	}
+	b->legs = legs;
+}
+
+// The lower foot takes a little of the player's weight during a walk.
+// Use only the sideways component so a long stride can't pull the hips
+// forward. Both feet level, or both up, leaves the weight centered.
+static void PlayerShift (ragdoll_t *r, entity_t *ent, float speed, vec3_t shift)
+{
+	balance_t *b = &r->balance;
+	float	z[2] = {1e9f, 1e9f}, yaw, amount, clearance;
+	vec3_t	side, d;
+	int		i, v;
+
+	VectorClear (shift);
+	if (speed >= 280 || !ent->runloop)
+		return;
+	for (v=0 ; v<r->numverts ; v++)
+		for (i=0 ; i<2 ; i++)
+			if (r->influence[v].part[0] == b->foot[i])
+				z[i] = min (z[i], r->animverts[v][2]);
+	i = z[0] < z[1] ? 0 : 1;
+	clearance = z[i] - ent->origin[2] - EDICT_NUM (r->entnum)->v.mins[2];
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (side, -sinf (yaw), cosf (yaw), 0);
+	VectorSubtract (r->targetpos[b->foot[i]], ent->origin, d);
+	amount = Clamp (DotProduct (side, d) * 0.18f, -0.85f, 0.85f);
+	amount *= Clamp (fabsf (z[1] - z[0]) / 6, 0, 1) * Clamp ((280 - speed) / 80, 0, 1);
+	amount *= Clamp (1 - clearance / 2, 0, 1);
+	VectorScale (side, amount, shift);
+}
+
+// A change in velocity produces a brief lean. The shoulders trail the
+// hips first, then catch up as the body leans into the change. Steady
+// travel gives zero lean, regardless of the direction the player faces.
+static qboolean PlayerBalance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
+{
+	balance_t *b = &r->balance;
+	const char *name;
+	vec3_t	vel, delta, shift, d, turned;
+	float	rot[3][3], m[3][3], q[4], speed, angle, scale, k, h;
+	int		i;
+
+	if (!b->legs)
+		return false;
+	name = ent->frame >= 0 && ent->frame < hdr->numframes ? hdr->frames[ent->frame].name : "";
+	if (!r->kept || !ENHANCED (cl_playerlean) || !ENHANCED (r_lerpmodels)
+		|| !CanPlantFeet (r->entnum) || !((int)EDICT_NUM (r->entnum)->v.flags & FL_ONGROUND)
+		|| (!ent->runloop && strncmp (name, "stand", 5) && strncmp (name, "axstnd", 6))
+		|| r->painwaiting || r->painfirst >= 0 || dt > 0.1f)
+	{
+		b->tracking = false;
+		return false;
+	}
+	VectorCopy (EDICT_NUM (r->entnum)->v.velocity, vel);
+	vel[2] = 0;
+	if (!b->tracking)
+	{
+		VectorCopy (vel, b->velocity);
+		VectorClear (b->lean);
+		VectorClear (b->lag);
+		VectorClear (b->shift);
+		b->tracking = true;
+	}
+	speed = Length (vel);
+	VectorSubtract (vel, b->velocity, delta);
+	VectorMA (b->velocity, 1 - expf (-dt * 9), delta, b->velocity);
+	scale = Length (delta);
+	if (scale > 200)
+		VectorScale (delta, 200 / scale, delta);
+	PlayerShift (r, ent, speed, shift);
+	k = 1 - expf (-dt * 18);
+	h = 1 - expf (-dt * 32);
+	for (i=0 ; i<2 ; i++)
+	{
+		b->lean[i] += k * (delta[i] * (DEG2RAD (4) / 200) - b->lean[i]);
+		b->lag[i] += h * (-delta[i] * (0.8f / 200) - b->lag[i]);
+		b->shift[i] += k * (shift[i] - b->shift[i]);
+	}
+	angle = Length (b->lean);
+	if (angle < 0.0001f && Length (b->shift) < 0.005f && Length (b->lag) < 0.005f)
+		return false;
+
+	// Turn the upper body together about the hips. Leave the targets
+	// below the pelvis alone, including any existing sole contacts.
+	scale = angle > 0 ? sinf (angle * 0.5f) / angle : 0;
+	VectorSet (q, -b->lean[1] * scale, b->lean[0] * scale, 0);
+	q[3] = cosf (angle * 0.5f);
+	QuatToMat (q, rot);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if ((b->legs & (1u << i)) || i == b->hips)
+			continue;
+		VectorSubtract (r->targetpos[i], r->targetpos[b->hips], d);
+		MatVec (rot, d, turned);
+		VectorAdd (turned, r->targetpos[b->hips], turned);
+		VectorAdd (turned, b->shift, r->steerpos[i]);
+		VectorAdd (r->steerpos[i], b->lag, r->steerpos[i]);
+		MatMul (rot, r->targetrot[i], m);
+		memcpy (r->steerrot[i], m, sizeof(m));
+	}
+	VectorAdd (r->targetpos[b->hips], b->shift, r->steerpos[b->hips]);
+	return true;
 }
 
 // Release once the animation takes a step. Never catch the same foot
@@ -3623,7 +3781,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	float		a[3][3], b[3][3], x[3][3], cur[3][3], q[4], lastq[4], t, k, s;
 	vec3_t		pos, lin, ang, want, rv, fflin, ffang;
 	int			i, n, oldpose;
-	qboolean	snapped;
+	qboolean	snapped, balancing;
 
 	// gone, or something else now
 	ent = &cl_entities[r->entnum];
@@ -3694,12 +3852,14 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	CPU_Begin (CPU_PAIN);
 	PainSteer (r, ent, hdr, PainFollow (r, ent, hdr));
 	LiveFeet (r, dt);
-	if (r->painweight > 0)
+	balancing = PlayerBalance (r, ent, hdr, dt);
+	if (balancing || r->painweight > 0)
 		for (i=0 ; i<r->numjoints ; i++)
 		{
 			const rjoint_t	*j = &p->joints[i];
 
-			if (r->joint[i] < 0)
+			// The upper body leans as one, so only the joint at the hips turns.
+			if (r->joint[i] < 0 || (balancing && j->distal != r->balance.hips))
 				continue;
 			MatMul (r->steerrot[j->proximal], r->startrot[j->proximal], a);
 			MatMul (r->steerrot[j->distal], r->startrot[j->distal], b);
@@ -6141,6 +6301,7 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_killcam);
 	Cvar_RegisterVariable (&cl_hitreactions);
 	Cvar_RegisterVariable (&cl_liverigs);
+	Cvar_RegisterVariable (&cl_playerlean);
 	Cvar_RegisterVariable (&cl_painturn);
 	Cvar_RegisterVariable (&cl_physthreads);
 	pr_tracehook = Rag_TraceHook;

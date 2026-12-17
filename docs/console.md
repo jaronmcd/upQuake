@@ -110,6 +110,8 @@ With Smooth animation on, the OpenGL renderer advances the player's axe and gun 
 
 The stock third-person player also blends between firing poses. Each shot starts immediately, with slight variation in how quickly the player recoils and settles. Aim, firing rate and first-person weapon animations stay unchanged.
 
+In locally hosted games, `cl_playerlean 1` (default) adds a small upper-body lean and shoulder lag during acceleration, braking and turns. The hips shift toward the lower foot while walking. This applies to grounded players and bots with active living rigs. Enable Smooth animation, Ragdolls and Hit reactions, and set Living bodies above zero. Use `cl_playerlean 0` to turn off just this motion.
+
 ### Sound
 
 | Menu label | Setting | Values |
