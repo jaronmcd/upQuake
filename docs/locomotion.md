@@ -8,6 +8,14 @@ The player model already supplies the stride. The rig uses short sole contacts t
 
 For a visual comparison, follow a player in a local match with `cl_playerjoints 1` and switch to `cl_playerjoints 0`. Watch the leading knee at footfall, the trailing knee at toe-off and both elbows as the gun comes back down. Check the barrel and the soles at the same time. Full-speed strides and settled idle poses should look the same in both modes.
 
+### Player checks
+
+- Spectate a local DM3 match with `cl_liverigs 16` and `botmatch 15 dm3 spectate`. Only recently visible players need persistent rigs. Use F6 to change cameras and F7 to switch players.
+- Follow a slow turn across the yaw wrap. The head should follow the view, the shoulders should catch up, and firing should put the barrel on aim immediately. Compare with `cl_playerlean 0`.
+- Stop on a step and on a lift. Check that the belt follows uneven treads and that the lift carries the boots with it. Compare with `cl_playerfeet 0`.
+- Run or swim for several seconds, then stand still on dry ground. Look for a quiet pause before the first deeper breath and a gradual return to the normal rhythm. Compare with `cl_playeridle 0`.
+- Check remote clients and demo playback separately. The additional posture effects use the local server's movement and weapon state. Ordinary network and demo playback still use the existing model animation path.
+
 ## Future monster work
 
 These are animation ideas for a later pass. The current joint corrections apply only to the player model.

@@ -138,6 +138,7 @@ typedef struct
 	vec3_t		velocity, lean, lag, shift;
 	float		descent, landing, landtime, takeoff, preload, groundz;
 	float		gripyaw, trail, load, exchange, cadence;
+	float		gaze, shoulders, strideyaw, exertion;
 	int			carried;
 	qboolean	reversing;
 	contact_t	contact[2];
@@ -4246,8 +4247,12 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 	s->yaw = yaw;
 	s->trail = Clamp (s->trail * expf (-dt * 9) + turn, -DEG2RAD (16), DEG2RAD (16));
 	s->upper = moving ? s->upper + k * (1 - s->upper) : 0;
-	// Fade the stroke before the legs can drag along dry ground.
-	s->weight += (swimming ? k : 1 - expf (-dt * 22)) * ((swimming ? 1 : 0) - s->weight);
+	// A water jump can finish its last kick. Release faster onto a
+	// solid bank so the boots can find the ground immediately.
+	if (swimming)
+		s->weight += k * (1 - s->weight);
+	else
+		s->weight *= expf (-dt * (((int)e->v.flags & FL_ONGROUND) ? 22 : 13));
 	if (!swimming && s->weight < 0.01f)
 	{
 		s->weight = 0;
@@ -4564,11 +4569,13 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 	balance_t *b = &r->balance;
 	vec3_t center[2] = {{0}}, forward, side, d, offset[2];
 	float yaw, across = 0, backward = 0, reverse = 0, k, h, reach, width, scale, floor;
+	float split, bank, roll;
 	float sole[2] = {1e9f, 1e9f}, base = ent->origin[2] + e->v.mins[2];
 	qboolean contacts = ENHANCED (cl_playerfeet) && !e->v.groundentity && !b->swim.weight;
 	int count[2] = {0}, i, v;
 
-	scale = Clamp ((280 - speed) / 80, 0, 1);
+	b->strideyaw = 0;
+	scale = Clamp ((280 - speed) / 80, 0, 1) * (1 - b->swim.weight);
 	if (!scale || !contacts)
 	{
 		b->reversing = false;
@@ -4620,6 +4627,12 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 		b->reversing = false;
 	VectorSubtract (center[0], center[1], d);
 	reach = Clamp (DotProduct (forward, d) * 0.5f, -16, 16);
+	// Counter-rotate the shoulders from the actual leading boot.
+	// This follows reversed playback and fades during lateral steps.
+	split = DotProduct (side, d);
+	if (ent->walking && speed > 24)
+		b->strideyaw = DEG2RAD (2.4f) * Clamp (reach / 12, -1, 1)
+			* Clamp (split / 6, -1, 1) * (1 - b->shorten) * (1 - b->stance);
 	for (i=0 ; i<2 ; i++)
 	{
 		float step = i ? -reach : reach;
@@ -4643,16 +4656,26 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 		else
 			b->floor[i] = 0;
 	}
+	// Let the belt follow a small share of the difference in tread
+	// heights. A lifted boot should not tip the pelvis over a stair.
+	bank = scale * Clamp ((b->floor[0] - b->floor[1]) * 0.08f, -0.65f, 0.65f)
+		* Clamp ((base + 5 - max (sole[0], sole[1])) / 4, 0, 1);
+	roll = bank * split / max (64, split * split);
 	for (v=0 ; v<r->numverts ; v++)
 	{
 		unsigned part = 1u << r->influence[v].part[0];
+		if (part == (1u << b->hips) && roll)
+		{
+			VectorSubtract (r->animverts[v], ent->origin, d);
+			r->animverts[v][2] += Clamp (DotProduct (side, d) * roll, -0.6f, 0.6f);
+		}
 		if (!(part & b->legs))
 			continue;
 		i = (part & b->firstleg) ? 0 : 1;
 		h = 1 - b->legheight[v] / 255.0f;
 		floor = scale * b->floor[i];
 		VectorMA (r->animverts[v], part == b->foot[i] ? 1 : h, offset[i], r->animverts[v]);
-		r->animverts[v][2] += h * floor;
+		r->animverts[v][2] += h * floor + (i ? -0.5f : 0.5f) * bank * (1 - h);
 		// Flex the knee on the higher tread.
 		VectorMA (r->animverts[v], h * (1 - h) * max (floor, 0), forward, r->animverts[v]);
 	}
@@ -4674,7 +4697,7 @@ static void PlayerAir (ragdoll_t *r, entity_t *ent, float vz, float dt)
 	push = Clamp (ent->origin[2] - b->groundz, 0, 2) * (b->takeoff / 0.16f);
 	if (!tuck && !push)
 		return;
-	tuck = tuck * tuck * (3 - 2 * tuck);
+	tuck = tuck * tuck * (3 - 2 * tuck) * (1 - b->swim.weight);
 	yaw = DEG2RAD (ent->angles[YAW]);
 	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
 	for (v=0 ; v<r->numverts ; v++)
@@ -4703,6 +4726,77 @@ static float PlayerLoad (int weapon)
 	case IT_LIGHTNING: return 0.9f;
 	case IT_ROCKET_LAUNCHER: return 1;
 	default: return 0;
+	}
+}
+
+// Track sustained activity separately from the breath cycle. The
+// player still settles before the first breath after a sprint.
+static void PlayerExertion (ragdoll_t *r, float dt)
+{
+	balance_t *b = &r->balance;
+	edict_t *e;
+	float effort;
+
+	if (!r->kept || !ENHANCED (cl_playeridle) || !ENHANCED (r_lerpmodels)
+		|| !sv.active || r->entnum >= sv.num_edicts || dt > 0.1f)
+	{
+		b->exertion = 0;
+		return;
+	}
+	e = EDICT_NUM (r->entnum);
+	effort = b->swim.weight * b->swim.effort;
+	if (CanPlantFeet (r->entnum) && ((int)e->v.flags & FL_ONGROUND))
+		effort = Clamp ((hypotf (e->v.velocity[0], e->v.velocity[1]) - 140) / 180, 0, 1);
+	b->exertion += (effort - b->exertion) * (1 - expf (-dt * (effort > b->exertion ? 0.6f : 0.22f)));
+}
+
+// The head follows the view first. Leave the chest a few degrees
+// behind through a turn, then unwind around the spine. Keep both
+// hands on the same transform and release completely at discharge.
+static void PlayerShoulders (ragdoll_t *r, entity_t *ent, edict_t *e,
+	float yaw, float turn, float follow, float speed, float pulse, float dt)
+{
+	balance_t *b = &r->balance;
+	float look, angle[3], c[3], sn[3], ready, k;
+	vec3_t pivot, d;
+	int i, v;
+
+	if (!b->tracking || !ENHANCED (cl_playerlean) || !follow || fabsf (turn) > DEG2RAD (60))
+	{
+		b->gaze = b->shoulders = 0;
+		return;
+	}
+	look = remainderf (DEG2RAD (e->v.v_angle[YAW]) - yaw, 2 * M_PI);
+	// Ignore quantized network yaw at rest and discontinuous turns.
+	if (fabsf (look) < DEG2RAD (1.5f) || fabsf (look) > DEG2RAD (45))
+		look = 0;
+	k = 1 - expf (-dt * 16);
+	b->gaze += (1 - expf (-dt * 28)) * (Clamp (look, -DEG2RAD (5), DEG2RAD (5)) - b->gaze);
+	b->shoulders += k * (b->strideyaw - b->shoulders) + 0.35f * turn;
+	b->shoulders = Clamp (b->shoulders, -DEG2RAD (5), DEG2RAD (5));
+	// Heavy guns stay tucked across the chest. Let the grip relax
+	// with an idle breath and return to stock between breaths.
+	ready = DEG2RAD (3) * b->load * (Clamp (speed / 140, 0, 1) - pulse * 0.6f);
+	angle[0] = b->gaze * follow;
+	angle[1] = b->shoulders * follow;
+	angle[2] = (b->shoulders + ready) * follow;
+	if (fabsf (angle[0]) + fabsf (angle[1]) + fabsf (angle[2]) < 0.0001f)
+		return;
+	for (i=0 ; i<3 ; i++)
+	{
+		c[i] = cosf (angle[i]) - 1;
+		sn[i] = sinf (angle[i]);
+	}
+	VectorSet (pivot, ent->origin[0] - 5 * cosf (yaw), ent->origin[1] - 5 * sinf (yaw), ent->origin[2]);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		int part = r->influence[v].part[0];
+		if (part == b->hips || (b->legs & (1u << part)))
+			continue;
+		i = part == r->profile->head ? 0 : part == r->profile->gibcore ? 1 : 2;
+		VectorSubtract (r->animverts[v], pivot, d);
+		r->animverts[v][0] += c[i] * d[0] - sn[i] * d[1];
+		r->animverts[v][1] += sn[i] * d[0] + c[i] * d[1];
 	}
 }
 
@@ -4772,7 +4866,8 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	else
 	{
 		float period = 3.8f + 0.1f * (r->entnum % 5);
-		b->idle = fmodf (b->idle + dt, period);
+		float rate = b->idle < 0.75f ? 1 : 1 + 0.55f * b->exertion;
+		b->idle = fmodf (b->idle + dt * rate, period);
 		if (b->idle > 0.75f && b->idle < 3.55f)
 		{
 			float t = b->idle - 0.75f;
@@ -4780,7 +4875,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 			pulse = t * t * (3 - 2 * t);
 		}
 	}
-	breath = 0.20f * pulse;
+	breath = (0.20f + 0.18f * b->exertion) * pulse;
 	sway = 0.12f * pulse * (r->entnum & 1 ? 1 : -1);
 	yaw = DEG2RAD (ent->angles[YAW]);
 	VectorSet (side, -sinf (yaw), cosf (yaw), 0);
@@ -4806,7 +4901,8 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 		b->load = b->trail = 0;
 	VectorSubtract (delta, b->drift, delta);
 	VectorMA (b->drift, 1 - expf (-dt * 14), delta, b->drift);
-	follow = Clamp ((280 - speed) / 80, 0, 1);
+	follow = Clamp ((280 - speed) / 80, 0, 1) * (1 - b->swim.weight);
+	PlayerShoulders (r, ent, e, yaw, turn, follow, speed, pulse, dt);
 	turn = b->trail * b->load * follow;
 	lower = follow * (dip + 0.55f * b->load * Clamp (speed / 130, 0, 1));
 	if (!follow || (!pulse && !lower && fabsf (turn) < 0.0001f && DotProduct (b->drift, b->drift) < 0.000001f))
@@ -5381,6 +5477,9 @@ static void LiveDrive (ragdoll_t *r, float dt)
 			memset (r->balance.contact, 0, sizeof(r->balance.contact));
 			memset (r->balance.flex.offset, 0, sizeof(r->balance.flex.offset));
 			r->balance.flex.load = 0;
+			r->balance.tracking = false;
+			r->balance.turning = false;
+			r->balance.floor[0] = r->balance.floor[1] = 0;
 		}
 		PlayerStance (r, ent, hdr, dt);
 		PlayerLook (r, ent, hdr, dt);
@@ -5388,6 +5487,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 		PlayerFire (r, ent, hdr, oldpose, dt);
 		PlayerLanding (r, ent, dt);
 		PlayerTurn (r, ent, dt);
+		PlayerExertion (r, dt);
 		PlayerMotion (r, ent, hdr, dt);
 		PlayerJoints (r, ent, hdr, dt);
 	}
