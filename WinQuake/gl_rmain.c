@@ -602,8 +602,14 @@ static void R_PlayerWalk (entity_t *e, aliashdr_t *hdr, int base, qboolean reset
 		return;
 
 	// At 320 units/s a tenth-second pose covers 32 units.
-	if (dt > 0)
-		e->walkphase += dist / 32;
+	if (dt > 0 && dist > 0)
+	{
+		// Backpedal through the same loop in reverse. A lateral
+		// dead zone keeps tiny changes of heading from reversing a strafe.
+		float yaw = e->angles[YAW] * (M_PI / 180);
+		float along = dx * cosf (yaw) + dy * sinf (yaw);
+		e->walkphase += (along < -0.35f * dist ? -dist : dist) / 32;
+	}
 	e->walkphase = fmodf (e->walkphase + 6, 6);
 	i = (int)e->walkphase;
 	*pose0 = hdr->frames[base+i].firstpose;

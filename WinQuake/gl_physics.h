@@ -62,6 +62,7 @@ void	PHYS_DestroyBody (int body);
 void	PHYS_GetTransform (int body, float pos[3], float quat[4]);
 void	PHYS_SetTransform (int body, const float pos[3], const float quat[4]);	// moved there at once
 void	PHYS_SetVelocity (int body, const float linear[3], const float angular[3]);
+float	PHYS_GetMass (int body);
 void	PHYS_GetVelocity (int body, float linear[3], float angular[3]);
 void	PHYS_AddImpulse (int body, const float impulse[3], const float point[3]);
 void	PHYS_AddForce (int body, const float force[3]);

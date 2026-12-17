@@ -46,6 +46,8 @@ cvar_t	cl_corpsetime = {"cl_corpsetime", "0", true};			// seconds a body outlive
 cvar_t	cl_killcam = {"cl_killcam", "0", true};					// follow your own body when you die
 cvar_t	cl_hitreactions = {"cl_hitreactions", "1", true};		// living monsters react to hits
 cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their rigs, nearest first; 0 only while hit
+cvar_t	cl_playerfeet = {"cl_playerfeet", "1", true};	// adapt walking feet to terrain
+cvar_t	cl_playeridle = {"cl_playeridle", "1", true};	// breathing and shifting at rest
 cvar_t	cl_playerlean = {"cl_playerlean", "1", true};	// movement of the live player's upper body
 cvar_t	cl_playerinertia = {"cl_playerinertia", "1", true};	// carry motion across changes of action
 cvar_t	cl_playerland = {"cl_playerland", "1", true};		// absorb a landing at the knees
@@ -111,6 +113,8 @@ typedef struct
 	float		yaw, twist[2], step;
 	int			swing;
 	float		brace, bracetime;
+	float		floor[2], lateral, shorten, idle, airtime;
+	vec3_t		drift;
 	byte		legheight[MAX_RAGVERTS];	// ankle to hip in the standing pose
 	swim_t		swim;
 } balance_t;
@@ -2124,7 +2128,8 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 	float		blend;
 	vec3_t		d, lin, ang, livelin[RAG_MAXPARTS], liveang[RAG_MAXPARTS];
 	int			i, pose0, pose1, frame;
-	qboolean	fromlive = false;
+	qboolean	fromlive = false, carrystride = false;
+	vec3_t		stride[RAG_MAXPARTS], mean;
 
 	if (!model || model->type != mod_alias)
 		return NULL;
@@ -2140,11 +2145,17 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 		// as far as it had moved off the animation; the animation's own
 		// motion is the entity's, which the launch gives it
 		LiveDrawVerts (r, livepose);
+		carrystride = r->balance.legs && r->driven && ENHANCED (cl_playerinertia) && ENHANCED (r_lerpmodels);
 		for (i=0 ; i<r->numparts ; i++)
 		{
 			PHYS_GetVelocity (r->body[i], livelin[i], liveang[i]);
 			VectorSubtract (livelin[i], r->animlin[i], livelin[i]);
 			VectorSubtract (liveang[i], r->animang[i], liveang[i]);
+			if (carrystride)
+			{
+				VectorSubtract (r->animlin[i], r->animlin[profile->gibcore], stride[i]);
+				VectorScale (stride[i], 0.45f * min (1, 160 / max (1, Length (stride[i]))), stride[i]);
+			}
 		}
 		fromlive = true;
 	}
@@ -2209,6 +2220,26 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 		r->sidenormal[2] = DotProduct (n, rb.axes[profile->trunk][2]);
 	}
 	Launch (r, ev->velocity, hit);
+	if (carrystride)
+	{
+		// Remove the center-of-mass motion of the stride. Launch
+		// already supplies the body's travel and the killing blow.
+		float total = 0;
+		VectorClear (mean);
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			float mass = PHYS_GetMass (r->body[i]);
+			total += mass;
+			VectorMA (mean, mass, stride[i], mean);
+		}
+		if (total > 0)
+			VectorScale (mean, 1 / total, mean);
+		for (i=0 ; i<r->numparts ; i++)
+		{
+			VectorSubtract (stride[i], mean, stride[i]);
+			VectorAdd (livelin[i], stride[i], livelin[i]);
+		}
+	}
 	if (fromlive)
 		for (i=0 ; i<r->numparts ; i++)
 		{
@@ -3894,7 +3925,215 @@ static void PlayerTurn (ragdoll_t *r, entity_t *ent, float dt)
 	}
 }
 
-// The lower foot takes a little of the player's weight during a walk.
+// Probe the middle of each boot. Keep the clearance of the animated
+// swing above its own tread. Don't reach down over a ledge or pull a
+// leg through a wall. The trace also sees moving brush models.
+static void PlayerFloor (balance_t *b, int i, vec3_t center, float base, float dt)
+{
+	vec3_t from, to;
+	trace_t tr;
+	float target = 0, k;
+
+	VectorCopy (center, from);
+	VectorCopy (center, to);
+	from[2] = base + 13;
+	to[2] = base - 13;
+	CL_CameraTrace (from, to, &tr);
+	if (!tr.startsolid && tr.fraction < 1 && tr.plane.normal[2] >= 0.7f)
+		target = Clamp (tr.endpos[2] - base, -7, 9);
+	if (fabsf (target) < 0.25f)
+		target = 0;
+	k = 1 - expf (-dt * (target > b->floor[i] ? 30 : 16));
+	b->floor[i] += k * (target - b->floor[i]);
+}
+
+// Redirect some of the fore/aft stride into the direction of travel.
+// Keep the feet apart and move the knees less than the boots.
+static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, float dt)
+{
+	balance_t *b = &r->balance;
+	vec3_t center[2] = {{0}}, forward, side, d, offset[2];
+	float yaw, across = 0, k, h, reach, width, scale, floor;
+	int count[2] = {0}, i, v;
+
+	scale = Clamp ((280 - speed) / 80, 0, 1);
+	if (!scale)
+	{
+		b->floor[0] = b->floor[1] = b->lateral = b->shorten = 0;
+		return;
+	}
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	VectorSet (side, -forward[1], forward[0], 0);
+	if (ent->walking && speed > 24 && ENHANCED (cl_playerlean))
+	{
+		across = DotProduct (side, e->v.velocity) / speed;
+		if (DotProduct (forward, e->v.velocity) < -0.35f * speed)
+			across = -across;
+	}
+	k = 1 - expf (-dt * 16);
+	b->lateral += k * (across - b->lateral);
+	b->shorten += k * (across * across - b->shorten);
+	for (v=0 ; v<r->numverts ; v++)
+		for (i=0 ; i<2 ; i++)
+			if (r->influence[v].part[0] == b->foot[i])
+			{
+				VectorAdd (center[i], r->animverts[v], center[i]);
+				count[i]++;
+			}
+	if (!count[0] || !count[1])
+		return;
+	for (i=0 ; i<2 ; i++)
+		VectorScale (center[i], 1.0f / count[i], center[i]);
+	VectorSubtract (center[0], center[1], d);
+	reach = Clamp (DotProduct (forward, d) * 0.5f, -16, 16);
+	for (i=0 ; i<2 ; i++)
+	{
+		float step = i ? -reach : reach;
+		VectorSubtract (center[i], ent->origin, d);
+		width = DotProduct (side, d);
+		h = Clamp (step * b->lateral * 0.55f, -6, 6);
+		if (width * h < 0)
+			h *= Clamp ((fabsf (width) - 2) / 6, 0, 1);
+		VectorScale (forward, -step * 0.65f * b->shorten, offset[i]);
+		VectorMA (offset[i], h, side, offset[i]);
+		VectorScale (offset[i], scale, offset[i]);
+		VectorAdd (center[i], offset[i], center[i]);
+		if (ENHANCED (cl_playerfeet))
+			PlayerFloor (b, i, center[i], ent->origin[2] + e->v.mins[2], dt);
+		else
+			b->floor[i] = 0;
+	}
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		unsigned part = 1u << r->influence[v].part[0];
+		if (!(part & b->legs))
+			continue;
+		i = (part & b->firstleg) ? 0 : 1;
+		h = 1 - b->legheight[v] / 255.0f;
+		floor = scale * b->floor[i];
+		VectorMA (r->animverts[v], h, offset[i], r->animverts[v]);
+		r->animverts[v][2] += h * floor;
+		// Flex the knee on the higher tread.
+		VectorMA (r->animverts[v], h * (1 - h) * max (floor, 0), forward, r->animverts[v]);
+	}
+}
+
+// Draw the legs up after push-off and extend again on descent.
+// Fall speed limits the tuck even when the ground is far away.
+static void PlayerAir (ragdoll_t *r, entity_t *ent, float vz, float dt)
+{
+	balance_t *b = &r->balance;
+	vec3_t forward;
+	float yaw, tuck, h, side;
+	int v;
+
+	b->airtime += dt;
+	tuck = Clamp ((b->airtime - 0.08f) / 0.17f, 0, 1) * Clamp ((vz + 235) / 165, 0, 1);
+	if (!tuck)
+		return;
+	tuck = tuck * tuck * (3 - 2 * tuck);
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		unsigned part = 1u << r->influence[v].part[0];
+		if (!(part & b->legs))
+			continue;
+		h = 1 - b->legheight[v] / 255.0f;
+		side = part & b->firstleg ? 1 : -1;
+		VectorMA (r->animverts[v], tuck * h * (15 * (1 - h) - 2 + side), forward, r->animverts[v]);
+		r->animverts[v][2] += tuck * h * (3 + side);
+	}
+}
+
+// Only modify ordinary locomotion. Firing, pain and swimming own the
+// upper body on their first frame, regardless of the previous action.
+static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
+{
+	balance_t *b = &r->balance;
+	edict_t *e;
+	const char *name;
+	vec3_t vel, side, delta;
+	float speed, k, phase, breath, sway, yaw, h, follow;
+	int v;
+
+	if (!r->kept || !ENHANCED (r_lerpmodels) || !CanPlantFeet (r->entnum)
+		|| dt > 0.1f || r->painwaiting || r->painfirst >= 0
+		|| ent->frame < 0 || ent->frame >= hdr->numframes)
+		goto reset;
+	e = EDICT_NUM (r->entnum);
+	name = hdr->frames[ent->frame].name;
+	if (strstr (name, "pain"))
+		goto reset;
+	if (!((int)e->v.flags & FL_ONGROUND))
+	{
+		if (ENHANCED (cl_playerland))
+			PlayerAir (r, ent, e->v.velocity[2], dt);
+		b->idle = 0;
+		VectorClear (b->drift);
+		b->floor[0] = b->floor[1] = b->lateral = b->shorten = 0;
+		return;
+	}
+
+	b->airtime = 0;
+	VectorCopy (e->v.velocity, vel);
+	vel[2] = 0;
+	speed = Length (vel);
+	PlayerStride (r, ent, e, speed, dt);
+	if (!ent->runloop && strncmp (name, "stand", 5) && strncmp (name, "axstnd", 6))
+	{
+		b->idle = 0;
+		VectorClear (b->drift);
+		return;
+	}
+	k = 1 - expf (-dt * 5);
+	b->idle += k * ((!ent->runloop && speed < 4 ? 1 : 0) - b->idle);
+	if (!ENHANCED (cl_playeridle) || speed > 48)
+		b->idle = 0;
+	// Slightly different breathing phases for players standing together.
+	phase = fmod (cl.time, 8.0) * (M_PI / 4) + r->entnum * 2.4f;
+	breath = b->idle * 0.32f * sinf (2 * phase);
+	sway = b->idle * 0.48f * sinf (phase);
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (side, -sinf (yaw), cosf (yaw), 0);
+	// A short follow-through at the head and hands during acceleration.
+	// Both grips and the weapon move together.
+	VectorClear (delta);
+	if (b->tracking && ENHANCED (cl_playerinertia) && ENHANCED (cl_playerlean))
+	{
+		VectorSubtract (b->velocity, vel, delta);
+		h = 0.65f / max (160, Length (delta));
+		VectorScale (delta, h, delta);
+	}
+	VectorSubtract (delta, b->drift, delta);
+	VectorMA (b->drift, 1 - expf (-dt * 14), delta, b->drift);
+	follow = Clamp ((280 - speed) / 80, 0, 1);
+	if (!follow || (b->idle < 0.001f && DotProduct (b->drift, b->drift) < 0.000001f))
+		return;
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		int part = r->influence[v].part[0];
+		h = b->legheight[v] / 255.0f;
+		VectorMA (r->animverts[v], h * sway, side, r->animverts[v]);
+		if ((b->legs & (1u << part)) || part == b->hips)
+			continue;
+		r->animverts[v][2] += breath;
+		if (part != r->profile->gibcore)
+		{
+			h = part == r->profile->head ? 1 : 0.65f;
+			VectorMA (r->animverts[v], follow * h, b->drift, r->animverts[v]);
+		}
+	}
+	return;
+
+reset:
+	b->idle = b->airtime = 0;
+	b->floor[0] = b->floor[1] = b->lateral = b->shorten = 0;
+	VectorClear (b->drift);
+}
+
+// The supporting foot takes a little of the player's weight during a walk.
 // Use only the sideways component so a long stride can't pull the hips
 // forward. Both feet level, or both up, leaves the weight centered.
 static void PlayerShift (ragdoll_t *r, entity_t *ent, float speed, vec3_t shift)
@@ -3911,12 +4150,15 @@ static void PlayerShift (ragdoll_t *r, entity_t *ent, float speed, vec3_t shift)
 		for (i=0 ; i<2 ; i++)
 			if (r->influence[v].part[0] == b->foot[i])
 				z[i] = min (z[i], r->animverts[v][2]);
+	// Compare clearance, not absolute height, on different treads.
+	for (i=0 ; i<2 ; i++)
+		z[i] -= b->floor[i] * Clamp ((280 - speed) / 80, 0, 1);
 	i = z[0] < z[1] ? 0 : 1;
 	clearance = z[i] - ent->origin[2] - EDICT_NUM (r->entnum)->v.mins[2];
 	yaw = DEG2RAD (ent->angles[YAW]);
 	VectorSet (side, -sinf (yaw), cosf (yaw), 0);
 	VectorSubtract (r->targetpos[b->foot[i]], ent->origin, d);
-	amount = Clamp (DotProduct (side, d) * 0.18f, -0.85f, 0.85f);
+	amount = Clamp (DotProduct (side, d) * 0.18f, -1.1f, 1.1f);
 	amount *= Clamp (fabsf (z[1] - z[0]) / 6, 0, 1) * Clamp ((280 - speed) / 80, 0, 1);
 	amount *= Clamp (1 - clearance / 2, 0, 1);
 	VectorScale (side, amount, shift);
@@ -4291,6 +4533,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 		PlayerSwim (r, ent, hdr, dt);
 		PlayerLanding (r, ent, dt);
 		PlayerTurn (r, ent, dt);
+		PlayerMotion (r, ent, hdr, dt);
 	}
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
@@ -6803,6 +7046,8 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_killcam);
 	Cvar_RegisterVariable (&cl_hitreactions);
 	Cvar_RegisterVariable (&cl_liverigs);
+	Cvar_RegisterVariable (&cl_playerfeet);
+	Cvar_RegisterVariable (&cl_playeridle);
 	Cvar_RegisterVariable (&cl_playerlean);
 	Cvar_RegisterVariable (&cl_playerinertia);
 	Cvar_RegisterVariable (&cl_playerland);

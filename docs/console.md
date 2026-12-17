@@ -106,15 +106,19 @@ For world lighting, `r_pixellight 1` shades on the texture grid and
 | Smooth animation | `r_lerpmodels` | Toggle |
 | Smooth movement | `r_lerpmove` | Toggle |
 
-With Smooth animation on, the OpenGL renderer advances the player's axe and gun run cycles by horizontal distance traveled. Walking slows the steps. As movement stops, the player settles into the standing pose with both feet down. Full-speed running keeps the original timing. This changes only how the player looks.
+With Smooth animation on, the OpenGL renderer advances the player's axe and gun run cycles by horizontal distance traveled. Walking slows the steps and backpedaling reverses the walking cycle. As movement stops, the player settles into the standing pose with both feet down. Full-speed running keeps the original timing. This changes only how the player looks.
 
 The stock third-person player also blends between firing poses. Each shot starts immediately, with slight variation in how quickly the player recoils and settles. Aim, firing rate and first-person weapon animations stay unchanged.
 
-In locally hosted games, `cl_playerlean 1` (default) adds a small upper-body lean and shoulder lag during acceleration, braking and turns. The hips shift toward the lower foot while walking. During slow turns, the feet take short steps to catch up with the shoulders. With `cl_painturn 1`, players briefly lean against heavy hits as they regain balance. This applies to grounded players and bots with active living rigs. Enable Smooth animation, Ragdolls and Hit reactions, and set Living bodies above zero. Use `cl_playerlean 0` to turn off just this motion.
+In locally hosted games, `cl_playerlean 1` (default) adds a small upper-body lean and shoulder lag during acceleration, braking and turns. Sideways and diagonal steps follow the direction of travel. The hips shift toward the foot closest to its own patch of ground. During slow turns, the feet take short steps to catch up with the shoulders. With `cl_painturn 1`, players briefly lean against heavy hits as they regain balance. This applies to grounded players and bots with active living rigs. Enable Smooth animation, Ragdolls and Hit reactions, and set Living bodies above zero. Use `cl_playerlean 0` to turn off just this motion.
 
-On the same live player rigs, `cl_playerinertia 1` (default) lets the joint motors finish abrupt changes between actions. The firing arm and gun still reach the shot pose immediately. Use `cl_playerinertia 0` to compare with the original transitions while keeping your lean setting.
+On the same live player rigs, `cl_playerfeet 1` (default) checks the floor under each boot while standing or walking, including on moving platforms. Each leg can reach down seven units or lift nine. The adjustment fades out between 200 and 280 units per second, preserving the full-speed run. Use `cl_playerfeet 0` to disable terrain adjustment.
 
-`cl_playerland 1` (default) adds a brief knee bend at push-off and lowers the hips on landing. Jump timing stays unchanged. Faster descents produce a deeper bend, up to four units. The player returns to the original pose in 0.3 seconds. Use `cl_playerland 0` to disable it.
+`cl_playeridle 1` (default) adds breathing and a slow weight shift while standing still. Use `cl_playeridle 0` to disable both.
+
+On these rigs, `cl_playerinertia 1` (default) lets the joint motors finish abrupt changes between actions. With lean enabled, the head and hands follow changes in speed with a slight delay. The firing arm and gun still reach the shot pose immediately. When a player dies on a live rig, the limbs carry some of their motion into the ragdoll. Use `cl_playerinertia 0` to compare with the original transitions while keeping your lean setting.
+
+`cl_playerland 1` (default) bends the knees at push-off, draws the legs up in midair and extends them on descent. The hips lower on landing. Jump timing stays unchanged. Faster descents produce a deeper bend, up to four units. The player returns to the original pose in 0.3 seconds. Use `cl_playerland 0` to disable it.
 
 `cl_playerswim 1` (default) blends from wading to alternating kicks at waist depth. Players tread water at rest, lean into dives and straighten as they surface. The knees bend as the heels trail each kick. The feet trail through turns. Both hands stay on the gun, while an axe leaves the free arm available to paddle. Firing and axe swings retain their upper-body poses. Use `cl_playerswim 0` to restore the original underwater animation.
 
