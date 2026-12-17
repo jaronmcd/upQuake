@@ -47,6 +47,7 @@ cvar_t	cl_killcam = {"cl_killcam", "0", true};					// follow your own body when 
 cvar_t	cl_hitreactions = {"cl_hitreactions", "1", true};		// living monsters react to hits
 cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their rigs, nearest first; 0 only while hit
 cvar_t	cl_playerlean = {"cl_playerlean", "1", true};	// movement of the live player's upper body
+cvar_t	cl_playerinertia = {"cl_playerinertia", "1", true};	// carry motion across changes of action
 cvar_t	cl_painturn = {"cl_painturn", "1", true};				// and their pain frames turn toward the hit
 cvar_t	cl_physthreads = {"cl_physthreads", "-1", true};		// Jolt's workers: below 0, one fewer than the CPUs, 8 at most
 
@@ -212,6 +213,7 @@ typedef struct
 	float		lasttargetrot[RAG_MAXPARTS][3][3];
 	float		targetq[RAG_MAXPARTS][4];	// the same, where the next fit starts
 	qboolean	driven;						// the targets have been fitted once
+	vec3_t		lastorigin;					// travel between poses, separate from the action
 	vec3_t		animlin[RAG_MAXPARTS], animang[RAG_MAXPARTS];	// how fast the animation moves each
 
 	// Sole contacts at the hit, in world space.
@@ -3764,6 +3766,68 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 		: legs & (1u << part) ? "free leg" : part == p->head ? "head" : part == core ? "trunk" : "limb", transfer);
 }
 
+// Only soften a cut between actions. Regular strides, recoil frames and
+// the existing blend to standing keep their own timing.
+static qboolean PlayerTransition (ragdoll_t *r, aliashdr_t *hdr, int oldpose,
+	float dt, vec3_t travel, qboolean *firing)
+{
+	char	from[16], to[16];
+	int		a, b;
+
+	if (!r->balance.legs || !r->kept || !ENHANCED (cl_playerinertia)
+		|| !ENHANCED (r_lerpmodels) || dt > 0.1f || Length (travel) > 100)
+		return false;
+	a = FrameOfPose (hdr, oldpose);
+	b = FrameOfPose (hdr, r->pose1);
+	if (a < 0 || b < 0)
+		return false;
+	FramePrefix (hdr->frames[a].name, from);
+	FramePrefix (hdr->frames[b].name, to);
+	if (!strcmp (from, to))
+		return false;
+	*firing = !strcmp (to, "shotatt") || !strcmp (to, "rockatt")
+		|| !strcmp (to, "nailatt") || !strcmp (to, "light");
+	return true;
+}
+
+// Leave a bounded part of the pose change for the live motors to finish
+// with the body's current velocity. Carry only motion relative to the
+// entity, never the distance it ran across the map.
+static void CarryPart (ragdoll_t *r, int i, vec3_t travel, qboolean firing,
+	float turn[3][3], vec3_t pos)
+{
+	balance_t	*b = &r->balance;
+	vec3_t		d;
+	float		dist, angle, share, limit;
+	qboolean	foot = i == b->foot[0] || i == b->foot[1];
+
+	// The gun and the arms holding it must be on target at the flash.
+	if (firing && !(b->legs & (1u << i)) && i != b->hips && i != r->profile->head)
+		return;
+	if (r->plant[i] > 0)
+		return;
+
+	share = 0.75f * r->tone[i];
+	limit = foot || i == r->profile->head ? 1.5f : 3.0f;
+	VectorAdd (r->lasttargetpos[i], travel, d);
+	VectorSubtract (d, r->targetpos[i], d);
+	if (foot)
+	{
+		// Never delay a landing or drag a trailing toe through the floor.
+		d[2] = 0;
+		share *= 0.5f;
+	}
+	dist = Length (d);
+	if (dist > 0)
+		VectorMA (pos, min (share, limit / dist), d, pos);
+	if (foot)
+		return;		// keep the sole's angle as drawn
+	RotVec (turn, d);
+	angle = Length (d);
+	if (angle > 0)
+		ScaleRot (turn, 1 - min (share, DEG2RAD (5) / angle), turn);
+}
+
 /*
 ================
 LiveDrive
@@ -3779,9 +3843,9 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	entity_t	*ent;
 	aliashdr_t	*hdr;
 	float		a[3][3], b[3][3], x[3][3], cur[3][3], q[4], lastq[4], t, k, s;
-	vec3_t		pos, lin, ang, want, rv, fflin, ffang;
+	vec3_t		pos, lin, ang, want, rv, fflin, ffang, travel;
 	int			i, n, oldpose;
-	qboolean	snapped, balancing;
+	qboolean	snapped, balancing, carry, firing = false;
 
 	// gone, or something else now
 	ent = &cl_entities[r->entnum];
@@ -3797,7 +3861,10 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
 		r->held = R_HeldWeapon (ent);		// in hand now, as the player changes weapon
-	snapped =r->driven && r->pose1 != oldpose && r->pose0 == r->pose1;
+	snapped = r->driven && r->pose1 != oldpose && r->pose0 == r->pose1;
+	VectorSubtract (ent->origin, r->lastorigin, travel);
+	VectorCopy (ent->origin, r->lastorigin);
+	carry = snapped && PlayerTransition (r, hdr, oldpose, dt, travel, &firing);
 
 	for (i=0 ; i<r->numparts ; i++)
 	{
@@ -3808,9 +3875,8 @@ static void LiveDrive (ragdoll_t *r, float dt)
 		FitTarget (r, i);
 	}
 
-	// a frame that shows at once (R_AliasSnaps: a shot, or no smooth
-	// animation) takes each part with it, as far off its place as it was,
-	// and nothing is pushed to catch up
+	// Take the existing physical displacement into the new pose. Leave
+	// the motor targets exact so the change itself adds no launch speed.
 	if (snapped)
 		for (i=0 ; i<r->numparts ; i++)
 		{
@@ -3820,6 +3886,8 @@ static void LiveDrive (ragdoll_t *r, float dt)
 			VectorSubtract (pos, r->lasttargetpos[i], rv);
 			MatVec (x, rv, want);
 			VectorAdd (want, r->targetpos[i], pos);
+			if (carry)
+				CarryPart (r, i, travel, firing, x, pos);
 			MatMul (x, cur, a);
 			MatToQuat (a, q);
 			PHYS_SetTransform (r->body[i], pos, q);
@@ -6302,6 +6370,7 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_hitreactions);
 	Cvar_RegisterVariable (&cl_liverigs);
 	Cvar_RegisterVariable (&cl_playerlean);
+	Cvar_RegisterVariable (&cl_playerinertia);
 	Cvar_RegisterVariable (&cl_painturn);
 	Cvar_RegisterVariable (&cl_physthreads);
 	pr_tracehook = Rag_TraceHook;

@@ -112,6 +112,8 @@ The stock third-person player also blends between firing poses. Each shot starts
 
 In locally hosted games, `cl_playerlean 1` (default) adds a small upper-body lean and shoulder lag during acceleration, braking and turns. The hips shift toward the lower foot while walking. This applies to grounded players and bots with active living rigs. Enable Smooth animation, Ragdolls and Hit reactions, and set Living bodies above zero. Use `cl_playerlean 0` to turn off just this motion.
 
+On the same live player rigs, `cl_playerinertia 1` (default) lets the joint motors finish abrupt changes between actions. The firing arm and gun still reach the shot pose immediately. Use `cl_playerinertia 0` to compare with the original transitions while keeping your lean setting.
+
 ### Sound
 
 | Menu label | Setting | Values |
