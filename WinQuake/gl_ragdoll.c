@@ -3527,7 +3527,8 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 	edict_t		*e;
 	char		name[16];
 	vec3_t		forward, side, d, p;
-	float		yaw, k, effort, pitch, roll, kick, x, y, z, angle, c, sn, h, cr, sr, weight;
+	float		yaw, k, effort, pitch, roll, kick, flex, bend, rise, dive;
+	float		x, y, z, angle, c, sn, h, cr, sr, weight;
 	int			v, pose, depth;
 	qboolean	moving, swimming;
 
@@ -3558,6 +3559,14 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 	// strokes bias the body less than swimming straight ahead.
 	pitch = Clamp (DotProduct (forward, e->v.velocity) / 180, -0.4f, 1);
 	roll = Clamp (DotProduct (side, e->v.velocity) / 180, -1, 1);
+	// Ignore passive sinking in SV_WaterMove. Lead a deliberate dive
+	// with the shoulders and straighten up on the way to the surface.
+	rise = Clamp (e->v.velocity[2] / 100, 0, 1);
+	dive = Clamp ((-e->v.velocity[2] - 50) / 110, 0, 1);
+	pitch *= depth == 3 ? 55 : 25;
+	if (depth == 3)
+		pitch += dive * (42 - 0.5f * pitch);
+	pitch += rise * (-8 - 0.65f * pitch);
 	effort = Clamp (Length (e->v.velocity) / 180, 0, 1);
 	k = 1 - expf (-dt * 12);
 	if (!s->weight)
@@ -3573,10 +3582,13 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 		return;
 	}
 	s->effort += k * (effort - s->effort);
-	s->pitch += k * (DEG2RAD (depth == 3 ? 55 : 25) * pitch - s->pitch);
+	s->pitch += k * (DEG2RAD (pitch) - s->pitch);
 	s->roll += k * (DEG2RAD (15) * roll - s->roll);
 	s->phase = fmodf (s->phase + dt * (4 + 8 * s->effort), 2 * M_PI);
-	kick = sinf (s->phase) * DEG2RAD (7 + 12 * s->effort);
+	// The heel trails as the thigh swings forward. Flexion peaks
+	// a quarter cycle before the thigh reaches its forward limit.
+	kick = sinf (s->phase) * DEG2RAD (6 + 9 * s->effort);
+	flex = cosf (s->phase) * DEG2RAD (7 + 11 * s->effort);
 	cr = cosf (s->roll);
 	sr = sinf (s->roll);
 	// The two stances lead with opposite feet. Center both kicks
@@ -3607,7 +3619,13 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 		{
 			h = 1 - b->legheight[v] / 255.0f;
 			angle *= s->upper + h * (1 - s->upper);
-			angle += h * ((part & s->leg ? kick : -kick) + DEG2RAD (12));
+			angle += min (2 * h, 1) * ((part & s->leg ? kick : -kick) + DEG2RAD (4));
+			// Only the portion below the knee contributes to heel travel.
+			if (h > 0.5f)
+			{
+				bend = DEG2RAD (20) + (part & s->leg ? -flex : flex);
+				angle += (h - 0.5f) / h * bend;
+			}
 		}
 		c = cosf (angle);
 		sn = sinf (angle);
