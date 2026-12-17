@@ -47,6 +47,8 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   adjust the patterns on submerged walls and floors and the moving light
   reflected onto nearby walls and low ceilings. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.
+  With `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
+  a brief blue pulse through nearby water.
 - `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
   With enhanced lighting, the wet surface above water catches highlights
   as the viewing angle changes. The same setting controls the sheen on
@@ -57,8 +59,10 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   `r_splashes 0` disables wakes and suspended sediment along with splashes.
   Larger bodies leave wider wakes, and underwater blasts push bubbles
   and sediment outward. Hard entries throw a curved sheet of water.
-  Bubbles can split as they rise. Small surface contacts and drips from
-  overhead stone bend reflections without waking the whole pool.
+  Underwater rockets trail bubbles that spread behind the rocket and
+  drift with the current. Bubbles can split as they rise. Small surface
+  contacts and drips from overhead stone bend reflections without waking
+  the whole pool.
   Disturbed water spreads reflected light until the waves settle.
 - `snd_underwater` controls how much sound is muffled from `0` to `1`.
   High frequencies fade further as the listener dives deeper.

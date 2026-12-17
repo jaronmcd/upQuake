@@ -412,6 +412,68 @@ static fx_t *Bubble (vec3_t org, float size, float light)
 	return f;
 }
 
+// Trade the rocket fire particles in water for bubbles. The exhaust
+// spreads sideways and slows in the same current as blast debris.
+qboolean R_WaterRocketTrail (vec3_t start, vec3_t end)
+{
+	vec3_t a, b, axis, p, kick;
+	qboolean wetstart, wetend;
+	float length, light, across;
+	int i, j, count;
+	fx_t *f;
+
+	if (!cl.worldmodel || !ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+		return false;
+	wetstart = Contents (start) == CONTENTS_WATER;
+	wetend = Contents (end) == CONTENTS_WATER;
+	if (!wetstart && !wetend)
+		return false;
+	VectorCopy (start, a);
+	VectorCopy (end, b);
+	if (wetstart != wetend)
+	{
+		Crossing (start, end, p);
+		if (wetstart)
+		{
+			VectorCopy (p, start);
+			VectorCopy (p, b);
+		}
+		else
+		{
+			VectorCopy (p, end);
+			VectorCopy (p, a);
+		}
+	}
+
+	VectorSubtract (b, a, axis);
+	length = VectorNormalize (axis);
+	if (length <= 0 || length > 400)
+		return wetstart && wetend;
+	count = (int)(length / 6 + WaterRandom ());
+	if (count > 12)
+		count = 12;
+	if (!count)
+		return wetstart && wetend;
+	VectorMA (a, length * 0.5f, axis, p);
+	light = LightAt (p);
+	for (i=0 ; i<count ; i++)
+	{
+		VectorMA (a, length * (i + WaterRandom ()) / count, axis, p);
+		if (Contents (p) != CONTENTS_WATER)
+			continue;
+		f = Bubble (p, 0.55f + WaterRandom () * 0.7f, light);
+		if (!f)
+			break;
+		for (j=0 ; j<3 ; j++)
+			kick[j] = 64 * WaterRandom () - 32;
+		across = DotProduct (kick, axis);
+		VectorMA (kick, -across - 22, axis, f->impulse);
+		f->die = cl.time + 0.8f + WaterRandom () * 0.6f;
+		f->fade = 0.54f;
+	}
+	return wetstart && wetend;
+}
+
 // Foam expands over the liquid mesh and fades while the waves travel on.
 #define FOAM_RINGS 64
 
@@ -1386,13 +1448,17 @@ Fall is as in Splash, QUAD_FALL for a shot fired with the Quad. Returns
 the number of surfaces crossed.
 ===============
 */
-static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int most, float spatter, heard_t heard, qboolean beam)
+typedef enum {SHOT_PELLET, SHOT_BEAM, SHOT_LIGHTNING} shotkind_t;
+
+static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int most, float spatter, heard_t heard, shotkind_t kind)
 {
 	vec3_t		dir, a, b, cross, c;
 	float		len, d, step;
 	int			ca, cb, bubbles, crossed, liquid;
+	qboolean	lightning = kind == SHOT_LIGHTNING;
+	qboolean	splash = ENHANCED (r_splashes) != 0;
 
-	if (!ENHANCED (r_splashes) || !cl.worldmodel || !ENHANCED (r_liquids))
+	if ((!splash && !lightning) || !cl.worldmodel || !ENHANCED (r_liquids))
 		return 0;
 
 	VectorSubtract (end, start, dir);
@@ -1410,13 +1476,20 @@ static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int m
 			d = len;
 		VectorMA (start, d, dir, b);
 		cb = Contents (b);
-		if (IsLiquid (ca) != IsLiquid (cb) && ca != CONTENTS_SOLID && cb != CONTENTS_SOLID)
+		if (lightning && (ca == CONTENTS_WATER || cb == CONTENTS_WATER))
+		{
+			R_WaterBolt (ca == CONTENTS_WATER ? a : b);
+			lightning = false;
+			if (!splash)
+				break;
+		}
+		if (splash && IsLiquid (ca) != IsLiquid (cb) && ca != CONTENTS_SOLID && cb != CONTENTS_SOLID)
 		{
 			Crossing (a, b, cross);
 			liquid = IsLiquid (cb) ? cb : ca;
 			SplashAlong (cross, liquid, strength, fall, IsLiquid (cb) ? SPLASH_IN : SPLASH_OUT, IsLiquid (cb) ? NULL : dir, 1);
 			SplashSound (cross, liquid, heard, 0);
-			if (beam)
+			if (kind != SHOT_PELLET)
 				BeamVapour (cross, liquid, fall);
 			crossed++;
 			if (IsLiquid (cb) && spatter > 0)
@@ -1427,7 +1500,7 @@ static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int m
 			if (cb == CONTENTS_LAVA && heard == HEARD_PELLET)
 				LavaEntry (cross, 1, false, true);
 		}
-		if (IsLiquid (cb) && cb != CONTENTS_LAVA && bubbles < most && (rand () & 1))
+		if (splash && IsLiquid (cb) && cb != CONTENTS_LAVA && bubbles < most && (rand () & 1))
 		{
 			Bubble (b, 0.8, LightAt (b));
 			bubbles++;
@@ -1450,7 +1523,7 @@ FireBullets), in a game run here; quad if its shooter has the Quad
 */
 void R_LiquidShot (vec3_t start, vec3_t end, qboolean quad)
 {
-	ShotPath (start, end, 0.2, quad ? QUAD_FALL : 1, 8, 0.15, HEARD_PELLET, false);
+	ShotPath (start, end, 0.2, quad ? QUAD_FALL : 1, 8, 0.15, HEARD_PELLET, SHOT_PELLET);
 }
 
 /*
@@ -1527,7 +1600,7 @@ void R_LiquidShotHit (vec3_t hit)
 	if (sv.active)
 		return;		// a game run here: its traceline gave the shot's path
 	if ((from = R_ShotFrom (hit, start)) != NULL)
-		ShotPath (start, hit, 0.2, R_HasQuad (from - cl_entities) ? QUAD_FALL : 1, 8, 0.15, HEARD_PELLET, false);
+		ShotPath (start, hit, 0.2, R_HasQuad (from - cl_entities) ? QUAD_FALL : 1, 8, 0.15, HEARD_PELLET, SHOT_PELLET);
 }
 
 /*
@@ -1541,7 +1614,7 @@ the beam fizzes with bubbles
 */
 static float	lastbeam[MAX_EDICTS], lastbeamsound[MAX_EDICTS];
 
-void R_LiquidBeam (int ent, vec3_t start, vec3_t end)
+void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning)
 {
 	int		slot = (unsigned)ent % MAX_EDICTS;
 	heard_t	heard;
@@ -1552,7 +1625,7 @@ void R_LiquidBeam (int ent, vec3_t start, vec3_t end)
 	heard = HEARD_BEAM;
 	if (cl.time >= lastbeamsound[slot] && cl.time - lastbeamsound[slot] < BEAM_SOUND_GAP)
 		heard = HEARD_NONE;
-	if (ShotPath (start, end, 0.4, R_HasQuad (ent) ? QUAD_FALL : 1, 6, 0, heard, true) && heard != HEARD_NONE)
+	if (ShotPath (start, end, 0.4, R_HasQuad (ent) ? QUAD_FALL : 1, 6, 0, heard, lightning ? SHOT_LIGHTNING : SHOT_BEAM) && heard != HEARD_NONE)
 		lastbeamsound[slot] = cl.time;
 }
 
@@ -2581,7 +2654,8 @@ static void EntityCrossings (float frametime)
 			}
 
 			// under a liquid, what's shot leaves bubbles behind it
-			if (IsLiquid (c1) && c1 != CONTENTS_LAVA && Projectile (ent->model))
+			if (IsLiquid (c1) && c1 != CONTENTS_LAVA && Projectile (ent->model)
+				&& !(c1 == CONTENTS_WATER && ENHANCED (r_liquids) && (ent->model->flags & EF_ROCKET)))
 			{
 				n = dist / 10;
 				if (n > 8)
@@ -3332,6 +3406,13 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 				continue;
 			VectorCopy (f->color, c);
 			c[3] = f->color[3];
+			// A rocket can pass close to the eye. Fade its exhaust before
+			// the nearest bubbles fill the view.
+			if (f->type == FX_BUBBLE && f->fade > 0)
+			{
+				VectorSubtract (f->org, r_origin, d);
+				c[3] *= fminf (1, DotProduct (d, d) / (32 * 32));
+			}
 			if (f->type == FX_SEDIMENT)
 			{
 				const float *rgb;

@@ -135,6 +135,12 @@ typedef struct
 
 static wlflash_t	wl_flashes[WATERLIGHT_FLASHES];
 
+// Reuse the field's visibility samples. No extra scene lights or shadow maps.
+#define WATER_BOLTS 4
+static wlflash_t bolts[WATER_BOLTS];
+static double boltstart[WATER_BOLTS];
+static unsigned nextbolt;
+
 // the water cells the dynamic lights lit last frame, to put back
 static int		*wl_touched;
 static int		wl_numtouched;
@@ -197,6 +203,10 @@ static void FreeField (void)
 {
 	int		i;
 
+	for (i=0 ; i<WATER_BOLTS ; i++)
+		free (bolts[i].samples);
+	memset (bolts, 0, sizeof(bolts));
+	nextbolt = 0;
 	free (wl_pos);
 	free (wl_grid);
 	free (wl_cellat);
@@ -583,7 +593,7 @@ The water cells a dynamic light sees, from where it is now, out to its
 radius
 ===============
 */
-static void FindFlashSamples (wlflash_t *fl, dlight_t *dl)
+static void FindFlashSamples (wlflash_t *fl, dlight_t *dl, qboolean throughwater)
 {
 	wlflashsample_t	*grown;
 	vec3_t			d;
@@ -603,7 +613,17 @@ static void FindFlashSamples (wlflash_t *fl, dlight_t *dl)
 					continue;
 				VectorSubtract (wl_pos[c], dl->origin, d);
 				dist = Length (d);
-				if (dist >= dl->radius - dl->minlight || !E_Visible (dl->origin, wl_pos[c]))
+				if (dist >= dl->radius - dl->minlight)
+					continue;
+				if (throughwater)
+				{
+					trace_t trace = {0};
+					trace.fraction = 1;
+					SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, dl->origin, wl_pos[c], &trace);
+					if (trace.inopen || trace.fraction < 1)
+						continue;
+				}
+				else if (!E_Visible (dl->origin, wl_pos[c]))
 					continue;
 				if (fl->count == fl->room)
 				{
@@ -701,7 +721,7 @@ static void ChooseFlashes (void)
 		}
 		fl->index = chosen[i];
 		fl->key = dl->key;
-		FindFlashSamples (fl, dl);
+		FindFlashSamples (fl, dl, false);
 	}
 }
 
@@ -728,6 +748,34 @@ qboolean R_WaterLightBake (void)
 	memset (wl_static, 0, wl_numcells * 3 * sizeof(float));
 	wl_fresh = true;
 	return true;
+}
+
+// A lightning gun crossing excites only water reachable through water.
+// Cache this small set at impact, then spread the light through it in time.
+void R_WaterBolt (vec3_t p)
+{
+	dlight_t light = {0};
+	wlflash_t *fl;
+	int slot;
+
+	if (!wl_numcells || !E_Active () || ENHANCED (r_waterlight) <= 0 || ENHANCED (r_beamlight) <= 0)
+		return;
+	slot = nextbolt++ % WATER_BOLTS;
+	fl = &bolts[slot];
+	boltstart[slot] = cl.time;
+	VectorCopy (p, light.origin);
+	light.radius = 128;
+	FindFlashSamples (fl, &light, true);
+}
+
+static void TouchLight (int c, qboolean all)
+{
+	if (wl_istouched[c])
+		return;
+	wl_istouched[c] = 1;
+	wl_touched[wl_numtouched++] = c;
+	if (!all)
+		Dirty (wl_grid[c]);
 }
 
 /*
@@ -795,13 +843,35 @@ qboolean R_WaterLightFrame (void)
 			dst[0] += el * dl->color[0];
 			dst[1] += el * dl->color[1];
 			dst[2] += el * dl->color[2];
-			if (!wl_istouched[c])
-			{
-				wl_istouched[c] = 1;
-				wl_touched[wl_numtouched++] = c;
-				if (!all)
-					Dirty (wl_grid[c]);
-			}
+			TouchLight (c, all);
+		}
+	}
+
+	// A cool front reaches the edge in 0.10 s, fading behind it.
+	for (i=0, fl=bolts ; i<WATER_BOLTS ; i++, fl++)
+	{
+		float age = cl.time - boltstart[i];
+		if (!fl->count)
+			continue;
+		if (age < 0 || age >= 0.24f || ENHANCED (r_beamlight) <= 0)
+		{
+			fl->count = 0;
+			continue;
+		}
+		for (j=0 ; j<fl->count ; j++)
+		{
+			float radius = fl->samples[j].dist / fl->radius;
+			float t = (age - 0.10f * radius) / 0.14f;
+			if (t < 0 || t >= 1)
+				continue;
+			lit = (1 - radius) * (1 - t);
+			el = 32 * fminf (2, r_beamlight.value) * lit * lit * fl->samples[j].keep;
+			c = fl->samples[j].cell;
+			dst = wl_light + 3 * c;
+			dst[0] += 0.28f * el;
+			dst[1] += 0.62f * el;
+			dst[2] += el;
+			TouchLight (c, all);
 		}
 	}
 

@@ -408,7 +408,9 @@ void R_LiquidShot (vec3_t start, vec3_t end, qboolean quad);
 void R_LiquidShotHit (vec3_t hit);
 entity_t *R_ShotFrom (vec3_t hit, vec3_t start);
 qboolean R_LiquidQuakeBubble (int entnum, entity_t *ent);	// QuakeC's bubble: shown as the liquids' own, its sprite left out
-void R_LiquidBeam (int ent, vec3_t start, vec3_t end);
+qboolean R_WaterRocketTrail (vec3_t start, vec3_t end);
+void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning);
+void R_WaterBolt (vec3_t p);
 void R_LiquidExplosion (vec3_t org, qboolean quad);
 qboolean R_LiquidSound (int entnum, int channel, sfx_t *sfx);	// the server's splash, made here instead
 qboolean R_LiquidBlood (vec3_t org, vec3_t dir, int color, int count);

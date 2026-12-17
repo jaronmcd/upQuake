@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13.
+2026-12-09, 2026-12-13, 2026-12-17.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -672,9 +672,18 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 	static int	tracercount;
 #ifdef GLQUAKE
 	int			falling = 0, row = -1;
-#endif
+	vec3_t		a, b;
 
-#ifdef GLQUAKE
+	// The liquid pass takes the wet part. Clip copies, never the entity.
+	if (type == 0)
+	{
+		VectorCopy (start, a);
+		VectorCopy (end, b);
+		if (R_WaterRocketTrail (a, b))
+			return;
+		start = a;
+		end = b;
+	}
 	// Keep the dry trail; submerged pieces leak at their own rate.
 	if ((type & 127) == 2 || (type & 127) == 4)
 	{

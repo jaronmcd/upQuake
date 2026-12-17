@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -103,7 +103,7 @@ void CL_ParseBeam (model_t *m)
 	end[2] = MSG_ReadCoord (cl.protocolflags);
 
 #ifdef GLQUAKE
-	R_LiquidBeam (ent, start, end);		// into a liquid, it boils up
+	R_LiquidBeam (ent, start, end, !strcmp (m->name, "progs/bolt2.mdl"));		// into a liquid, it boils up
 	R_MarkBeam (ent, start, end, m);	// on a wall, it welds
 #endif
 
