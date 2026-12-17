@@ -48,6 +48,7 @@ cvar_t	cl_hitreactions = {"cl_hitreactions", "1", true};		// living monsters rea
 cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their rigs, nearest first; 0 only while hit
 cvar_t	cl_playerlean = {"cl_playerlean", "1", true};	// movement of the live player's upper body
 cvar_t	cl_playerinertia = {"cl_playerinertia", "1", true};	// carry motion across changes of action
+cvar_t	cl_playerland = {"cl_playerland", "1", true};		// absorb a landing at the knees
 cvar_t	cl_painturn = {"cl_painturn", "1", true};				// and their pain frames turn toward the hit
 cvar_t	cl_physthreads = {"cl_physthreads", "-1", true};		// Jolt's workers: below 0, one fewer than the CPUs, 8 at most
 
@@ -95,6 +96,8 @@ typedef struct
 	int			foot[2], hips;
 	qboolean	tracking;
 	vec3_t		velocity, lean, lag, shift;
+	float		descent, landing, landtime;
+	byte		legheight[MAX_RAGVERTS];	// ankle to hip in the standing pose
 } balance_t;
 
 #define	MAX_RAGWEAPONS	4
@@ -3487,6 +3490,65 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 		b->hips = at;
 	}
 	b->legs = legs;
+	for (v=0 ; v<r->numverts ; v++)
+		if (legs & (1u << r->influence[v].part[0]))
+			b->legheight[v] = 255 * Clamp ((standverts[v][2] - bottom - 4) / 20, 0, 1);
+		else
+			b->legheight[v] = 255;
+}
+
+// Record the speed on the way down. A rig created on the ground has
+// no descent, and ordinary steps are below the landing threshold.
+static void PlayerLanding (ragdoll_t *r, entity_t *ent, float dt)
+{
+	balance_t	*b = &r->balance;
+	edict_t		*e;
+	float		t, drop, h, bend, yaw;
+	vec3_t		forward;
+	int			v;
+
+	if (!r->kept || !ENHANCED (cl_playerland) || !ENHANCED (r_lerpmodels)
+		|| !CanPlantFeet (r->entnum) || dt > 0.1f || r->painwaiting || r->painfirst >= 0)
+	{
+		b->descent = b->landing = 0;
+		return;
+	}
+	e = EDICT_NUM (r->entnum);
+	if (!((int)e->v.flags & FL_ONGROUND))
+	{
+		b->descent = -e->v.velocity[2];
+		b->landing = 0;
+		return;
+	}
+	if (b->descent > 120)
+	{
+		b->landing = Clamp ((b->descent - 120) * 0.015f, 0, 4);
+		b->landtime = 0;
+	}
+	b->descent = 0;
+	if (!b->landing)
+		return;
+
+	// Settle quickly and stand back up more slowly, without a bounce.
+	b->landtime += dt;
+	if (b->landtime >= 0.30f)
+	{
+		b->landing = 0;
+		return;
+	}
+	t = b->landtime < 0.09f ? b->landtime / 0.09f : (0.30f - b->landtime) / 0.21f;
+	drop = b->landing * t * t * (3 - 2*t);
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		// Fold forward at the knees, letting the hips sit back.
+		// The soles keep their targets even during a running landing.
+		h = b->legheight[v] / 255.0f;
+		bend = drop * h * (5 * (1 - h) - 0.35f);
+		VectorMA (r->animverts[v], bend, forward, r->animverts[v]);
+		r->animverts[v][2] -= drop * h;
+	}
 }
 
 // The lower foot takes a little of the player's weight during a walk.
@@ -3858,6 +3920,8 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	oldpose = r->pose1;
 	R_AliasLerp (ent, hdr, &r->pose0, &r->pose1, &r->blend);
 	CapturePose (ent, hdr, r->pose0, r->pose1, r->blend, r->animverts);
+	if (r->balance.legs)
+		PlayerLanding (r, ent, dt);
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
 		r->held = R_HeldWeapon (ent);		// in hand now, as the player changes weapon
@@ -6371,6 +6435,7 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_liverigs);
 	Cvar_RegisterVariable (&cl_playerlean);
 	Cvar_RegisterVariable (&cl_playerinertia);
+	Cvar_RegisterVariable (&cl_playerland);
 	Cvar_RegisterVariable (&cl_painturn);
 	Cvar_RegisterVariable (&cl_physthreads);
 	pr_tracehook = Rag_TraceHook;

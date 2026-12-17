@@ -114,6 +114,8 @@ In locally hosted games, `cl_playerlean 1` (default) adds a small upper-body lea
 
 On the same live player rigs, `cl_playerinertia 1` (default) lets the joint motors finish abrupt changes between actions. The firing arm and gun still reach the shot pose immediately. Use `cl_playerinertia 0` to compare with the original transitions while keeping your lean setting.
 
+`cl_playerland 1` (default) bends the knees and lowers the hips on landing. Faster descents produce a deeper bend, up to four units. The player returns to the original pose in 0.3 seconds. Use `cl_playerland 0` to disable it.
+
 ### Sound
 
 | Menu label | Setting | Values |
