@@ -44,15 +44,23 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   `r_waterwaves` controls surface swell from `0` to `2`.
 - With `r_waterlight` enabled, nearby lamps and flashes affect the strength
   of caustics and the brightness of drifting sediment. Use `r_caustics` to
-  adjust the patterns on submerged walls and floors.
+  adjust the patterns on submerged walls and floors and the moving light
+  reflected onto nearby walls and low ceilings. With `r_dynshadows` enabled,
+  up to four nearby submerged models can interrupt the light patterns.
 - `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
   With enhanced lighting, the wet surface above water catches highlights
-  as the viewing angle changes.
+  as the viewing angle changes. The same setting controls the sheen on
+  players, monsters and weapons as they dry after leaving the water.
 - `r_shorefoam` controls foam along walls and in wakes from `0` to `2`.
   Swimmers leave a faint trail that fades in about a second and a half.
   `r_splashes 0` disables wakes and suspended sediment along with splashes.
+  Larger bodies leave wider wakes, and underwater blasts push bubbles
+  and sediment outward.
 - `r_waterwarp` controls underwater distortion and the brief ripple across
   the view when you surface. Set it to `0` to disable both.
+
+Sediment, bubbles and blood follow the map's water currents. In still
+water they drift gently. This effect leaves player movement unchanged.
 
 ## Enhanced video settings
 

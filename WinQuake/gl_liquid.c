@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-16 for water texture filtering, caustics and surfacing.
+Modified 2026-12-16 and 2026-12-17 for water lighting, texture filtering and surfacing.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -802,7 +802,7 @@ void R_DrawLiquids (void)
 	R_LiquidFxFrame ();
 	R_WaterLightBake ();		// as soon as the bake's done, before the water's seen
 
-	under = r_viewleaf->contents <= CONTENTS_WATER && r_viewleaf->contents >= CONTENTS_LAVA;
+	under = r_viewleaf->contents <= CONTENTS_WATER && R_LiquidMedium (r_viewleaf->contents) >= CONTENTS_LAVA;
 	cutaway = CL_FreeSpectating () && r_viewleaf->contents == CONTENTS_SOLID;
 	eyekind = LIQUID_WATER;
 	eyein = 0;
@@ -954,7 +954,7 @@ none swallowed (murk[3] 0) when there's none.
 int R_LiquidEye (float *murk, float *surface)
 {
 	if (!ENHANCED (r_liquids))
-		return r_viewleaf->contents <= CONTENTS_WATER && r_viewleaf->contents >= CONTENTS_LAVA ? 2 : 0;
+		return r_viewleaf->contents <= CONTENTS_WATER && R_LiquidMedium (r_viewleaf->contents) >= CONTENTS_LAVA ? 2 : 0;
 	if (eyein == 1)
 	{
 		memcpy (murk, eyemurk, sizeof(eyemurk));
@@ -1213,6 +1213,32 @@ static void SurfaceBounds (msurface_t *s, float *mins, float *maxs)
 			}
 }
 
+// At map load, associate the underside of a nearby ceiling or walkway
+// with the pool below only if their overlap has open air in between.
+static qboolean OverPool (msurface_t *s, const float *sb, const float *lb)
+{
+	vec3_t p;
+	float normal = s->flags & SURF_PLANEBACK ? -s->plane->normal[2] : s->plane->normal[2];
+	int j;
+
+	if (normal > -0.95f || sb[2] - lb[2] >= 224)
+		return false;
+	for (j=0 ; j<2 ; j++)
+	{
+		float low = fmaxf (sb[j], lb[j]), high = fminf (sb[j+3], lb[j+3]);
+		if (high - low < 2)
+			return false;
+		p[j] = (high + low) * 0.5f;
+	}
+	p[2] = lb[2] - 1;
+	if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_WATER)
+		return false;
+	for (p[2] = lb[2] + 1 ; p[2] < sb[2] ; p[2] += 8)
+		if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_EMPTY)
+			return false;
+	return true;
+}
+
 /*
 ===============
 FindWaterlines
@@ -1273,10 +1299,12 @@ static void FindWaterlines (void)
 			if (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY))
 				continue;
 			sb = bounds + j*6;
-			if (sb[2] > z + above || sb[5] < z - 2)
+			if (sb[2] > z + 224 || sb[5] < z - 2)
 				continue;		// all above the band, or all under the liquid
 			if (sb[0] > lb[3] + 4 || sb[3] < lb[0] - 4 || sb[1] > lb[4] + 4 || sb[4] < lb[1] - 4)
 				continue;		// not beside it
+			if (sb[2] > z + above && (lt->kind != LIQUID_WATER || !OverPool (s, sb, lb)))
+				continue;
 			if (z > surfwaterline[j])
 			{
 				surfwaterline[j] = z;
@@ -1313,7 +1341,7 @@ ledge or a walkway is lit where it isn't, not wholly or not at all.
 */
 static int PointContents (vec3_t p)
 {
-	return Mod_PointInLeaf (p, cl.worldmodel)->contents;
+	return R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents);
 }
 
 typedef struct

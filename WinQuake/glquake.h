@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -284,6 +284,7 @@ void RagRev_Draw (void);
 void GLSL_Init (void);
 void GLSL_UseWorld (void);
 void GLSL_UseAlias (void);
+void GLSL_SetModelWet (float amount, float line);
 void GLSL_SetModelBurn (float amount, float line, int contents);
 void GLSL_SetModelWounds (GLuint tex);
 void GLSL_UseLitter (void);
@@ -389,6 +390,16 @@ void R_AddLiquidEntitySurface (msurface_t *s);
 void R_LiquidFxInit (void);
 void R_LiquidFxNewMap (void);
 void R_LiquidFxFrame (void);
+void R_ModelWet (int entnum, qboolean gun);
+// Keep the original leaf tag for transport, but treat a current as
+// water for surface crossings, lighting, simulation and the view.
+static inline int R_LiquidMedium (int c)
+{
+	return c <= CONTENTS_CURRENT_0 && c >= CONTENTS_CURRENT_DOWN ? CONTENTS_WATER : c;
+}
+void R_WaterCurrent (int contents, vec3_t flow);
+#define WATER_CASTERS 4
+int R_WaterCasters (float spheres[WATER_CASTERS][4]);
 void R_LiquidFxDraw (qboolean inliquid, float *fog);
 #define LIQUID_DRAW_RINGS 8
 int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[LIQUID_DRAW_RINGS][4]);
@@ -506,7 +517,7 @@ void R_LiquidPush (vec3_t org, vec3_t vel, float size, float depth, float framet
 void R_LiquidPress (vec3_t org, float volume, float size, int key);
 
 // liquids seen through, with waves, and the view from inside them (gl_liquid.c)
-extern cvar_t	r_liquids, r_waterpixels, r_waterwaves, r_wetrim, r_shorefoam;
+extern cvar_t	r_liquids, r_caustics, r_waterpixels, r_waterwaves, r_wetrim, r_shorefoam;
 extern msurface_t	*waterchain;	// the world's liquid surfaces in view (gl_rsurf.c)
 void R_LiquidsInit (void);
 void R_LiquidsNewMap (void);

@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-16 for water current support.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -695,7 +696,7 @@ static int ContentsAt (float x, float y, float z)
 	p[0] = x;
 	p[1] = y;
 	p[2] = z;
-	return Mod_PointInLeaf (p, cl.worldmodel)->contents;
+	return R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents);
 }
 
 // whether a lid lies on the liquid at (x, y), z its level: solid there,

@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-16 for sediment lighting.
+Modified 2026-12-16 and 2026-12-17 for sediment lighting and currents.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -147,7 +147,7 @@ static int		wl_dirty[2][3];		// the field cells to send: least and most
 
 static int WaterAt (vec3_t p)
 {
-	return Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_WATER;
+	return R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) == CONTENTS_WATER;
 }
 
 static void Dirty (int g)
@@ -253,7 +253,7 @@ static void BuildField (void)
 	maxs[0] = maxs[1] = maxs[2] = -999999;
 	n = 0;
 	for (i=1, leaf=m->leafs+1 ; i<=m->numleafs ; i++, leaf++)
-		if (leaf->contents == CONTENTS_WATER)
+		if (R_LiquidMedium (leaf->contents) == CONTENTS_WATER)
 		{
 			for (j=0 ; j<3 ; j++)
 			{
@@ -291,7 +291,7 @@ static void BuildField (void)
 		return;
 	}
 	for (i=1, leaf=m->leafs+1 ; i<=m->numleafs ; i++, leaf++)
-		if (leaf->contents == CONTENTS_WATER)
+		if (R_LiquidMedium (leaf->contents) == CONTENTS_WATER)
 		{
 			for (j=0 ; j<3 ; j++)
 			{

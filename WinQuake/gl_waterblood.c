@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-17 for current transport.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -239,7 +240,7 @@ static qboolean LineIn (vec3_t a, vec3_t b, int contents)
 	{
 		for (j=0 ; j<3 ; j++)
 			p[j] = a[j] + (b[j] - a[j]) * i * 0.25f;
-		if (ContentsAt (p) != contents)
+		if (R_LiquidMedium (ContentsAt (p)) != R_LiquidMedium (contents))
 			return false;
 	}
 	return true;
@@ -452,7 +453,7 @@ static void BuildField (void)
 		for (s=1 ; s<6 ; s+=2)		// each pair once, from its lower side
 		{
 			g = Beside (wb_grid[c], s);
-			if (g < 0 || (o = wb_cellat[g]) < 0 || wb_contents[o] != wb_contents[c]
+			if (g < 0 || (o = wb_cellat[g]) < 0 || R_LiquidMedium (wb_contents[o]) != R_LiquidMedium (wb_contents[c])
 				|| !LineIn (wb_pos[c], wb_pos[o], wb_contents[c]))
 				continue;
 			wb_links[c] |= 1 << s;
@@ -536,12 +537,12 @@ static int CellFor (vec3_t p, int contents)
 	g = (int)((p[0] - wb_origin[0]) / wb_cell) + wb_size[0] * ((int)((p[1] - wb_origin[1]) / wb_cell)
 		+ wb_size[1] * (int)((p[2] - wb_origin[2]) / wb_cell));
 	c = wb_cellat[g];
-	if (c >= 0 && wb_contents[c] == contents)
+	if (c >= 0 && R_LiquidMedium (wb_contents[c]) == R_LiquidMedium (contents))
 		return c;
 	for (s=0 ; s<6 ; s++)
 	{
 		j = Beside (g, s);
-		if (j < 0 || (c = wb_cellat[j]) < 0 || wb_contents[c] != contents)
+		if (j < 0 || (c = wb_cellat[j]) < 0 || R_LiquidMedium (wb_contents[c]) != R_LiquidMedium (contents))
 			continue;
 		VectorSubtract (wb_pos[c], p, v);
 		d = DotProduct (v, v);
@@ -677,8 +678,10 @@ has more than they do, and fades
 */
 static void Step (float seconds)
 {
-	float	rate, each, here, there, flow, kept, faded, sink, gone;
-	int		steps, go, i, before, c, o, s, links;
+	float	rate, each, here, there, flow, kept, faded, gone;
+	vec3_t	current;
+	int		stride[3] = {1, wb_size[0], wb_size[0] * wb_size[1]};
+	int		steps, go, i, before, c, o, s, links, last = 0;
 
 	if (!wb_numactive)
 		return;
@@ -722,21 +725,34 @@ static void Step (float seconds)
 			wb_change[c] = 0;
 		}
 	}
-	// blood is a little heavier than water, and settles slowly through it
-	// round what bleeds, rather than standing over it; what slime eats
-	// rises off it instead (R_WaterBloodBody)
-	sink = WATERBLOOD_SINK * seconds / wb_cell;
+	// Advect in the existing settling pass. Each link only transfers
+	// to another connected water cell. The fixed step and 24-unit/s
+	// current keep the total fraction well below one cell per step.
 	before = wb_numactive;
 	for (i=0 ; i<before ; i++)
 	{
 		c = wb_active[i];
-		if (wb_contents[c] == CONTENTS_SLIME || !(wb_links[c] & (1 << 4)))
+		if (wb_contents[c] == CONTENTS_SLIME)
 			continue;
-		o = wb_cellat[Beside (wb_grid[c], 4)];
-		flow = wb_amount[c] * sink;
-		wb_change[c] -= flow;
-		wb_change[o] += flow;
-		Activate (o);
+		if (wb_contents[c] != last)
+		{
+			last = wb_contents[c];
+			R_WaterCurrent (last, current);
+			current[2] -= WATERBLOOD_SINK;
+			VectorScale (current, seconds / wb_cell, current);
+		}
+		for (s=0 ; s<3 ; s++)
+		{
+			int side = 2*s + (current[s] > 0);
+			if (current[s] == 0 || !(wb_links[c] & (1 << side)))
+				continue;
+			// The link check already guarantees the neighbour exists.
+			o = wb_cellat[wb_grid[c] + (current[s] > 0 ? stride[s] : -stride[s])];
+			flow = wb_amount[c] * fabsf (current[s]);
+			wb_change[c] -= flow;
+			wb_change[o] += flow;
+			Activate (o);
+		}
 	}
 	for (i=0 ; i<wb_numactive ; i++)
 	{
