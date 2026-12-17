@@ -264,6 +264,7 @@ void CL_ParseTEnt (void)
 			dl->color[2] = 1.5f;
 			dl->die = cl.time + 0.35;
 			dl->decay = 1000;
+			VectorCopy (blast, pos);	// sound starts on the water side of a floor hit
 		}
 #endif
 		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);

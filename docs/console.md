@@ -69,9 +69,13 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   the whole pool.
   Disturbed water spreads reflected light until the waves settle.
 - `snd_underwater` controls how much sound is muffled from `0` to `1`.
-  High frequencies fade further as the listener dives deeper.
+  High frequencies fade further as the listener dives deeper. When both
+  the listener and the explosion are underwater, `snd_underwater` and
+  `snd_reverb` also control two low echoes. Set either to `0` to mute them.
 - `r_waterwarp` controls underwater distortion and the brief ripple across
-  the view when you surface. Set it to `0` to disable both.
+  the view when you surface. A submerged rocket or grenade blast bends
+  the view in two expanding pulses. Set `r_waterwarp 0` to disable these
+  distortions while keeping the surface waves.
 
 Sediment, bubbles and blood follow the map's water currents. In still
 water they drift gently. This effect leaves player movement unchanged.

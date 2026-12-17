@@ -65,6 +65,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+extern sfx_t *cl_sfx_r_exp3;
+
 cvar_t	snd_follow = {"snd_follow", "1", true};			// sounds move with what made them
 cvar_t	snd_occlusion = {"snd_occlusion", "1", true};	// how much walls muffle (0 to 1)
 cvar_t	snd_underwater = {"snd_underwater", "1", true};	// how much liquids dull (0 to 1)
@@ -123,6 +125,7 @@ typedef struct
 	float		send;			// to the room, of its own level
 
 	float		frac;			// between samples, as its pitch steps it
+	float		blastlp;		// low echoes of an underwater explosion
 	float		lp1, lp2;		// the low pass's two stages
 	qboolean	painted;		// paintl etc. are what it was last mixed at
 	float		paintl, paintr, paints;
@@ -1037,6 +1040,18 @@ static void PaintChannel (channel_t *ch, chanfx_t *fx, sfxcache_t *sc, int count
 	int		i, n, pos, length, loop, lv, rv;
 	float	gl, gr, gs, gl0, gr0, gs0, dl, dr, ds, x, next, a, frac, step, lp1, lp2, inv;
 	qboolean	bypass, stopped;
+	float echo = 0, low = 0;
+	int early = 0, late = 0;
+
+	// Two low, diminishing returns of the original blast, feeding the
+	// room reverb with the same distance, occlusion and stereo pan.
+	if (ch->sfx == cl_sfx_r_exp3 && fx->contents == CONTENTS_WATER && ear.contents == CONTENTS_WATER)
+	{
+		echo = Clamp (ENHANCED (snd_reverb), 0, 1) * Clamp (ENHANCED (snd_underwater), 0, 1);
+		early = (int)(0.105f * shm->speed);
+		late = (int)(0.215f * shm->speed);
+		low = 1 - expf (-2 * M_PI * 260 / shm->speed);
+	}
 
 	lv = ch->leftvol;
 	rv = ch->rightvol;
@@ -1096,6 +1111,14 @@ static void PaintChannel (channel_t *ch, chanfx_t *fx, sfxcache_t *sc, int count
 		{
 			next = pos + 1 < length ? Sample (sc, pos + 1) : loop >= 0 ? Sample (sc, loop) : 0;
 			x += (next - x) * frac;
+		}
+		if (echo > 0 && pos >= early)
+		{
+			float back = 0.30f * Sample (sc, pos - early);
+			if (pos >= late)
+				back += 0.15f * Sample (sc, pos - late);
+			fx->blastlp += low * (back - fx->blastlp);
+			x += echo * fx->blastlp;
 		}
 		if (bypass)
 			lp1 = lp2 = x;

@@ -1936,6 +1936,42 @@ qboolean R_WaterBlastAt (vec3_t at, vec3_t origin)
 	return Contents (origin) == CONTENTS_WATER;
 }
 
+// A pressure front and its weaker return share the underwater pass.
+static struct
+{
+	vec3_t org;
+	double start;
+} shocks[WATER_SHOCKS];
+static unsigned nextshock;
+
+int R_WaterShocks (vec3_t eye, float waves[WATER_SHOCKS][4])
+{
+	unsigned i;
+	int count = 0;
+
+	for (i=0 ; i<WATER_SHOCKS && i<nextshock ; i++)
+	{
+		float age = cl.time - shocks[i].start;
+		vec3_t delta;
+		trace_t trace = {0};
+
+		if (age < 0 || age >= 0.44f)
+			continue;
+		VectorSubtract (shocks[i].org, eye, delta);
+		if (DotProduct (delta, delta) >= 640 * 640)
+			continue;
+		// Do not refract the view through a wall or across an air gap.
+		trace.fraction = 1;
+		SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, eye, shocks[i].org, &trace);
+		if (trace.inopen || trace.startsolid || trace.fraction < 1)
+			continue;
+		VectorCopy (delta, waves[count]);
+		waves[count][3] = age;
+		count++;
+	}
+	return count;
+}
+
 // The same Quake particle pool and palette as a dry explosion. The
 // smaller bubbles shine blue and silver among the round ones from Burst.
 void R_WaterBlastParticles (vec3_t org, qboolean quad)
@@ -1947,7 +1983,10 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 	// One depth probe for the burst. Individual exits use the actual BSP.
 	float top = SurfaceAbove (org, 192, surface) ? surface[2] : -32768;
 	particle_t *p;
-	int i, j;
+	int i, j, slot = nextshock++ % WATER_SHOCKS;
+
+	VectorCopy (org, shocks[slot].org);
+	shocks[slot].start = cl.time;
 
 	// The core collapses first, leaving the expanding cloud lit for
 	// another fraction of a second.
@@ -3608,6 +3647,7 @@ void R_LiquidFxNewMap (void)
 {
 	int		i;
 
+	nextshock = 0;
 	freefx = fxs;
 	activefx = NULL;
 	for (i=0 ; i<MAX_FX-1 ; i++)
