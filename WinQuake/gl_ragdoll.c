@@ -49,6 +49,7 @@ cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their ri
 cvar_t	cl_playerlean = {"cl_playerlean", "1", true};	// movement of the live player's upper body
 cvar_t	cl_playerinertia = {"cl_playerinertia", "1", true};	// carry motion across changes of action
 cvar_t	cl_playerland = {"cl_playerland", "1", true};		// absorb a landing at the knees
+cvar_t	cl_playerswim = {"cl_playerswim", "1", true};		// player strokes in deep water
 cvar_t	cl_painturn = {"cl_painturn", "1", true};				// and their pain frames turn toward the hit
 cvar_t	cl_physthreads = {"cl_physthreads", "-1", true};		// Jolt's workers: below 0, one fewer than the CPUs, 8 at most
 
@@ -92,12 +93,20 @@ typedef struct
 
 typedef struct
 {
+	unsigned	leg;
+	int			stand[2];		// gun and axe
+	float		weight, phase, effort, pitch, roll, upper;
+} swim_t;
+
+typedef struct
+{
 	unsigned	legs;
 	int			foot[2], hips;
 	qboolean	tracking;
 	vec3_t		velocity, lean, lag, shift;
 	float		descent, landing, landtime;
 	byte		legheight[MAX_RAGVERTS];	// ankle to hip in the standing pose
+	swim_t		swim;
 } balance_t;
 
 #define	MAX_RAGWEAPONS	4
@@ -3483,6 +3492,8 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 			int joint = HangsFrom (r->profile, at);
 			if (joint < 0)
 				return;
+			if (!i)
+				b->swim.leg |= 1u << at;
 			at = r->profile->joints[joint].proximal;
 		}
 		if (j == r->numparts || at == r->profile->gibcore || (i && at != b->hips))
@@ -3490,11 +3501,124 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 		b->hips = at;
 	}
 	b->legs = legs;
+	b->swim.stand[0] = b->swim.stand[1] = -1;
+	for (i=0 ; i<hdr->numframes ; i++)
+	{
+		if (!Q_strcasecmp (hdr->frames[i].name, "stand1"))
+			b->swim.stand[0] = hdr->frames[i].firstpose;
+		if (!Q_strcasecmp (hdr->frames[i].name, "axstnd1"))
+			b->swim.stand[1] = hdr->frames[i].firstpose;
+	}
 	for (v=0 ; v<r->numverts ; v++)
 		if (legs & (1u << r->influence[v].part[0]))
 			b->legheight[v] = 255 * Clamp ((standverts[v][2] - bottom - 4) / 20, 0, 1);
 		else
 			b->legheight[v] = 255;
+}
+
+// QuakeC still sends run frames underwater. Blend toward the matching
+// weapon stance, then pitch about the belt and kick from opposite hips.
+// There is no walking cadence to synchronize to while treading water.
+static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
+{
+	static vec3_t legs[MAX_RAGVERTS];
+	balance_t	*b = &r->balance;
+	swim_t		*s = &b->swim;
+	edict_t		*e;
+	char		name[16];
+	vec3_t		forward, side, d, p;
+	float		yaw, k, effort, pitch, roll, kick, x, y, z, angle, c, sn, h, cr, sr, weight;
+	int			v, pose, depth;
+	qboolean	moving, swimming;
+
+	if (!r->kept || !ENHANCED (cl_playerswim) || !ENHANCED (r_lerpmodels)
+		|| !sv.active || r->entnum >= sv.num_edicts || dt > 0.1f
+		|| ent->frame < 0 || ent->frame >= hdr->numframes)
+	{
+		s->weight = 0;
+		return;
+	}
+	e = EDICT_NUM (r->entnum);
+	depth = e->v.waterlevel;
+	swimming = depth >= 2 && e->v.movetype == MOVETYPE_WALK && !((int)e->v.flags & FL_FLY);
+	if (!swimming && !s->weight)
+		return;
+	FramePrefix (hdr->frames[ent->frame].name, name);
+	pose = s->stand[!strncmp (name, "ax", 2)];
+	if (s->stand[0] < 0 || s->stand[1] < 0 || r->painwaiting || r->painfirst >= 0 || strstr (name, "pain"))
+	{
+		s->weight = 0;
+		return;
+	}
+	moving = ent->runloop || !strcmp (name, "stand") || !strcmp (name, "axstnd");
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	VectorSet (side, -forward[1], forward[0], 0);
+	// Surface strokes stay more upright. Backpedaling and sideways
+	// strokes bias the body less than swimming straight ahead.
+	pitch = Clamp (DotProduct (forward, e->v.velocity) / 180, -0.4f, 1);
+	roll = Clamp (DotProduct (side, e->v.velocity) / 180, -1, 1);
+	effort = Clamp (Length (e->v.velocity) / 180, 0, 1);
+	k = 1 - expf (-dt * 12);
+	if (!s->weight)
+	{
+		s->effort = s->pitch = s->roll = 0;
+		s->upper = moving;
+	}
+	s->upper = moving ? s->upper + k * (1 - s->upper) : 0;
+	s->weight += k * ((swimming ? 1 : 0) - s->weight);
+	if (!swimming && s->weight < 0.01f)
+	{
+		s->weight = 0;
+		return;
+	}
+	s->effort += k * (effort - s->effort);
+	s->pitch += k * (DEG2RAD (depth == 3 ? 55 : 25) * pitch - s->pitch);
+	s->roll += k * (DEG2RAD (15) * roll - s->roll);
+	s->phase = fmodf (s->phase + dt * (4 + 8 * s->effort), 2 * M_PI);
+	kick = sinf (s->phase) * DEG2RAD (7 + 12 * s->effort);
+	cr = cosf (s->roll);
+	sr = sinf (s->roll);
+	// The two stances lead with opposite feet. Center both kicks
+	// without blending the weapon or hands between stances.
+	CapturePose (ent, hdr, s->stand[0], s->stand[1], 0.5f, legs);
+	if (moving)
+		CapturePose (ent, hdr, pose, pose, 0, standverts);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		unsigned part = 1u << r->influence[v].part[0];
+		// Keep the actual firing and melee poses above the belt.
+		if (!moving && !(part & b->legs))
+			continue;
+		if (part & b->legs)
+		{
+			VectorSubtract (legs[v], ent->origin, d);
+			weight = s->weight;
+		}
+		else
+		{
+			VectorSubtract (standverts[v], ent->origin, d);
+			weight = s->weight * s->upper;
+		}
+		x = DotProduct (d, forward);
+		y = DotProduct (d, side);
+		angle = s->pitch;
+		if (part & b->legs)
+		{
+			h = 1 - b->legheight[v] / 255.0f;
+			angle *= s->upper + h * (1 - s->upper);
+			angle += h * ((part & s->leg ? kick : -kick) + DEG2RAD (12));
+		}
+		c = cosf (angle);
+		sn = sinf (angle);
+		z = d[2] * c - x * sn;
+		x = x * c + d[2] * sn;
+		VectorMA (ent->origin, x, forward, p);
+		VectorMA (p, y * cr + z * sr, side, p);
+		p[2] += z * cr - y * sr;
+		VectorSubtract (p, r->animverts[v], d);
+		VectorMA (r->animverts[v], weight, d, r->animverts[v]);
+	}
 }
 
 // Record the speed on the way down. A rig created on the ground has
@@ -3921,7 +4045,10 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	R_AliasLerp (ent, hdr, &r->pose0, &r->pose1, &r->blend);
 	CapturePose (ent, hdr, r->pose0, r->pose1, r->blend, r->animverts);
 	if (r->balance.legs)
+	{
+		PlayerSwim (r, ent, hdr, dt);
 		PlayerLanding (r, ent, dt);
+	}
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
 		r->held = R_HeldWeapon (ent);		// in hand now, as the player changes weapon
@@ -6436,6 +6563,7 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_playerlean);
 	Cvar_RegisterVariable (&cl_playerinertia);
 	Cvar_RegisterVariable (&cl_playerland);
+	Cvar_RegisterVariable (&cl_playerswim);
 	Cvar_RegisterVariable (&cl_painturn);
 	Cvar_RegisterVariable (&cl_physthreads);
 	pr_tracehook = Rag_TraceHook;
