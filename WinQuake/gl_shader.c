@@ -3269,7 +3269,7 @@ static const char *liquid_fragment_source =
 	// the copy of it, marching out until the ray goes behind what's drawn
 	// there.  Alpha is confidence, fading where the ray
 	// leaves what's on screen, so what isn't there fades rather than cuts.
-	"vec4 Mirror (vec3 from, vec3 dir)\n"
+	"vec4 Mirror (vec3 from, vec3 dir, float roughness)\n"
 	"{\n"
 	// Project origin and direction once for the entire march.
 	"	vec4 origin = gl_ModelViewProjectionMatrix * vec4 (from, 1.0);\n"
@@ -3291,11 +3291,11 @@ static const char *liquid_fragment_source =
 	"			if (behind > step * 2.0 + 24.0)\n"
 	"				break;\n"		// gone behind something nearer: not what it mirrors
 	"			vec2 edge = min (uv, 1.0 - uv);\n"
-	"			float confidence = clamp (min (edge.x, edge.y) * 10.0, 0.0, 1.0);\n"
+	"			float confidence = smoothstep (0.0, 0.1, min (edge.x, edge.y));\n"
 	"			if (waterDepth < 0.0) return vec4 (texture2D (scene, uv).rgb, confidence);\n"
 	// Small ripples spread distant reflections more than nearby ones.
 	// Filter only the reflected image, mostly along the screen vertical.
-	"			vec2 spread = vec2 (viewport.w / viewport.z, 1.0) * min (t / clip.w, 1.0);\n"
+	"			vec2 spread = vec2 (viewport.w / viewport.z, 1.0) * min (t / clip.w, 1.0) * roughness;\n"
 	"			vec2 a = spread * vec2 (0.0016, 0.0035), b = vec2 (-a.x, a.y);\n"
 	"			vec3 blurred = texture2D (scene, uv + a).rgb + texture2D (scene, uv - a).rgb\n"
 	"				+ texture2D (scene, uv + b).rgb + texture2D (scene, uv - b).rgb;\n"
@@ -3375,12 +3375,20 @@ static const char *liquid_fragment_source =
 	"				float across = abs (dot (d, vec2 (-heading.y, heading.x)));\n"
 	"				float trail = (1.0 - smoothstep (0.25, 1.0, abs (along)))\n"
 	"					* (1.0 - smoothstep (0.0, 10.0, abs (across - (9.0 - 5.0 * along))));\n"
-	"				wake = max (wake, trail * foamShape[i].w);\n"
+	"				wake += trail * foamShape[i].w;\n"
 	"				continue;\n"
 	"			}\n"
-	"			float band = abs (distance (foamPos[i].xy, wpos.xy) - foamPos[i].w);\n"
-	"			impact = max (impact, foamShape[i].y * (1.0 - smoothstep (0.0, foamShape[i].x, band)));\n"
+	"			vec2 radial = wpos.xy - foamPos[i].xy;\n"
+	"			float radius = length (radial), band = radius - foamPos[i].w;\n"
+	"			float ring = 1.0 - smoothstep (0.0, foamShape[i].x, abs (band));\n"
+	"			impact = max (impact, foamShape[i].y * ring);\n"
+	// Opposite flanks bend light in opposite directions. Overlapping
+	// rings add their slopes before the reflection and refraction rays.
+	"			if (foamShape[i].w > 0.0 && ring > 0.0)\n"
+	"				nw.xy += radial * (foamShape[i].w * ring * band / max (radius, 0.1));\n"
 	"		}\n"
+	"	if (foamCount > 0) nw = normalize (nw);\n"
+	"	wake = min (wake, 0.45);\n"
 	"	impact = max (impact, wake);\n"
 	"	if (impact > 0.0)\n"
 	"		impact *= mix (0.42, 1.0, LiquidNoise (wpos.xy * 0.3).x);\n"
@@ -3513,7 +3521,8 @@ static const char *liquid_fragment_source =
 	"			vec3 micro = normalize (nw - vec3 (grad, 0.0) * ((0.017 * waves + 0.22 * wake) * detail));\n"
 	"			reflected = reflect (-v, micro);\n"
 	"		}\n"
-	"		vec4 m = Mirror (wpos, reflected);\n"
+	"		float roughness = 1.0 + 1.5 * min (1.0, stir * motion.y + wake);\n"
+	"		vec4 m = Mirror (wpos, reflected, roughness);\n"
 	"		c += mix (surf, m.rgb, m.a) * (mirror * fres);\n"
 	// The march holds the way it mirrors, and from that and the view the
 	// surface's slope is had again here, rather than held through the

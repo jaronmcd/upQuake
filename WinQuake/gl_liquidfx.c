@@ -135,7 +135,7 @@ SPRITES
 =============================================================================
 */
 
-typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT, FX_SEDIMENT} fxtype_t;
+typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT, FX_SEDIMENT, FX_PRINT, FX_SHEET} fxtype_t;
 
 typedef struct fx_s
 {
@@ -150,10 +150,10 @@ typedef struct fx_s
 	int			fizz;			// breaking out at the top it fizzes, throwing fizz - 1 drops
 	unsigned	burst;			// the bubbles released together
 	qboolean	hushed;			// and isn't heard doing it
-	vec3_t		impulse;	// short-lived blast velocity for suspended particles
+	vec3_t		impulse;	// blast velocity, print direction or sheet base
 	int			medium;		// last leaf, including directional currents
 	float		relight;		// a bubble's next light and blood sample
-	float		ramp;			// soot: how far down Quake's greys it's cooled
+	float		ramp;			// soot ramp, bubble split time or sheet rise speed
 	struct fx_s	*next;
 } fx_t;
 
@@ -172,6 +172,14 @@ static float Crandom (void)
 	return Random () * 2 - 1;
 }
 
+// Ambient motion must not change the random sequence used by the game.
+static unsigned waterseed;
+static float WaterRandom (void)
+{
+	waterseed = waterseed * 1664525u + 1013904223u;
+	return (waterseed >> 8) * (1.0f / 16777216);
+}
+
 static fx_t *NewFx (int type, vec3_t org, float life)
 {
 	fx_t	*f;
@@ -187,7 +195,7 @@ static fx_t *NewFx (int type, vec3_t org, float life)
 	f->type = type;
 	VectorCopy (org, f->org);
 	f->die = cl.time + life;
-	f->seed = Random () * 100;
+	f->seed = (type == FX_PRINT || type == FX_SHEET || type == FX_DRIP ? WaterRandom () : Random ()) * 100;
 	f->color[3] = 1;
 	return f;
 }
@@ -350,6 +358,18 @@ float R_LiquidTop (vec3_t p)
 	return up[2];
 }
 
+// Foam samples the lamp and flash field twelve units below the
+// waterline. Use the same colour and response for the spray it sheds.
+static void WaterTint (const vec3_t p, float *color)
+{
+	const float *rgb = R_WaterLightAt (p);
+	int i;
+
+	if (rgb)
+		for (i=0 ; i<3 ; i++)
+			color[i] += 0.24f * rgb[i] / (1 + rgb[i]);
+}
+
 static void BubbleShade (fx_t *f, int contents, float light)
 {
 	vec3_t	color, blood;
@@ -366,6 +386,8 @@ static void BubbleShade (fx_t *f, int contents, float light)
 		if (thick > 0)
 			f->color[i] += (blood[i] - f->color[i]) * thick;
 	}
+	if (contents == CONTENTS_WATER)
+		WaterTint (f->org, f->color);
 	f->relight = cl.time + 0.12;
 }
 
@@ -381,6 +403,8 @@ static fx_t *Bubble (vec3_t org, float size, float light)
 		return NULL;
 	f->medium = contents;
 	f->size = size * (0.6 + Random () * 0.8);
+	if (contents == CONTENTS_WATER && f->size > 1.4f)
+		f->ramp = cl.time + 0.18f + 0.42f * WaterRandom ();
 	f->vel[2] = 24 + Random () * 24;
 	BubbleShade (f, contents, contents == CONTENTS_LAVA ? 1 : light);
 	f->color[3] = 0.75;
@@ -395,7 +419,7 @@ typedef struct
 {
 	vec3_t	org;
 	double	start;
-	float	size, strength, life;
+	float	size, strength, life, ripple;
 	float	along[2];		// wake heading scaled by beam, zero for an impact
 	int		contents;
 } foamring_t;
@@ -414,7 +438,7 @@ static void LiquidFoam (vec3_t org, int contents, float size, float strength)
 	// A shotgun blast can put several pellets through the same patch.
 	for (i=0, r=foamrings ; i<FOAM_RINGS ; i++, r++)
 	{
-		if (r->along[0] || r->along[1] || !r->life || r->contents != contents || cl.time < r->start || cl.time - r->start > 0.055)
+		if (r->ripple || r->along[0] || r->along[1] || !r->life || r->contents != contents || cl.time < r->start || cl.time - r->start > 0.055)
 			continue;
 		VectorSubtract (org, r->org, d);
 		if (fabsf (d[2]) < 1 && DotProduct (d, d) < r->size * r->size * 0.25f)
@@ -428,10 +452,30 @@ static void LiquidFoam (vec3_t org, int contents, float size, float strength)
 	VectorCopy (org, r->org);
 	r->start = cl.time;
 	r->size = size;
+	r->ripple = 0;
 	r->along[0] = r->along[1] = 0;
 	r->strength = fminf (1, strength);
 	r->life = 0.35f + fminf (size / 65, 0.65f);
 	r->contents = contents;
+}
+
+// A drop is smaller than a simulation cell. Carry its signed slope
+// with the foam ring without waking a whole pool for a single drop.
+static void ContactRipple (vec3_t p, float amount)
+{
+	foamring_t *r;
+
+	if (!ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+		return;
+	r = &foamrings[nextfoam++ % FOAM_RINGS];
+	VectorCopy (p, r->org);
+	r->start = cl.time;
+	r->life = 0.55f;
+	r->size = 4;
+	r->along[0] = r->along[1] = 0;
+	r->strength = 0.10f * amount;
+	r->ripple = 0.065f * amount;
+	r->contents = CONTENTS_WATER;
 }
 
 // Each stride leaves a widening patch at its world position. The
@@ -448,6 +492,7 @@ static void SwimWake (vec3_t surface, vec3_t vel, float speed, float depth, floa
 	r->along[1] = scale * vel[1] / speed;
 	r->start = cl.time;
 	r->life = 1.45f;
+	r->ripple = 0;
 	r->size = fminf (32, speed * 0.17f);
 	r->strength = 0.32f * fminf (1, speed / 200) * (1 - fmaxf (0, depth) / 16);
 	r->contents = CONTENTS_WATER;
@@ -456,19 +501,28 @@ static void SwimWake (vec3_t surface, vec3_t vel, float speed, float depth, floa
 int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[LIQUID_DRAW_RINGS][4])
 {
 	foamring_t	*r;
-	float		age, dist, nearest[LIQUID_DRAW_RINGS];
+	float		age, dist, detail, nearest[LIQUID_DRAW_RINGS];
 	vec3_t		d;
 	int			i, j, slot, count = 0;
 
-	if (!ENHANCED (r_splashes) || !ENHANCED (r_shorefoam))
+	if (!ENHANCED (r_splashes))
 		return 0;
 	for (i=0, r=foamrings ; i<FOAM_RINGS ; i++, r++)
 	{
-		if (!r->life || cl.time < r->start || cl.time >= r->start + r->life)
+		if ((!r->ripple && !ENHANCED (r_shorefoam)) || !r->life || cl.time < r->start || cl.time >= r->start + r->life)
 			continue;
 		age = (cl.time - r->start) / r->life;
 		VectorSubtract (eye, r->org, d);
 		dist = DotProduct (d, d);
+		// Fade narrow contact rings before they shimmer at a distance.
+		// Keep the eight drawing slots for visible disturbances.
+		detail = 1;
+		if (r->ripple)
+		{
+			if (dist >= 320 * 320 || DotProduct (d, vpn) > 16)
+				continue;
+			detail = fminf (1, (320 * 320 - dist) / (320 * 320 - 192 * 192));
+		}
 		// Let fresh impacts displace old patches even a little farther away.
 		if (r->along[0] || r->along[1])
 			dist += 16384 * (1 + age);
@@ -487,7 +541,7 @@ int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[
 		if (r->along[0] || r->along[1])
 		{
 			// Negative radius encodes half-length. The fourth component
-			// of shape normally unused by rings holds the wake's opacity.
+			// of shape carries opacity here and slope for a contact ripple.
 			pos[slot][3] = -r->size;
 			shape[slot][0] = r->along[0];
 			shape[slot][1] = r->along[1];
@@ -497,9 +551,9 @@ int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[
 		}
 		pos[slot][3] = r->size * (0.3f + 2.7f * age);
 		shape[slot][0] = 1 + r->size * (0.07f + 0.05f * age);
-		shape[slot][1] = r->strength * (1 - age) * (1 - age);
+		shape[slot][1] = detail * r->strength * (1 - age) * (1 - age);
 		shape[slot][2] = r->contents;
-		shape[slot][3] = 0;
+		shape[slot][3] = detail * r->ripple * (1 - age) * (1 - age);
 	}
 	return count;
 }
@@ -562,7 +616,7 @@ reach as much higher again, as much more spray, and air carried as
 much deeper
 ===============
 */
-typedef enum {SPLASH_STRUCK, SPLASH_IN, SPLASH_OUT} splash_t;
+typedef enum {SPLASH_STRUCK, SPLASH_IN, SPLASH_BODY, SPLASH_OUT} splash_t;
 
 // how much a liquid breaks up, struck by a thing size units across going
 // speed units a second: by how far it goes its own way against its
@@ -613,6 +667,33 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 	light = contents == CONTENTS_LAVA ? 1 : LightAt (org);
 	air = contents == CONTENTS_WATER ? R_AirLight (org) : light;
 	LiquidColor (contents, c);
+	VectorScale (c, air, c);
+	if (contents == CONTENTS_WATER)
+	{
+		VectorCopy (org, p);
+		p[2] -= 12 * way;
+		WaterTint (p, c);
+	}
+
+	// A short crown at the foot of the same spray. Match the launch
+	// radius to the displaced patch and let gravity set the lifetime.
+	if (how == SPLASH_BODY && contents == CONTENTS_WATER && way > 0
+		&& strength >= 0.45f && ENHANCED (r_liquids) && sv_gravity.value > 0)
+	{
+		rise = fminf (125, (48 + 38 * strength) * grow);
+		f = NewFx (FX_SHEET, org, fminf (0.45f, 2 * rise / (0.8f * sv_gravity.value)));
+		if (f)
+		{
+			f->size = fminf (24, (4 + 6 * strength) * grow * displacement);
+			f->grow = rise * 0.38f;
+			f->ramp = rise;
+			f->impulse[2] = org[2];
+			f->org[2] += 0.25f;
+			VectorCopy (c, f->color);
+			f->color[3] = 0.32f;
+			f->fade = f->color[3] / fmaxf (0.01f, f->die - cl.time);
+		}
+	}
 
 	// drops thrown up, falling back
 	n = (4 + strength * 18) * thin * grow;
@@ -632,7 +713,7 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 			VectorMA (f->vel, rise, dir, f->vel);
 		}
 		f->size = 0.7 + Random () * 0.8;
-		VectorScale (c, air, f->color);
+		VectorCopy (c, f->color);
 		f->color[3] = 0.8;
 		f->fade = 0.3;
 	}
@@ -659,13 +740,13 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 		}
 		f->size = 2 + strength * 3;
 		f->grow = 6 + strength * 6;
-		VectorScale (c, air, f->color);
+		VectorCopy (c, f->color);
 		f->color[3] = 0.2;
 		f->fade = 0.35;
 	}
 
 	// what went in carries air in with it
-	if (how == SPLASH_IN && contents != CONTENTS_LAVA)
+	if ((how == SPLASH_IN || how == SPLASH_BODY) && contents != CONTENTS_LAVA)
 	{
 		n = (3 + strength * 10) * thin * grow;
 		for (i=0 ; i<n ; i++)
@@ -1181,7 +1262,7 @@ void R_LiquidEnter (vec3_t org, int contents, float speed, float size, int heard
 	if (strength < 0.15f)
 		strength = 0.15f;
 	fall = FallOf (speed, heard == ENTER_PIECE ? size : FALL_BODY);
-	SplashAlong (org, contents, strength, fall, SPLASH_IN, NULL,
+	SplashAlong (org, contents, strength, fall, heard == ENTER_BODY ? SPLASH_BODY : SPLASH_IN, NULL,
 		contents == CONTENTS_WATER ? fminf (1.8f, fmaxf (1, size / 16)) : 1);
 	SplashSound (org, contents, heard == ENTER_BODY ? HEARD_BODY : heard == ENTER_PIECE ? HEARD_GIB : HEARD_NONE, speed);
 	if (contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)
@@ -2058,6 +2139,51 @@ static qboolean	wetin[MAX_EDICTS];
 static int		wetliquid[MAX_EDICTS];
 static float	dripsowed[MAX_EDICTS];
 static double gunwet;
+static float stride[MAX_EDICTS];
+static qboolean rightfoot[MAX_EDICTS];
+
+// Reuse the overhead contacts found for reflected light.
+#define MAX_LEDGES 256
+static vec3_t ledges[MAX_LEDGES];
+static int numledges;
+static double nextdrip;
+
+void R_WaterLedge (vec3_t p)
+{
+	if (numledges < MAX_LEDGES)
+	{
+		VectorCopy (p, ledges[numledges]);
+		numledges++;
+	}
+}
+
+static void LedgeDrip (void)
+{
+	vec3_t d, color;
+	float *p;
+	fx_t *f;
+	int i, start;
+
+	if (!numledges || cl.time < nextdrip)
+		return;
+	nextdrip = cl.time + 0.65f + WaterRandom () * 1.6f;
+	start = (int)(WaterRandom () * numledges);
+	for (i=0 ; i<numledges ; i++)
+	{
+		p = ledges[(start + i) % numledges];
+		VectorSubtract (p, r_origin, d);
+		if (DotProduct (d, d) > 512 * 512)
+			continue;
+		f = NewFx (FX_DRIP, p, 1.5f);
+		if (!f)
+			return;
+		LiquidColor (CONTENTS_WATER, color);
+		VectorScale (color, R_AirLight (p), f->color);
+		f->size = 0.85f;
+		f->color[3] = 0.75f;
+		return;
+	}
+}
 
 // Use the highest mark from the same immersion that supplies the drips.
 // The weapon seen in first person follows the eye instead of the feet.
@@ -2145,6 +2271,71 @@ static void PressEntity (entity_t *ent, int index)
 	width = fminf (48, sqrtf (fmaxf (1, (maxs[0] - mins[0]) * (maxs[1] - mins[1]))));
 	depth = fminf (0.25f * width, fabsf (surface[2] - (IsLiquid (bottom) ? lo[2] : hi[2])));
 	R_LiquidPress (surface, 0.16f * width * width * depth, width, -index);
+	// An occasional capillary ripple where the ambient swell meets
+	// an idle object. Limit these small contacts to the area near the viewer.
+	if (bottom == CONTENTS_WATER && ENHANCED (r_waterwaves) > 0 && lastvalid[index]
+		&& ent->origin[0] == lastorg[index][0] && ent->origin[1] == lastorg[index][1]
+		&& WaterRandom () < fxframetime * 0.45f)
+	{
+		vec3_t d;
+		VectorSubtract (surface, r_origin, d);
+		if (DotProduct (d, d) < 320 * 320)
+		{
+			float angle = WaterRandom () * 2 * M_PI;
+			surface[0] += cosf (angle) * width * 0.45f;
+			surface[1] += sinf (angle) * width * 0.45f;
+			surface[2] -= 1;
+			if (Contents (surface) == CONTENTS_WATER)
+			{
+				surface[2] += 1;
+				ContactRipple (surface, 0.65f * ENHANCED (r_waterwaves));
+			}
+		}
+	}
+}
+
+// Alternate feet by ground distance. Only leave marks on fixed,
+// level floors (a mark in world space cannot follow a lift).
+static void WetStep (int i, entity_t *ent, vec3_t vel, float dt, float wet)
+{
+	vec3_t p, end, dir;
+	trace_t tr;
+	fx_t *f;
+	float speed = sqrtf (vel[0]*vel[0] + vel[1]*vel[1]);
+	float side = rightfoot[i] ? 5 : -5;
+
+	if (wet <= 0 || wet > 1 || speed < 20 || speed > 500 || fabsf (vel[2]) > 80
+		|| strcmp (ent->model->name, "progs/player.mdl") || Rag_DeadStandsIn (i)
+		|| !ENHANCED (r_liquids) || ENHANCED (r_wetrim) <= 0)
+		return;
+	stride[i] += speed * dt;
+	if (stride[i] < 40)
+		return;
+	stride[i] -= 40;
+	dir[0] = vel[0] / speed;
+	dir[1] = vel[1] / speed;
+	dir[2] = 0;
+	VectorCopy (ent->origin, p);
+	p[0] -= side * dir[1];
+	p[1] += side * dir[0];
+	VectorCopy (p, end);
+	end[2] -= 27;
+	if (!R_TraceSolid (p, end, &tr) || tr.fraction >= 1 || tr.plane.normal[2] < 0.999f
+		|| Contents (tr.endpos) != CONTENTS_EMPTY)
+		return;
+	VectorCopy (tr.endpos, end);
+	end[2] -= 0.5f;
+	if (Contents (end) != CONTENTS_SOLID)
+		return;
+	rightfoot[i] = !rightfoot[i];
+	tr.endpos[2] += 0.1f;
+	f = NewFx (FX_PRINT, tr.endpos, DRIP_TIME);
+	if (!f)
+		return;
+	VectorCopy (dir, f->impulse);
+	f->color[3] = wet * 0.48f * fminf (1, ENHANCED (r_wetrim));
+	f->fade = f->color[3] / DRIP_TIME;
+	f->size = 4;
 }
 
 static void Drips (int i, entity_t *ent, vec3_t vel, float frametime)
@@ -2155,11 +2346,15 @@ static void Drips (int i, entity_t *ent, vec3_t vel, float frametime)
 	int		contents;
 
 	t = cl.time - wetsince[i];
-	if (t > DRIP_TIME || (i == CL_ViewBody () && !chase_active.value && !v_frozenbody) || Rag_DeadStandsIn (i))
+	if (t < 0 || t > DRIP_TIME || Rag_DeadStandsIn (i))
 	{
 		wetsince[i] = 0;
 		return;
 	}
+	if (wetliquid[i] == CONTENTS_WATER)
+		WetStep (i, ent, vel, frametime, 1 - t / DRIP_TIME);
+	if (i == CL_ViewBody () && !chase_active.value && !v_frozenbody)
+		return;
 	BodyBox (ent, mins, maxs);
 	r = ((maxs[0] - mins[0]) + (maxs[1] - mins[1])) * 0.25 * 0.8;		// a little in from its outline
 	dripsowed[i] += DRIP_RATE * (r / 13) * exp (-t / DRIP_DRAIN) * frametime;
@@ -2318,6 +2513,7 @@ static void EntityCrossings (float frametime)
 				wetsince[i] = cl.time;
 				wetreach[i] = wetdeepest[i];
 				dripsowed[i] = 0;
+				stride[i] = 24;
 			}
 		}
 
@@ -2354,7 +2550,7 @@ static void EntityCrossings (float frametime)
 				}
 				else if (c1 == CONTENTS_WATER && into > 0 && IsBody (ent) && !Rag_DeadStandsIn (i))
 					// Scale the wave without increasing the number of drops.
-					SplashAlong (cross, c1, strength, fall, SPLASH_IN, NULL, fminf (1.8f, fmaxf (1, ent->model->radius / 48)));
+					SplashAlong (cross, c1, strength, fall, SPLASH_BODY, NULL, fminf (1.8f, fmaxf (1, ent->model->radius / 48)));
 				else
 					Splash (cross, IsLiquid (c1) ? c1 : c0, strength, fall, IsLiquid (c1) ? SPLASH_IN : SPLASH_OUT);
 				lastsplash[i] = cl.time;
@@ -2803,15 +2999,14 @@ qboolean R_LiquidQuakeBubble (int entnum, entity_t *ent)
 
 // A bubble breaking out at the top throws drops. The first of a burst
 // also rings the surface and can be heard.
-static void Fizz (fx_t *b, float frametime)
+static void Fizz (fx_t *b, vec3_t from)
 {
-	vec3_t	from, at, c;
+	vec3_t	at, c;
 	fx_t	*f;
 	float		light, pitch, way;
 	int			i, liquid;
 	qboolean	lava, first = !b->hushed;
 
-	VectorMA (b->org, -frametime, b->vel, from);
 	liquid = Contents (from);
 	if (!IsLiquid (liquid))
 		return;
@@ -2857,10 +3052,35 @@ static void Fizz (fx_t *b, float frametime)
 	S_StartSoundPitched (0, 0, sizzlesfx, at, FIZZ_VOLUME, 1, pitch, false);
 }
 
+// Split once, conserving volume and sharing the blast impulse.
+// NewFx prepends the child so its first move is next frame.
+static void SplitBubble (fx_t *f)
+{
+	fx_t *child = NewFx (FX_BUBBLE, f->org, f->die - cl.time);
+	f->ramp = 0;
+	if (!child)
+		return;
+	f->size *= 0.7937005f;  // cube root of one half
+	f->vel[2] *= 0.9f;
+	child->size = f->size;
+	child->medium = f->medium;
+	child->inliquid = true;
+	child->vel[2] = f->vel[2] * 0.9f;
+	VectorCopy (f->impulse, child->impulse);
+	// Equal and opposite impulses along a different axis for each split.
+	child->impulse[0] += 12 * cosf (f->seed);
+	child->impulse[1] += 12 * sinf (f->seed);
+	f->impulse[0] = 2 * f->impulse[0] - child->impulse[0];
+	f->impulse[1] = 2 * f->impulse[1] - child->impulse[1];
+	memcpy (child->color, f->color, sizeof (f->color));
+	child->relight = f->relight;
+}
+
 static void MoveFx (float frametime)
 {
 	fx_t		*f, **prev;
 	float		grav, fall;
+	vec3_t		previous;
 	int			contents;
 
 	grav = sv_gravity.value * 0.8 * frametime;
@@ -2876,6 +3096,16 @@ static void MoveFx (float frametime)
 
 		switch (f->type)
 		{
+		case FX_PRINT:
+			f->color[3] -= f->fade * frametime;
+			prev = &f->next;
+			continue;
+		case FX_SHEET:
+			f->ramp -= grav;
+			f->org[2] += (f->ramp + 0.5f * grav) * frametime;
+			if (f->ramp < 0 && f->org[2] <= f->impulse[2])
+				f->die = 0;
+			break;
 		case FX_DROP:
 		case FX_EMBER:
 		case FX_DRIP:
@@ -2897,6 +3127,9 @@ static void MoveFx (float frametime)
 			f->vel[1] = 2 * cos (cl.time * 0.5 + f->seed);
 			break;
 		case FX_BUBBLE:
+			VectorCopy (f->org, previous);
+			if (f->ramp && cl.time >= f->ramp)
+				SplitBubble (f);
 			f->vel[0] = sin (cl.time * 7 + f->seed) * 10;
 			f->vel[1] = cos (cl.time * 6 + f->seed * 1.3) * 10;
 			break;
@@ -2932,16 +3165,33 @@ static void MoveFx (float frametime)
 			else if (f->inliquid && contents == CONTENTS_EMPTY)
 			{
 				if (f->fizz)
-					Fizz (f, frametime);
-				else if (Random () < 0.35)
-					R_LiquidDisturb (f->org, -0.12, 3, 0.03);
+					Fizz (f, previous);
+				else if (Contents (previous) == CONTENTS_WATER)
+				{
+					if (f->size >= 1 || WaterRandom () < 0.35f)
+					{
+						vec3_t at;
+						Crossing (previous, f->org, at);
+						ContactRipple (at, fminf (1, 0.65f * f->size));
+					}
+				}
+				else if (Random () < 0.35f)
+					R_LiquidDisturb (f->org, -0.12f, 3, 0.03);
 			}
 		}
 		if ((f->type == FX_DRIP || f->type == FX_DROP) && !f->inliquid && IsLiquid (contents)
-			&& contents != CONTENTS_LAVA && f->vel[2] < 0 && Random () < 0.5)
+			&& contents != CONTENTS_LAVA && f->vel[2] < 0 && (f->type == FX_DRIP || Random () < 0.5))
 		{	// falling back in, the harder the higher it fell from
+			vec3_t at, from;
 			fall = Fall (-f->vel[2]);
-			R_LiquidDisturb (f->org, -0.15 * fall, 2 * sqrtf (fall), 0.02);
+			if (f->type == FX_DRIP && contents == CONTENTS_WATER)
+			{
+				VectorMA (f->org, -frametime, f->vel, from);
+				Crossing (from, f->org, at);
+				ContactRipple (at, fminf (1, -f->vel[2] / FALL_HARD));
+			}
+			else
+				R_LiquidDisturb (f->org, -0.15 * fall, 2 * sqrtf (fall), 0.02);
 		}
 		f->inliquid = IsLiquid (contents);
 		if (contents == CONTENTS_SOLID
@@ -3021,6 +3271,8 @@ void R_LiquidFxFrame (void)
 		PlayerInLiquid (frametime);
 		LivingInLiquid (frametime);
 		Sediment (frametime);
+		if (ENHANCED (r_liquids))
+			LedgeDrip ();
 	}
 	EatenPieces (frametime);
 	MoveFx (frametime);
@@ -3044,6 +3296,40 @@ static int DrawPass (int type)
 	if (type == FX_EMBER || type == FX_RISINGEMBER)
 		return 2;
 	return 1;
+}
+
+// A flared skirt, broken at the rim. Both sides use the same soft
+// texture and lighting as the airborne droplets in this batch.
+static void DrawSheet (fx_t *f)
+{
+	vec3_t last[3], edge[3];
+	float h = f->org[2] - f->impulse[2];
+	int i, j;
+
+	if (h <= 0 || !ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+		return;
+	for (i=0 ; i<=12 ; i++)
+	{
+		float angle = i * (M_PI / 6) + f->seed;
+		float x = cosf (angle), y = sinf (angle);
+		float crest = 0.78f + 0.22f * sinf (angle * 5 + f->seed);
+		for (j=0 ; j<3 ; j++)
+		{
+			float radius = f->size * (j == 0 ? 0.64f : j == 1 ? 0.74f : 1);
+			edge[j][0] = f->org[0] + radius * x;
+			edge[j][1] = f->org[1] + radius * y;
+			edge[j][2] = f->impulse[2] + 0.1f + h * (j == 0 ? 0 : j == 1 ? 0.5f : crest);
+		}
+		if (i)
+			for (j=0 ; j<2 ; j++)
+			{
+				glTexCoord2f (0.35f, 0.4f + 0.2f*j); glVertex3fv (last[j]);
+				glTexCoord2f (0.65f, 0.4f + 0.2f*j); glVertex3fv (edge[j]);
+				glTexCoord2f (0.65f, 0.6f + 0.2f*j); glVertex3fv (edge[j+1]);
+				glTexCoord2f (0.35f, 0.6f + 0.2f*j); glVertex3fv (last[j+1]);
+			}
+		memcpy (last, edge, sizeof (last));
+	}
 }
 
 void R_LiquidFxDraw (qboolean inliquid, float *fog)
@@ -3078,11 +3364,19 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 			c[3] = f->color[3];
 			if (f->type == FX_SEDIMENT)
 			{
+				const float *rgb;
 				float left = f->die - cl.time, energy;
 				if (!fog || R_LiquidMedium (r_viewleaf->contents) != CONTENTS_WATER || !ENHANCED (r_splashes))
 					continue;
-				energy = R_WaterLightAt (f->org);
-				c[3] += 0.24f * energy / (0.3f + energy);
+				rgb = R_WaterLightAt (f->org);
+				if (rgb)
+				{
+					int channel;
+					energy = 0.30f * rgb[0] + 0.59f * rgb[1] + 0.11f * rgb[2];
+					c[3] += 0.24f * energy / (0.3f + energy);
+					for (channel=0 ; channel<3 ; channel++)
+						c[channel] += 0.2f * rgb[channel] / (1 + energy);
+				}
 				VectorSubtract (f->org, r_origin, d);
 				c[3] *= fminf (1, fminf (left, 3.5f - left) * 2);
 				c[3] *= fminf (1, DotProduct (d, d) / 625);
@@ -3098,9 +3392,26 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 			if (pass == 2)		// embers flicker as they cool
 				c[3] *= 0.6 + 0.4 * sin (cl.time * 23 + f->seed);
 			glColor4fv (c);
+			if (f->type == FX_SHEET)
+			{
+				DrawSheet (f);
+				continue;
+			}
 			s = f->size;
-			VectorScale (vright, s, right);
-			VectorScale (vup, s, up);
+			if (f->type == FX_PRINT)
+			{
+				if (!ENHANCED (r_liquids) || !ENHANCED (r_splashes) || !ENHANCED (r_wetrim))
+					continue;
+				VectorScale (f->impulse, 2 * s, up);
+				right[0] = -s * f->impulse[1];
+				right[1] = s * f->impulse[0];
+				right[2] = 0;
+			}
+			else
+			{
+				VectorScale (vright, s, right);
+				VectorScale (vup, s, up);
+			}
 			glTexCoord2f (0, 0); glVertex3f (f->org[0] - right[0] - up[0], f->org[1] - right[1] - up[1], f->org[2] - right[2] - up[2]);
 			glTexCoord2f (1, 0); glVertex3f (f->org[0] + right[0] - up[0], f->org[1] + right[1] - up[1], f->org[2] + right[2] - up[2]);
 			glTexCoord2f (1, 1); glVertex3f (f->org[0] + right[0] + up[0], f->org[1] + right[1] + up[1], f->org[2] + right[2] + up[2]);
@@ -3136,6 +3447,10 @@ void R_LiquidFxNewMap (void)
 	FindLiquidFaces ();
 	memset (foamrings, 0, sizeof(foamrings));
 	gunwet = 0;
+	waterseed = 1;
+	numledges = 0;
+	nextdrip = 0;
+	memset (rightfoot, 0, sizeof(rightfoot));
 	nextfoam = bubbleburst = 0;
 	sedimentbudget = 0;
 	memset (lastvalid, 0, sizeof(lastvalid));

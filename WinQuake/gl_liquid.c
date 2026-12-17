@@ -1236,6 +1236,14 @@ static qboolean OverPool (msurface_t *s, const float *sb, const float *lb)
 	for (p[2] = lb[2] + 1 ; p[2] < sb[2] ; p[2] += 8)
 		if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_EMPTY)
 			return false;
+	// Check for a solid underside at the overlap before seeding a drip.
+	p[2] = sb[2] + 1;
+	if (Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_SOLID)
+	{
+		p[2] -= 2;
+		if (Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_EMPTY)
+			R_WaterLedge (p);
+	}
 	return true;
 }
 
@@ -2045,9 +2053,9 @@ void R_LiquidsNewMap (void)
 	for (i=0 ; i<numsurflight ; i++)
 		surflight[i] = -1;
 	FindBodies ();		// first: each wall along a waterline takes its body
+	R_LiquidFxNewMap ();
 	FindWaterlines ();
 	FindUnderwater ();
-	R_LiquidFxNewMap ();
 }
 
 /*

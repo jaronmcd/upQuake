@@ -877,15 +877,13 @@ static int WaterCellAt (const vec3_t p)
 
 // The same lamp and flash lighting as the shader, for small suspended
 // particles. Read only after R_WaterLightFrame has updated the field.
-float R_WaterLightAt (const vec3_t p)
+const float *R_WaterLightAt (const vec3_t p)
 {
-	const float *rgb;
 	int cell;
 
 	if (!ENHANCED (r_waterlight) || !E_Active () || (cell = WaterCellAt (p)) < 0)
-		return 0;
-	rgb = wl_light + 3 * cell;
-	return 0.30f * rgb[0] + 0.59f * rgb[1] + 0.11f * rgb[2];
+		return NULL;
+	return wl_light + 3 * cell;
 }
 
 /*

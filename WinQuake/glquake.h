@@ -389,6 +389,7 @@ void R_AddLiquidEntitySurface (msurface_t *s);
 // splashes and bubbles (gl_liquidfx.c)
 void R_LiquidFxInit (void);
 void R_LiquidFxNewMap (void);
+void R_WaterLedge (vec3_t p);
 void R_LiquidFxFrame (void);
 void R_ModelWet (int entnum, qboolean gun);
 // Keep the original leaf tag for transport, but treat a current as
@@ -532,7 +533,7 @@ void R_WaterLightInit (void);
 void R_WaterLightNewMap (void);
 qboolean R_WaterLightBake (void);
 qboolean R_WaterLightFrame (void);
-float R_WaterLightAt (const vec3_t p);
+const float *R_WaterLightAt (const vec3_t p);
 GLuint R_WaterLightField (float *from, float *per, float *scatter);
 #define	WATERLIGHT_STEPS	12		// along each view ray through the water
 

@@ -51,11 +51,17 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   With enhanced lighting, the wet surface above water catches highlights
   as the viewing angle changes. The same setting controls the sheen on
   players, monsters and weapons as they dry after leaving the water.
+  Wet players leave fading footprints on flat, fixed floors.
 - `r_shorefoam` controls foam along walls and in wakes from `0` to `2`.
   Swimmers leave a faint trail that fades in about a second and a half.
   `r_splashes 0` disables wakes and suspended sediment along with splashes.
   Larger bodies leave wider wakes, and underwater blasts push bubbles
-  and sediment outward.
+  and sediment outward. Hard entries throw a curved sheet of water.
+  Bubbles can split as they rise. Small surface contacts and drips from
+  overhead stone bend reflections without waking the whole pool.
+  Disturbed water spreads reflected light until the waves settle.
+- `snd_underwater` controls how much sound is muffled from `0` to `1`.
+  High frequencies fade further as the listener dives deeper.
 - `r_waterwarp` controls underwater distortion and the brief ripple across
   the view when you surface. Set it to `0` to disable both.
 

@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-17 for depth-dependent water filtering.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -137,6 +138,7 @@ static struct
 	double		cltime, realtime;
 	int			contents;
 	float		dt;				// real seconds since the last frame
+	float		immersion;
 } ear;
 
 // the room, as the listener finds it
@@ -653,6 +655,23 @@ void S_World_Frame (void)
 	VectorCopy (listener_origin, ear.origin);
 	ear.cltime = cl.time;
 	ear.contents = PointContents (cl.worldmodel, ear.origin);
+	// Probe once per listener update, shared by all voices. Solid overhead
+	// counts as submerged too, so a bridge doesn't open up the filter.
+	if (ear.contents == CONTENTS_WATER && ENHANCED (snd_underwater))
+	{
+		float depth = 0;
+		VectorCopy (ear.origin, d);
+		for (i=0 ; i<4 ; i++)
+		{
+			d[2] = ear.origin[2] + (8 << i);
+			if (PointContents (cl.worldmodel, d) == CONTENTS_EMPTY)
+				break;
+			depth += 0.25f;
+		}
+		ear.immersion = Lerp (ear.immersion, depth, Ease (ear.dt, 0.12f));
+	}
+	else
+		ear.immersion = 0;
 	ear.has = true;
 
 	for (i=NUM_AMBIENTS ; i<NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS ; i++)
@@ -761,6 +780,8 @@ void S_World_Shape (channel_t *ch)
 	{
 		under = Clamp (ENHANCED (snd_underwater), 0, 1);
 		liquid = eyecut < srccut ? eyecut : srccut;
+		if (ear.contents == CONTENTS_WATER && liquid == eyecut)
+			liquid *= Lerp (1.5f, 0.78f, ear.immersion);
 		if ((eyecut < OPEN_CUTOFF) != (srccut < OPEN_CUTOFF))
 			liquidgain = SURFACE_GAIN;
 		liquid = LerpCutoff (OPEN_CUTOFF, liquid, under);
