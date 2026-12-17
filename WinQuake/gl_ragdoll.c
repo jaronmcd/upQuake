@@ -113,7 +113,7 @@ typedef struct
 	float		yaw, twist[2], step;
 	int			swing;
 	float		brace, bracetime;
-	float		floor[2], lateral, shorten, idle, airtime, settle;
+	float		floor[2], lateral, shorten, idle, airtime, settle, stance;
 	vec3_t		drift;
 	byte		legheight[MAX_RAGVERTS];	// ankle to hip in the standing pose
 	swim_t		swim;
@@ -3625,6 +3625,49 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 			b->legheight[v] = 255;
 }
 
+// A bot can brake and push off again between two walk-speed samples.
+// Use the local ground velocity to shorten the stride while the server
+// still sends run frames. Leave the distance-driven phase running.
+static void PlayerStance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
+{
+	balance_t *b = &r->balance;
+	edict_t *e;
+	vec3_t d;
+	float speed, t;
+	int pose, v;
+
+	if (!ent->runloop || !r->kept || !ENHANCED (r_lerpmodels)
+		|| !CanPlantFeet (r->entnum) || dt > 0.1f || r->painwaiting || r->painfirst >= 0
+		|| ent->frame < 0 || ent->frame >= hdr->numframes)
+	{
+		b->stance = 0;
+		return;
+	}
+	e = EDICT_NUM (r->entnum);
+	pose = ent->stopping ? ent->standpose : b->stand[!Q_strncasecmp (hdr->frames[ent->frame].name, "ax", 2)];
+	if (pose < 0 || !((int)e->v.flags & FL_ONGROUND))
+	{
+		b->stance = 0;
+		return;
+	}
+
+	speed = hypotf (e->v.velocity[0], e->v.velocity[1]);
+	t = Clamp ((128 - speed) / 112, 0, 1);
+	t = t * t * (3 - 2 * t);
+	// Give sudden stops and reversals time to blend in both directions.
+	b->stance += Clamp (t - b->stance, -dt / 0.10f, dt / 0.08f);
+	if (speed >= 280)
+		b->stance = 0;
+	if (!b->stance)
+		return;
+	CapturePose (ent, hdr, pose, pose, 0, standverts);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		VectorSubtract (standverts[v], r->animverts[v], d);
+		VectorMA (r->animverts[v], b->stance, d, r->animverts[v]);
+	}
+}
+
 // Swing the free arm around the shoulder in the current axe stance.
 static void SwimStroke (ragdoll_t *r, vec3_t forward, vec3_t side, float stroke)
 {
@@ -4020,7 +4063,7 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 			h *= Clamp ((fabsf (width) - 2) / 6, 0, 1);
 		VectorScale (forward, -step * 0.65f * b->shorten, offset[i]);
 		VectorMA (offset[i], h, side, offset[i]);
-		VectorScale (offset[i], scale, offset[i]);
+		VectorScale (offset[i], scale * (1 - b->stance), offset[i]);
 		VectorAdd (center[i], offset[i], center[i]);
 		if (ENHANCED (cl_playerfeet))
 			PlayerFloor (b, i, center[i], ent->origin[2] + e->v.mins[2], dt);
@@ -4577,6 +4620,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 
 	if (r->balance.legs)
 	{
+		PlayerStance (r, ent, hdr, dt);
 		PlayerSwim (r, ent, hdr, dt);
 		PlayerLanding (r, ent, dt);
 		PlayerTurn (r, ent, dt);
