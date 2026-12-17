@@ -106,6 +106,8 @@ For world lighting, `r_pixellight 1` shades on the texture grid and
 | Smooth animation | `r_lerpmodels` | Toggle |
 | Smooth movement | `r_lerpmove` | Toggle |
 
+In locally hosted OpenGL games, `cl_monstermotion 1` (default) adds terrain contact, turning and landing motion to supported monsters. Dogs place four paws independently and Vores place three feet. Spawns stretch in flight and compress on landing. Scrags bank and Rotfish trail their tails through turns. Use `cl_monstermotion 0` to compare the original live rigs. Smooth animation, ragdolls, hit reactions and a positive `cl_liverigs` budget are needed for continuous motion.
+
 With Smooth animation on, the OpenGL renderer advances the player's axe and gun run cycles by horizontal distance traveled. Walking slows the steps and backpedaling reverses the walking cycle. As movement stops, the player settles into the standing pose with both feet down. In locally hosted games, grounded players and bots with active living rigs start blending toward standing below 128 units per second, even during brief changes of direction. Full-speed running keeps the original timing. This changes only how the player looks.
 
 The stock third-person player also blends between firing poses. Each shot starts immediately, with slight variation in how quickly the player recoils and settles. Aim, firing rate and first-person weapon animations stay unchanged.

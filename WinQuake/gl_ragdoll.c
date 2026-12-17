@@ -46,6 +46,7 @@ cvar_t	cl_corpsetime = {"cl_corpsetime", "0", true};			// seconds a body outlive
 cvar_t	cl_killcam = {"cl_killcam", "0", true};					// follow your own body when you die
 cvar_t	cl_hitreactions = {"cl_hitreactions", "1", true};		// living monsters react to hits
 cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their rigs, nearest first; 0 only while hit
+cvar_t	cl_monstermotion = {"cl_monstermotion", "1", true};	// local monster locomotion
 cvar_t	cl_playerfeet = {"cl_playerfeet", "1", true};	// adapt walking feet to terrain
 cvar_t	cl_playeraim = {"cl_playeraim", "1", true};		// third-person aim and weapon recoil
 cvar_t	cl_playeridle = {"cl_playeridle", "1", true};	// breathing and shifting at rest
@@ -110,6 +111,21 @@ typedef struct
 	float		time;
 	qboolean	released;
 } contact_t;
+
+typedef enum
+{
+	MM_NONE, MM_WALK, MM_OGRE, MM_DOG, MM_FIEND, MM_VORE, MM_SPAWN, MM_SCRAG, MM_FISH
+} monsterkind_t;
+
+typedef struct
+{
+	monsterkind_t kind;
+	int			feet;
+	byte		foot[MAX_RAGVERTS], weight[MAX_RAGVERTS];
+	contact_t	contact[4];
+	float		floor[4], yaw, turn, rise, speed, cruise, fall, land, age;
+	qboolean	active, grounded;
+} monsterpose_t;
 
 // Two knees followed by two elbows. Each chain is sampled from three
 // rings of the stock mesh, with no dependency on vertex numbering.
@@ -278,6 +294,7 @@ typedef struct
 	int			sole[RAG_MAXPARTS];
 	float		plant[RAG_MAXPARTS];
 	balance_t	balance;
+	monsterpose_t monster;
 
 	// pain frames turned toward the hit (PAIN BY DIRECTION)
 	vec3_t		steerpos[RAG_MAXPARTS];		// where each part is steered: its fit, turned
@@ -3427,6 +3444,7 @@ static void PainSteer (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float w)
 }
 
 static void PlayerBalanceInit (ragdoll_t *r, aliashdr_t *hdr);
+static void MonsterInit (ragdoll_t *r, aliashdr_t *hdr);
 
 /*
 ================
@@ -3479,6 +3497,8 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	if (entnum <= cl.maxclients && !Q_strcasecmp (r->model->name, "progs/player.mdl")
 		&& R_HeldParts (r->model))
 		PlayerBalanceInit (r, hdr);
+	else if (entnum > cl.maxclients)
+		MonsterInit (r, hdr);
 	for (i=0 ; i<r->numparts ; i++)
 	{
 		r->tone[i] = 1;
@@ -3499,6 +3519,15 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	return r;
 }
 
+static qboolean CanHoldFeet (ragdoll_t *r)
+{
+	if (!CanPlantFeet (r->entnum))
+		return false;
+	if (!r->monster.kind || !ENHANCED (cl_monstermotion))
+		return true;
+	return r->monster.feet && ((int)EDICT_NUM (r->entnum)->v.flags & FL_ONGROUND);
+}
+
 // The automatic rigs have no named feet. Look for low parts in the
 // standing pose, then test their actual soles at the instant of impact.
 static unsigned LivePlant (ragdoll_t *r)
@@ -3508,6 +3537,7 @@ static unsigned LivePlant (ragdoll_t *r)
 	int			i, v, low, pose = StandPose (hdr);
 	float		bottom = 1e9f;
 	unsigned	feet = 0;
+	qboolean	monster = r->monster.kind && ENHANCED (cl_monstermotion);
 	vec3_t		from, to;
 	trace_t		tr;
 
@@ -3521,7 +3551,8 @@ static unsigned LivePlant (ragdoll_t *r)
 			continue;
 		low = -1;
 		for (v=0 ; v<r->numverts ; v++)
-			if (r->influence[v].part[0] == i && standverts[v][2] < bottom + 5
+			if (r->influence[v].part[0] == i
+				&& (monster ? r->monster.weight[v] == 255 : standverts[v][2] < bottom + 5)
 				&& (low < 0 || r->animverts[v][2] < r->animverts[low][2]))
 				low = v;
 		if (low < 0)
@@ -4506,7 +4537,7 @@ static void PlayerTurn (ragdoll_t *r, entity_t *ent, float dt)
 // Probe the middle of each boot. Keep the clearance of the animated
 // swing above its own tread. Don't reach down over a ledge or pull a
 // leg through a wall. The trace also sees moving brush models.
-static void PlayerFloor (balance_t *b, int i, vec3_t center, float base, float dt)
+static float FootFloor (float previous, vec3_t center, float base, float dt)
 {
 	vec3_t from, to;
 	trace_t tr;
@@ -4521,13 +4552,13 @@ static void PlayerFloor (balance_t *b, int i, vec3_t center, float base, float d
 		target = Clamp (tr.endpos[2] - base, -7, 9);
 	if (fabsf (target) < 0.25f)
 		target = 0;
-	k = 1 - expf (-dt * (target > b->floor[i] ? 30 : 16));
-	b->floor[i] += k * (target - b->floor[i]);
+	k = 1 - expf (-dt * (target > previous ? 30 : 16));
+	return previous + k * (target - previous);
 }
 
 // Hold a low boot in world space during weight transfer. Release on
 // lift or overreach and wait for a new step before catching it again.
-static void PlayerContact (contact_t *foot, vec3_t center, float height,
+static void FootContact (contact_t *foot, vec3_t center, float height,
 	qboolean support, float dt, float scale, vec3_t offset)
 {
 	vec3_t d;
@@ -4560,6 +4591,254 @@ static void PlayerContact (contact_t *foot, vec3_t center, float height,
 	if (!foot->time)
 		VectorScale (foot->correction, expf (-dt * 23), foot->correction);
 	VectorMA (offset, scale, foot->correction, offset);
+}
+
+// The masks below use the original mesh proportions. Unknown models
+// and different layouts continue through the ordinary live rig.
+static void MonsterInit (ragdoll_t *r, aliashdr_t *hdr)
+{
+	static const struct { const char *name; int verts, frames; monsterkind_t kind; } models[] = {
+		{"progs/soldier.mdl", 170, 114, MM_WALK},
+		{"progs/enforcer.mdl", 222, 102, MM_WALK},
+		{"progs/knight.mdl", 108, 97, MM_WALK},
+		{"progs/hknight.mdl", 250, 166, MM_WALK},
+		{"progs/zombie.mdl", 177, 198, MM_WALK},
+		{"progs/shambler.mdl", 144, 94, MM_WALK},
+		{"progs/ogre.mdl", 169, 147, MM_OGRE},
+		{"progs/dog.mdl", 236, 86, MM_DOG},
+		{"progs/demon.mdl", 143, 69, MM_FIEND},
+		{"progs/shalrath.mdl", 208, 35, MM_VORE},
+		{"progs/tarbaby.mdl", 130, 61, MM_SPAWN},
+		{"progs/wizard.mdl", 80, 54, MM_SCRAG},
+		{"progs/fish.mdl", 97, 66, MM_FISH}
+	};
+	monsterpose_t *m = &r->monster;
+	entity_t ref = {0};
+	unsigned mask = 0;
+	int i, v, pose;
+	float low = 1e9f;
+
+	for (i=0 ; i<sizeof(models)/sizeof(models[0]) ; i++)
+		if (hdr->numverts == models[i].verts && hdr->numframes == models[i].frames
+			&& !strcmp (r->model->name, models[i].name))
+		{
+			m->kind = models[i].kind;
+			break;
+		}
+	if (!m->kind || m->kind == MM_SPAWN || m->kind == MM_SCRAG || m->kind == MM_FISH)
+		return;
+	pose = StandPose (hdr);
+	CapturePose (&ref, hdr, pose, pose, 0, standverts);
+	m->feet = m->kind == MM_DOG ? 4 : m->kind == MM_VORE ? 3 : 2;
+	for (v=0 ; v<r->numverts ; v++)
+		low = min (low, standverts[v][2]);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		float *p = standverts[v], h = p[2] - low;
+		float shin = m->kind == MM_DOG ? 10 : 16;
+		// Exclude the Ogre's saw and the Fiend's tail.
+		if (h >= shin || (m->kind == MM_OGRE && p[0] < -17)
+			|| (m->kind == MM_FIEND && p[0] < -8))
+			continue;
+		i = p[1] < 0;
+		if (m->kind == MM_DOG && p[0] > 1)
+			i += 2;
+		if (m->kind == MM_VORE && p[0] < -10)
+			i = 2;
+		m->foot[v] = i;
+		m->weight[v] = 255 * Clamp ((shin - h) / (shin - 3), 0, 1);
+		if (m->weight[v] == 255)
+			mask |= 1u << i;
+	}
+	if (mask != (1u << m->feet) - 1)
+		m->kind = MM_NONE;
+}
+
+// Keep the original order of the footfalls. Measure each sole separately
+// so a diagonal pair of paws can land while the other two are swinging.
+static void MonsterFeet (ragdoll_t *r, entity_t *ent, edict_t *e, float dt)
+{
+	monsterpose_t *m = &r->monster;
+	vec3_t center[4] = {{0}}, offset[4] = {{0}};
+	float low[4] = {1e9f,1e9f,1e9f,1e9f}, base = ent->origin[2] + e->v.mins[2];
+	int count[4] = {0}, i, v;
+
+	for (v=0 ; v<r->numverts ; v++)
+		if (m->weight[v] == 255)
+		{
+			i = m->foot[v];
+			VectorAdd (center[i], r->animverts[v], center[i]);
+			low[i] = min (low[i], r->animverts[v][2]);
+			count[i]++;
+		}
+	for (i=0 ; i<m->feet ; i++)
+	{
+		float height = low[i] - base;
+		VectorScale (center[i], 1.0f / count[i], center[i]);
+		if (!e->v.groundentity)
+			FootContact (&m->contact[i], center[i], height, true, dt, 1, offset[i]);
+		else
+			memset (&m->contact[i], 0, sizeof(m->contact[i]));
+		VectorAdd (center[i], offset[i], center[i]);
+		m->floor[i] = FootFloor (m->floor[i], center[i], base, dt);
+		// Close small gaps only. Preserve the lift of the authored stride.
+		offset[i][2] = m->floor[i] - Clamp (height, -2, 1) * Clamp ((3 - height) / 2, 0, 1);
+	}
+	for (v=0 ; v<r->numverts ; v++)
+		if (m->weight[v])
+			VectorMA (r->animverts[v], m->weight[v] / 255.0f, offset[m->foot[v]], r->animverts[v]);
+}
+
+// The original swim frames already contain the traveling tail wave.
+// Add steering lag at the tail and follow the climb or dive. A hovering
+// Scrag banks with its turn and lets its hanging body trail the head.
+static void MonsterSteer (ragdoll_t *r, entity_t *ent, float yaw)
+{
+	monsterpose_t *m = &r->monster;
+	vec3_t side, forward, d;
+	float x, y, w;
+	int v;
+
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	VectorSet (side, -forward[1], forward[0], 0);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		VectorSubtract (r->animverts[v], ent->origin, d);
+		x = DotProduct (forward, d);
+		y = DotProduct (side, d);
+		if (m->kind == MM_FISH)
+		{
+			w = Clamp (-x / 30, 0, 1);
+			VectorMA (r->animverts[v], x * m->turn * w, side, r->animverts[v]);
+			r->animverts[v][2] += x * m->rise * 0.12f;
+		}
+		else
+		{
+			w = Clamp ((18 - d[2]) / 42, 0, 1);
+			VectorMA (r->animverts[v], 12 * w * m->turn, side, r->animverts[v]);
+			r->animverts[v][2] += y * m->turn * 0.35f - w * m->rise * 2;
+		}
+	}
+}
+
+static qboolean MonsterMoves (ragdoll_t *r, const char *name, int flags)
+{
+	monsterkind_t kind = r->monster.kind;
+
+	if (kind == MM_FISH)
+		return (flags & FL_SWIM) && !strcmp (name, "swim");
+	if (kind == MM_SCRAG)
+		return (flags & FL_FLY) && (!strcmp (name, "hover") || !strcmp (name, "fly"));
+	if (!CanPlantFeet (r->entnum))
+		return false;
+	if (kind == MM_SPAWN && (!strcmp (name, "jump") || !strcmp (name, "fly")))
+		return true;
+	if ((kind == MM_DOG || kind == MM_FIEND) && !strcmp (name, "leap"))
+		return true;
+	return !strcmp (name, "stand") || !strcmp (name, "walk") || !strcmp (name, "run")
+		|| !strcmp (name, "runb") || !strcmp (name, "prowl_");
+}
+
+static void MonsterMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t travel, float dt)
+{
+	monsterpose_t *m = &r->monster;
+	edict_t *e;
+	char name[16];
+	float yaw, turn, k, drop = 0, speed, forwardSpeed;
+	vec3_t forward, d;
+	int v, flags;
+	qboolean grounded;
+
+	if (!r->kept || !ENHANCED (cl_monstermotion) || !ENHANCED (r_lerpmodels)
+		|| !sv.active || r->entnum >= sv.num_edicts || dt <= 0 || dt > 0.1f
+		|| ent->frame < 0 || ent->frame >= hdr->numframes || Length (travel) > 64
+		|| r->painwaiting || r->painfirst >= 0)
+		goto reset;
+	e = EDICT_NUM (r->entnum);
+	flags = (int)e->v.flags;
+	if (e->free || !(flags & FL_MONSTER) || (flags & FL_CLIENT) || e->v.deadflag || e->v.health <= 0)
+		goto reset;
+	FramePrefix (hdr->frames[ent->frame].name, name);
+	if (!MonsterMoves (r, name, flags))
+		goto reset;
+	yaw = DEG2RAD (ent->angles[YAW]);
+	turn = m->active ? remainderf (m->yaw - yaw, 2 * M_PI) : 0;
+	m->yaw = yaw;
+	m->active = true;
+	k = 1 - expf (-dt * 12);
+	m->turn = fabsf (turn) > DEG2RAD (65) ? 0 :
+		Clamp (m->turn * (1 - k) + turn * 0.5f, -DEG2RAD (10), DEG2RAD (10));
+	m->rise += k * (Clamp (travel[2] / (dt * 150), -1, 1) - m->rise);
+	if (m->kind == MM_FISH || m->kind == MM_SCRAG)
+	{
+		MonsterSteer (r, ent, yaw);
+		return;
+	}
+	grounded = (flags & FL_ONGROUND) != 0;
+	if (!grounded)
+	{
+		memset (m->contact, 0, sizeof(m->contact));
+		memset (m->floor, 0, sizeof(m->floor));
+		m->fall = max (m->fall, -e->v.velocity[2]);
+		m->grounded = false;
+		m->speed = m->cruise = 0;
+		m->land = 0;
+		if (m->kind != MM_SPAWN)
+			return;
+	}
+	else
+	{
+		if (!m->grounded && m->fall > 100)
+		{
+			m->land = Clamp ((m->fall - 100) / 220, 0, 1);
+			m->age = 0;
+		}
+		m->grounded = true;
+		m->fall = 0;
+		m->age += dt;
+		if (m->age < 0.24f)
+			drop = m->land * sinf (M_PI * m->age / 0.24f);
+		else
+			m->land = 0;
+		if (m->feet)
+			MonsterFeet (r, ent, e, dt);
+	}
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	// QuakeC walkers move in steps, often with zero edict velocity.
+	// Filter observed travel rather than driving lean from each step.
+	forwardSpeed = Clamp (DotProduct (forward, travel) / dt, -300, 300);
+	m->speed += k * (forwardSpeed - m->speed);
+	m->cruise += (1 - expf (-dt * 4)) * (m->speed - m->cruise);
+	speed = Clamp ((m->speed - m->cruise) / 90, -1, 1);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		float h = 1 - m->weight[v] / 255.0f;
+		VectorSubtract (r->animverts[v], ent->origin, d);
+		if (m->kind == MM_SPAWN)
+		{
+			float squash = grounded ? 0.14f * drop : -0.06f * fabsf (m->rise);
+			r->animverts[v][0] += d[0] * squash * 0.5f;
+			r->animverts[v][1] += d[1] * squash * 0.5f;
+			r->animverts[v][2] -= (d[2] - (grounded ? e->v.mins[2] : 0)) * squash;
+		}
+		else
+		{
+			float twist = 0.35f * m->turn * h;
+			r->animverts[v][0] -= d[1] * twist;
+			r->animverts[v][1] += d[0] * twist;
+			VectorMA (r->animverts[v], h * speed * 0.8f, forward, r->animverts[v]);
+			r->animverts[v][2] -= h * drop * 2;
+		}
+	}
+	return;
+
+reset:
+	if (m->active)
+		r->balance.settle = 0;
+	m->active = m->grounded = false;
+	m->cruise = m->speed = m->turn = m->rise = m->land = m->fall = 0;
+	memset (m->contact, 0, sizeof(m->contact));
+	memset (m->floor, 0, sizeof(m->floor));
 }
 
 // Redirect some of the fore/aft stride into the direction of travel.
@@ -4648,11 +4927,11 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 		{
 			qboolean support = b->turning && b->step ? b->swing != i : speed >= 2;
 			VectorAdd (center[i], offset[i], d);
-			PlayerContact (&b->contact[i], d, sole[i] - base, support, dt, scale, offset[i]);
+			FootContact (&b->contact[i], d, sole[i] - base, support, dt, scale, offset[i]);
 		}
 		VectorAdd (center[i], offset[i], center[i]);
 		if (ENHANCED (cl_playerfeet))
-			PlayerFloor (b, i, center[i], base, dt);
+			b->floor[i] = FootFloor (b->floor[i], center[i], base, dt);
 		else
 			b->floor[i] = 0;
 	}
@@ -5183,7 +5462,7 @@ static void LiveFeet (ragdoll_t *r, float dt)
 	vec3_t	d;
 	float	dist, weight;
 
-	if (!CanPlantFeet (r->entnum))
+	if (!CanHoldFeet (r))
 	{
 		memset (r->plant, 0, sizeof(r->plant));
 		return;
@@ -5225,7 +5504,7 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 	int			i, j, part, core = p->gibcore, hops[RAG_MAXPARTS];
 	qboolean	changed, located = false;
 
-	if (CanPlantFeet (r->entnum))
+	if (CanHoldFeet (r))
 		feet = LivePlant (r);
 	severity = Clamp (2.5f * damage / max (vitality[r->entnum], 20), 0, 1);
 
@@ -5491,6 +5770,8 @@ static void LiveDrive (ragdoll_t *r, float dt)
 		PlayerMotion (r, ent, hdr, dt);
 		PlayerJoints (r, ent, hdr, dt);
 	}
+	else if (r->monster.kind)
+		MonsterMotion (r, ent, hdr, travel, dt);
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
 		r->held = R_HeldWeapon (ent);		// in hand now, as the player changes weapon
@@ -5633,7 +5914,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 // muscle tone return it to this frame's fitted targets after the step,
 // including the deliberate lean and foot placement. Keep the bodies
 // aligned with what is drawn for the next hit or handoff to a corpse.
-static void PlayerSettle (ragdoll_t *r, float dt)
+static void SettleTargets (ragdoll_t *r, float dt)
 {
 	balance_t *b = &r->balance;
 	float rot[3][3], cur[3][3], delta[3][3], q[4], k;
@@ -5707,10 +5988,10 @@ static void LiveSettle (ragdoll_t *r, float dt)
 		Con_DPrintf ("hit reaction lost: %.0f off\n", err);
 		Rag_Remove (r);			// lost it: a teleport, a lift it fell off
 	}
-	else if (r->kept && r->balance.legs && ENHANCED (r_lerpmodels))
+	else if (r->kept && (r->balance.legs || r->monster.active) && ENHANCED (r_lerpmodels))
 	{
 		if (full && !pain)
-			PlayerSettle (r, dt);
+			SettleTargets (r, dt);
 		else
 			r->balance.settle = 0;
 	}
@@ -8066,6 +8347,7 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_killcam);
 	Cvar_RegisterVariable (&cl_hitreactions);
 	Cvar_RegisterVariable (&cl_liverigs);
+	Cvar_RegisterVariable (&cl_monstermotion);
 	Cvar_RegisterVariable (&cl_playerfeet);
 	Cvar_RegisterVariable (&cl_playeraim);
 	Cvar_RegisterVariable (&cl_playeridle);
