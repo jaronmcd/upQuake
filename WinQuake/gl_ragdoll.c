@@ -113,7 +113,7 @@ typedef struct
 	float		yaw, twist[2], step;
 	int			swing;
 	float		brace, bracetime;
-	float		floor[2], lateral, shorten, idle, airtime;
+	float		floor[2], lateral, shorten, idle, airtime, settle;
 	vec3_t		drift;
 	byte		legheight[MAX_RAGVERTS];	// ankle to hip in the standing pose
 	swim_t		swim;
@@ -3586,6 +3586,7 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 		b->hips = at;
 	}
 	b->legs = legs;
+	b->settle = 1;
 	SwimArm (r);
 	b->swim.stand[0] = b->swim.stand[1] = -1;
 	for (i=0 ; i<hdr->numframes ; i++)
@@ -4055,7 +4056,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	edict_t *e;
 	const char *name;
 	vec3_t vel, side, delta;
-	float speed, k, phase, breath, sway, yaw, h, follow;
+	float speed, pulse, breath, sway, yaw, h, follow;
 	int v;
 
 	if (!r->kept || !ENHANCED (r_lerpmodels) || !CanPlantFeet (r->entnum)
@@ -4081,20 +4082,32 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	vel[2] = 0;
 	speed = Length (vel);
 	PlayerStride (r, ent, e, speed, dt);
+	if (ent->runloop && speed >= 280)
+		b->settle = 1;
 	if (!ent->runloop && strncmp (name, "stand", 5) && strncmp (name, "axstnd", 6))
 	{
 		b->idle = 0;
 		VectorClear (b->drift);
 		return;
 	}
-	k = 1 - expf (-dt * 5);
-	b->idle += k * ((!ent->runloop && speed < 4 ? 1 : 0) - b->idle);
-	if (!ENHANCED (cl_playeridle) || speed > 48)
+	// First settle into the authored stance. Leave a quiet interval
+	// between breaths and vary its duration slightly between players.
+	pulse = 0;
+	if (!ENHANCED (cl_playeridle) || ent->runloop || speed >= 4 || b->step > 0 || b->brace)
 		b->idle = 0;
-	// Slightly different breathing phases for players standing together.
-	phase = fmod (cl.time, 8.0) * (M_PI / 4) + r->entnum * 2.4f;
-	breath = b->idle * 0.32f * sinf (2 * phase);
-	sway = b->idle * 0.48f * sinf (phase);
+	else
+	{
+		float period = 3.8f + 0.1f * (r->entnum % 5);
+		b->idle = fmodf (b->idle + dt, period);
+		if (b->idle > 0.75f && b->idle < 3.55f)
+		{
+			float t = b->idle - 0.75f;
+			t = t < 1.1f ? t / 1.1f : (2.8f - t) / 1.7f;
+			pulse = t * t * (3 - 2 * t);
+		}
+	}
+	breath = 0.20f * pulse;
+	sway = 0.12f * pulse * (r->entnum & 1 ? 1 : -1);
 	yaw = DEG2RAD (ent->angles[YAW]);
 	VectorSet (side, -sinf (yaw), cosf (yaw), 0);
 	// A short follow-through at the head and hands during acceleration.
@@ -4109,7 +4122,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	VectorSubtract (delta, b->drift, delta);
 	VectorMA (b->drift, 1 - expf (-dt * 14), delta, b->drift);
 	follow = Clamp ((280 - speed) / 80, 0, 1);
-	if (!follow || (b->idle < 0.001f && DotProduct (b->drift, b->drift) < 0.000001f))
+	if (!follow || (!pulse && DotProduct (b->drift, b->drift) < 0.000001f))
 		return;
 	for (v=0 ; v<r->numverts ; v++)
 	{
@@ -4171,7 +4184,7 @@ static qboolean PlayerBalance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, flo
 {
 	balance_t *b = &r->balance;
 	const char *name;
-	vec3_t	vel, delta, shift, d, turned;
+	vec3_t	vel, delta, shift, lag, d, turned;
 	float	rot[3][3], m[3][3], q[4], speed, angle, scale, k, h;
 	int		i;
 
@@ -4211,9 +4224,13 @@ static qboolean PlayerBalance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, flo
 		b->lag[i] += h * (-delta[i] * (0.8f / 200) - b->lag[i]);
 		b->shift[i] += k * (shift[i] - b->shift[i]);
 	}
+	// Keep the original head angle and shoulders at running speed.
+	scale = Clamp ((280 - speed) / 80, 0, 1);
+	VectorScale (b->lean, scale, d);
+	VectorScale (b->lag, scale, lag);
+	VectorScale (b->shift, scale, shift);
 	// A short counterlean after the pain pose. A moving player can
 	// step through the impulse and needs less of a correction.
-	VectorCopy (b->lean, d);
 	if (b->brace && cl_painturn.value && cl.time - r->lasthittime < 1.2)
 	{
 		b->bracetime += dt;
@@ -4223,13 +4240,13 @@ static qboolean PlayerBalance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, flo
 		{
 			float pulse = sinf (M_PI * b->bracetime / 0.32f);
 			float correction = DEG2RAD (4) * b->brace * pulse * pulse / (1 + speed / 160);
-			VectorMA (b->lean, -correction, r->hitdir, d);
+			VectorMA (d, -correction, r->hitdir, d);
 		}
 	}
 	else
 		b->brace = 0;
 	angle = Length (d);
-	if (angle < 0.0001f && Length (b->shift) < 0.005f && Length (b->lag) < 0.005f)
+	if (angle < 0.0001f && Length (shift) < 0.005f && Length (lag) < 0.005f)
 		return false;
 
 	// Turn the upper body together about the hips. Leave the targets
@@ -4245,12 +4262,12 @@ static qboolean PlayerBalance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, flo
 		VectorSubtract (r->targetpos[i], r->targetpos[b->hips], d);
 		MatVec (rot, d, turned);
 		VectorAdd (turned, r->targetpos[b->hips], turned);
-		VectorAdd (turned, b->shift, r->steerpos[i]);
-		VectorAdd (r->steerpos[i], b->lag, r->steerpos[i]);
+		VectorAdd (turned, shift, r->steerpos[i]);
+		VectorAdd (r->steerpos[i], lag, r->steerpos[i]);
 		MatMul (rot, r->targetrot[i], m);
 		memcpy (r->steerrot[i], m, sizeof(m));
 	}
-	VectorAdd (r->targetpos[b->hips], b->shift, r->steerpos[b->hips]);
+	VectorAdd (r->targetpos[b->hips], shift, r->steerpos[b->hips]);
 	return true;
 }
 
@@ -4528,6 +4545,14 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	oldpose = r->pose1;
 	R_AliasLerp (ent, hdr, &r->pose0, &r->pose1, &r->blend);
 	CapturePose (ent, hdr, r->pose0, r->pose1, r->blend, r->animverts);
+	snapped = r->driven && r->pose1 != oldpose && r->pose0 == r->pose1;
+	VectorSubtract (ent->origin, r->lastorigin, travel);
+	VectorCopy (ent->origin, r->lastorigin);
+	carry = snapped && PlayerTransition (r, hdr, oldpose, dt, travel, &firing);
+	// A cut only needs the last part of the recovery blend.
+	if (carry)
+		r->balance.settle = 0.55f;
+
 	if (r->balance.legs)
 	{
 		PlayerSwim (r, ent, hdr, dt);
@@ -4538,11 +4563,6 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
 		r->held = R_HeldWeapon (ent);		// in hand now, as the player changes weapon
-	snapped = r->driven && r->pose1 != oldpose && r->pose0 == r->pose1;
-	VectorSubtract (ent->origin, r->lastorigin, travel);
-	VectorCopy (ent->origin, r->lastorigin);
-	carry = snapped && PlayerTransition (r, hdr, oldpose, dt, travel, &firing);
-
 	for (i=0 ; i<r->numparts ; i++)
 	{
 		VectorCopy (r->targetpos[i], r->lasttargetpos[i]);
@@ -4678,6 +4698,49 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	r->driven = true;
 }
 
+// A jointed rig cannot exactly reproduce every vertex pose. At full
+// muscle tone return it to this frame's fitted targets after the step,
+// including the deliberate lean and foot placement. Keep the bodies
+// aligned with what is drawn for the next hit or handoff to a corpse.
+static void PlayerSettle (ragdoll_t *r, float dt)
+{
+	balance_t *b = &r->balance;
+	float rot[3][3], cur[3][3], delta[3][3], q[4], k;
+	vec3_t pos, d, lin, ang;
+	int i;
+
+	b->settle = min (1, b->settle + dt / 0.18f);
+	k = b->settle * b->settle * (3 - 2 * b->settle);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		MatMul (r->steerrot[i], r->startrot[i], rot);
+		if (k < 1)
+		{
+			PHYS_GetTransform (r->body[i], pos, q);
+			QuatToMat (q, cur);
+			MatMulTranspose (cur, rot, delta);
+			ScaleRot (delta, 1 - k, delta);
+			MatMul (delta, rot, cur);
+			MatToQuat (cur, q);
+			VectorSubtract (r->steerpos[i], pos, d);
+			VectorMA (pos, k, d, pos);
+			PHYS_GetVelocity (r->body[i], lin, ang);
+			VectorSubtract (r->animlin[i], lin, d);
+			VectorMA (lin, k, d, lin);
+			VectorSubtract (r->animang[i], ang, d);
+			VectorMA (ang, k, d, ang);
+			PHYS_SetTransform (r->body[i], pos, q);
+			PHYS_SetVelocity (r->body[i], lin, ang);
+		}
+		else
+		{
+			MatToQuat (rot, q);
+			PHYS_SetTransform (r->body[i], r->steerpos[i], q);
+			PHYS_SetVelocity (r->body[i], r->animlin[i], r->animang[i]);
+		}
+	}
+}
+
 /*
 ================
 LiveSettle
@@ -4712,6 +4775,13 @@ static void LiveSettle (ragdoll_t *r, float dt)
 	{
 		Con_DPrintf ("hit reaction lost: %.0f off\n", err);
 		Rag_Remove (r);			// lost it: a teleport, a lift it fell off
+	}
+	else if (r->kept && r->balance.legs && ENHANCED (r_lerpmodels))
+	{
+		if (full && !pain)
+			PlayerSettle (r, dt);
+		else
+			r->balance.settle = 0;
 	}
 	else if (!r->kept && full && !pain && err < LIVE_SETTLED && cl.time - r->lasthittime > 0.3)
 		r->fade = 0.0001f;

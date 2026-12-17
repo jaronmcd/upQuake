@@ -114,9 +114,9 @@ In locally hosted games, `cl_playerlean 1` (default) adds a small upper-body lea
 
 On the same live player rigs, `cl_playerfeet 1` (default) checks the floor under each boot while standing or walking, including on moving platforms. Each leg can reach down seven units or lift nine. The adjustment fades out between 200 and 280 units per second, preserving the full-speed run. Use `cl_playerfeet 0` to disable terrain adjustment.
 
-`cl_playeridle 1` (default) adds breathing and a slow weight shift while standing still. Use `cl_playeridle 0` to disable both.
+`cl_playeridle 1` (default) lets the player settle into the original standing animation before adding a small breath and weight shift. The feet stay planted and the head keeps its angle. The player returns to the original pose between breaths. Use `cl_playeridle 0` for the original idle cycle throughout.
 
-On these rigs, `cl_playerinertia 1` (default) lets the joint motors finish abrupt changes between actions. With lean enabled, the head and hands follow changes in speed with a slight delay. The firing arm and gun still reach the shot pose immediately. When a player dies on a live rig, the limbs carry some of their motion into the ragdoll. Use `cl_playerinertia 0` to compare with the original transitions while keeping your lean setting.
+On these rigs, `cl_playerinertia 1` (default) lets the joint motors finish abrupt changes between actions. With lean enabled, the head and hands follow changes in speed with a slight delay. After a hit the rig eases back to the animated pose as muscle control returns. Full-speed running keeps the original head angle. The firing arm and gun still reach the shot pose immediately. When a player dies on a live rig, the limbs carry some of their motion into the ragdoll. Use `cl_playerinertia 0` to compare with the original transitions while keeping your lean setting.
 
 `cl_playerland 1` (default) bends the knees at push-off, draws the legs up in midair and extends them on descent. The hips lower on landing. Jump timing stays unchanged. Faster descents produce a deeper bend, up to four units. The player returns to the original pose in 0.3 seconds. Use `cl_playerland 0` to disable it.
 
