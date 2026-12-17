@@ -51,6 +51,7 @@ cvar_t	cl_playeraim = {"cl_playeraim", "1", true};		// third-person aim and weap
 cvar_t	cl_playeridle = {"cl_playeridle", "1", true};	// breathing and shifting at rest
 cvar_t	cl_playerlean = {"cl_playerlean", "1", true};	// movement of the live player's upper body
 cvar_t	cl_playerinertia = {"cl_playerinertia", "1", true};	// carry motion across changes of action
+cvar_t	cl_playerjoints = {"cl_playerjoints", "1", true};	// knees and elbows on the live player
 cvar_t	cl_playerland = {"cl_playerland", "1", true};		// absorb a landing at the knees
 cvar_t	cl_playerswim = {"cl_playerswim", "1", true};		// player strokes in deep water
 cvar_t	cl_painturn = {"cl_painturn", "1", true};				// and their pain frames turn toward the hit
@@ -110,6 +111,16 @@ typedef struct
 	qboolean	released;
 } contact_t;
 
+// Two knees followed by two elbows. Each chain is sampled from three
+// rings of the stock mesh, with no dependency on vertex numbering.
+typedef struct
+{
+	byte		node[MAX_RAGVERTS];	// 1 + 3 * limb + root, hinge or end
+	byte		bend[MAX_RAGVERTS];	// influence taper toward each endpoint
+	vec3_t		offset[4];
+	float		upper[4], lower[4], load;
+} flex_t;
+
 typedef struct
 {
 	int			pose, run[6], weapon;
@@ -139,6 +150,7 @@ typedef struct
 	byte		legheight[MAX_RAGVERTS];	// ankle to hip in the standing pose
 	swim_t		swim;
 	fire_t		fire;
+	flex_t		flex;
 } balance_t;
 
 #define	MAX_RAGWEAPONS	4
@@ -3614,6 +3626,110 @@ static void SwimArm (ragdoll_t *r)
 	}
 }
 
+static void LimbCenters (ragdoll_t *r, vec3_t *verts, vec3_t centers[12])
+{
+	flex_t *f = &r->balance.flex;
+	int counts[12] = {0}, v, n;
+
+	memset (centers, 0, 12 * sizeof(vec3_t));
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		n = f->node[v] - 1;
+		if (n < 0 || (f->bend[v] && f->bend[v] < 255))
+			continue;
+		VectorAdd (centers[n], verts[v], centers[n]);
+		counts[n]++;
+	}
+	for (n=0 ; n<12 ; n++)
+		if (counts[n])
+			VectorScale (centers[n], 1.0f / counts[n], centers[n]);
+}
+
+// Mark the knees halfway between ankle and belt. In the gun stance
+// the hands are in front of the elbows, which sit outside the ribs.
+// Leave the weapon, shoulder caps, wrists and boots out of the bend.
+static void PlayerJointInit (ragdoll_t *r)
+{
+	balance_t *b = &r->balance;
+	flex_t *f = &b->flex;
+	const byte *parts = R_HeldParts (r->model);
+	vec3_t centers[12], d;
+	int counts[12] = {0}, i, v, part, branch, node, gun = -1;
+	float firstside = 0;
+
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		part = r->influence[v].part[0];
+		if (part == b->foot[0])
+			firstside += standverts[v][1];
+		if (parts[v] == HP_GUN && gun < 0)
+			gun = ChestBranch (r->profile, part);
+	}
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		float *p = standverts[v];
+		if (parts[v] != HP_BODY)
+			continue;
+		part = r->influence[v].part[0];
+		if (part == b->hips && fabsf (p[1]) > 2)
+			node = p[1] * firstside > 0 ? 0 : 3;
+		else if (b->legs & (1u << part))
+		{
+			i = b->firstleg & (1u << part) ? 0 : 1;
+			if (part == b->foot[i])
+			{
+				if (p[2] < -21.5f)
+					continue;
+				node = 3 * i + 2;
+			}
+			else
+			{
+				float influence = 1 - fabsf (b->legheight[v] - 110) / 100;
+				if (influence <= 0)
+					continue;
+				node = 3 * i + 1;
+				f->bend[v] = 255 * min (1, influence / 0.55f);
+				if (f->bend[v] < 255)
+				{
+					// Follow the knee without biasing its sampled center.
+					f->node[v] = node + 1;
+					continue;
+				}
+			}
+		}
+		else
+		{
+			branch = ChestBranch (r->profile, part);
+			if (branch < 0 || (branch != gun && !(b->swim.arm & (1u << part))))
+				continue;
+			i = branch == gun ? 2 : 3;
+			if (part == branch)
+				node = 3 * i;
+			else if (p[0] > (i == 2 ? 0 : 7))
+				node = 3 * i + 2;
+			else if (fabsf (p[1]) > (i == 2 ? 11 : 6) && p[2] < 13)
+				node = 3 * i + 1;
+			else
+				continue;
+		}
+		f->node[v] = node + 1;
+		if (node % 3 == 1)
+			f->bend[v] = 255;
+		counts[node]++;
+	}
+	LimbCenters (r, standverts, centers);
+	for (i=0 ; i<4 ; i++)
+	{
+		node = 3 * i;
+		if (counts[node] < 2 || counts[node+1] < 2 || counts[node+2] < 2)
+			continue;
+		VectorSubtract (centers[node+1], centers[node], d);
+		f->upper[i] = Length (d);
+		VectorSubtract (centers[node+2], centers[node+1], d);
+		f->lower[i] = Length (d);
+	}
+}
+
 // Find the shared hip joint from the standing model, independent of the
 // pose the player happened to be in when the rig was created.
 static void PlayerBalanceInit (ragdoll_t *r, aliashdr_t *hdr)
@@ -3683,6 +3799,7 @@ static void PlayerBalanceInit (ragdoll_t *r, aliashdr_t *hdr)
 			b->legheight[v] = 255 * Clamp ((standverts[v][2] - bottom - 4) / 20, 0, 1);
 		else
 			b->legheight[v] = 255;
+	PlayerJointInit (r);
 }
 
 // The stock attack frames include stationary legs. Continue the last
@@ -4727,6 +4844,116 @@ reset:
 	VectorClear (b->drift);
 }
 
+// Solve for the middle joint on the circle defined by both segment
+// lengths. Keep the authored bend as the main guide, especially near
+// extension where the bend plane would otherwise flip.
+static void LimbBend (vec3_t *chain, float upper, float lower, vec3_t hint,
+	float limit, vec3_t correction)
+{
+	vec3_t axis, bend, mid;
+	float span, along, radius, length;
+
+	VectorClear (correction);
+	VectorSubtract (chain[2], chain[0], axis);
+	span = VectorNormalize (axis);
+	if (span < 1 || upper < 1 || lower < 1)
+		return;
+	along = Clamp ((upper * upper - lower * lower + span * span) / (2 * span), 0, span);
+	radius = sqrtf (max (0, upper * upper - along * along));
+	VectorSubtract (chain[1], chain[0], bend);
+	VectorAdd (bend, hint, bend);
+	VectorMA (bend, -DotProduct (bend, axis), axis, bend);
+	if (VectorNormalize (bend) < 0.1f)
+		return;
+	VectorMA (chain[0], along, axis, mid);
+	VectorMA (mid, radius, bend, mid);
+	VectorSubtract (mid, chain[1], correction);
+	length = Length (correction);
+	if (length > limit)
+		VectorScale (correction, limit / length, correction);
+}
+
+// Apply after the sole and grip targets are known, before fitting the
+// physical parts. Keep the full-speed loop and resting stance intact.
+static void PlayerJoints (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
+{
+	balance_t *b = &r->balance;
+	flex_t *f = &b->flex;
+	edict_t *e;
+	vec3_t centers[12], forward, side, hint, goal, d;
+	float speed, yaw, walk, arms, fade, load = 0, k;
+	int i, v, n;
+
+	if (!r->kept || !ENHANCED (cl_playerjoints) || !ENHANCED (r_lerpmodels)
+		|| !CanPlantFeet (r->entnum) || dt > 0.1f || r->painwaiting || r->painfirst >= 0
+		|| b->swim.weight || ent->frame < 0 || ent->frame >= hdr->numframes
+		|| (!ent->runloop && !b->fire.weight && strncmp (hdr->frames[ent->frame].name, "stand", 5)))
+		goto reset;
+	e = EDICT_NUM (r->entnum);
+	if (!((int)e->v.flags & FL_ONGROUND))
+		goto reset;
+	speed = hypotf (e->v.velocity[0], e->v.velocity[1]);
+	fade = Clamp ((280 - speed) / 80, 0, 1);
+	walk = Clamp ((speed - 8) / 95, 0, 1);
+	arms = max (walk, b->fire.weight);
+	if (!fade)
+		goto reset;
+	if (!arms && !b->step)
+	{
+		// Finish the last fraction of a bend after an abrupt stop.
+		for (i=0 ; i<4 ; i++)
+			if (DotProduct (f->offset[i], f->offset[i]) > 0.0001f)
+				break;
+		if (i == 4)
+			goto reset;
+	}
+	yaw = DEG2RAD (ent->angles[YAW]);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	VectorSet (side, -forward[1], forward[0], 0);
+	// Brief compression while accepting weight. Landings have their
+	// own deeper bend. An interrupted contact eases out of the pulse.
+	for (i=0 ; i<2 ; i++)
+		if (b->contact[i].time > 0)
+			load = max (load, sinf (M_PI * b->contact[i].time / 0.16f));
+	k = 1 - expf (-dt * 24);
+	f->load += k * (load - f->load);
+	if (!b->landing && !b->fire.weight && f->load > 0.01f)
+		PlayerBend (r, ent, 0.65f * walk * fade * f->load);
+	LimbCenters (r, r->animverts, centers);
+	for (i=0 ; i<4 ; i++)
+	{
+		float weight;
+		if (i < 2)
+		{
+			float lift = centers[3*i+2][2] - ent->origin[2] - b->floor[i] + 20;
+			weight = walk * (0.45f + 0.55f * Clamp (lift / 6, 0, 1));
+			if (b->step && b->swing == i)
+				weight = max (weight, 0.55f * sinf (M_PI * b->step / 0.14f));
+			VectorScale (forward, 3, hint);
+		}
+		else
+		{
+			weight = arms;
+			VectorScale (side, i == 2 ? -2 : 2, hint);
+			hint[2] = -2;
+		}
+		LimbBend (&centers[3*i], f->upper[i], f->lower[i], hint, i < 2 ? 1.7f : 1.2f, goal);
+		VectorScale (goal, weight, goal);
+		VectorSubtract (goal, f->offset[i], d);
+		VectorMA (f->offset[i], k, d, f->offset[i]);
+	}
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		n = f->node[v];
+		if (f->bend[v])
+			VectorMA (r->animverts[v], fade * f->bend[v] / 255, f->offset[n/3], r->animverts[v]);
+	}
+	return;
+reset:
+	f->load = 0;
+	memset (f->offset, 0, sizeof(f->offset));
+}
+
 // The supporting foot takes a little of the player's weight during a walk.
 // Use only the sideways component so a long stride can't pull the hips
 // forward. Both feet level, or both up, leaves the weight centered.
@@ -5150,7 +5377,11 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	if (r->balance.legs)
 	{
 		if (Length (travel) > 48)
+		{
 			memset (r->balance.contact, 0, sizeof(r->balance.contact));
+			memset (r->balance.flex.offset, 0, sizeof(r->balance.flex.offset));
+			r->balance.flex.load = 0;
+		}
 		PlayerStance (r, ent, hdr, dt);
 		PlayerLook (r, ent, hdr, dt);
 		PlayerSwim (r, ent, hdr, dt);
@@ -5158,6 +5389,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 		PlayerLanding (r, ent, dt);
 		PlayerTurn (r, ent, dt);
 		PlayerMotion (r, ent, hdr, dt);
+		PlayerJoints (r, ent, hdr, dt);
 	}
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
@@ -7739,6 +7971,7 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_playeridle);
 	Cvar_RegisterVariable (&cl_playerlean);
 	Cvar_RegisterVariable (&cl_playerinertia);
+	Cvar_RegisterVariable (&cl_playerjoints);
 	Cvar_RegisterVariable (&cl_playerland);
 	Cvar_RegisterVariable (&cl_playerswim);
 	Cvar_RegisterVariable (&cl_painturn);
