@@ -50,10 +50,10 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
 - `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
   With enhanced lighting, the wet surface above water catches highlights
   as the viewing angle changes. The same setting controls the sheen on
-  players, monsters and weapons as they dry after leaving the water.
-  Wet players leave fading footprints on flat, fixed floors.
+  monsters and weapons as they dry after leaving the water.
 - `r_shorefoam` controls foam along walls and in wakes from `0` to `2`.
-  Swimmers leave a faint trail that fades in about a second and a half.
+  Players have a thin foam ring only where they cross the surface.
+  Submerged swimming still moves the water.
   `r_splashes 0` disables wakes and suspended sediment along with splashes.
   Larger bodies leave wider wakes, and underwater blasts push bubbles
   and sediment outward. Hard entries throw a curved sheet of water.

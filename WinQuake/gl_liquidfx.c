@@ -135,7 +135,7 @@ SPRITES
 =============================================================================
 */
 
-typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT, FX_SEDIMENT, FX_PRINT, FX_SHEET} fxtype_t;
+typedef enum {FX_DROP, FX_SPRAY, FX_BUBBLE, FX_EMBER, FX_BLOOD, FX_RISINGEMBER, FX_STEAM, FX_DRIP, FX_SOOT, FX_SEDIMENT, FX_SHEET} fxtype_t;
 
 typedef struct fx_s
 {
@@ -150,7 +150,7 @@ typedef struct fx_s
 	int			fizz;			// breaking out at the top it fizzes, throwing fizz - 1 drops
 	unsigned	burst;			// the bubbles released together
 	qboolean	hushed;			// and isn't heard doing it
-	vec3_t		impulse;	// blast velocity, print direction or sheet base
+	vec3_t		impulse;	// blast velocity or sheet base
 	int			medium;		// last leaf, including directional currents
 	float		relight;		// a bubble's next light and blood sample
 	float		ramp;			// soot ramp, bubble split time or sheet rise speed
@@ -195,7 +195,7 @@ static fx_t *NewFx (int type, vec3_t org, float life)
 	f->type = type;
 	VectorCopy (org, f->org);
 	f->die = cl.time + life;
-	f->seed = (type == FX_PRINT || type == FX_SHEET || type == FX_DRIP ? WaterRandom () : Random ()) * 100;
+	f->seed = (type == FX_SHEET || type == FX_DRIP ? WaterRandom () : Random ()) * 100;
 	f->color[3] = 1;
 	return f;
 }
@@ -424,7 +424,9 @@ typedef struct
 	int		contents;
 } foamring_t;
 
-static foamring_t foamrings[FOAM_RINGS];
+// Player contacts are rebuilt each frame, never left behind as a trail.
+static foamring_t foamrings[FOAM_RINGS + MAX_SCOREBOARD];
+static int playercontacts;
 static unsigned nextfoam;
 
 static void LiquidFoam (vec3_t org, int contents, float size, float strength)
@@ -507,11 +509,11 @@ int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[
 
 	if (!ENHANCED (r_splashes))
 		return 0;
-	for (i=0, r=foamrings ; i<FOAM_RINGS ; i++, r++)
+	for (i=0, r=foamrings ; i<FOAM_RINGS + playercontacts ; i++, r++)
 	{
-		if ((!r->ripple && !ENHANCED (r_shorefoam)) || !r->life || cl.time < r->start || cl.time >= r->start + r->life)
+		if (i < FOAM_RINGS && ((!r->ripple && !ENHANCED (r_shorefoam)) || !r->life || cl.time < r->start || cl.time >= r->start + r->life))
 			continue;
-		age = (cl.time - r->start) / r->life;
+		age = i < FOAM_RINGS ? (cl.time - r->start) / r->life : 0;
 		VectorSubtract (eye, r->org, d);
 		dist = DotProduct (d, d);
 		// Fade narrow contact rings before they shimmer at a distance.
@@ -547,6 +549,16 @@ int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[
 			shape[slot][1] = r->along[1];
 			shape[slot][2] = r->contents;
 			shape[slot][3] = r->strength * (1 - age) * (1 - age);
+			continue;
+		}
+		if (i >= FOAM_RINGS)
+		{
+			// A fixed, narrow band on the liquid mesh, with no slope impulse.
+			pos[slot][3] = r->size;
+			shape[slot][0] = 2.5f;
+			shape[slot][1] = r->strength;
+			shape[slot][2] = CONTENTS_WATER;
+			shape[slot][3] = 0;
 			continue;
 		}
 		pos[slot][3] = r->size * (0.3f + 2.7f * age);
@@ -2139,8 +2151,6 @@ static qboolean	wetin[MAX_EDICTS];
 static int		wetliquid[MAX_EDICTS];
 static float	dripsowed[MAX_EDICTS];
 static double gunwet;
-static float stride[MAX_EDICTS];
-static qboolean rightfoot[MAX_EDICTS];
 
 // Reuse the overhead contacts found for reflected light.
 #define MAX_LEDGES 256
@@ -2195,7 +2205,7 @@ void R_ModelWet (int i, qboolean gun)
 	{
 		if (gun && gunwet > 0)
 			wet = 1 - (cl.time - gunwet) / DRIP_TIME;
-		else if (!gun && i > 0 && i < MAX_EDICTS && wetliquid[i] == CONTENTS_WATER
+		else if (!gun && i > cl.maxclients && i < MAX_EDICTS && wetliquid[i] == CONTENTS_WATER
 			&& ENHANCED (r_splashes) && (wetin[i] || wetsince[i]))
 		{
 			line = cl_entities[i].origin[2] + (wetin[i] ? wetdeepest[i] : wetreach[i]);
@@ -2271,6 +2281,18 @@ static void PressEntity (entity_t *ent, int index)
 	width = fminf (48, sqrtf (fmaxf (1, (maxs[0] - mins[0]) * (maxs[1] - mins[1]))));
 	depth = fminf (0.25f * width, fabsf (surface[2] - (IsLiquid (bottom) ? lo[2] : hi[2])));
 	R_LiquidPress (surface, 0.16f * width * width * depth, width, -index);
+	if (index <= cl.maxclients && bottom == CONTENTS_WATER)
+	{
+		if (ENHANCED (r_shorefoam) && ENHANCED (r_liquids) && playercontacts < MAX_SCOREBOARD)
+		{
+			foamring_t *r = &foamrings[FOAM_RINGS + playercontacts++];
+			float contact = fminf (surface[2] - lo[2], hi[2] - surface[2]);
+			VectorCopy (surface, r->org);
+			r->size = 9 + fminf (5, contact * 0.5f);
+			r->strength = 0.20f * fminf (1, contact / 5);
+		}
+		return;
+	}
 	// An occasional capillary ripple where the ambient swell meets
 	// an idle object. Limit these small contacts to the area near the viewer.
 	if (bottom == CONTENTS_WATER && ENHANCED (r_waterwaves) > 0 && lastvalid[index]
@@ -2294,50 +2316,6 @@ static void PressEntity (entity_t *ent, int index)
 	}
 }
 
-// Alternate feet by ground distance. Only leave marks on fixed,
-// level floors (a mark in world space cannot follow a lift).
-static void WetStep (int i, entity_t *ent, vec3_t vel, float dt, float wet)
-{
-	vec3_t p, end, dir;
-	trace_t tr;
-	fx_t *f;
-	float speed = sqrtf (vel[0]*vel[0] + vel[1]*vel[1]);
-	float side = rightfoot[i] ? 5 : -5;
-
-	if (wet <= 0 || wet > 1 || speed < 20 || speed > 500 || fabsf (vel[2]) > 80
-		|| strcmp (ent->model->name, "progs/player.mdl") || Rag_DeadStandsIn (i)
-		|| !ENHANCED (r_liquids) || ENHANCED (r_wetrim) <= 0)
-		return;
-	stride[i] += speed * dt;
-	if (stride[i] < 40)
-		return;
-	stride[i] -= 40;
-	dir[0] = vel[0] / speed;
-	dir[1] = vel[1] / speed;
-	dir[2] = 0;
-	VectorCopy (ent->origin, p);
-	p[0] -= side * dir[1];
-	p[1] += side * dir[0];
-	VectorCopy (p, end);
-	end[2] -= 27;
-	if (!R_TraceSolid (p, end, &tr) || tr.fraction >= 1 || tr.plane.normal[2] < 0.999f
-		|| Contents (tr.endpos) != CONTENTS_EMPTY)
-		return;
-	VectorCopy (tr.endpos, end);
-	end[2] -= 0.5f;
-	if (Contents (end) != CONTENTS_SOLID)
-		return;
-	rightfoot[i] = !rightfoot[i];
-	tr.endpos[2] += 0.1f;
-	f = NewFx (FX_PRINT, tr.endpos, DRIP_TIME);
-	if (!f)
-		return;
-	VectorCopy (dir, f->impulse);
-	f->color[3] = wet * 0.48f * fminf (1, ENHANCED (r_wetrim));
-	f->fade = f->color[3] / DRIP_TIME;
-	f->size = 4;
-}
-
 static void Drips (int i, entity_t *ent, vec3_t vel, float frametime)
 {
 	fx_t	*f;
@@ -2351,10 +2329,6 @@ static void Drips (int i, entity_t *ent, vec3_t vel, float frametime)
 		wetsince[i] = 0;
 		return;
 	}
-	if (wetliquid[i] == CONTENTS_WATER)
-		WetStep (i, ent, vel, frametime, 1 - t / DRIP_TIME);
-	if (i == CL_ViewBody () && !chase_active.value && !v_frozenbody)
-		return;
 	BodyBox (ent, mins, maxs);
 	r = ((maxs[0] - mins[0]) + (maxs[1] - mins[1])) * 0.25 * 0.8;		// a little in from its outline
 	dripsowed[i] += DRIP_RATE * (r / 13) * exp (-t / DRIP_DRAIN) * frametime;
@@ -2417,7 +2391,7 @@ surface).  laststride: when its last stride was
 */
 #define	WADE_DEEPEST	64		// as far under the surface as a body's top moves it
 
-static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, float scale, float frametime, float *laststride)
+static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, qboolean player, float scale, float frametime, float *laststride)
 {
 	vec3_t	feet, surface;
 	float	speed, depth;
@@ -2435,7 +2409,7 @@ static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, float scale,
 	R_LiquidPush (surface, vel, 16 * scale, depth, frametime);
 	if (depth >= 16 || cl.time - *laststride < 0.35 - (speed > 200 ? 0.15 : 0))
 		return;
-	if (body && Contents (feet) == CONTENTS_WATER)
+	if (body && !player && Contents (feet) == CONTENTS_WATER)
 		SwimWake (surface, vel, speed, depth, scale);
 	*laststride = cl.time;
 	if (depth > 0)
@@ -2443,7 +2417,7 @@ static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, float scale,
 	surface[0] += vel[0] * 0.05;
 	surface[1] += vel[1] * 0.05;
 	R_LiquidDisturb (surface, -(1.5 + speed / 320 * 3) * scale, 8 * scale, 0.05);
-	if (speed > 250 && (rand () & 1))
+	if (speed > 250 && (!player || Contents (feet) != CONTENTS_WATER) && (rand () & 1))
 		Splash (surface, Contents (feet), 0.15, 1, SPLASH_STRUCK);
 }
 
@@ -2481,7 +2455,7 @@ static void EntityCrossings (float frametime)
 			VectorScale (move, 1 / frametime, vel);
 		// a body in water or slime, over its middle or only wading: how
 		// far up it the liquid comes; and coming out, it drips (Drips)
-		if (IsBody (ent) && (c1 = Contents (ent->origin)) != CONTENTS_SOLID)
+		if (i > cl.maxclients && IsBody (ent) && (c1 = Contents (ent->origin)) != CONTENTS_SOLID)
 		{
 			BodyBox (ent, bmins, bmaxs);
 			strength = bmaxs[2];	// its top, over its origin
@@ -2513,7 +2487,6 @@ static void EntityCrossings (float frametime)
 				wetsince[i] = cl.time;
 				wetreach[i] = wetdeepest[i];
 				dripsowed[i] = 0;
-				stride[i] = 24;
 			}
 		}
 
@@ -2604,7 +2577,7 @@ static void EntityCrossings (float frametime)
 				}
 				else
 					bmaxs[2] = 12;
-				Wade (ent->origin, bmaxs[2], vel, body, scale, frametime, &lastwading[i]);
+				Wade (ent->origin, bmaxs[2], vel, body, i <= cl.maxclients, scale, frametime, &lastwading[i]);
 			}
 
 			// under a liquid, what's shot leaves bubbles behind it
@@ -2643,7 +2616,7 @@ static void PlayerInLiquid (float frametime)
 		BodyBox (ent, mins, maxs);
 	else
 		maxs[2] = 32;		// the player's box
-	Wade (ent->origin, maxs[2], cl.velocity, true, 1, frametime, &lastwade);
+	Wade (ent->origin, maxs[2], cl.velocity, true, true, 1, frametime, &lastwade);
 
 	if (IsLiquid (R_LiquidMedium (r_viewleaf->contents)) && R_LiquidMedium (r_viewleaf->contents) != CONTENTS_LAVA)
 	{
@@ -3096,10 +3069,6 @@ static void MoveFx (float frametime)
 
 		switch (f->type)
 		{
-		case FX_PRINT:
-			f->color[3] -= f->fade * frametime;
-			prev = &f->next;
-			continue;
 		case FX_SHEET:
 			f->ramp -= grav;
 			f->org[2] += (f->ramp + 0.5f * grav) * frametime;
@@ -3265,6 +3234,7 @@ void R_LiquidFxFrame (void)
 	else if (R_LiquidMedium (r_viewleaf->contents) != CONTENTS_EMPTY || cl.time < gunwet)
 		gunwet = 0;
 	burstbubbles = 0;
+	playercontacts = 0;
 	if (ENHANCED (r_splashes))
 	{
 		EntityCrossings (frametime);
@@ -3398,20 +3368,8 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 				continue;
 			}
 			s = f->size;
-			if (f->type == FX_PRINT)
-			{
-				if (!ENHANCED (r_liquids) || !ENHANCED (r_splashes) || !ENHANCED (r_wetrim))
-					continue;
-				VectorScale (f->impulse, 2 * s, up);
-				right[0] = -s * f->impulse[1];
-				right[1] = s * f->impulse[0];
-				right[2] = 0;
-			}
-			else
-			{
-				VectorScale (vright, s, right);
-				VectorScale (vup, s, up);
-			}
+			VectorScale (vright, s, right);
+			VectorScale (vup, s, up);
 			glTexCoord2f (0, 0); glVertex3f (f->org[0] - right[0] - up[0], f->org[1] - right[1] - up[1], f->org[2] - right[2] - up[2]);
 			glTexCoord2f (1, 0); glVertex3f (f->org[0] + right[0] - up[0], f->org[1] + right[1] - up[1], f->org[2] + right[2] - up[2]);
 			glTexCoord2f (1, 1); glVertex3f (f->org[0] + right[0] + up[0], f->org[1] + right[1] + up[1], f->org[2] + right[2] + up[2]);
@@ -3446,11 +3404,11 @@ void R_LiquidFxNewMap (void)
 	fxs[MAX_FX-1].next = NULL;
 	FindLiquidFaces ();
 	memset (foamrings, 0, sizeof(foamrings));
+	playercontacts = 0;
 	gunwet = 0;
 	waterseed = 1;
 	numledges = 0;
 	nextdrip = 0;
-	memset (rightfoot, 0, sizeof(rightfoot));
 	nextfoam = bubbleburst = 0;
 	sedimentbudget = 0;
 	memset (lastvalid, 0, sizeof(lastvalid));

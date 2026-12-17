@@ -7468,7 +7468,8 @@ static void DrawRagdoll (ragdoll_t *r)
 	glShadeModel (GL_SMOOTH);
 	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	GLSL_UseAlias ();
-	GLSL_SetModelWet (r->wettime > 0 && !r->burnin ? 1 - (cl.time - r->wettime) / 4 : 0, 1e6f);
+	GLSL_SetModelWet (r->wettime > 0 && !r->burnin && r->playerslot < 0
+		&& Q_strcasecmp (r->model->name, "progs/player.mdl") ? 1 - (cl.time - r->wettime) / 4 : 0, 1e6f);
 	R_WoundsBind (r->wounds);
 	if (r->burnin)
 		GLSL_SetModelBurn (r->burn, r->burnline, r->burnin);
