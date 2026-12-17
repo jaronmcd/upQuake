@@ -906,6 +906,9 @@ static edict_t *StageMonster (const rrsubject_t *s)
 	e->v.nextthink = 0;
 	e->v.takedamage = DAMAGE_AIM;
 	e->v.flags = (int)e->v.flags | FL_MONSTER | (s->underwater ? FL_SWIM : 0);
+	// Staging skips the delayed QuakeC think that sets the flight flag.
+	if (Is (s->name, "scrag"))
+		e->v.flags = (int)e->v.flags | FL_FLY;
 	return e;
 }
 

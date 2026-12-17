@@ -2901,6 +2901,22 @@ static void PainFit (ragdoll_t *r, vec3_t *to, int part, float rot[3][3], vec3_t
 	VectorAdd (pos, ct, pos);
 }
 
+// A tail or fin near the floor isn't a foot. Check the current movement
+// state so changing to swimming or flight also drops an existing plant.
+static qboolean CanPlantFeet (int entnum)
+{
+	edict_t	*e;
+
+	if (!sv.active || entnum < 1 || entnum >= sv.num_edicts)
+		return false;
+	e = EDICT_NUM (entnum);
+	if (e->free || ((int)e->v.flags & (FL_FLY | FL_SWIM)))
+		return false;
+	if (e->v.movetype == MOVETYPE_FLY || e->v.movetype == MOVETYPE_NOCLIP)
+		return false;
+	return e->v.waterlevel < 2;
+}
+
 /*
 ================
 PainStart
@@ -2915,7 +2931,7 @@ static void PainStart (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int first, 
 	float	srot[3][3], rot[3][3], a[3][3], tilt, most, len, big;
 	vec3_t	sroot, shead, root, head, d, way, bendway[PAIN_FRAMES], fallway[PAIN_FRAMES];
 	int		f, n, pose, top;
-	qboolean	fall = false;
+	qboolean	fall = false, walking = CanPlantFeet (r->entnum);
 
 	r->painfirst = -1;
 	if (!r->chainlen)
@@ -2937,7 +2953,7 @@ static void PainStart (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int first, 
 		tilt = RAD2DEG (acosf (Clamp (a[2][2], -1, 1)));
 		most = max (most, tilt);
 		// A standing flinch can twist the root well past the fall angle.
-		if (tilt > PAIN_FALL && shead[2] - head[2] > 10)
+		if (tilt > PAIN_FALL && (!walking || shead[2] - head[2] > 10))
 			fall = true;
 
 		// the head on its own, for a fall; from the hips, for a bend
@@ -3311,6 +3327,12 @@ static void LiveFeet (ragdoll_t *r, float dt)
 	vec3_t	d;
 	float	dist, weight;
 
+	if (!CanPlantFeet (r->entnum))
+	{
+		memset (r->plant, 0, sizeof(r->plant));
+		return;
+	}
+
 	for (i=0 ; i<r->numparts ; i++)
 		if (r->plant[i] > 0)
 		{
@@ -3345,7 +3367,8 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 	int			i, j, part, core = p->gibcore, hops[RAG_MAXPARTS];
 	qboolean	changed;
 
-	LivePlant (r);
+	if (CanPlantFeet (r->entnum))
+		LivePlant (r);
 	severity = Clamp (2.5f * damage / max (vitality[r->entnum], 20), 0, 1);
 
 	part = core;
