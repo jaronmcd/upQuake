@@ -108,6 +108,8 @@ For world lighting, `r_pixellight 1` shades on the texture grid and
 
 With Smooth animation on, the OpenGL renderer advances the player's axe and gun run cycles by horizontal distance traveled. Walking slows the steps. As movement stops, the player settles into the standing pose with both feet down. Full-speed running keeps the original timing. This changes only how the player looks.
 
+The stock third-person player also blends between firing poses. Each shot starts immediately, with slight variation in how quickly the player recoils and settles. Aim, firing rate and first-person weapon animations stay unchanged.
+
 ### Sound
 
 | Menu label | Setting | Values |

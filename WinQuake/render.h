@@ -77,6 +77,7 @@ typedef struct entity_s
 	int						lerppose[2];
 	double					lerpstart;
 	float					lerpinterval;
+	float					shotvariation, lerpbias;	// timing within a firing sequence
 	double					lerpseen;		// cl.time it was last drawn
 	double					viewseen;		// and drawn in the view, not as a shadow
 

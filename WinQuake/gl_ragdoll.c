@@ -2037,7 +2037,7 @@ static qboolean ShownPose (entity_t *ent, model_t *model, int *pose0, int *pose1
 	}
 	*pose0 = ent->lerppose[0];
 	*pose1 = ent->lerppose[1];
-	*blend = Clamp ((cl.time - ent->lerpstart) / ent->lerpinterval, 0, 1);
+	*blend = R_AliasBlend (ent);
 	return true;
 }
 
@@ -4811,7 +4811,7 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 	{
 		const byte	*vp = R_HeldParts (r->model);
 		vec3_t		flashmove;
-		qboolean	flash;
+		qboolean	flash, hideflash;
 		int			kind;
 
 		LiveDrawVerts (r, r->drawverts);
@@ -4820,6 +4820,7 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 		// show it (R_HeldLiving), its own gun's flash moved out to its barrel
 		pose->heldok = vp && r->held && R_HeldLiving (r->model, r->held, r->pose1, r->drawverts,
 			pose->heldplace, flashmove, &flash);
+		hideflash = vp && !pose->heldok && R_HeldFlashOff (r->model, r->pose0, r->pose1);
 
 		VectorSet (pose->mins, 1e9, 1e9, 1e9);
 		VectorSet (pose->maxs, -1e9, -1e9, -1e9);
@@ -4840,6 +4841,8 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 		{
 			kind = pose->heldok ? vp[tris[i].vertindex[0]] : HP_BODY;
 			pose->visible[i] = kind != HP_GUN && (kind != HP_FLASH || flash);
+			if (hideflash && vp[tris[i].vertindex[0]] == HP_FLASH)
+				pose->visible[i] = false;
 			for (j=0 ; j<3 ; j++)
 			{
 				VectorCopy (r->drawverts[tris[i].vertindex[j]], pose->corners[i][j]);

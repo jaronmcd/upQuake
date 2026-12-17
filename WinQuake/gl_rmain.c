@@ -383,6 +383,49 @@ static int R_PoseFrame (aliashdr_t *hdr, int pose)
 	return -1;
 }
 
+// Keep the firing pose on the shot. Interpolate the kick, recovery and
+// return to movement using the player's original frames. Pick a small
+// timing variation once per shot, independent of the game's random stream.
+static qboolean R_PlayerShot (entity_t *e, char *from, char *to)
+{
+	static const struct { char *name; int count, kickend; } shots[] = {
+		{"shotatt", 6, 3}, {"rockatt", 6, 2}, {"nailatt", 2, 2}, {"light", 2, 2}
+	};
+	int		i, len, a, b;
+	unsigned	seed;
+
+	for (i=0 ; i<sizeof(shots)/sizeof(shots[0]) ; i++)
+	{
+		len = strlen (shots[i].name);
+		if (Q_strncasecmp (from, shots[i].name, len))
+			continue;
+		a = R_FrameNumber (from, len);
+		if (a < 1 || a > shots[i].count || !R_HeldParts (e->model))
+			return false;
+		b = Q_strncasecmp (to, shots[i].name, len) ? -1 : R_FrameNumber (to, len);
+		if (a == 1)
+		{
+			seed = (unsigned)(e->msgtime * 1000) ^ ((unsigned)(e - cl_entities) * 0x9e3779b9u);
+			seed = (seed ^ (seed >> 16)) * 0x7feb352du;
+			e->shotvariation = ((seed >> 24) / 255.0f - 0.5f) * 0.32f;
+		}
+		if (b == a + 1 && b <= shots[i].count)
+		{
+			// More of the movement early in the kick, less on the return.
+			e->lerpbias = (b <= shots[i].kickend ? 0.65f : 0.12f) + e->shotvariation;
+			return true;
+		}
+		if ((a == shots[i].count || shots[i].count == 2)
+			&& (!Q_strncasecmp (to, "stand", 5) || !Q_strncasecmp (to, "rockrun", 7)))
+		{
+			e->lerpbias = 0.5f + e->shotvariation;
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
+
 /*
 =============
 R_AliasSnaps
@@ -404,7 +447,12 @@ static qboolean R_AliasSnaps (entity_t *e, aliashdr_t *hdr, int frompose, int to
 		return (cl_entities[CL_ViewBody ()].effects & EF_MUZZLEFLASH)
 			|| !R_ViewWeaponBlends (e->model, hdr, from, to);
 	if (!Q_strcasecmp (e->model->name, "progs/player.mdl"))
+	{
+		if (e > cl_entities && e <= cl_entities + cl.maxclients
+			&& R_PlayerShot (e, hdr->frames[from].name, hdr->frames[to].name))
+			return false;
 		return !R_PlayerBlends (hdr->frames[from].name, hdr->frames[to].name);
+	}
 	return (e->effects & EF_MUZZLEFLASH) != 0;
 }
 
@@ -563,6 +611,17 @@ static void R_PlayerWalk (entity_t *e, aliashdr_t *hdr, int base, qboolean reset
 	*blend = e->walkphase - i;
 }
 
+// Bias changes the timing inside a frame without moving either endpoint.
+// The live rig must sample the same curve when a hit interrupts a shot.
+float R_AliasBlend (entity_t *e)
+{
+	float f = (cl.time - e->lerpstart) / e->lerpinterval;
+
+	if (f <= 0 || f >= 1)
+		return f <= 0 ? 0 : 1;
+	return f + e->lerpbias * f * (1 - f);
+}
+
 /*
 =============
 R_AliasLerp
@@ -578,7 +637,7 @@ cvar_t	r_lerpmodels = {"r_lerpmodels", "1", true};
 void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *blend)
 {
 	int			frame, pose, numposes, base = -1;
-	float		interval, f;
+	float		interval;
 	qboolean	reset;
 
 	frame = e->frame;
@@ -599,6 +658,7 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 
 	if (reset)
 	{
+		e->shotvariation = e->lerpbias = 0;
 		e->lerpmodel = e->model;
 		e->lerppose[0] = e->lerppose[1] = pose;
 		e->lerpstart = cl.time;
@@ -606,6 +666,7 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 	}
 	else if (pose != e->lerppose[1])
 	{
+		e->lerpbias = 0;
 		if (R_AliasSnaps (e, hdr, e->lerppose[1], frame))
 			e->lerppose[0] = pose;
 		else
@@ -614,10 +675,9 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 		e->lerpstart = cl.time;
 		e->lerpinterval = interval;
 	}
-	f = (cl.time - e->lerpstart) / e->lerpinterval;
 	*pose0 = e->lerppose[0];
 	*pose1 = e->lerppose[1];
-	*blend = f < 0 ? 0 : f > 1 ? 1 : f;
+	*blend = R_AliasBlend (e);
 	if (*blend == 1)
 		*pose0 = *pose1;
 
@@ -722,10 +782,14 @@ extern	int				lightds, lightdt;
 void GL_DrawAliasShadow (aliashdr_t *paliashdr, int pose0, int pose1, float blend)
 {
 	trivertx_t	*verts, *verts1;
+	const byte	*skip = NULL;
 	int		*order;
 	vec3_t	point;
 	float	height, lheight;
-	int		count, k;
+	int		count, k, strip;
+
+	if (pose0 != pose1 && !Q_strcasecmp (currententity->model->name, "progs/player.mdl"))
+		skip = R_HeldFlashOff (currententity->model, pose0, pose1);
 
 	lheight = currententity->origin[2] - lightspot[2];
 
@@ -737,12 +801,20 @@ void GL_DrawAliasShadow (aliashdr_t *paliashdr, int pose0, int pose1, float blen
 
 	height = -lheight + 1.0;
 
-	while (1)
+	for (strip=0 ; ; strip++)
 	{
 		// get the vertex count and primitive type
 		count = *order++;
 		if (!count)
 			break;		// done
+		if (skip && skip[strip])
+		{
+			count = abs (count);
+			order += 2 * count;
+			verts += count;
+			verts1 += count;
+			continue;
+		}
 		if (count < 0)
 		{
 			count = -count;
