@@ -205,6 +205,11 @@ typedef struct
 	qboolean	driven;						// the targets have been fitted once
 	vec3_t		animlin[RAG_MAXPARTS], animang[RAG_MAXPARTS];	// how fast the animation moves each
 
+	// Sole contacts at the hit, in world space.
+	vec3_t		plantpose[MAX_RAGVERTS];
+	int			sole[RAG_MAXPARTS];
+	float		plant[RAG_MAXPARTS];
+
 	// pain frames turned toward the hit (PAIN BY DIRECTION)
 	vec3_t		steerpos[RAG_MAXPARTS];		// where each part is steered: its fit, turned
 	float		steerrot[RAG_MAXPARTS][3][3];
@@ -2931,7 +2936,8 @@ static void PainStart (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int first, 
 		MatMulTranspose (rot, srot, a);		// the root from standing
 		tilt = RAD2DEG (acosf (Clamp (a[2][2], -1, 1)));
 		most = max (most, tilt);
-		if (tilt > PAIN_FALL)
+		// A standing flinch can twist the root well past the fall angle.
+		if (tilt > PAIN_FALL && shead[2] - head[2] > 10)
 			fall = true;
 
 		// the head on its own, for a fall; from the hips, for a bend
@@ -3254,6 +3260,74 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	return r;
 }
 
+// The automatic rigs have no named feet. Look for low parts in the
+// standing pose, then test their actual soles at the instant of impact.
+static void LivePlant (ragdoll_t *r)
+{
+	entity_t	*ent = &cl_entities[r->entnum];
+	aliashdr_t	*hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	int			i, v, low, pose = StandPose (hdr);
+	float		bottom = 1e9f;
+	vec3_t		from, to;
+	trace_t		tr;
+
+	CapturePose (ent, hdr, pose, pose, 0, standverts);
+	for (v=0 ; v<r->numverts ; v++)
+		bottom = min (bottom, standverts[v][2]);
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		if (r->plant[i] > 0 || i == r->profile->gibcore || i == r->profile->trunk)
+			continue;
+		low = -1;
+		for (v=0 ; v<r->numverts ; v++)
+			if (r->influence[v].part[0] == i && standverts[v][2] < bottom + 5
+				&& (low < 0 || r->animverts[v][2] < r->animverts[low][2]))
+				low = v;
+		if (low < 0)
+			continue;
+		VectorCopy (r->animverts[low], from);
+		VectorCopy (from, to);
+		from[2] += 4;
+		to[2] -= 2;
+		CL_CameraTrace (from, to, &tr);
+		if (tr.startsolid || tr.fraction == 1 || tr.plane.normal[2] < 0.7f)
+			continue;
+		r->sole[i] = low;
+		r->plant[i] = 1;
+		for (v=0 ; v<r->numverts ; v++)
+			if (r->influence[v].part[0] == i)
+			{
+				VectorCopy (r->animverts[v], r->plantpose[v]);
+				r->plantpose[v][2] += tr.endpos[2] - r->animverts[low][2];
+			}
+	}
+}
+
+// Release once the animation takes a step. Never catch the same foot
+// again on the return swing. A fall must be free to carry both feet.
+static void LiveFeet (ragdoll_t *r, float dt)
+{
+	int		i, v;
+	vec3_t	d;
+	float	dist, weight;
+
+	for (i=0 ; i<r->numparts ; i++)
+		if (r->plant[i] > 0)
+		{
+			v = r->sole[i];
+			VectorSubtract (r->animverts[v], r->plantpose[v], d);
+			dist = Length (d);
+			if (r->plant[i] < 1 || dist > 10 || fabsf (d[2]) > 4 || (r->painfirst >= 0 && r->painfall)
+				|| (r->painfirst < 0 && cl.time - r->lasthittime > 0.22)
+				|| cl.time - r->lasthittime > 1.5)
+				r->plant[i] = max (0, r->plant[i] - dt * 10);
+
+			// Limit the pull on the joint as the body moves away.
+			weight = r->plant[i] * 6 / max (6, dist);
+			VectorMA (r->steerpos[i], -weight, d, r->steerpos[i]);
+		}
+}
+
 /*
 ================
 LiveHit
@@ -3271,6 +3345,7 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 	int			i, j, part, core = p->gibcore, hops[RAG_MAXPARTS];
 	qboolean	changed;
 
+	LivePlant (r);
 	severity = Clamp (2.5f * damage / max (vitality[r->entnum], 20), 0, 1);
 
 	part = core;
@@ -3440,6 +3515,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	// pain frames turned toward the hit, inside those limits
 	CPU_Begin (CPU_PAIN);
 	PainSteer (r, ent, hdr, PainFollow (r, ent, hdr));
+	LiveFeet (r, dt);
 	if (r->painweight > 0)
 		for (i=0 ; i<r->numjoints ; i++)
 		{
@@ -3594,6 +3670,17 @@ static void LiveDrawVerts (ragdoll_t *r, vec3_t *out)
 		{
 			ApplyXform (&parts[inf->part[k]], r->animverts[v], p);
 			VectorMA (sum, inf->weight[k], p, sum);
+		}
+		// Hold the sole after skinning so even a rolling shin can't lift
+		// the toes. Taper up the shin and let large impulses break free.
+		i = inf->part[0];
+		if (r->plant[i] > 0)
+		{
+			float height = r->plantpose[v][2] - r->plantpose[r->sole[i]][2];
+			float w = r->plant[i] * Clamp ((16 - height) / 12, 0, 1);
+			VectorSubtract (r->plantpose[v], sum, p);
+			w *= Clamp ((12 - Length (p)) / 6, 0, 1);
+			VectorMA (sum, w, p, sum);
 		}
 		for (k=0 ; k<3 ; k++)
 			out[v][k] = sum[k] + (r->animverts[v][k] - sum[k]) * f;
