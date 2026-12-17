@@ -109,6 +109,8 @@ extern qboolean	r_modelcubed;
 // gl_ragdoll.c
 void Rag_Init (void);
 void Rag_NewMap (void);
+void Rag_PlayerAim (int entnum, const vec3_t dir);
+qboolean Rag_LightningMuzzle (entity_t *ent, vec3_t point, vec3_t out);
 void Rag_ProcessEvents (void);
 void Rag_Update (float dt);
 qboolean Rag_HidesEntity (int entnum);		// a ragdoll stands in for it, or it's eaten (R_PieceGone)

@@ -47,6 +47,7 @@ cvar_t	cl_killcam = {"cl_killcam", "0", true};					// follow your own body when 
 cvar_t	cl_hitreactions = {"cl_hitreactions", "1", true};		// living monsters react to hits
 cvar_t	cl_liverigs = {"cl_liverigs", "8", true};		// the living kept on their rigs, nearest first; 0 only while hit
 cvar_t	cl_playerfeet = {"cl_playerfeet", "1", true};	// adapt walking feet to terrain
+cvar_t	cl_playeraim = {"cl_playeraim", "1", true};		// third-person aim and weapon recoil
 cvar_t	cl_playeridle = {"cl_playeridle", "1", true};	// breathing and shifting at rest
 cvar_t	cl_playerlean = {"cl_playerlean", "1", true};	// movement of the live player's upper body
 cvar_t	cl_playerinertia = {"cl_playerinertia", "1", true};	// carry motion across changes of action
@@ -103,6 +104,13 @@ typedef struct
 
 typedef struct
 {
+	int			pose, run[6], weapon;
+	float		phase, stride, weight, age, bias, variation, yawbias;
+	qboolean	flash, showflash;
+} fire_t;
+
+typedef struct
+{
 	unsigned	legs, firstleg;
 	int			foot[2], hips;
 	int			stand[2];		// gun and axe reference poses
@@ -117,6 +125,7 @@ typedef struct
 	vec3_t		drift;
 	byte		legheight[MAX_RAGVERTS];	// ankle to hip in the standing pose
 	swim_t		swim;
+	fire_t		fire;
 } balance_t;
 
 #define	MAX_RAGWEAPONS	4
@@ -338,6 +347,24 @@ typedef struct
 } pelletgroup_t;
 
 static pelletgroup_t	pellets[MAX_SCOREBOARD];
+
+// Keep QuakeC's chosen direction for this shot, including auto-aim.
+// The renderer never writes back to the player or to the trace.
+static struct
+{
+	double time;
+	vec3_t dir;
+	int weapon;
+} playeraim[MAX_SCOREBOARD];
+
+void Rag_PlayerAim (int entnum, const vec3_t dir)
+{
+	if (entnum < 1 || entnum > svs.maxclients || entnum > MAX_SCOREBOARD)
+		return;
+	playeraim[entnum-1].time = sv.time;
+	playeraim[entnum-1].weapon = EDICT_NUM (entnum)->v.weapon;
+	VectorCopy (dir, playeraim[entnum-1].dir);
+}
 
 static void PlayerImpact (raghit_t *hit, int n, edict_t *inflictor, edict_t *attacker)
 {
@@ -3610,9 +3637,17 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 	b->legs = legs;
 	b->settle = 1;
 	SwimArm (r);
+	b->fire.pose = -1;
+	for (i=0 ; i<6 ; i++)
+		b->fire.run[i] = -1;
 	b->stand[0] = b->stand[1] = -1;
 	for (i=0 ; i<hdr->numframes ; i++)
 	{
+		char *name = hdr->frames[i].name;
+		if (!Q_strcasecmp (name, "shotatt1"))
+			b->fire.pose = hdr->frames[i].firstpose;
+		if (!Q_strncasecmp (name, "rockrun", 7) && name[7] >= '1' && name[7] <= '6' && !name[8])
+			b->fire.run[name[7]-'1'] = hdr->frames[i].firstpose;
 		if (!Q_strcasecmp (hdr->frames[i].name, "stand1"))
 			b->stand[0] = hdr->frames[i].firstpose;
 		if (!Q_strcasecmp (hdr->frames[i].name, "axstnd1"))
@@ -3623,6 +3658,233 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 			b->legheight[v] = 255 * Clamp ((standverts[v][2] - bottom - 4) / 20, 0, 1);
 		else
 			b->legheight[v] = 255;
+}
+
+// The stock attack frames include stationary legs. Continue the last
+// visible stride underneath them, then give it back to the run loop.
+static void FiringStride (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, edict_t *e,
+	qboolean attack, float dt)
+{
+	balance_t *b = &r->balance;
+	fire_t *f = &b->fire;
+	vec3_t d;
+	entity_t level;
+	float speed, step, amount;
+	int i, j, v;
+
+	if (!CanPlantFeet (r->entnum) || !((int)e->v.flags & FL_ONGROUND))
+	{
+		f->stride = 0;
+		return;
+	}
+	speed = hypotf (e->v.velocity[0], e->v.velocity[1]);
+	f->stride = attack ? 1 : max (0, f->stride - dt / 0.12f);
+	if (!f->stride)
+	{
+		for (i=0 ; i<6 ; i++)
+			if (r->pose0 == f->run[i])
+				f->phase = i + (r->pose0 == r->pose1 ? 0 : r->blend);
+		return;
+	}
+	step = min (speed, 320) * dt / 32;
+	if (speed < 280)
+	{
+		float yaw = DEG2RAD (ent->angles[YAW]);
+		if (cosf (yaw) * e->v.velocity[0] + sinf (yaw) * e->v.velocity[1] < -0.35f * speed)
+			step = -step;
+	}
+	f->phase = fmodf (f->phase + step + 6, 6);
+	i = (int)f->phase;
+	j = (i + 1) % 6;
+	if (f->run[i] < 0 || f->run[j] < 0 || b->stand[0] < 0)
+		return;
+	// Looking up or down must not rotate the feet through the floor.
+	level = *ent;
+	level.angles[PITCH] = level.angles[ROLL] = 0;
+	CapturePose (&level, hdr, f->run[i], f->run[j], f->phase - i, standverts);
+	amount = Clamp ((speed - 16) / 112, 0, 1);
+	amount *= amount * (3 - 2 * amount);
+	if (amount < 1)
+		CapturePose (&level, hdr, b->stand[0], b->stand[0], 0, painverts);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		unsigned part = 1u << r->influence[v].part[0];
+		if (!(part & b->legs) && !(part & (1u << b->hips)))
+			continue;
+		if (amount < 1)
+		{
+			VectorSubtract (standverts[v], painverts[v], d);
+			VectorMA (painverts[v], amount, d, standverts[v]);
+		}
+		VectorSubtract (standverts[v], r->animverts[v], d);
+		VectorMA (r->animverts[v], f->stride, d, r->animverts[v]);
+	}
+}
+
+// Rotate a point in shotatt1 about the shoulder line. Keep the grip,
+// both hands and muzzle on the same rigid transform.
+static void AimPoint (vec3_t origin, vec3_t forward, vec3_t side,
+	float c, float sn, float pull, vec3_t point, vec3_t out)
+{
+	float x = point[0] + 5, z = point[2] - 14;
+
+	VectorMA (origin, x * c - z * sn - 5 - pull * c, forward, out);
+	VectorMA (out, point[1], side, out);
+	out[2] += 14 + x * sn + z * c - pull * sn;
+}
+
+// Beams are built before the physics step. Use the same current aim
+// here as on the lightning gun, whose recoil is in the shoulder only.
+qboolean Rag_LightningMuzzle (entity_t *ent, vec3_t point, vec3_t out)
+{
+	int n = ent - cl_entities;
+	ragdoll_t *r = Rag_ForEntity (n);
+	edict_t *e;
+	float yaw, pitch;
+	vec3_t forward, side;
+
+	if (!r || !r->live || !r->kept || !r->balance.legs || r->balance.fire.pose < 0
+		|| !ENHANCED (cl_playeraim) || !ENHANCED (r_lerpmodels) || !sv.active
+		|| n < 1 || n >= sv.num_edicts || r->painwaiting || r->painfirst >= 0)
+		return false;
+	e = EDICT_NUM (n);
+	if ((int)e->v.weapon != IT_LIGHTNING || (!(ent->effects & EF_MUZZLEFLASH)
+		&& !e->v.button0 && r->balance.fire.weight < 1))
+		return false;
+	yaw = DEG2RAD (e->v.v_angle[YAW]);
+	pitch = DEG2RAD (-e->v.v_angle[PITCH]);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	VectorSet (side, -forward[1], forward[0], 0);
+	AimPoint (ent->origin, forward, side, cosf (pitch), sinf (pitch), 0, point, out);
+	return true;
+}
+
+// Use shotatt1's two-handed grip as the reference for all guns. The
+// server tilts the whole player by only a third of the view pitch.
+// Aim the arms independently about the shoulder line, then let the
+// chest absorb the kick slightly later than the hands.
+static void PlayerFire (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int oldpose, float dt)
+{
+	balance_t *b = &r->balance;
+	fire_t *f = &b->fire;
+	edict_t *e;
+	entity_t ref;
+	const byte *parts;
+	char name[16];
+	vec3_t forward, side, d, p;
+	float pitch, yaw, rise, back, duration, t, kick, body;
+	float angle[3], c[3], sn[3], pull[3];
+	int i = r->entnum - 1, v, weapon;
+	qboolean attack, flash, first;
+
+	if (!r->kept || !ENHANCED (cl_playeraim) || !ENHANCED (r_lerpmodels)
+		|| !sv.active || i < 0 || i >= MAX_SCOREBOARD || r->entnum >= sv.num_edicts
+		|| f->pose < 0 || dt > 0.1f
+		|| ent->frame < 0 || ent->frame >= hdr->numframes)
+		goto reset;
+	e = EDICT_NUM (r->entnum);
+	weapon = (int)e->v.weapon;
+	switch (weapon)
+	{
+	case IT_SHOTGUN:          rise = 5; back = 2.2f; duration = 0.30f; break;
+	case IT_SUPER_SHOTGUN:    rise = 9; back = 3.4f; duration = 0.42f; break;
+	case IT_NAILGUN:          rise = 2; back = 0.8f; duration = 0.10f; break;
+	case IT_SUPER_NAILGUN:    rise = 3; back = 1.2f; duration = 0.10f; break;
+	case IT_GRENADE_LAUNCHER: rise = 6; back = 2.6f; duration = 0.35f; break;
+	case IT_ROCKET_LAUNCHER:  rise = 8; back = 3.1f; duration = 0.38f; break;
+	case IT_LIGHTNING:        rise = 0; back = 0.4f; duration = 0.10f; break;
+	default: goto reset;
+	}
+	FramePrefix (hdr->frames[ent->frame].name, name);
+	attack = !strcmp (name, "shotatt") || !strcmp (name, "rockatt")
+		|| !strcmp (name, "nailatt") || !strcmp (name, "light");
+	if (!attack && ((!ent->runloop && strcmp (name, "stand")) || r->painwaiting || r->painfirst >= 0))
+		goto reset;
+	flash = attack && (ent->effects & EF_MUZZLEFLASH) != 0;
+	first = attack && (oldpose != r->pose1 || !f->weight)
+		&& hdr->frames[ent->frame].name[strlen (name)] == '1';
+	if (f->weapon != weapon)
+	{
+		f->weapon = weapon;
+		f->weight = f->bias = f->yawbias = 0;
+		f->flash = false;
+		f->age = 1;
+	}
+	if (first || (flash && !f->flash))
+	{
+		unsigned seed = (unsigned)(ent->msgtime * 1000) ^ ((i+1) * 0x9e3779b9u);
+		f->age = 0;
+		f->variation = 0.94f + 0.12f * ((seed ^ (seed >> 8)) & 255) / 255;
+		f->bias = f->yawbias = 0;
+		if (playeraim[i].weapon == weapon && fabs (sv.time - playeraim[i].time) <= host_frametime + 0.001)
+		{
+			float elevation = RAD2DEG (asinf (Clamp (playeraim[i].dir[2], -1, 1)));
+			float azimuth = RAD2DEG (atan2f (playeraim[i].dir[1], playeraim[i].dir[0]));
+			f->bias = remainderf (elevation + e->v.v_angle[PITCH], 360);
+			f->yawbias = remainderf (azimuth - e->v.v_angle[YAW], 360);
+		}
+	}
+	else
+		f->age += dt;
+	f->flash = flash;
+	// Keep the flash visible across fast render frames without retriggering recoil.
+	f->showflash = attack && f->age < 0.045f;
+	FiringStride (r, ent, hdr, e, attack, dt);
+	if (attack || f->age < 0.14f)
+		f->weight = 1;
+	else
+		f->weight = max (0, f->weight - dt / 0.14f);
+	if (!f->weight)
+		return;
+
+	t = Clamp (f->age / duration, 0, 1);
+	kick = t < 0.2f ? t / 0.2f : (1 - t) / 0.8f;
+	kick = kick * kick * (3 - 2 * kick) * f->variation;
+	body = sinf (M_PI * t) * f->variation;
+	yaw = DEG2RAD (e->v.v_angle[YAW] + f->yawbias * (1 - t));
+	pitch = -remainderf (e->v.v_angle[PITCH], 360) + f->bias * (1 - t);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	VectorSet (side, -forward[1], forward[0], 0);
+	// Hands, torso and head share a pivot but recover at different rates.
+	angle[0] = pitch + rise * kick;
+	angle[1] = pitch * 0.35f + rise * body * 0.30f;
+	angle[2] = pitch * 0.65f + rise * body * 0.16f;
+	pull[0] = weapon == IT_LIGHTNING ? 0 : back * kick;
+	pull[1] = back * body * 0.45f;
+	pull[2] = back * body * 0.25f;
+	for (v=0 ; v<3 ; v++)
+	{
+		c[v] = cosf (DEG2RAD (angle[v]));
+		sn[v] = sinf (DEG2RAD (angle[v]));
+	}
+	parts = R_HeldParts (r->model);
+	memset (&ref, 0, sizeof(ref));
+	CapturePose (&ref, hdr, f->pose, f->pose, 0, standverts);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		int part = r->influence[v].part[0];
+		int group = part == r->profile->head ? 2 : part == r->profile->gibcore ? 1 : 0;
+		if ((b->legs & (1u << part)) || part == b->hips)
+			continue;
+		if (parts[v] == HP_FLASH)
+		{
+			if (!f->showflash)
+				continue;
+			group = 0;
+		}
+		AimPoint (ent->origin, forward, side, c[group], sn[group], pull[group], standverts[v], p);
+		VectorSubtract (p, r->animverts[v], d);
+		VectorMA (r->animverts[v], f->weight, d, r->animverts[v]);
+	}
+	// Don't let action inertia move the barrel off the shot.
+	if (!f->age)
+		b->settle = 1;
+	return;
+
+reset:
+	f->weight = f->stride = f->age = 0;
+	f->weapon = 0;
+	f->flash = false;
 }
 
 // A bot can brake and push off again between two walk-speed samples.
@@ -4031,7 +4293,7 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 	yaw = DEG2RAD (ent->angles[YAW]);
 	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
 	VectorSet (side, -forward[1], forward[0], 0);
-	if (ent->walking && speed > 24 && ENHANCED (cl_playerlean))
+	if ((ent->walking || b->fire.stride) && speed > 24 && ENHANCED (cl_playerlean))
 	{
 		across = DotProduct (side, e->v.velocity) / speed;
 		if (DotProduct (forward, e->v.velocity) < -0.35f * speed)
@@ -4149,7 +4411,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 	PlayerStride (r, ent, e, speed, dt);
 	if (ent->runloop && speed >= 280)
 		b->settle = 1;
-	if (!ent->runloop && strncmp (name, "stand", 5) && strncmp (name, "axstnd", 6))
+	if (b->fire.weight || (!ent->runloop && strncmp (name, "stand", 5) && strncmp (name, "axstnd", 6)))
 	{
 		b->idle = 0;
 		VectorClear (b->drift);
@@ -4256,7 +4518,7 @@ static qboolean PlayerBalance (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, flo
 	if (!b->legs)
 		return false;
 	name = ent->frame >= 0 && ent->frame < hdr->numframes ? hdr->frames[ent->frame].name : "";
-	if (!r->kept || !ENHANCED (cl_playerlean) || !ENHANCED (r_lerpmodels)
+	if (!r->kept || b->fire.weight || !ENHANCED (cl_playerlean) || !ENHANCED (r_lerpmodels)
 		|| !CanPlantFeet (r->entnum) || !((int)EDICT_NUM (r->entnum)->v.flags & FL_ONGROUND)
 		|| (!ent->runloop && strncmp (name, "stand", 5) && strncmp (name, "axstnd", 6))
 		|| r->painwaiting || r->painfirst >= 0 || dt > 0.1f)
@@ -4622,6 +4884,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	{
 		PlayerStance (r, ent, hdr, dt);
 		PlayerSwim (r, ent, hdr, dt);
+		PlayerFire (r, ent, hdr, oldpose, dt);
 		PlayerLanding (r, ent, dt);
 		PlayerTurn (r, ent, dt);
 		PlayerMotion (r, ent, hdr, dt);
@@ -4889,6 +5152,18 @@ static void LiveDrawVerts (ragdoll_t *r, vec3_t *out)
 		{
 			ApplyXform (&parts[inf->part[k]], r->animverts[v], p);
 			VectorMA (sum, inf->weight[k], p, sum);
+		}
+		// A shot may interrupt a hit before muscle tone has recovered.
+		// Keep the grip on aim at discharge, releasing it into recoil.
+		if (r->balance.fire.weight && r->balance.fire.age < 0.08f)
+		{
+			int part = inf->part[0];
+			if (part != r->profile->head && part != r->balance.hips
+				&& !(r->balance.legs & (1u << part)))
+			{
+				VectorSubtract (r->animverts[v], sum, p);
+				VectorMA (sum, 1 - r->balance.fire.age / 0.08f, p, sum);
+			}
 		}
 		// Hold the sole after skinning so even a rolling shin can't lift
 		// the toes. Taper up the shin and let large impulses break free.
@@ -5862,6 +6137,11 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 		pose->heldok = vp && r->held && R_HeldLiving (r->model, r->held, r->pose1, r->drawverts,
 			pose->heldplace, flashmove, &flash);
 		hideflash = vp && !pose->heldok && R_HeldFlashOff (r->model, r->pose0, r->pose1);
+		if (r->balance.fire.weight)
+		{
+			flash = r->balance.fire.showflash;
+			hideflash = !flash;
+		}
 
 		VectorSet (pose->mins, 1e9, 1e9, 1e9);
 		VectorSet (pose->maxs, -1e9, -1e9, -1e9);
@@ -6850,6 +7130,7 @@ void Rag_NewMap (void)
 	numevents = 0;
 	memset (lasthit, 0, sizeof(lasthit));
 	memset (pellets, 0, sizeof(pellets));
+	memset (playeraim, 0, sizeof(playeraim));
 	memset (vitality, 0, sizeof(vitality));
 
 	PHYS_Clear ();
@@ -7183,6 +7464,7 @@ void Rag_Init (void)
 	Cvar_RegisterVariable (&cl_hitreactions);
 	Cvar_RegisterVariable (&cl_liverigs);
 	Cvar_RegisterVariable (&cl_playerfeet);
+	Cvar_RegisterVariable (&cl_playeraim);
 	Cvar_RegisterVariable (&cl_playeridle);
 	Cvar_RegisterVariable (&cl_playerlean);
 	Cvar_RegisterVariable (&cl_playerinertia);

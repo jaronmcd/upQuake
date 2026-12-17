@@ -795,6 +795,8 @@ qboolean R_HeldMuzzle (entity_t *e, vec3_t out)
 	}
 	else
 		VectorCopy (gunmuzzle, a);		// the gun the player is built with
+	if (Rag_LightningMuzzle (e, a, out))
+		return true;
 	Turn (m, a, p);
 	VectorAdd (p, t, p);
 
