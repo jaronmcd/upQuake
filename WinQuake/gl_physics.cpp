@@ -450,6 +450,16 @@ extern "C" void PHYS_SetVelocity (int handle, const float linear[3], const float
 		Vec3 (angular[0], angular[1], angular[2]));
 }
 
+// Stabilizing a rig can redistribute the requested masses.
+extern "C" float PHYS_GetMass (int handle)
+{
+	BodyLockRead lock (physics->GetBodyLockInterface (), ToBody (handle));
+	if (!lock.Succeeded () || !lock.GetBody ().IsDynamic ())
+		return 0;
+	float inv = lock.GetBody ().GetMotionProperties ()->GetInverseMass ();
+	return inv > 0 ? 1 / inv : 0;
+}
+
 extern "C" void PHYS_GetVelocity (int handle, float linear[3], float angular[3])
 {
 	BodyInterface	&bi = physics->GetBodyInterface ();

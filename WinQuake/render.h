@@ -77,8 +77,16 @@ typedef struct entity_s
 	int						lerppose[2];
 	double					lerpstart;
 	float					lerpinterval;
+	float					shotvariation, lerpbias;	// timing within a firing sequence
 	double					lerpseen;		// cl.time it was last drawn
 	double					viewseen;		// and drawn in the view, not as a shadow
+
+// Distance-driven walking leaves the normal run interpolation intact.
+	qboolean				runloop, walking, stopping;
+	vec3_t					runorigin;
+	double					runsample;
+	float					rundistance, walkphase, walkblend;
+	int						walkpose[2], standpose;
 
 // smooth stepping movement: monsters move and turn in steps at each think
 // (the server flags them U_NOLERP), so each step glides from where it was

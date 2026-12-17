@@ -1420,6 +1420,9 @@ void PF_aim (void)
 	&& (!teamplay.value || ent->v.team <=0 || ent->v.team != tr.ent->v.team) )
 	{
 		VectorCopy (pr_global_struct->v_forward, G_VECTOR(OFS_RETURN));
+#ifdef GLQUAKE
+		Rag_PlayerAim (NUM_FOR_EDICT (ent), G_VECTOR(OFS_RETURN));
+#endif
 		return;
 	}
 
@@ -1467,6 +1470,9 @@ void PF_aim (void)
 	{
 		VectorCopy (bestdir, G_VECTOR(OFS_RETURN));
 	}
+#ifdef GLQUAKE
+	Rag_PlayerAim (NUM_FOR_EDICT (ent), G_VECTOR(OFS_RETURN));
+#endif
 }
 
 /*

@@ -109,6 +109,8 @@ extern qboolean	r_modelcubed;
 // gl_ragdoll.c
 void Rag_Init (void);
 void Rag_NewMap (void);
+void Rag_PlayerAim (int entnum, const vec3_t dir);
+qboolean Rag_LightningMuzzle (entity_t *ent, vec3_t point, vec3_t out);
 void Rag_ProcessEvents (void);
 void Rag_Update (float dt);
 qboolean Rag_HidesEntity (int entnum);		// a ragdoll stands in for it, or it's eaten (R_PieceGone)
@@ -118,6 +120,7 @@ void R_DrawRagdolls (void);
 void Rag_DrawEntity (int entnum);
 float R_EntityAlpha (entity_t *e);
 void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *blend);
+float R_AliasBlend (entity_t *e);
 void R_DrawAliasCaster (entity_t *e);
 void R_DrawBrushCaster (entity_t *e);
 qboolean R_DrawWorldCaster (vec3_t origin, float radius, qboolean nosky);
@@ -445,6 +448,7 @@ qboolean R_HeldMuzzle (entity_t *e, vec3_t out);
 #define	HP_AXE		2
 #define	HP_FLASH	3
 const byte *R_HeldParts (model_t *m);
+byte *R_HeldFlashOff (model_t *m, int pose0, int pose1);
 qboolean R_HeldPlace (model_t *model, int weapon, vec3_t *verts, float out[3][4]);
 qboolean R_HeldLiving (model_t *model, int weapon, int pose, vec3_t *verts, float place[3][4],
 	vec3_t flashmove, qboolean *flash);

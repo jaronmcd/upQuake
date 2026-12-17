@@ -383,6 +383,49 @@ static int R_PoseFrame (aliashdr_t *hdr, int pose)
 	return -1;
 }
 
+// Keep the firing pose on the shot. Interpolate the kick, recovery and
+// return to movement using the player's original frames. Pick a small
+// timing variation once per shot, independent of the game's random stream.
+static qboolean R_PlayerShot (entity_t *e, char *from, char *to)
+{
+	static const struct { char *name; int count, kickend; } shots[] = {
+		{"shotatt", 6, 3}, {"rockatt", 6, 2}, {"nailatt", 2, 2}, {"light", 2, 2}
+	};
+	int		i, len, a, b;
+	unsigned	seed;
+
+	for (i=0 ; i<sizeof(shots)/sizeof(shots[0]) ; i++)
+	{
+		len = strlen (shots[i].name);
+		if (Q_strncasecmp (from, shots[i].name, len))
+			continue;
+		a = R_FrameNumber (from, len);
+		if (a < 1 || a > shots[i].count || !R_HeldParts (e->model))
+			return false;
+		b = Q_strncasecmp (to, shots[i].name, len) ? -1 : R_FrameNumber (to, len);
+		if (a == 1)
+		{
+			seed = (unsigned)(e->msgtime * 1000) ^ ((unsigned)(e - cl_entities) * 0x9e3779b9u);
+			seed = (seed ^ (seed >> 16)) * 0x7feb352du;
+			e->shotvariation = ((seed >> 24) / 255.0f - 0.5f) * 0.32f;
+		}
+		if (b == a + 1 && b <= shots[i].count)
+		{
+			// More of the movement early in the kick, less on the return.
+			e->lerpbias = (b <= shots[i].kickend ? 0.65f : 0.12f) + e->shotvariation;
+			return true;
+		}
+		if ((a == shots[i].count || shots[i].count == 2)
+			&& (!Q_strncasecmp (to, "stand", 5) || !Q_strncasecmp (to, "rockrun", 7)))
+		{
+			e->lerpbias = 0.5f + e->shotvariation;
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
+
 /*
 =============
 R_AliasSnaps
@@ -404,8 +447,185 @@ static qboolean R_AliasSnaps (entity_t *e, aliashdr_t *hdr, int frompose, int to
 		return (cl_entities[CL_ViewBody ()].effects & EF_MUZZLEFLASH)
 			|| !R_ViewWeaponBlends (e->model, hdr, from, to);
 	if (!Q_strcasecmp (e->model->name, "progs/player.mdl"))
+	{
+		if (e > cl_entities && e <= cl_entities + cl.maxclients
+			&& R_PlayerShot (e, hdr->frames[from].name, hdr->frames[to].name))
+			return false;
 		return !R_PlayerBlends (hdr->frames[from].name, hdr->frames[to].name);
+	}
 	return (e->effects & EF_MUZZLEFLASH) != 0;
+}
+
+// Only retime the player's two complete run loops. A replacement model
+// with different frames or pose groups keeps its own animation.
+static int R_RunBase (aliashdr_t *hdr, int frame)
+{
+	char	*name = hdr->frames[frame].name;
+	int		len, base, i;
+
+	if (!Q_strncasecmp (name, "rockrun", 7))
+		len = 7;
+	else if (!Q_strncasecmp (name, "axrun", 5))
+		len = 5;
+	else
+		return -1;
+	base = frame - R_FrameNumber (name, len) + 1;
+	if (base < 0 || base > frame || frame >= base + 6 || base + 6 > hdr->numframes)
+		return -1;
+	for (i=0 ; i<6 ; i++)
+		if (hdr->frames[base+i].numposes != 1
+			|| Q_strncasecmp (hdr->frames[base+i].name, name, len)
+			|| R_FrameNumber (hdr->frames[base+i].name, len) != i+1)
+			return -1;
+	return base;
+}
+
+// The run can stop between any two poses, including with both feet up.
+// Finish the shorter part of that blend first (at most 30 ms), then
+// lower the feet into the weapon's standing pose over a tenth of a second.
+static void R_PlayerStop (entity_t *e, float dt)
+{
+	float	left;
+
+	if (e->walkpose[1] != e->standpose)
+	{
+		int nearest = e->walkblend >= 0.5f;
+
+		left = e->walkpose[0] == e->walkpose[1] ? 0 : fabsf (nearest - e->walkblend) * 0.06f;
+		if (dt < left)
+		{
+			e->walkblend += (nearest ? dt : -dt) / 0.06f;
+			return;
+		}
+		dt -= left;
+		e->walkpose[0] = e->walkpose[nearest];
+		e->walkpose[1] = e->standpose;
+		e->walkblend = 0;
+	}
+	e->walkblend = fminf (1, e->walkblend + dt * 10);
+}
+
+static int R_PlayerStand (aliashdr_t *hdr, int base)
+{
+	char	*name = !Q_strncasecmp (hdr->frames[base].name, "axrun", 5) ? "axstnd1" : "stand1";
+	int		i;
+
+	for (i=0 ; i<hdr->numframes ; i++)
+		if (hdr->frames[i].numposes == 1 && !Q_strcasecmp (hdr->frames[i].name, name))
+			return hdr->frames[i].firstpose;
+	return -1;
+}
+
+// Leave the server's run timing intact. Only override the displayed
+// poses at walking speeds. Sample several draws together so coordinate
+// rounding and multiple passes in one frame don't change the gait.
+static void R_PlayerWalk (entity_t *e, aliashdr_t *hdr, int base, qboolean reset,
+	int *pose0, int *pose1, float *blend)
+{
+	float	dt = cl.time - e->lerpseen, dx, dy, dist, speed;
+	int		i;
+
+	dx = e->origin[0] - e->runorigin[0];
+	dy = e->origin[1] - e->runorigin[1];
+	dist = sqrtf (dx*dx + dy*dy);
+	VectorCopy (e->origin, e->runorigin);
+	if (reset || !e->runloop || dt < 0 || dist > 100)
+	{
+		e->runloop = base >= 0;
+		e->walking = e->stopping = false;
+		e->rundistance = 0;
+		e->runsample = cl.time;
+		return;
+	}
+
+	if (base < 0)
+	{
+		// Intercept only the return to idle. Attacks, pain, and death
+		// take over immediately, even halfway through a landing.
+		char *name = hdr->frames[e->frame].name;
+		if (Q_strncasecmp (name, "stand", 5) && Q_strncasecmp (name, "axstnd", 6))
+		{
+			e->runloop = e->walking = e->stopping = false;
+			return;
+		}
+		if (!e->stopping)
+		{
+			e->standpose = *pose1;
+			e->stopping = true;
+		}
+	}
+	if (dt > 0)
+		e->rundistance += dist;
+	if (base >= 0 && cl.time - e->runsample >= 0.05)
+	{
+		speed = e->rundistance / (cl.time - e->runsample);
+		e->runsample = cl.time;
+		e->rundistance = 0;
+		// QuakeC can keep cycling the run while friction takes the
+		// last bit of speed away. Don't hold a raised foot there.
+		if (speed < 24 && !e->stopping)
+		{
+			e->standpose = R_PlayerStand (hdr, base);
+			e->stopping = e->standpose >= 0;
+		}
+		else if (speed > 48)
+			e->stopping = false;
+		// Separate thresholds keep a player near the cutoff in one gait.
+		if (speed >= 280)
+			e->walking = false;
+		else if (!e->stopping && !e->walking && speed < 250)
+		{
+			// Start from the pose already on screen, including the
+			// original hold on the first frame of a run.
+			e->walkphase = R_PoseFrame (hdr, *pose0) - base;
+			if (*pose0 != *pose1)
+				e->walkphase += *blend;
+			e->walking = true;
+			dist = 0;
+		}
+	}
+	if (e->stopping)
+	{
+		e->walking = false;
+		R_PlayerStop (e, dt);
+		if (base < 0 && e->walkblend >= 1 && e->walkpose[1] == e->standpose)
+		{
+			e->runloop = e->stopping = false;
+			return;
+		}
+		*pose0 = e->walkpose[0];
+		*pose1 = e->walkpose[1];
+		*blend = e->walkblend;
+		return;
+	}
+	if (!e->walking)
+		return;
+
+	// At 320 units/s a tenth-second pose covers 32 units.
+	if (dt > 0 && dist > 0)
+	{
+		// Backpedal through the same loop in reverse. A lateral
+		// dead zone keeps tiny changes of heading from reversing a strafe.
+		float yaw = e->angles[YAW] * (M_PI / 180);
+		float along = dx * cosf (yaw) + dy * sinf (yaw);
+		e->walkphase += (along < -0.35f * dist ? -dist : dist) / 32;
+	}
+	e->walkphase = fmodf (e->walkphase + 6, 6);
+	i = (int)e->walkphase;
+	*pose0 = hdr->frames[base+i].firstpose;
+	*pose1 = hdr->frames[base+(i+1)%6].firstpose;
+	*blend = e->walkphase - i;
+}
+
+// Bias changes the timing inside a frame without moving either endpoint.
+// The live rig must sample the same curve when a hit interrupts a shot.
+float R_AliasBlend (entity_t *e)
+{
+	float f = (cl.time - e->lerpstart) / e->lerpinterval;
+
+	if (f <= 0 || f >= 1)
+		return f <= 0 ? 0 : 1;
+	return f + e->lerpbias * f * (1 - f);
 }
 
 /*
@@ -422,8 +642,8 @@ cvar_t	r_lerpmodels = {"r_lerpmodels", "1", true};
 
 void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *blend)
 {
-	int			frame, pose, numposes;
-	float		interval, f;
+	int			frame, pose, numposes, base = -1;
+	float		interval;
 	qboolean	reset;
 
 	frame = e->frame;
@@ -444,6 +664,7 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 
 	if (reset)
 	{
+		e->shotvariation = e->lerpbias = 0;
 		e->lerpmodel = e->model;
 		e->lerppose[0] = e->lerppose[1] = pose;
 		e->lerpstart = cl.time;
@@ -451,6 +672,7 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 	}
 	else if (pose != e->lerppose[1])
 	{
+		e->lerpbias = 0;
 		if (R_AliasSnaps (e, hdr, e->lerppose[1], frame))
 			e->lerppose[0] = pose;
 		else
@@ -459,14 +681,26 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 		e->lerpstart = cl.time;
 		e->lerpinterval = interval;
 	}
-	e->lerpseen = cl.time;
-
-	f = (cl.time - e->lerpstart) / e->lerpinterval;
 	*pose0 = e->lerppose[0];
 	*pose1 = e->lerppose[1];
-	*blend = f < 0 ? 0 : f > 1 ? 1 : f;
+	*blend = R_AliasBlend (e);
 	if (*blend == 1)
 		*pose0 = *pose1;
+
+	if (ENHANCED (r_lerpmodels) && !Q_strcasecmp (e->model->name, "progs/player.mdl")
+		&& e > cl_entities && e <= cl_entities + cl.maxclients)
+		base = R_RunBase (hdr, frame);
+	if (base >= 0 || e->runloop)
+	{
+		R_PlayerWalk (e, hdr, base, reset || frame != e->frame, pose0, pose1, blend);
+		if (e->runloop && !e->stopping)
+		{
+			e->walkpose[0] = *pose0;
+			e->walkpose[1] = *pose1;
+			e->walkblend = *blend;
+		}
+	}
+	e->lerpseen = cl.time;
 }
 
 /*
@@ -554,10 +788,14 @@ extern	int				lightds, lightdt;
 void GL_DrawAliasShadow (aliashdr_t *paliashdr, int pose0, int pose1, float blend)
 {
 	trivertx_t	*verts, *verts1;
+	const byte	*skip = NULL;
 	int		*order;
 	vec3_t	point;
 	float	height, lheight;
-	int		count, k;
+	int		count, k, strip;
+
+	if (pose0 != pose1 && !Q_strcasecmp (currententity->model->name, "progs/player.mdl"))
+		skip = R_HeldFlashOff (currententity->model, pose0, pose1);
 
 	lheight = currententity->origin[2] - lightspot[2];
 
@@ -569,12 +807,20 @@ void GL_DrawAliasShadow (aliashdr_t *paliashdr, int pose0, int pose1, float blen
 
 	height = -lheight + 1.0;
 
-	while (1)
+	for (strip=0 ; ; strip++)
 	{
 		// get the vertex count and primitive type
 		count = *order++;
 		if (!count)
 			break;		// done
+		if (skip && skip[strip])
+		{
+			count = abs (count);
+			order += 2 * count;
+			verts += count;
+			verts1 += count;
+			continue;
+		}
 		if (count < 0)
 		{
 			count = -count;

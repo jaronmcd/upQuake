@@ -56,6 +56,7 @@ typedef struct
 	byte		*vertpart;		// HP_ of each vertex
 	byte		*hidegun;		// per strip of the commands: not the gun or the flash
 	byte		*flashonly;		// and the flash alone
+	byte		*hideflash;		// keep the built-in gun, skip its flash
 	heldpose_t	*poses;
 	int			numgun;
 	int			*gunverts;
@@ -285,6 +286,7 @@ static void Analyse (heldmodel_t *hm, aliashdr_t *hdr)
 		hm->numstrips++;
 	hm->hidegun = malloc (hm->numstrips);
 	hm->flashonly = malloc (hm->numstrips);
+	hm->hideflash = malloc (hm->numstrips);
 	at = 0;
 	for (i=0, j=0 ; order[i] ; i += 1 + 2 * count, j++)
 	{
@@ -296,6 +298,7 @@ static void Analyse (heldmodel_t *hm, aliashdr_t *hdr)
 		at += count;
 		hm->hidegun[j] = part == HP_GUN || part == HP_FLASH;
 		hm->flashonly[j] = part != HP_FLASH;
+		hm->hideflash[j] = part == HP_FLASH;
 	}
 
 	// the gun in the reference frame
@@ -661,13 +664,26 @@ static void PlaceMatrix (heldshape_t *s, float m[3][3], vec3_t t, float out[16])
 	out[15] = 1;
 }
 
+byte *R_HeldFlashOff (model_t *m, int pose0, int pose1)
+{
+	heldmodel_t *hm = HeldModel (m);
+
+	// The stock model hides the flash inside the body. Don't draw
+	// it traveling back from the muzzle as the arms recoil.
+	if (hm && pose0 >= 0 && pose0 < hm->numposes && pose1 >= 0 && pose1 < hm->numposes
+		&& hm->poses[pose0].flash && !hm->poses[pose1].flash)
+		return hm->hideflash;
+	return NULL;
+}
+
 /*
 ================
 R_HeldBegin
 
 Whether an entity shown in these poses holds a weapon of its own: if so,
 the strips of its gun and flash are left out of it (gl_aliasskip), and
-R_HeldDraw draws what's in their place
+R_HeldDraw draws what's in their place. For the built-in gun the same
+call pair can hide just the flash as it goes out.
 ================
 */
 qboolean R_HeldBegin (entity_t *e, aliashdr_t *hdr, int pose0, int pose1, float blend)
@@ -675,7 +691,12 @@ qboolean R_HeldBegin (entity_t *e, aliashdr_t *hdr, int pose0, int pose1, float 
 	if (e == &cl.viewent || !(cur.hm = HeldModel (e->model)))
 		return false;
 	cur.shape = ShapeFor (R_HeldWeapon (e));
-	if (!cur.shape || !GunMotion (cur.hm, pose0, pose1, blend, cur.m, cur.t))
+	if (!cur.shape)
+	{
+		gl_aliasskip = R_HeldFlashOff (e->model, pose0, pose1);
+		return gl_aliasskip != NULL;
+	}
+	if (!GunMotion (cur.hm, pose0, pose1, blend, cur.m, cur.t))
 		return false;
 	cur.flash = cur.hm->poses[pose1].flash;
 	cur.pose0 = pose0;
@@ -774,6 +795,8 @@ qboolean R_HeldMuzzle (entity_t *e, vec3_t out)
 	}
 	else
 		VectorCopy (gunmuzzle, a);		// the gun the player is built with
+	if (Rag_LightningMuzzle (e, a, out))
+		return true;
 	Turn (m, a, p);
 	VectorAdd (p, t, p);
 
