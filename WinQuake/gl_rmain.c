@@ -432,6 +432,42 @@ static int R_RunBase (aliashdr_t *hdr, int frame)
 	return base;
 }
 
+// The run can stop between any two poses, including with both feet up.
+// Finish the shorter part of that blend first (at most 30 ms), then
+// lower the feet into the weapon's standing pose over a tenth of a second.
+static void R_PlayerStop (entity_t *e, float dt)
+{
+	float	left;
+
+	if (e->walkpose[1] != e->standpose)
+	{
+		int nearest = e->walkblend >= 0.5f;
+
+		left = e->walkpose[0] == e->walkpose[1] ? 0 : fabsf (nearest - e->walkblend) * 0.06f;
+		if (dt < left)
+		{
+			e->walkblend += (nearest ? dt : -dt) / 0.06f;
+			return;
+		}
+		dt -= left;
+		e->walkpose[0] = e->walkpose[nearest];
+		e->walkpose[1] = e->standpose;
+		e->walkblend = 0;
+	}
+	e->walkblend = fminf (1, e->walkblend + dt * 10);
+}
+
+static int R_PlayerStand (aliashdr_t *hdr, int base)
+{
+	char	*name = !Q_strncasecmp (hdr->frames[base].name, "axrun", 5) ? "axstnd1" : "stand1";
+	int		i;
+
+	for (i=0 ; i<hdr->numframes ; i++)
+		if (hdr->frames[i].numposes == 1 && !Q_strcasecmp (hdr->frames[i].name, name))
+			return hdr->frames[i].firstpose;
+	return -1;
+}
+
 // Leave the server's run timing intact. Only override the displayed
 // poses at walking speeds. Sample several draws together so coordinate
 // rounding and multiple passes in one frame don't change the gait.
@@ -445,26 +481,51 @@ static void R_PlayerWalk (entity_t *e, aliashdr_t *hdr, int base, qboolean reset
 	dy = e->origin[1] - e->runorigin[1];
 	dist = sqrtf (dx*dx + dy*dy);
 	VectorCopy (e->origin, e->runorigin);
-	if (base < 0 || reset || !e->runloop || dt < 0 || dist > 100)
+	if (reset || !e->runloop || dt < 0 || dist > 100)
 	{
 		e->runloop = base >= 0;
-		e->walking = false;
+		e->walking = e->stopping = false;
 		e->rundistance = 0;
 		e->runsample = cl.time;
 		return;
 	}
 
+	if (base < 0)
+	{
+		// Intercept only the return to idle. Attacks, pain, and death
+		// take over immediately, even halfway through a landing.
+		char *name = hdr->frames[e->frame].name;
+		if (Q_strncasecmp (name, "stand", 5) && Q_strncasecmp (name, "axstnd", 6))
+		{
+			e->runloop = e->walking = e->stopping = false;
+			return;
+		}
+		if (!e->stopping)
+		{
+			e->standpose = *pose1;
+			e->stopping = true;
+		}
+	}
 	if (dt > 0)
 		e->rundistance += dist;
-	if (cl.time - e->runsample >= 0.05)
+	if (base >= 0 && cl.time - e->runsample >= 0.05)
 	{
 		speed = e->rundistance / (cl.time - e->runsample);
 		e->runsample = cl.time;
 		e->rundistance = 0;
+		// QuakeC can keep cycling the run while friction takes the
+		// last bit of speed away. Don't hold a raised foot there.
+		if (speed < 24 && !e->stopping)
+		{
+			e->standpose = R_PlayerStand (hdr, base);
+			e->stopping = e->standpose >= 0;
+		}
+		else if (speed > 48)
+			e->stopping = false;
 		// Separate thresholds keep a player near the cutoff in one gait.
 		if (speed >= 280)
 			e->walking = false;
-		else if (!e->walking && speed < 250)
+		else if (!e->stopping && !e->walking && speed < 250)
 		{
 			// Start from the pose already on screen, including the
 			// original hold on the first frame of a run.
@@ -475,6 +536,20 @@ static void R_PlayerWalk (entity_t *e, aliashdr_t *hdr, int base, qboolean reset
 			dist = 0;
 		}
 	}
+	if (e->stopping)
+	{
+		e->walking = false;
+		R_PlayerStop (e, dt);
+		if (base < 0 && e->walkblend >= 1 && e->walkpose[1] == e->standpose)
+		{
+			e->runloop = e->stopping = false;
+			return;
+		}
+		*pose0 = e->walkpose[0];
+		*pose1 = e->walkpose[1];
+		*blend = e->walkblend;
+		return;
+	}
 	if (!e->walking)
 		return;
 
@@ -483,8 +558,8 @@ static void R_PlayerWalk (entity_t *e, aliashdr_t *hdr, int base, qboolean reset
 		e->walkphase += dist / 32;
 	e->walkphase = fmodf (e->walkphase + 6, 6);
 	i = (int)e->walkphase;
-	*pose0 = e->walkpose[0] = hdr->frames[base+i].firstpose;
-	*pose1 = e->walkpose[1] = hdr->frames[base+(i+1)%6].firstpose;
+	*pose0 = hdr->frames[base+i].firstpose;
+	*pose1 = hdr->frames[base+(i+1)%6].firstpose;
 	*blend = e->walkphase - i;
 }
 
@@ -550,7 +625,15 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 		&& e > cl_entities && e <= cl_entities + cl.maxclients)
 		base = R_RunBase (hdr, frame);
 	if (base >= 0 || e->runloop)
-		R_PlayerWalk (e, hdr, base, reset, pose0, pose1, blend);
+	{
+		R_PlayerWalk (e, hdr, base, reset || frame != e->frame, pose0, pose1, blend);
+		if (e->runloop && !e->stopping)
+		{
+			e->walkpose[0] = *pose0;
+			e->walkpose[1] = *pose1;
+			e->walkblend = *blend;
+		}
+	}
 	e->lerpseen = cl.time;
 }
 

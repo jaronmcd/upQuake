@@ -2028,11 +2028,11 @@ static qboolean ShownPose (entity_t *ent, model_t *model, int *pose0, int *pose1
 {
 	if (ent->model != model || ent->lerpmodel != model || cl.time - ent->lerpseen > 0.1)
 		return false;
-	if (ent->walking)
+	if (ent->walking || ent->stopping)
 	{
 		*pose0 = ent->walkpose[0];
 		*pose1 = ent->walkpose[1];
-		*blend = ent->walkphase - (int)ent->walkphase;
+		*blend = ent->walkblend;
 		return true;
 	}
 	*pose0 = ent->lerppose[0];
