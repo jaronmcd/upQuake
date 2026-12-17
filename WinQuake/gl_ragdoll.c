@@ -1961,11 +1961,16 @@ static qboolean ShownPose (entity_t *ent, model_t *model, int *pose0, int *pose1
 {
 	if (ent->model != model || ent->lerpmodel != model || cl.time - ent->lerpseen > 0.1)
 		return false;
+	if (ent->walking)
+	{
+		*pose0 = ent->walkpose[0];
+		*pose1 = ent->walkpose[1];
+		*blend = ent->walkphase - (int)ent->walkphase;
+		return true;
+	}
 	*pose0 = ent->lerppose[0];
 	*pose1 = ent->lerppose[1];
-	// A run only advances with movement. Capture the exact stride seen.
-	*blend = ent->running ? ent->runphase - (int)ent->runphase
-		: Clamp ((cl.time - ent->lerpstart) / ent->lerpinterval, 0, 1);
+	*blend = Clamp ((cl.time - ent->lerpstart) / ent->lerpinterval, 0, 1);
 	return true;
 }
 

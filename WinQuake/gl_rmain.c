@@ -432,39 +432,60 @@ static int R_RunBase (aliashdr_t *hdr, int frame)
 	return base;
 }
 
-// At Quake's 320 units/s a tenth-second pose covers 32 units. Measure
-// the rendered path so remote players and bots use the same clock. Keep
-// the phase through weapon changes, and never advance twice for shadows.
-static void R_PlayerRun (entity_t *e, aliashdr_t *hdr, int frame, int base, qboolean reset)
+// Leave the server's run timing intact. Only override the displayed
+// poses at walking speeds. Sample several draws together so coordinate
+// rounding and multiple passes in one frame don't change the gait.
+static void R_PlayerWalk (entity_t *e, aliashdr_t *hdr, int base, qboolean reset,
+	int *pose0, int *pose1, float *blend)
 {
-	float	dt = cl.time - e->lerpseen, dx, dy, dist, advance;
+	float	dt = cl.time - e->lerpseen, dx, dy, dist, speed;
 	int		i;
 
 	dx = e->origin[0] - e->runorigin[0];
 	dy = e->origin[1] - e->runorigin[1];
 	dist = sqrtf (dx*dx + dy*dy);
-	if (reset || !e->running || dist > 100)
-	{
-		e->runphase = frame - base;
-		e->runremainder = 0;
-	}
-	else if (dt > 0 && dist > 0)
-	{
-		// Network coordinates round to eighths. Carry a little excess
-		// across the speed cap so rounding doesn't slow a steady run.
-		dist += e->runremainder;
-		advance = fminf (dist, dt * 320);
-		e->runremainder = fminf (dist - advance, 0.25f);
-		e->runphase += advance / 32;
-		if (e->runphase >= 6)
-			e->runphase -= 6;
-	}
 	VectorCopy (e->origin, e->runorigin);
-	i = (int)e->runphase;
-	e->lerppose[0] = hdr->frames[base+i].firstpose;
-	e->lerppose[1] = hdr->frames[base+(i+1)%6].firstpose;
-	e->lerpinterval = 0.1f;
-	e->lerpstart = cl.time;
+	if (base < 0 || reset || !e->runloop || dt < 0 || dist > 100)
+	{
+		e->runloop = base >= 0;
+		e->walking = false;
+		e->rundistance = 0;
+		e->runsample = cl.time;
+		return;
+	}
+
+	if (dt > 0)
+		e->rundistance += dist;
+	if (cl.time - e->runsample >= 0.05)
+	{
+		speed = e->rundistance / (cl.time - e->runsample);
+		e->runsample = cl.time;
+		e->rundistance = 0;
+		// Separate thresholds keep a player near the cutoff in one gait.
+		if (speed >= 280)
+			e->walking = false;
+		else if (!e->walking && speed < 250)
+		{
+			// Start from the pose already on screen, including the
+			// original hold on the first frame of a run.
+			e->walkphase = R_PoseFrame (hdr, *pose0) - base;
+			if (*pose0 != *pose1)
+				e->walkphase += *blend;
+			e->walking = true;
+			dist = 0;
+		}
+	}
+	if (!e->walking)
+		return;
+
+	// At 320 units/s a tenth-second pose covers 32 units.
+	if (dt > 0)
+		e->walkphase += dist / 32;
+	e->walkphase = fmodf (e->walkphase + 6, 6);
+	i = (int)e->walkphase;
+	*pose0 = e->walkpose[0] = hdr->frames[base+i].firstpose;
+	*pose1 = e->walkpose[1] = hdr->frames[base+(i+1)%6].firstpose;
+	*blend = e->walkphase - i;
 }
 
 /*
@@ -501,16 +522,7 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 		|| cl.time - e->lerpseen > 0.25 || cl.time < e->lerpstart
 		|| numposes > 1;
 
-	if (ENHANCED (r_lerpmodels) && !Q_strcasecmp (e->model->name, "progs/player.mdl")
-		&& e > cl_entities && e <= cl_entities + cl.maxclients)
-		base = R_RunBase (hdr, frame);
-
-	if (base >= 0)
-	{
-		R_PlayerRun (e, hdr, frame, base, reset);
-		e->lerpmodel = e->model;
-	}
-	else if (reset)
+	if (reset)
 	{
 		e->lerpmodel = e->model;
 		e->lerppose[0] = e->lerppose[1] = pose;
@@ -519,15 +531,7 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 	}
 	else if (pose != e->lerppose[1])
 	{
-		// Settle from the nearest stride pose when the player stops.
-		// Shots, pain and death still start on their exact server frame.
-		if (e->running && (!Q_strncasecmp (hdr->frames[frame].name, "stand", 5)
-			|| !Q_strncasecmp (hdr->frames[frame].name, "axstnd", 6)))
-		{
-			if (e->runphase - (int)e->runphase >= 0.5f)
-				e->lerppose[0] = e->lerppose[1];
-		}
-		else if (R_AliasSnaps (e, hdr, e->lerppose[1], frame))
+		if (R_AliasSnaps (e, hdr, e->lerppose[1], frame))
 			e->lerppose[0] = pose;
 		else
 			e->lerppose[0] = e->lerppose[1];
@@ -535,16 +539,19 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 		e->lerpstart = cl.time;
 		e->lerpinterval = interval;
 	}
-	e->running = base >= 0;
-	e->lerpseen = cl.time;
-
-	f = e->running ? e->runphase - (int)e->runphase
-		: (cl.time - e->lerpstart) / e->lerpinterval;
+	f = (cl.time - e->lerpstart) / e->lerpinterval;
 	*pose0 = e->lerppose[0];
 	*pose1 = e->lerppose[1];
 	*blend = f < 0 ? 0 : f > 1 ? 1 : f;
 	if (*blend == 1)
 		*pose0 = *pose1;
+
+	if (ENHANCED (r_lerpmodels) && !Q_strcasecmp (e->model->name, "progs/player.mdl")
+		&& e > cl_entities && e <= cl_entities + cl.maxclients)
+		base = R_RunBase (hdr, frame);
+	if (base >= 0 || e->runloop)
+		R_PlayerWalk (e, hdr, base, reset, pose0, pose1, blend);
+	e->lerpseen = cl.time;
 }
 
 /*

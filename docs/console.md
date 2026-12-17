@@ -106,7 +106,7 @@ For world lighting, `r_pixellight 1` shades on the texture grid and
 | Smooth animation | `r_lerpmodels` | Toggle |
 | Smooth movement | `r_lerpmove` | Toggle |
 
-With Smooth animation on, the OpenGL renderer advances the player's axe and gun run cycles by horizontal distance traveled. At 320 units per second the player runs at the original animation rate. Slower movement slows the steps, and stopping blends into the standing pose. This changes only how the player looks.
+With Smooth animation on, the OpenGL renderer advances the player's axe and gun run cycles by horizontal distance traveled. Walking slows the steps. Full-speed running and standing use the original animation timing. This changes only how the player looks.
 
 ### Sound
 
