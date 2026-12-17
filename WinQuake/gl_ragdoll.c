@@ -98,7 +98,6 @@ typedef struct
 	unsigned	arm;
 	int			shoulder;
 	float		yaw, trail;
-	int			stand[2];		// gun and axe
 	float		weight, phase, effort, pitch, roll, upper;
 } swim_t;
 
@@ -106,6 +105,7 @@ typedef struct
 {
 	unsigned	legs, firstleg;
 	int			foot[2], hips;
+	int			stand[2];		// gun and axe reference poses
 	qboolean	tracking;
 	vec3_t		velocity, lean, lag, shift;
 	float		descent, landing, landtime, takeoff;
@@ -3072,6 +3072,13 @@ static void PainStart (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, int first, 
 	r->painfirst = -1;
 	if (!r->chainlen)
 		PainChain (r, hdr);
+	// A weapon switch can change the reference stance on the same rig.
+	if (r->balance.legs)
+	{
+		int axe = !Q_strncasecmp (hdr->frames[first].name, "ax", 2);
+		pose = r->balance.stand[axe];
+		r->standpose = pose >= 0 ? pose : StandPose (hdr);
+	}
 	top = r->chain[r->chainlen - 1];
 
 	CapturePose (ent, hdr, r->standpose, r->standpose, 0, standverts);
@@ -3262,15 +3269,30 @@ static void PainSteer (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float w)
 		MatMulTranspose (t, rz, turned[0]);
 	}
 	MatMulTranspose (turned[0], A[0], D[0]);
+	if (r->balance.legs && !r->painfall)
+	{
+		// Limit the change from the authored flinch, not the flinch
+		// itself. A hit opposite the original bend can otherwise turn
+		// the torso through twice the bend angle.
+		float angle, limit = DEG2RAD (10 + 14 * r->hitseverity);
+		RotVec (D[0], d);
+		angle = Length (d);
+		if (angle > 0.0001f)
+		{
+			ScaleRot (D[0], limit * tanhf (angle / limit) / angle, D[0]);
+			MatMul (D[0], A[0], turned[0]);
+		}
+	}
 
 	// up the spine
 	for (k=1 ; k<n ; k++)
 	{
 		at = r->chain[k];
 		below = r->chain[k-1];
-		if (r->painfall)
+		if (r->painfall || r->balance.legs)
 		{
-			// on the part below as drawn
+			// Preserve the player's animated neck angle as the chest
+			// turns. The live joint still responds to the impulse.
 			MatTransposeMul (A[k-1], A[k], L);
 			MatMul (turned[k-1], L, turned[k]);
 		}
@@ -3588,13 +3610,13 @@ static void PlayerBalanceInit (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr)
 	b->legs = legs;
 	b->settle = 1;
 	SwimArm (r);
-	b->swim.stand[0] = b->swim.stand[1] = -1;
+	b->stand[0] = b->stand[1] = -1;
 	for (i=0 ; i<hdr->numframes ; i++)
 	{
 		if (!Q_strcasecmp (hdr->frames[i].name, "stand1"))
-			b->swim.stand[0] = hdr->frames[i].firstpose;
+			b->stand[0] = hdr->frames[i].firstpose;
 		if (!Q_strcasecmp (hdr->frames[i].name, "axstnd1"))
-			b->swim.stand[1] = hdr->frames[i].firstpose;
+			b->stand[1] = hdr->frames[i].firstpose;
 	}
 	for (v=0 ; v<r->numverts ; v++)
 		if (legs & (1u << r->influence[v].part[0]))
@@ -3665,8 +3687,8 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 	if (!swimming && !s->weight)
 		return;
 	FramePrefix (hdr->frames[ent->frame].name, name);
-	pose = s->stand[!strncmp (name, "ax", 2)];
-	if (s->stand[0] < 0 || s->stand[1] < 0 || r->painwaiting || r->painfirst >= 0 || strstr (name, "pain"))
+	pose = b->stand[!strncmp (name, "ax", 2)];
+	if (b->stand[0] < 0 || b->stand[1] < 0 || r->painwaiting || r->painfirst >= 0 || strstr (name, "pain"))
 	{
 		s->weight = 0;
 		return;
@@ -3722,11 +3744,11 @@ static void PlayerSwim (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt)
 	sr = sinf (s->roll + shoulder);
 	// The two stances lead with opposite feet. Center both kicks
 	// without blending the weapon or hands between stances.
-	CapturePose (ent, hdr, s->stand[0], s->stand[1], 0.5f, legs);
+	CapturePose (ent, hdr, b->stand[0], b->stand[1], 0.5f, legs);
 	if (moving)
 	{
 		CapturePose (ent, hdr, pose, pose, 0, standverts);
-		if (pose == s->stand[1] && s->arm)
+		if (pose == b->stand[1] && s->arm)
 			SwimStroke (r, forward, side, stroke);
 	}
 	for (v=0 ; v<r->numverts ; v++)
