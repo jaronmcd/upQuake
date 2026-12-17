@@ -73,9 +73,9 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   the listener and the explosion are underwater, `snd_underwater` and
   `snd_reverb` also control two low echoes. Set either to `0` to mute them.
 - `r_waterwarp` controls underwater distortion and the brief ripple across
-  the view when you surface. A submerged rocket or grenade blast bends
-  the view in two expanding pulses. Set `r_waterwarp 0` to disable these
-  distortions while keeping the surface waves.
+  the view when you surface. A submerged rocket or grenade blast sends out
+  a luminous pressure wave followed by two weaker waves timed to the
+  echoes. Set `r_waterwarp 0` to disable these effects while keeping the surface waves.
 
 Sediment, bubbles and blood follow the map's water currents. In still
 water they drift gently. This effect leaves player movement unchanged.
