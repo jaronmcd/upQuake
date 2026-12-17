@@ -262,6 +262,7 @@ typedef struct
 	vec3_t		dir;
 	vec3_t		point;
 	qboolean	known;
+	qboolean	located;		// a direct hit with a measured line of impact
 } raghit_t;
 
 typedef enum {REV_DEATH, REV_GIB, REV_BODYQUE, REV_RESPAWN, REV_BLAST, REV_SHOT, REV_HIT} ragevtype_t;
@@ -292,6 +293,51 @@ static ragevent_t	events[MAX_RAGEVENTS];
 static int			numevents;
 static raghit_t		lasthit[MAX_EDICTS];
 static float		vitality[MAX_EDICTS];		// most health seen: how hard a hit is
+
+// FireBullets reports one damage total after several traces. Its last
+// trace may even have missed. Keep the center of the hits on each player.
+typedef struct
+{
+	double	time;
+	int		attacker, count;
+	vec3_t	start, sum;
+} pelletgroup_t;
+
+static pelletgroup_t	pellets[MAX_SCOREBOARD];
+
+static void PlayerImpact (raghit_t *hit, int n, edict_t *inflictor, edict_t *attacker)
+{
+	pelletgroup_t	*g = &pellets[n-1];
+	char	*caller = pr_xfunction ? PR_GetString (pr_xfunction->s_name) : "";
+	vec3_t	dir;
+
+	if (!strcmp (caller, "ApplyMultiDamage") && g->count && g->time == sv.time
+		&& g->attacker == NUM_FOR_EDICT (attacker))
+	{
+		VectorScale (g->sum, 1.0f / g->count, hit->point);
+		VectorSubtract (hit->point, g->start, dir);
+		g->count = 0;
+	}
+	else if (inflictor != attacker && inflictor->v.movetype == MOVETYPE_FLYMISSILE
+		&& strcmp (caller, "T_RadiusDamage"))
+	{
+		VectorCopy (inflictor->v.velocity, dir);
+		if (DotProduct (dir, dir) == 0)
+			return;
+		VectorCopy (inflictor->v.origin, hit->point);
+	}
+	else
+	{
+		hit->located = inflictor == attacker && inflictor != sv.edicts
+			&& PROG_TO_EDICT (pr_global_struct->trace_ent) == EDICT_NUM (n);
+		return;
+	}
+	if (VectorNormalize (dir) > 0)
+	{
+		VectorCopy (dir, hit->dir);
+		hit->located = true;
+	}
+}
 
 static void EdictCenter (edict_t *e, vec3_t out)
 {
@@ -374,6 +420,8 @@ static void Rag_FunctionHook (prhook_t hook)
 			if (ev)
 			{
 				ev->hit = lasthit[n];
+				if (n >= 1 && n <= svs.maxclients && n <= MAX_SCOREBOARD)
+					PlayerImpact (&ev->hit, n, G_EDICT (OFS_PARM1), G_EDICT (OFS_PARM2));
 				ev->damage = G_FLOAT (OFS_PARM3);
 			}
 		}
@@ -455,7 +503,26 @@ static void Rag_TraceHook (float *start, float *end, edict_t *hit)
 	R_WoundsTrace (start, end, hit);
 	name = PR_GetString (pr_xfunction->s_name);
 	if (!strcmp (name, "FireBullets"))
-		R_LiquidShot (start, end, R_HasQuad (NUM_FOR_EDICT (PROG_TO_EDICT (pr_global_struct->self))));
+	{
+		int attacker = NUM_FOR_EDICT (PROG_TO_EDICT (pr_global_struct->self));
+		int n = hit ? NUM_FOR_EDICT (hit) : 0;
+
+		R_LiquidShot (start, end, R_HasQuad (attacker));
+		if (n >= 1 && n <= svs.maxclients && n <= MAX_SCOREBOARD && ENHANCED (cl_hitreactions))
+		{
+			pelletgroup_t *g = &pellets[n-1];
+			if (!g->count || g->time != sv.time || g->attacker != attacker)
+			{
+				g->time = sv.time;
+				g->attacker = attacker;
+				g->count = 0;
+				VectorCopy (start, g->start);
+				VectorClear (g->sum);
+			}
+			VectorAdd (g->sum, end, g->sum);
+			g->count++;
+		}
+	}
 	// one that struck a wall: where, for its mark (gl_marks.c)
 	if ((!strcmp (name, "FireBullets") || !strcmp (name, "W_FireAxe")) && hit && !hit->v.takedamage)
 		R_MarkTrace (start, end);
@@ -2303,7 +2370,7 @@ RayPart
 Where a segment first enters any part box of a body, as a fraction
 ================
 */
-static float RayPart (ragdoll_t *r, vec3_t start, vec3_t end, int *partout)
+static float RayPart (ragdoll_t *r, vec3_t start, vec3_t end, int *partout, float margin)
 {
 	float	q[4], m[3][3], s[3], d[3], tmin, tmax, t1, t2, best = 2, x;
 	vec3_t	pos, delta, dir;
@@ -2327,14 +2394,15 @@ static float RayPart (ragdoll_t *r, vec3_t start, vec3_t end, int *partout)
 		tmax = 1;
 		for (k=0 ; k<3 ; k++)
 		{
+			float extent = r->half[i][k] + margin;
 			if (fabs (d[k]) < 1e-6f)
 			{
-				if (s[k] < -r->half[i][k] || s[k] > r->half[i][k])
+				if (s[k] < -extent || s[k] > extent)
 					break;
 				continue;
 			}
-			t1 = (-r->half[i][k] - s[k]) / d[k];
-			t2 = (r->half[i][k] - s[k]) / d[k];
+			t1 = (-extent - s[k]) / d[k];
+			t2 = (extent - s[k]) / d[k];
 			if (t1 > t2)
 			{
 				x = t1;
@@ -2379,7 +2447,7 @@ static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind)
 		r = &ragdolls[i];
 		if (!r->active || r->live)		// the living get theirs from T_Damage
 			continue;
-		f = RayPart (r, start, end, &part);
+		f = RayPart (r, start, end, &part, 0);
 		if (f < best)
 		{
 			best = f;
@@ -3285,12 +3353,13 @@ static ragdoll_t *Rag_StartLive (int entnum)
 
 // The automatic rigs have no named feet. Look for low parts in the
 // standing pose, then test their actual soles at the instant of impact.
-static void LivePlant (ragdoll_t *r)
+static unsigned LivePlant (ragdoll_t *r)
 {
 	entity_t	*ent = &cl_entities[r->entnum];
 	aliashdr_t	*hdr = (aliashdr_t *)Mod_Extradata (r->model);
 	int			i, v, low, pose = StandPose (hdr);
 	float		bottom = 1e9f;
+	unsigned	feet = 0;
 	vec3_t		from, to;
 	trace_t		tr;
 
@@ -3299,7 +3368,7 @@ static void LivePlant (ragdoll_t *r)
 		bottom = min (bottom, standverts[v][2]);
 	for (i=0 ; i<r->numparts ; i++)
 	{
-		if (r->plant[i] > 0 || i == r->profile->gibcore || i == r->profile->trunk)
+		if (i == r->profile->gibcore || i == r->profile->trunk)
 			continue;
 		low = -1;
 		for (v=0 ; v<r->numverts ; v++)
@@ -3307,6 +3376,9 @@ static void LivePlant (ragdoll_t *r)
 				&& (low < 0 || r->animverts[v][2] < r->animverts[low][2]))
 				low = v;
 		if (low < 0)
+			continue;
+		feet |= 1u << i;
+		if (r->plant[i] > 0)
 			continue;
 		VectorCopy (r->animverts[low], from);
 		VectorCopy (from, to);
@@ -3324,6 +3396,38 @@ static void LivePlant (ragdoll_t *r)
 				r->plantpose[v][2] += tr.endpos[2] - r->animverts[low][2];
 			}
 	}
+	return feet;
+}
+
+// Follow each player's foot toward the hips. Stop before the legs meet
+// so a planted leg never stiffens the swinging one through the pelvis.
+static void PlayerLegs (ragdoll_t *r, unsigned feet, unsigned *legs, unsigned *support)
+{
+	const rprofile_t *p = r->profile;
+	unsigned	branch, shared = 0;
+	int			i, j, at, depth;
+
+	*legs = *support = 0;
+	for (i=0 ; i<r->numparts ; i++)
+		if (feet & (1u << i))
+		{
+			branch = 0;
+			at = i;
+			for (depth=0 ; depth<r->numparts && at != p->gibcore ; depth++)
+			{
+				branch |= 1u << at;
+				j = HangsFrom (p, at);
+				if (j < 0)
+					break;
+				at = p->joints[j].proximal;
+			}
+			shared |= *legs & branch;
+			*legs |= branch;
+			if (r->plant[i] >= 0.75f)
+				*support |= branch;
+		}
+	*legs &= ~shared;
+	*support &= ~shared;
 }
 
 // Release once the animation takes a step. Never catch the same foot
@@ -3370,12 +3474,14 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 {
 	const rprofile_t	*p = r->profile;
 	float		severity, f, best, drop, dv, q[4];
+	float		transfer = 1, local = 1;
+	unsigned	feet = 0, legs = 0, support = 0;
 	vec3_t		start, end, point, impulse, pos, d;
 	int			i, j, part, core = p->gibcore, hops[RAG_MAXPARTS];
-	qboolean	changed;
+	qboolean	changed, located = false;
 
 	if (CanPlantFeet (r->entnum))
-		LivePlant (r);
+		feet = LivePlant (r);
 	severity = Clamp (2.5f * damage / max (vitality[r->entnum], 20), 0, 1);
 
 	part = core;
@@ -3384,11 +3490,23 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 		// the part the shot crosses first, or the one nearest a blast
 		VectorMA (hit->point, -96, hit->dir, start);
 		VectorMA (hit->point, 96, hit->dir, end);
-		f = RayPart (r, start, end, &part);
+		located = hit->located && !Q_strcasecmp (r->model->name, "progs/player.mdl");
+		f = RayPart (r, start, end, &part, 0);
+		// The fitted boxes leave small gaps at the joints. Only for
+		// confirmed player hits, allow a two-unit margin on a miss.
+		if (f > 1 && located)
+			f = RayPart (r, start, end, &part, 2);
 		if (f <= 1)
 		{
 			VectorSubtract (end, start, d);
 			VectorMA (start, f, d, point);
+		}
+		else if (located)
+		{
+			// A hull hit well clear of the mesh has no reliable
+			// lever arm. Push the center without wrenching a limb.
+			PHYS_GetTransform (r->body[core], point, q);
+			located = false;
 		}
 		else
 		{
@@ -3406,19 +3524,43 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 			}
 		}
 
+		// Keep a limb hit local. A supporting leg passes more of the
+		// load to the trunk, while a free leg can move with the blow.
+		if (located)
+		{
+			PlayerLegs (r, feet, &legs, &support);
+			if (legs & (1u << part))
+			{
+				transfer = support & (1u << part) ? 0.75f : 0.4f;
+				local = support & (1u << part) ? 0.6f : 0.85f;
+			}
+			else if (part == p->head)
+				local = 0.7f;
+			else if (part != core)
+				transfer = 0.65f;
+		}
+
 		// shoved where it lands, and the body a little with it
 		dv = 80 + 260 * severity;
-		VectorScale (hit->dir, PART_MASS * dv, impulse);
+		VectorScale (hit->dir, PART_MASS * dv * local, impulse);
 		PHYS_AddImpulse (r->body[part], impulse, point);
-		VectorScale (hit->dir, PART_MASS * 80 * severity, impulse);
+		VectorScale (hit->dir, PART_MASS * 80 * severity * transfer, impulse);
 		PHYS_GetTransform (r->body[core], pos, q);
+		if (located && part != core)
+		{
+			// A shoulder hit turns the chest. Limit the lever arm even
+			// for a hit at the hand or foot.
+			VectorSubtract (point, pos, d);
+			f = min (0.35f, 5 / max (1, Length (d)));
+			VectorMA (pos, f, d, pos);
+		}
 		PHYS_AddImpulse (r->body[core], impulse, pos);
 
 		// and the pain frames it brings on turned its way
 		VectorSet (r->hitdir, hit->dir[0], hit->dir[1], 0);
 		if (VectorNormalize (r->hitdir) > 0.2f && cl_painturn.value)
 		{
-			r->hitseverity = severity;
+			r->hitseverity = severity * transfer;
 			r->painwaiting = true;
 		}
 	}
@@ -3449,13 +3591,19 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 	for (i=0 ; i<r->numparts ; i++)
 	{
 		drop = severity * (hops[i] == 0 ? 0.85f : hops[i] == 1 ? 0.55f : hops[i] == 2 ? 0.35f : 0.2f);
+		if (support & (1u << i))
+			drop *= i == part ? 0.65f : 0.35f;
+		else if (hops[i] > 1)
+			drop *= transfer;
 		r->tone[i] = min (r->tone[i], 1 - drop);
 		r->hold[i] = max (r->hold[i], cl.time + 0.04 + 0.1 * severity);
 	}
 	r->recover = max (0.3f + 0.4f * severity, cl.time - r->lasthittime < 0.5 ? r->recover : 0);
 	r->lasthittime = cl.time;
 	r->fade = 0;
-	Con_DPrintf ("hit reaction: part %i, damage %.0f, severity %.2f\n", part, damage, severity);
+	Con_DPrintf ("hit reaction: part %i, damage %.0f, severity %.2f, %s, transfer %.2f\n",
+		part, damage, severity, !located ? "general" : support & (1u << part) ? "stance leg"
+		: legs & (1u << part) ? "free leg" : part == p->head ? "head" : part == core ? "trunk" : "limb", transfer);
 }
 
 /*
@@ -5657,6 +5805,7 @@ void Rag_NewMap (void)
 	}
 	numevents = 0;
 	memset (lasthit, 0, sizeof(lasthit));
+	memset (pellets, 0, sizeof(pellets));
 	memset (vitality, 0, sizeof(vitality));
 
 	PHYS_Clear ();
