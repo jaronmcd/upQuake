@@ -2,6 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
+Modified 2026-12-18 for enhanced lighting.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
