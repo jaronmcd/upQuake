@@ -97,6 +97,8 @@ live**, **Light once a texel**, and **Glints**.
 | Menu label | Setting | Values |
 | --- | --- | --- |
 | Lighting | `r_enhancedlighting` | Toggle |
+| Auto Color | `r_lamphue` | `0` off, `0.6` default, up to `1.2` for stronger color |
+| Fire flicker | `r_fireflicker` | `0` off, `1` default, up to `2` |
 | Sunlight | `r_sun` | `0` to `1.6` |
 | Sky light | `r_skylight` | `0` to `2` |
 | Light on models | `r_modellight` | Toggle |
@@ -104,6 +106,7 @@ live**, **Light once a texel**, and **Glints**.
 | Shadowed lights | `r_shadowlights` | `0`, `2`, `4`, `6`, `8`. On macOS use `0`, `1`, or `2`. |
 | Every light live | `r_livelights` | Toggle |
 | Light once a texel | `r_texellight` | Toggle. Requires OpenGL 4.3 and cube-map arrays. |
+| Contact shadows | `r_contactshadows` | `0` off, `1` default, up to `2` |
 | Shadows of flashes | `r_flashshadows` | Toggle |
 | Bounce of flashes | `r_flashbounce` | `0` to `2` |
 | Bounce off doors | `r_bouncemovers` | Toggle |
@@ -113,8 +116,45 @@ live**, **Light once a texel**, and **Glints**.
 | Worn edges | `r_wornedges` | `0` to `2` |
 | Roundness | `r_reliefround` | `0` square, `1` round, `2` rounder, `3` roundest |
 
+**Auto Color** gives uncolored map lights a tint from nearby fixtures,
+lava, slime and walls. Small patches of glow have less influence than
+a nearby light panel. The slider also controls how much local material
+color appears in reflected light. Explicit light colors and the colors
+of torches, flames and fluorescent lights stay fixed. Leaving the menu
+rebuilds the lighting once, which may briefly pause the game.
+
+Use `r_lightinfo 8` to inspect the eight nearest lights and their color
+sources. Set `r_walltint 0` to ignore wall tint when choosing lamp colors.
+
+Torch and flame lights spread their light more evenly within their original
+radius. Fire flicker varies each flame independently and smooths the two
+standard Quake flicker patterns. White flames and flames with a map-defined
+color keep their hue. Set `r_fireflicker 0` to keep the softer falloff and
+use only the map's own animation. Switches and custom sequences keep their
+original timing at every setting.
+
 For world lighting, `r_pixellight 1` shades on the texture grid and
 `r_pixellight 0` gives smooth shading.
+
+`r_shadowsourceradius 4` (default) softens moving shadows from map lights.
+Edges stay sharper near the object casting the shadow. Doors, lifts and
+crushers gradually cover a lamp as they pass through it. Set the radius
+to `0` for sharper shadows and fewer shadow samples.
+
+Contact shadows gently darken visible corners and places where objects
+meet the floor or a wall. They use the current view's depth buffer, so
+objects outside the view have no effect. The Full preset sets them to
+`1` and Balanced turns them off to save GPU time.
+
+With Every light live enabled, lights close to moving surfaces get priority
+for dynamic shadows, even when viewed from a distance. Highlights and
+texture relief on moving surfaces follow the lights that reach them.
+
+With Bounce off doors enabled, reflected light blends as doors and lifts
+move. The warm glow on nearby walls also follows how much lava the moving
+floor exposes. `r_lavalight` controls the strength of the glow and defaults
+to `1`. Rotating surfaces keep their baked reflected light.
+Set `r_bouncemovers 0` to skip the background updates during movement.
 
 ### Liquids
 

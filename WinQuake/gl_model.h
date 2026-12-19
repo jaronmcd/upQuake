@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -174,6 +174,7 @@ typedef struct msurface_s
 	float		*enh_dir;		// [surfsize*4]: where its light comes from, summed by how much, and how much in all
 	byte		enh_styles[ENH_MAXSTYLES];
 	float		enh_cached[ENH_MAXSTYLES];	// style scales in the lightmap now
+	struct brushbounce_s *brushbounce;	// filtered reflection on a moving brush face
 	float		*enh_points;	// [surfsize*3]: where each sample's bounce rays left from, in its model
 	unsigned short	*enh_seen;	// [surfsize*ENH_RAYS]: how far each went before it struck something
 	float		*enh_fade;		// [1+surfsize*3]: how much is still to come in (1 to 0), then the bounce it

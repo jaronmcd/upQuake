@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-17 for underwater shadow bounds.
+Modified 2026-12-17 for underwater shadow bounds and 2026-12-18 for moving lights.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -59,9 +59,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // table of them all and a list of each surface's lights, with a cube of
 // the static world drawn for every light once the bake is in, as fine as
 // the slots' (all of them in one texture).  So none waits for one, and a
-// light's shadows are the same wherever they're seen from: nothing changes
-// cubes as the view moves, and nothing fades.  Lights beyond the slots
-// that something moves near get cubes of what moves too, in the moving
+// light's static shadows stay the same wherever they're seen from.
+// Lights beyond the slots can get cubes of what moves too, in the moving
 // array's layers after the slots', drawn only in the faces that hold a
 // moving thing and face the view.  A light that's off, or out of the view,
 // is left out of the lists sent and does no work.  The bake then keeps the
@@ -91,7 +90,8 @@ cvar_t	r_livelights = {"r_livelights", "1", true};		// every map light drawn liv
 #define	SHADOW_HOLD		1.5			// seconds a light chosen stays, so the choice doesn't flicker
 #define	LIVE_CUBE		256			// a live light's cube's faces, texels a side, if the atlas holds them all
 #define	LIVE_ATLAS		16384		// the atlas's width and height, at most
-#define	MOVING_EXTRA	8			// cubes of what moves for live lights beyond the slots
+#define	MOVING_ACTIVE	8			// live lights beyond the slots
+#define	MOVING_EXTRA	(MOVING_ACTIVE + 2)	// room to overlap fading shadows
 #define	MOVING_LAYERS	(SHADOW_SLOTS + MOVING_EXTRA)	// in the array of them
 
 static PFNGLGENFRAMEBUFFERSPROC			qglGenFramebuffers;
@@ -102,6 +102,7 @@ static PFNGLBINDRENDERBUFFERPROC		qglBindRenderbuffer;
 static PFNGLRENDERBUFFERSTORAGEPROC		qglRenderbufferStorage;
 static PFNGLFRAMEBUFFERRENDERBUFFERPROC	qglFramebufferRenderbuffer;
 static PFNGLCHECKFRAMEBUFFERSTATUSPROC	qglCheckFramebufferStatus;
+static PFNGLCOPYIMAGESUBDATAPROC qglCopyImageSubData;
 static PFNGLFRAMEBUFFERTEXTURELAYERPROC	qglFramebufferTextureLayer;
 static PFNGLTEXIMAGE3DPROC				qglTexImage3D;
 
@@ -153,7 +154,7 @@ static shslot_t		slots[SHADOW_SLOTS];
 typedef struct
 {
 	int				light;			// -1: none
-	double			chosen;			// realtime something last moved in its reach
+	qboolean		wanted;			// keep drawing until the shadow has faded
 	qboolean		facefilled[6];	// something drawn in that face last time
 } shextra_t;
 
@@ -169,6 +170,8 @@ typedef struct
 	vec3_t		center;
 	float		radius;
 	qboolean	unseen;		// the player in the first person
+	qboolean	movingbrush, inview;
+	vec3_t		halfsize;
 	qboolean	moving;		// it moved between the server's last two updates
 } caster_t;
 
@@ -194,7 +197,7 @@ static int			numlightleafs;
 
 // the sun
 #define	SUN_EXTENT		3072		// units across its map
-#define	SUN_CELL		512			// its static map moves in steps this big
+#define	SUN_CELL		513			// its static map moves in steps this big
 static GLuint		sunstatic, sundynamic, sundepth;
 static int			sunsize, sundepthsize;
 static float		sunstrength;			// fades in and out
@@ -211,7 +214,7 @@ static byte			*leafsky;		// leaves with sky: sunlight can reach what's in view
 static GLuint		layertex[2][LIGHTMAP_BLOCKS];
 static float		*layerdata[2][LIGHTMAP_BLOCKS];	// RGBA per texel
 static int			layerlo[LIGHTMAP_BLOCKS], layerhi[LIGHTMAP_BLOCKS];	// rows to send
-static GLuint		layerzero;					// blocks no slot light reaches
+static GLuint		layerzero, sunlayerzero;					// blocks no slot light reaches
 static int			layerlight[SHADOW_SLOTS];	// whose share each channel holds, -1 none
 static int			layerbake;					// the bake they're from
 
@@ -315,8 +318,8 @@ static void R_ShadowInfo_f (void)
 		VectorSubtract (rowinfo[r].origin, r_refdef.vieworg, d);
 		if (rowmoving[r])
 			moving++;
-		Con_Printf ("  light %i, %.0f away, r%.0f, style %i%s%s\n", rowlight[r], Length (d),
-			rowinfo[r].radius, rowinfo[r].style, rowon[r] ? "" : ", off",
+		Con_Printf ("  light %i, %.0f away, r%.0f, style %i, shadow %.3f%s%s\n", rowlight[r], Length (d),
+			rowinfo[r].radius, rowinfo[r].style, rowdata[16*r+14], rowon[r] ? "" : ", off",
 			!rowmoving[r] ? "" : rowmoving[r] <= SHADOW_SLOTS ? ", what moves (the slot's)" : ", what moves (its own)");
 	}
 	Con_Printf ("live in view: %i, %i with cubes of what moves\n", inview, moving);
@@ -344,6 +347,9 @@ void R_ShadowInit (void)
 	qglCheckFramebufferStatus = SDL_GL_GetProcAddress ("glCheckFramebufferStatus");
 	qglFramebufferTextureLayer = SDL_GL_GetProcAddress ("glFramebufferTextureLayer");
 	qglTexImage3D = SDL_GL_GetProcAddress ("glTexImage3D");
+	qglCopyImageSubData = NULL;
+	if (atof (gl_version) >= 4.3 || SDL_GL_ExtensionSupported ("GL_ARB_copy_image"))
+		qglCopyImageSubData = SDL_GL_GetProcAddress ("glCopyImageSubData");
 	// the float and red-green textures are core from OpenGL 3.0, and the
 	// extension list can't be trusted to name them (see GL_Init)
 	shadow_ok = qglGenFramebuffers && qglBindFramebuffer && qglFramebufferTexture2D && qglGenRenderbuffers
@@ -378,6 +384,13 @@ void R_ShadowInit (void)
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_FLOAT, zero);
+		// Match SunLayers even for indoor blocks. Changing sampler format
+		// on first seeing sky can trigger a new world shader variant.
+		sunlayerzero = texture_extension_number++;
+		glBindTexture (GL_TEXTURE_2D, sunlayerzero);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_R16F, 1, 1, 0, GL_RED, GL_FLOAT, zero);
 		glBindTexture (GL_TEXTURE_2D, 0);
 		currenttexture = -1;		// GL_Bind's notion of what's bound
 	}
@@ -563,11 +576,28 @@ void R_CubeFace (int face, vec3_t origin)
 	FaceMatrix (face, origin);
 }
 
-// whether a sphere (centre relative to the light) reaches into a cube face
-static qboolean InFace (int face, vec3_t c, float r)
+// whether a caster (centre relative to the light) reaches into a cube face
+static qboolean InFace (int face, vec3_t c, caster_t *caster)
 {
 	int		k = face >> 1, j, n;
-	float	s = (face & 1) ? -1 : 1, reach = r * 1.4143f;
+	float	s = (face & 1) ? -1 : 1, reach = caster->radius * 1.4143f;
+
+	// A platform's sphere can reach almost every face. Its box has
+	// support halfsize[k] + halfsize[j] on each diagonal side plane.
+	// Keep the sphere for animated models whose poses can change.
+	if (caster->kind == CAST_ENTITY && caster->e->model->type == mod_brush)
+	{
+		float farthest = s * c[k] + caster->halfsize[k] + 1;
+		if (farthest < 0)
+			return false;
+		for (n=1 ; n<3 ; n++)
+		{
+			j = (k + n) % 3;
+			if (fabsf (c[j]) > farthest + caster->halfsize[j] + 1)
+				return false;
+		}
+		return true;
+	}
 
 	for (n=1 ; n<3 ; n++)
 	{
@@ -597,7 +627,7 @@ static void ReachCasters (vec3_t origin, float radius, entity_t *skip)
 		if ((c->unseen && dist < UNSEEN_NEAREST) || dist > radius + c->radius)
 			continue;
 		for (face=0, faces=0 ; face<6 ; face++)
-			if (InFace (face, d, c->radius))
+			if (InFace (face, d, c))
 				faces |= 1 << face;
 		if (!faces)
 			continue;
@@ -780,6 +810,9 @@ static void AddCaster (castkind_t kind, entity_t *e, vec3_t mins, vec3_t maxs)
 	VectorScale (c->center, 0.5f, c->center);
 	VectorSubtract (maxs, c->center, d);
 	c->radius = Length (d);
+	VectorCopy (d, c->halfsize);
+	c->movingbrush = kind == CAST_ENTITY && c->moving && e->model->name[0] == '*';
+	c->inview = c->movingbrush && !R_CullBox (mins, maxs);
 }
 
 // Reuse the moving shadow list for the caustic pass. Only the closest
@@ -921,6 +954,8 @@ the choice holds still.
 */
 #define	MAX_CHOICE		4096		// lights weighed, as many as the bake makes
 #define	MOVER_SLOTS		2			// of the lights chosen, those what moves can claim
+
+static float rowfade[MAX_CHOICE], brushweight[MAX_CHOICE];
 
 // the best by score not chosen already, until there are upto
 static int PickBest (float *score, int nl, int upto, int *chosen, int n)
@@ -1083,6 +1118,21 @@ static shcache_t *StaticCube (int light, int size, elightinfo_t *li)
 	oldest->size = size;
 	oldest->light = light;
 	oldest->used = r_framecount;
+	// At matching resolution the live atlas already has the same six
+	// R16F faces, including this frame's animated fences. Copy them when
+	// a light enters a slot instead of drawing the whole world again.
+	if (r_livedirect && qglCopyImageSubData && size == cubesize && R_ShadowLive (light))
+	{
+		int row = liverow[light];
+		int x = (row % cubeacross) * 3 * size;
+		int y = (row / cubeacross) * 2 * size;
+
+		for (i=0 ; i<6 ; i++)
+			qglCopyImageSubData (cubeatlas, GL_TEXTURE_2D, 0, x + (i % 3) * size, y + (i / 3) * size, 0,
+				staticarray, GL_TEXTURE_CUBE_MAP_ARRAY, 0, 0, 0, (oldest - cache) * 6 + i, size, size, 1);
+		oldest->animframe = rowanimated[row] ? fenceframe : -1;
+		return oldest;
+	}
 	oldest->animframe = DrawCube (oldest->tex, gl_cubearrays ? oldest - cache : -1,
 		size, li->origin, li->radius, true, NULL, 63) ? fenceframe : -1;
 	return oldest;
@@ -1234,7 +1284,7 @@ static void SunLayers (void)
 GLuint R_ShadowSunLayer (int block)
 {
 	if (block < 0 || block >= LIGHTMAP_BLOCKS || !sunlayertex[block])
-		return layerzero;
+		return sunlayerzero;
 	return sunlayertex[block];
 }
 
@@ -1427,6 +1477,8 @@ static void LiveSetup (void)
 			r++;
 		}
 	numrows = rows;
+	memset (rowfade, 0, sizeof(rowfade));
+	memset (brushweight, 0, sizeof(brushweight));
 
 	// each world surface's lights, a run of rows, as many as the shader
 	// takes, in as many styles as their light in the bake is kept apart in
@@ -1551,6 +1603,46 @@ int R_ShadowLiveList (msurface_t *surf, int **list, byte **styles)
 	return run[1];
 }
 
+// The direct atlas still holds the styles baked at the original position.
+// Replace their contribution even if the brush has moved into darkness.
+// Select replacements at the current face, keeping the strongest falloffs
+// when more lights reach it than the shader can take.
+int R_ShadowBrushLights (msurface_t *surf, vec3_t center, vec3_t normal, int *list, byte **styles)
+{
+	float scores[LIVE_PER_SURFACE], reach, dist2, score;
+	int r, n = 0, j;
+	vec3_t delta;
+	elightinfo_t *li;
+
+	*styles = surfstyles + (surf - cl.worldmodel->surfaces) * LIVE_STYLES;
+	for (r=0, li=rowinfo ; r<numrows ; r++, li++)
+	{
+		if (!rowon[r])
+			continue;
+		VectorSubtract (li->origin, center, delta);
+		reach = li->radius + surf->lightreach;
+		dist2 = DotProduct (delta, delta);
+		if (dist2 >= reach * reach || DotProduct (delta, normal) < -12)
+			continue;
+		score = dist2 / (reach * reach);
+		if (n == LIVE_PER_SURFACE && score >= scores[n-1])
+			continue;
+		if (n < LIVE_PER_SURFACE)
+			n++;
+		for (j=n-1 ; j>0 && scores[j-1] > score ; j--)
+		{
+			scores[j] = scores[j-1];
+			list[j] = list[j-1];
+		}
+		scores[j] = score;
+		list[j] = r;
+	}
+	for (j=0 ; j<n ; j++)
+		rowseen[list[j]] = r_framecount;
+	livesent += n;
+	return n;
+}
+
 // the same, for their light in the bake (gl_rsurf.c): each one's place in
 // its surface's reach, and which of the surface's styles it's in
 int R_ShadowLiveDirect (msurface_t *surf, int **reach, byte **layer)
@@ -1566,6 +1658,70 @@ int R_ShadowLiveDirect (msurface_t *surf, int **reach, byte **layer)
 	return listrun[i*2+1];
 }
 
+// A cube drawn from a point inside a closing door changes on every
+// face at once. Estimate the gap to solid using the brush BSP, pruning
+// branches outside the source. A hollow frame must leave its opening lit.
+static float BrushGap (mnode_t *node, vec3_t p, float limit)
+{
+	float d, nearGap, farGap;
+	int side;
+
+	if (node->contents < 0)
+		return node->contents == CONTENTS_SOLID ? 0 : limit;
+	d = DotProduct (node->plane->normal, p) - node->plane->dist;
+	side = d < 0;
+	d = fabsf (d);
+	nearGap = BrushGap (node->children[side], p, limit);
+	if (d >= nearGap)
+		return nearGap;
+	farGap = BrushGap (node->children[!side], p, nearGap);
+	return max (d, farGap);
+}
+
+// Ease into the shadow before the source passes through the solid.
+// Combine by maximum in the shader so already shaded pixels stay put.
+static float BrushCover (vec3_t origin)
+{
+	float reach = bound (0, 5 * r_shadowsourceradius.value, 32);
+	float gap = reach, x;
+	int i, j;
+	vec3_t p, temp, forward, right, up;
+	entity_t *e;
+	model_t *m;
+
+	if (reach <= 0)
+		return 0;
+	for (i=0 ; i<numcasters && gap > 0 ; i++)
+	{
+		e = casters[i].e;
+		if (!e || e->model->type != mod_brush || e->model->name[0] != '*'
+			|| ENTALPHA_DECODE (e->alpha) < 1)
+			continue;
+		m = e->model;
+		VectorSubtract (origin, e->origin, p);
+		if (!VectorCompare (e->angles, vec3_origin))
+		{
+			AngleVectors (e->angles, forward, right, up);
+			VectorCopy (p, temp);
+			p[0] = DotProduct (temp, forward);
+			p[1] = -DotProduct (temp, right);
+			p[2] = DotProduct (temp, up);
+		}
+		for (j=0 ; j<3 ; j++)
+			if (p[j] < m->mins[j] - gap || p[j] > m->maxs[j] + gap)
+				break;
+		if (j < 3 || m->hulls[0].firstclipnode < 0)
+			continue;
+		for (j=0 ; j<m->nummodelsurfaces ; j++)
+			if (m->surfaces[m->firstmodelsurface+j].texinfo->texture->fence)
+				break;
+		if (j == m->nummodelsurfaces)
+			gap = BrushGap (m->nodes + m->hulls[0].firstclipnode, p, gap);
+	}
+	x = 1 - gap / reach;
+	return x * x * (3 - 2*x);
+}
+
 // this frame's table: each light's colour now and its cube of what moves
 // (its cube of the static world is its row of the atlas)
 static void LiveTable (void)
@@ -1576,11 +1732,13 @@ static void LiveTable (void)
 
 	for (r=0, li=rowinfo, d=rowdata ; r<numrows ; r++, li++, d+=16)
 	{
+		vec3_t color;
+		E_CurrentLightColor (rowlight[r], color);
 		scale = enh_stylescale[li->style];
 		for (k=0 ; k<3 ; k++)
 		{
 			d[k] = li->origin[k];
-			d[4+k] = li->color[k] * scale;
+			d[4+k] = color[k] * scale;
 			d[8+k] = li->spot ? li->spotdir[k] : 0;
 		}
 		d[3] = li->radius;
@@ -1588,7 +1746,9 @@ static void LiveTable (void)
 		d[11] = li->spot ? li->cosouter : -2;
 		d[12] = li->cosinner;
 		d[13] = rowmoving[r];
-		d[14] = d[15] = 0;
+		// Fade the occlusion alone, keeping it across layer changes.
+		d[14] = rowfade[r] * rowfade[r] * (3 - 2 * rowfade[r]);
+		d[15] = rowmoving[r] ? BrushCover (li->origin) : 0;
 	}
 }
 
@@ -1624,107 +1784,140 @@ static qboolean RowInView (int r)
 ================
 LiveMoving
 
-Cubes of what moves for live lights beyond the slots: lights in view with
-something moving in their reach (a body counts as moving), the nearest to
-the view first, as many as MOVING_EXTRA, each kept while something moves
-in its reach and a while after.  Only the faces holding something and
-looking into the view's frustum are drawn; the rest are cleared once, if
-they held something.  Their layers follow the slots' in the array.
+Keep a shadow through a change of layer. A departing slot can reserve
+an extra layer while it still draws the cube. If there is no room, draw
+the old cube until its occlusion reaches zero before reusing the layer.
 ================
 */
-static void LiveMoving (int size)
+#define LIVE_FADE_RATE 4.0f
+
+static void LiveMoving (int size, float dt)
 {
 	shextra_t	*ex;
 	caster_t	*c;
 	vec3_t		d;
-	float		best, s;
-	int			i, j, r, faces, k, pick;
-	static float	score[MOVING_EXTRA * 4];
-	static int		cand[MOVING_EXTRA * 4];
-	int			ncand = 0;
+	int			i, j, r, faces, k, n, picks[MOVING_ACTIVE];
+	static float score[MAX_CHOICE];
+	static int slot[MAX_CHOICE], extra[MAX_CHOICE];
 
 	for (r=0 ; r<numrows ; r++)
+	{
 		rowmoving[r] = 0;
+		slot[r] = extra[r] = -1;
+		score[r] = 0;
+	}
 	for (i=0 ; i<SHADOW_SLOTS ; i++)
-		if (slots[i].light >= 0 && slots[i].stat && R_ShadowLive (slots[i].light))
+		if (slots[i].stat && R_ShadowLive (slots[i].light))
+		{
+			r = liverow[slots[i].light];
+			slot[r] = i;
 			for (k=0 ; k<6 ; k++)
 				if (slots[i].facefilled[k])
-					rowmoving[liverow[slots[i].light]] = i + 1;
+					rowmoving[r] = i + 1;
+		}
 
-	// those kept: still live, not a slot's, and something moved in reach lately
 	for (i=0, ex=extras ; i<MOVING_EXTRA ; i++, ex++)
 	{
-		if (ex->light < 0)
-			continue;
-		for (j=0 ; j<SHADOW_SLOTS && slots[j].light != ex->light ; j++)
-			;
-		if (j < SHADOW_SLOTS || !R_ShadowLive (ex->light) || realtime - ex->chosen >= SHADOW_HOLD)
+		ex->wanted = false;
+		if (!R_ShadowLive (ex->light))
+		{
 			ex->light = -1;
+			continue;
+		}
+		r = liverow[ex->light];
+		if (slot[r] >= 0 && slots[slot[r]].wanted)
+			ex->light = -1;		// promoted, same light and strength
+		else
+			extra[r] = i;
 	}
 
-	// each light in view, not a slot's, with something moving in its reach:
-	// kept a while longer if it has a cube, else weighed by nearness
+	// A light under a moving floor can be far from the camera and very
+	// close to the floor. Rank it by that gap before the first surface
+	// requests it. Keep the preference through short waypoint waits.
 	for (r=0 ; r<numrows ; r++)
 	{
-		if (!RowInView (r) || rowmoving[r])
-			continue;
-		for (j=0 ; j<SHADOW_SLOTS && slots[j].light != rowlight[r] ; j++)
-			;
-		if (j < SHADOW_SLOTS)
+		float reach = rowinfo[r].radius;
+		qboolean touched = false, seen = RowInView (r);
+
+		brushweight[r] = max (0, brushweight[r] - dt * 2);
+		if (!rowon[r] || reach <= 0)
 			continue;
 		for (j=0, c=casters ; j<numcasters ; j++, c++)
 		{
-			if ((c->kind == CAST_ENTITY && !c->moving) || c->unseen)
+			if (c->unseen || (!seen && !c->inview) || (c->kind == CAST_ENTITY && !c->moving
+				&& c->e->model->name[0] != '*'))
 				continue;
 			VectorSubtract (c->center, rowinfo[r].origin, d);
-			if (Length (d) < rowinfo[r].radius + c->radius)
-				break;
-		}
-		if (j == numcasters)
-			continue;
-		for (i=0, ex=extras ; i<MOVING_EXTRA && ex->light != rowlight[r] ; i++, ex++)
-			;
-		if (i < MOVING_EXTRA)
-		{
-			ex->chosen = realtime;
-			continue;
-		}
-		VectorSubtract (rowinfo[r].origin, r_origin, d);
-		s = rowinfo[r].radius / max (Length (d), 1);
-		if (ncand < MOVING_EXTRA * 4)
-		{
-			score[ncand] = s;
-			cand[ncand++] = r;
-		}
-		else
-		{
-			for (k=0, pick=0 ; k<ncand ; k++)
-				if (score[k] < score[pick])
-					pick = k;
-			if (s > score[pick])
+			if (DotProduct (d, d) >= (reach + c->radius) * (reach + c->radius))
+				continue;
+			touched = true;
+			if (c->movingbrush)
 			{
-				score[pick] = s;
-				cand[pick] = r;
+				float weight;
+				for (k=0 ; k<3 ; k++)
+					d[k] = max (0, fabsf (d[k]) - c->halfsize[k]);
+				weight = 1 - Length (d) / reach;
+				if (weight > brushweight[r])
+					brushweight[r] = weight;
 			}
+		}
+		if (!touched || (!seen && brushweight[r] <= 0) || (slot[r] >= 0 && slots[slot[r]].wanted))
+			continue;
+		VectorSubtract (rowinfo[r].origin, r_origin, d);
+		score[r] = reach / max (Length (d), 1);
+		score[r] += MOVING_WEIGHT * brushweight[r] * brushweight[r]
+			* (rowinfo[r].liquid ? LIQUID_WEIGHT : 1);
+		if (extra[r] >= 0 || slot[r] >= 0)
+			score[r] *= 1.35f;
+	}
+	n = PickBest (score, numrows, MOVING_ACTIVE, picks, 0);
+
+	// A layer that no longer lights anything in view needn't finish
+	// fading before a newly visible platform can use it.
+	for (i=0 ; i<MOVING_EXTRA ; i++)
+	{
+		if (extras[i].light < 0)
+			continue;
+		r = liverow[extras[i].light];
+		if (RowInView (r))
+			continue;
+		for (j=0 ; j<n && picks[j] != r ; j++)
+			;
+		if (j == n)
+		{
+			extras[i].light = extra[r] = -1;
+			rowfade[r] = 0;
 		}
 	}
-
-	// the free ones to the best of those
-	for (i=0, ex=extras ; i<MOVING_EXTRA ; i++, ex++)
+	for (j=0 ; j<n ; j++)
 	{
-		if (ex->light >= 0)
-			continue;
-		for (k=0, pick=-1, best=0 ; k<ncand ; k++)
-			if (cand[k] >= 0 && (pick < 0 || score[k] > best))
-			{
-				pick = k;
-				best = score[k];
-			}
-		if (pick < 0)
-			break;
-		ex->light = rowlight[cand[pick]];
-		ex->chosen = realtime;
-		cand[pick] = -1;
+		r = picks[j];
+		if (extra[r] < 0)
+		{
+			for (i=0 ; i<MOVING_EXTRA && extras[i].light >= 0 ; i++)
+				;
+			if (i == MOVING_EXTRA)
+				continue;
+			extra[r] = i;
+			extras[i].light = rowlight[r];
+		}
+		extras[extra[r]].wanted = true;
+	}
+	for (r=0 ; r<numrows ; r++)
+	{
+		float *fade = rowfade + r;
+		qboolean wanted = (slot[r] >= 0 && slots[slot[r]].wanted)
+			|| (extra[r] >= 0 && extras[extra[r]].wanted);
+		// No visible transition to hide on first sight. If already visible,
+		// bring in a mover quickly but keep the gentle release on handoff.
+		if (wanted && rowon[r] && r_framecount - rowseen[r] > 2)
+			*fade = 1;
+		else if (wanted && brushweight[r] > 0)
+			*fade = min (1, *fade + dt * 16);
+		else
+			*fade = bound (0, *fade + (wanted ? dt : -dt) * LIVE_FADE_RATE, 1);
+		if (extra[r] >= 0 && !wanted && *fade <= 0)
+			extras[extra[r]].light = -1;
 	}
 
 	// drawn, in the faces in view
@@ -1739,6 +1932,8 @@ static void LiveMoving (int size)
 			continue;
 		}
 		r = liverow[ex->light];
+		if (slot[r] >= 0)
+			continue;		// reserved, still drawn by the slot
 		for (k=0, faces=0 ; k<6 ; k++)
 			if (FaceInView (k, rowinfo[r].origin, rowinfo[r].radius))
 				faces |= 1 << k;
@@ -1862,6 +2057,14 @@ static void SunFrame (void)
 		if (i == m->numleafs)
 			sunon = false;
 	}
+	// Keep both sun samplers complete even indoors. Switching from an
+	// incomplete texture to R32F can make drivers compile another shader
+	// variant on the first outdoor draw. Tiny maps suffice until then.
+	if (!sunon && !sunstatic)
+	{
+		sunstatic = NewMap (1);
+		sundynamic = NewMap (1);
+	}
 	sunstrength = sunon;
 	if (!sunon)
 		return;
@@ -1900,8 +2103,15 @@ static void SunFrame (void)
 		hmin = min (hmin, h);
 		hmax = max (hmax, h);
 	}
-	cu = floorf (DotProduct (r_origin, sunu) / SUN_CELL + 0.5f) * SUN_CELL;
-	cv = floorf (DotProduct (r_origin, sunv) / SUN_CELL + 0.5f) * SUN_CELL;
+	// A 513-unit step is exactly 171 or 342 texels. Keep the same
+	// sampling grid across cells and avoid switching back on small
+	// movements around a boundary.
+	cu = DotProduct (r_origin, sunu);
+	cv = DotProduct (r_origin, sunv);
+	cu = sunstaticok && fabsf (cu - suncell[0]) < SUN_CELL * 0.55f
+		? suncell[0] : floorf (cu / SUN_CELL + 0.5f) * SUN_CELL;
+	cv = sunstaticok && fabsf (cv - suncell[1]) < SUN_CELL * 0.55f
+		? suncell[1] : floorf (cv / SUN_CELL + 0.5f) * SUN_CELL;
 	for (i=0 ; i<3 ; i++)
 		suneye[i] = sunu[i] * cu + sunv[i] * cv + sundir[i] * (hmax + 64);
 	sunfar = hmax - hmin + 128;
@@ -2115,17 +2325,21 @@ void R_ShadowFrame (void)
 	{
 		if (sl->light < 0)
 			continue;
-		if (r_livedirect)
-			sl->strength = sl->wanted;		// models', glints' and what moves' only: at once
-		else
-			sl->strength += (sl->wanted ? dt : -dt) * FADE_RATE;
-		if (sl->strength <= 0)
+		sl->strength += (sl->wanted ? dt : -dt) * (r_livedirect ? LIVE_FADE_RATE : FADE_RATE);
+		sl->strength = bound (0, sl->strength, 1);
+		if (!sl->wanted && !sl->strength)
 		{
-			sl->light = -1;
-			sl->strength = 0;
-			continue;
+			// A recently promoted slot may still carry a full shadow.
+			// Keep its cube until the row fades or an extra takes over.
+			for (j=0 ; j<MOVING_EXTRA && extras[j].light != sl->light ; j++)
+				;
+			if (!r_livedirect || !R_ShadowLive (sl->light) || j < MOVING_EXTRA
+				|| rowfade[liverow[sl->light]] <= 0)
+			{
+				sl->light = -1;
+				continue;
+			}
 		}
-		sl->strength = min (sl->strength, 1);
 		sl->stat = StaticCube (sl->light, size, &sl->info);
 		if (gl_cubearrays)
 		{
@@ -2149,7 +2363,7 @@ void R_ShadowFrame (void)
 
 	// every light live: cubes of what moves beyond the slots
 	if (r_livedirect && shadow_ok)
-		LiveMoving (size);
+		LiveMoving (size, dt);
 
 	if (shadow_ok)
 		SunFrame ();
@@ -2201,7 +2415,9 @@ void R_ShadowView (void)
 		scale = enh_stylescale[sl->info.style] * sl->strength;
 		VectorCopy (sl->info.origin, gs[i].pos);
 		gs[i].pos[3] = sl->info.radius;
-		VectorScale (sl->info.color, scale, gs[i].color);
+		gs[i].cover = BrushCover (sl->info.origin);
+		E_CurrentLightColor (sl->light, gs[i].color);
+		VectorScale (gs[i].color, scale, gs[i].color);
 		gs[i].color[3] = sl->info.exponent;
 		if (sl->info.spot)
 		{
@@ -2231,9 +2447,10 @@ void R_ShadowView (void)
 		VectorCopy (sunv, sun.v);
 		sun.v[3] = sunsize;
 		VectorScale (suncolor, sunstrength, sun.color);
-		sun.statictex = sunstatic;
-		sun.dynamictex = sundynamic;
 	}
+	// sun.pos[3] gates lighting independently of the texture bindings.
+	sun.statictex = sunstatic;
+	sun.dynamictex = sundynamic;
 	memset (fl, 0, sizeof(fl));
 	for (i=0 ; i<FLASH_SLOTS ; i++)
 		if (shadow_ok && i < numflashslots && flashes[i].index >= 0 && flashes[i].tex)
@@ -2263,14 +2480,17 @@ void R_ShadowView (void)
 R_ShadowSunNow
 
 The sun's maps and where they lie this frame, and the view, for the air
-(gl_atmosphere.c); false when there's no sun drawn
+(gl_atmosphere.c); allow an inactive view for the first offscreen draw
 ================
 */
-qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse)
+qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup)
 {
-	if (!shadow_ok || !sunon || sunstrength <= 0 || !sunstatic)
+	if (!shadow_ok || !sunstatic || !ENHANCED (r_dynshadows) || envmap)
 		return false;
 	memset (sun, 0, sizeof(*sun));
+	memcpy (viewinverse, viewinv, sizeof(viewinv));
+	if (!sunon || sunstrength <= 0)
+		return warmup;
 	VectorCopy (suneye, sun->pos);
 	sun->pos[3] = 1;
 	VectorCopy (sundir, sun->dir);
@@ -2281,7 +2501,6 @@ qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse)
 	VectorScale (suncolor, sunstrength, sun->color);
 	sun->statictex = sunstatic;
 	sun->dynamictex = sundynamic;
-	memcpy (viewinverse, viewinv, sizeof(viewinv));
 	return true;
 }
 
@@ -2298,7 +2517,7 @@ shadow
 void R_ShadowShares (vec3_t point, vec3_t light, float *share)
 {
 	shslot_t	*sl;
-	vec3_t		d;
+	vec3_t		d, color;
 	float		dist, x, f, total, lum;
 	int			i;
 
@@ -2320,7 +2539,7 @@ void R_ShadowShares (vec3_t point, vec3_t light, float *share)
 		if (dist >= sl->info.radius || dist < 0.001f || d[2] <= 0)
 			continue;
 		x = dist / sl->info.radius;
-		f = powf (1 - x * x, sl->info.exponent) * d[2] / dist;
+		f = powf (1 - x * x, sl->info.exponent) * d[2] / E_DiffuseDistance (dist, sl->info.radius);
 		if (sl->info.spot)
 		{
 			x = -DotProduct (d, sl->info.spotdir) / dist;
@@ -2332,7 +2551,8 @@ void R_ShadowShares (vec3_t point, vec3_t light, float *share)
 				f *= x * x * (3 - 2 * x);
 			}
 		}
-		lum = 0.3f * sl->info.color[0] + 0.59f * sl->info.color[1] + 0.11f * sl->info.color[2];
+		E_CurrentLightColor (sl->light, color);
+		lum = 0.3f * color[0] + 0.59f * color[1] + 0.11f * color[2];
 		share[i] = min (1, lum * enh_stylescale[sl->info.style] * sl->strength * f / total);
 	}
 }

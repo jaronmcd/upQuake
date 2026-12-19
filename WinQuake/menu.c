@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
-2026-12-13, 2026-12-15.
+2026-12-13, 2026-12-15, 2026-12-18.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1634,6 +1634,8 @@ static enhancedrow_t	enhancedrows[] =
 	{"Graphics preset", NULL},
 #endif
 	{"Lighting", "r_enhancedlighting"},
+	{"Auto Color", "r_lamphue", 7, {0, 0.2f, 0.4f, 0.6f, 0.8f, 1, 1.2f}},
+	{"Fire flicker", "r_fireflicker", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Sunlight", "r_sun", 5, {0, 0.4f, 0.8f, 1.2f, 1.6f}},
 	{"Sky light", "r_skylight", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Light on models", "r_modellight"},
@@ -1645,6 +1647,7 @@ static enhancedrow_t	enhancedrows[] =
 	{"Every light live", "r_livelights"},
 	{"Light once a texel", "r_texellight"},
 #endif
+	{"Contact shadows", "r_contactshadows", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Shadows of flashes", "r_flashshadows"},
 	{"Bounce of flashes", "r_flashbounce", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Bounce off doors", "r_bouncemovers"},
@@ -1708,6 +1711,7 @@ static const struct
 	{"r_dynshadows", 1, 1},
 	{"r_shadowlights", SHADOW_SLOTS / 2, SHADOW_SLOTS},
 	{"r_livelights", 0, 1},
+	{"r_contactshadows", 0, 1},
 	{"r_flashshadows", 0, 1},
 	{"r_sunshafts", 0, 1},
 	{"r_relief", 1, 1},

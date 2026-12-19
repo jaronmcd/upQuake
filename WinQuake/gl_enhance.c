@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-18 for enhanced lighting.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -62,6 +63,7 @@ cvar_t	r_enhancedlighting = {"r_enhancedlighting", "1", true};	// enhanced light
 cvar_t	r_maplights = {"r_maplights", "0.5", true};		// map light entities
 cvar_t	r_baked = {"r_baked", "0.4", true};		// how much of Quake's own light stays
 cvar_t	r_contrast = {"r_contrast", "1.2", true};	// deepens the darks
+cvar_t	r_fireflicker = {"r_fireflicker", "1", true};
 cvar_t	r_lamphue = {"r_lamphue", "0.6", true};	// lights take their lamp's colour (rebakes)
 cvar_t	r_walltint = {"r_walltint", "1", true};	// ...and a little of their walls' (rebakes)
 cvar_t	r_glowlights = {"r_glowlights", "1", true};			// light thrown by glowing walls
@@ -91,6 +93,9 @@ typedef struct
 	vec3_t	origin;
 	vec3_t	color;			// linear
 	float	intensity;
+	qboolean fire, tintfire;
+	float	phase;
+	vec3_t	firecolor;		// current flame colour, before intensity and lightstyle
 	float	radius;
 	float	exponent;		// falloff (1 - (d/r)^2)^exponent
 	int		style;
@@ -116,7 +121,8 @@ typedef struct
 {
 	texkind_t	kind;
 	vec3_t		mean;		// linear mean colour of mip 0
-	vec3_t		fbmean;		// linear mean of its fullbright texels
+	vec3_t		diffuse;	// material without emissive pixels
+	vec3_t		*patches;	// mean diffuse colour per 16x16 texels
 	float		fbshare;	// fraction of texels that are fullbright
 } etexture_t;
 
@@ -156,6 +162,11 @@ static float SRGBToLinear (float c)
 	if (c <= 0.04045f)
 		return c / 12.92f;
 	return powf ((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static float Luminance (vec3_t c)
+{
+	return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2];
 }
 
 static void VectorHue (vec3_t in, vec3_t out)
@@ -240,6 +251,7 @@ typedef struct
 	mnode_t		*node;
 	int			side;		// 1 if the ray came from the plane's back
 	qboolean	stoplava;	// lava ends the ray: what's under it can't be seen
+	qboolean	stoppools;	// lamp colour samples lava and slime at the surface
 } etrace_t;
 
 static int RecursiveTrace (mnode_t *node, vec3_t start, vec3_t end, etrace_t *tr)
@@ -255,6 +267,8 @@ static int RecursiveTrace (mnode_t *node, vec3_t start, vec3_t end, etrace_t *tr
 			return TR_SOLID;
 		if (node->contents == CONTENTS_SKY)
 			return TR_SKY;
+		if (tr->stoppools && (node->contents == CONTENTS_LAVA || node->contents == CONTENTS_SLIME))
+			return TR_SOLID;
 		if (node->contents == CONTENTS_LAVA && tr->stoplava)
 			return TR_LAVA;
 		return TR_EMPTY;
@@ -367,14 +381,14 @@ static qboolean SegmentMeetsBox (vec3_t a, vec3_t b, vec3_t mins, vec3_t maxs)
 	return true;
 }
 
-static qboolean Blocked (vec3_t start, vec3_t end, int skip)
+static qboolean BlockedBy (vec3_t start, vec3_t end, int skip, blocker_t *list, int count)
 {
 	blocker_t	*b;
 	vec3_t		s, e;
 	etrace_t	tr;
 	int			i;
 
-	for (i=0, b=blockers ; i<numblockers ; i++, b++)
+	for (i=0, b=list ; i<count ; i++, b++)
 	{
 		if (b->submodel == skip || !SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
@@ -386,6 +400,18 @@ static qboolean Blocked (vec3_t start, vec3_t end, int skip)
 	}
 	return false;
 }
+
+static qboolean Blocked (vec3_t start, vec3_t end, int skip)
+{
+	return BlockedBy (start, end, skip, blockers, numblockers);
+}
+
+typedef struct brushbounce_s
+{
+	vec3_t	origin, target, shown;
+	float	mix;
+	double	updated;
+} brushbounce_t;
 
 static void FindMovers (byte *moving, int count);
 
@@ -404,10 +430,27 @@ static void GatherBlockers (void)
 		return;
 	surfowner = calloc (w->numsurfaces, sizeof(int));
 	if (surfowner)
+	{
+		brushbounce_t *faces;
+		int count = 0;
+
 		for (j=1 ; j<w->numsubmodels ; j++)
 			for (i=0 ; i<w->submodels[j].numfaces ; i++)
 				if (w->submodels[j].firstface + i < w->numsurfaces)
 					surfowner[w->submodels[j].firstface + i] = j;
+
+		// Only inline models need filter history. Keep it across rebakes.
+		for (i=0 ; i<w->numsurfaces ; i++)
+			if (surfowner[i] && !w->surfaces[i].brushbounce)
+				count++;
+		if (count)
+		{
+			faces = Hunk_AllocName (count * sizeof(*faces), "brushlit");
+			for (i=0 ; i<w->numsurfaces ; i++)
+				if (surfowner[i] && !w->surfaces[i].brushbounce)
+					w->surfaces[i].brushbounce = faces++;
+		}
+	}
 
 	moving = calloc (w->numsubmodels, 1);
 	if (moving && w->entities)
@@ -628,6 +671,37 @@ static qboolean PointInTexturePolygon (float (*st)[2], int n, float s, float t)
 	return true;
 }
 
+// Keep local material colour for reflected light. A panel's glowing
+// pixels already emit light of their own. Fill those and fence holes
+// from the rest of the material instead of reflecting their palette hue.
+static void AnalyzeDiffuse (texture_t *tx, etexture_t *et)
+{
+	int x, y, i, n, count = 0, across = tx->width / 16;
+	byte *pix = TexturePixels (tx);
+	vec3_t sum;
+	float *patch;
+
+	n = tx->width * tx->height;
+	VectorClear (sum);
+	for (i=0 ; i<n ; i++)
+		if (pix[i] < 224)
+		{
+			VectorAdd (sum, palette_linear[pix[i]], sum);
+			count++;
+		}
+	if (!count)
+		return;
+	VectorScale (sum, 1.0f / count, et->diffuse);
+	et->patches = Hunk_AllocName (across * (tx->height / 16) * sizeof(vec3_t), "reflect");
+	for (y=0 ; y<tx->height ; y++)
+		for (x=0 ; x<tx->width ; x++)
+		{
+			byte p = pix[y * tx->width + x];
+			patch = et->patches[(y / 16) * across + x / 16];
+			VectorMA (patch, 1.0f / 256, p < 224 ? palette_linear[p] : et->diffuse, patch);
+		}
+}
+
 static void AnalyzeTextures (void)
 {
 	model_t		*m = cl.worldmodel;
@@ -636,7 +710,7 @@ static void AnalyzeTextures (void)
 	char		name[16];
 	byte		*pix, p;
 	int			i, j, n, nfb;
-	vec3_t		sum, fbsum;
+	vec3_t		sum;
 
 	etextures = Hunk_AllocName (m->numtextures * sizeof(*etextures), "enhtex");
 
@@ -666,21 +740,17 @@ static void AnalyzeTextures (void)
 		n = tx->width * tx->height;
 		pix = TexturePixels (tx);
 		VectorClear (sum);
-		VectorClear (fbsum);
 		nfb = 0;
 		for (j=0 ; j<n ; j++)
 		{
 			p = pix[j];
 			VectorAdd (sum, palette_linear[p], sum);
-			if (p >= 224)
-			{
-				VectorAdd (fbsum, palette_linear[p], fbsum);
+			if (p >= 224 && !(tx->fence && p == 255))
 				nfb++;
-			}
 		}
 		VectorScale (sum, 1.0f / n, et->mean);
-		if (nfb)
-			VectorScale (fbsum, 1.0f / nfb, et->fbmean);
+		if (et->kind == TEX_WALL || et->kind == TEX_LAMP)
+			AnalyzeDiffuse (tx, et);
 		et->fbshare = (et->kind == TEX_WALL || et->kind == TEX_LAMP) ? (float)nfb / n : 0;
 
 		// slime reads as bright green when it is green at all
@@ -703,6 +773,28 @@ static void AnalyzeTextures (void)
 static etexture_t *SurfTexture (msurface_t *surf)
 {
 	return &etextures[surf_etex[surf - cl.worldmodel->surfaces]];
+}
+
+// Blend a local sample with the material mean to limit noise between
+// adjacent bounce rays. The bake and dynamic flashes use the same colours.
+static void ReflectedColour (msurface_t *surf, float s, float t, vec3_t out)
+{
+	etexture_t *et = SurfTexture (surf);
+	texture_t *tx = surf->texinfo->texture;
+	int x, y;
+	float amount;
+
+	if (!et->patches || baked_lamphue <= 0 || tx == r_notexture_mip)
+	{
+		VectorCopy (et->mean, out);
+		return;
+	}
+	x = (int)floorf (s) % (int)tx->width;
+	y = (int)floorf (t) % (int)tx->height;
+	if (x < 0) x += tx->width;
+	if (y < 0) y += tx->height;
+	amount = fminf (0.6f, 0.5f * baked_lamphue);
+	VectorLerp (et->diffuse, amount, et->patches[(y / 16) * (tx->width / 16) + x / 16], out);
 }
 
 /*
@@ -729,7 +821,7 @@ static void MapWallHue (void)
 			continue;
 		n = FacePolygon (surf, verts);
 		area = FaceArea (verts, n, centroid);
-		VectorMA (sum, area, et->mean, sum);
+		VectorMA (sum, area, et->diffuse, sum);
 	}
 	VectorHue (sum, map_wall_hue);
 }
@@ -853,20 +945,21 @@ static qboolean FindTargetOrigin (char *target, vec3_t out)
 FindLampColour
 
 Look around a light for the lamp it belongs to: 128 rays out to 192 units.
-A fixture's fullbright texels or stained glass gives the colour outright;
-otherwise a lava or slime pool, else a hint of the walls.  Returns the
-share of the colour to take, before r_lamphue.
+Start with the room tint, then blend in pools and fixtures according to
+how much of each the light sees. A small, distant glow should not decide
+the colour of the whole room.
 ================
 */
 static char *lamp_source;
 static char lamp_texture[16];
-static float lamp_texture_weight;
 
-static float FindLampColour (vec3_t origin, vec3_t out)
+static void FindLampColour (vec3_t origin, vec3_t color)
 {
 	vec3_t		dir, end, glow, lamp, pool, wall, hue, rel;
 	float		glow_w, lamp_w, pool_w, wall_w;
-	float		z, r, az, d, fixture, near, s, t, share, k;
+	float		z, r, az, d, fixture, near, s, t, share, weight, best = 0;
+	float		amount = bound (0, r_lamphue.value, 1.2f);
+	float		brightness = Luminance (color);
 	etrace_t	tr;
 	msurface_t	*surf;
 	etexture_t	*et;
@@ -876,9 +969,8 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 	byte		p;
 
 	VectorClear (glow); VectorClear (lamp); VectorClear (pool); VectorClear (wall);
-	lamp_texture[0] = 0;
-	lamp_texture[15] = 0;
-	lamp_texture_weight = 0;
+	if (amount <= 0)
+		return;
 	glow_w = lamp_w = pool_w = wall_w = 0;
 
 	for (i=0 ; i<128 ; i++)
@@ -890,8 +982,11 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 		VectorSet (dir, r * cosf (az), r * sinf (az), z);
 		VectorMA (origin, 192, dir, end);
 
-		if (Trace (origin, end, &tr) != TR_SOLID || !tr.hit)
-			continue;		// open air or sky
+		memset (&tr, 0, sizeof(tr));
+		tr.stoppools = true;
+		if (RecursiveTrace (cl.worldmodel->nodes, origin, end, &tr) != TR_SOLID || !tr.hit
+			|| Blocked (origin, tr.point, -1))
+			continue;
 		surf = SurfaceAtHit (&tr, &s, &t);
 		if (!surf)
 			continue;
@@ -912,6 +1007,8 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 				for (ds=-3 ; ds<=3 ; ds++)
 				{
 					p = TexelAt (tx, (int)floorf (s) + ds, (int)floorf (t) + dt);
+					if (tx->fence && p == 255)
+						continue;
 					VectorAdd (allsum, palette_linear[p], allsum);
 					if (p >= 224)
 					{
@@ -921,14 +1018,17 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 				}
 			if (nfb >= 0.04f * 49)
 			{
-				if (nfb / 49.0f * fixture > lamp_texture_weight)
+				// Named fixtures need fewer hits than decorative trim.
+				weight = fixture * fixture * (nfb / 49.0f);
+				if (et->kind == TEX_LAMP)
+					weight *= 3;
+				if (weight > best)
 				{
-					lamp_texture_weight = nfb / 49.0f * fixture;
+					best = weight;
 					Q_strncpy (lamp_texture, tx->name, 15);
 				}
-				VectorScale (fbsum, (1.0f / nfb) * (nfb / 49.0f) * fixture, fbsum);
-				VectorAdd (glow, fbsum, glow);
-				glow_w += fixture;
+				VectorMA (glow, weight / nfb, fbsum, glow);
+				glow_w += weight;
 				continue;
 			}
 			if (et->kind == TEX_LAMP && et->fbshare == 0)
@@ -948,55 +1048,59 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 		}
 		else if (et->kind == TEX_WALL || et->kind == TEX_LAMP)
 		{
-			VectorMA (wall, near, et->mean, wall);
-			wall_w += near;
+			VectorMA (wall, near * near, et->diffuse, wall);
+			wall_w += near * near;
 		}
 	}
 
-	if (glow_w > 0)
-	{
-		VectorHue (glow, out);
-		share = 1;
-		k = 1.0f / 0.6f;
-		lamp_source = "glowing texels";
-	}
-	else if (lamp_w > 0)
-	{
-		VectorHue (lamp, out);
-		share = 1;
-		k = 1;
-		lamp_source = "lamp texture";
-	}
-	else if (pool_w > 0 && (share = min (pool_w / (128 * 0.25f), 1.0f)) >= 0.05f)
-	{
-		VectorHue (pool, out);
-		k = 1;
-		lamp_source = "pool";
-	}
-	else if (wall_w > 0 && (map_wall_hue[0] > 0 || map_wall_hue[1] > 0 || map_wall_hue[2] > 0)
-		&& (share = min (wall_w / (128 * 0.4f), 1.0f)) >= 0.1f)
+	// Compare local walls with the map's palette. A small neutral
+	// component keeps weak channels in dark materials from dominating.
+	if (wall_w > 0 && Luminance (wall) > 0 && Luminance (map_wall_hue) > 0 && r_walltint.value > 0)
 	{
 		VectorHue (wall, hue);
 		for (i=0 ; i<3 ; i++)
-			rel[i] = map_wall_hue[i] > 0 ? hue[i] / map_wall_hue[i] : hue[i];
-		VectorHue (rel, out);
-		share *= 0.35f;
-		k = r_walltint.value;
+			rel[i] = (hue[i] + 0.12f) / (map_wall_hue[i] + 0.12f);
+		VectorHue (rel, hue);
+		share = fminf (1, wall_w / 32) * amount * r_walltint.value;
+		VectorLerp (color, fminf (0.65f, 0.5f * share), hue, color);
 		lamp_source = "wall tint";
 	}
-	else
-		return 0;
+	if (pool_w > 0 && Luminance (pool) > 0)
+	{
+		VectorHue (pool, hue);
+		share = fminf (1, pool_w / 32) * amount;
+		VectorLerp (color, fminf (0.95f, share), hue, color);
+		if (share > 0.05f)
+			lamp_source = "pool";
+	}
+	if (lamp_w > 0 && Luminance (lamp) > 0)
+	{
+		VectorHue (lamp, hue);
+		share = amount * lamp_w / (lamp_w + 1);
+		VectorLerp (color, fminf (0.95f, share), hue, color);
+		lamp_source = "lamp texture";
+	}
+	if (glow_w > 0 && Luminance (glow) > 0)
+	{
+		VectorHue (glow, hue);
+		share = fminf (0.96f, amount * 1.5f * glow_w / (glow_w + 0.7f));
+		VectorLerp (color, share, hue, color);
+		lamp_source = "glowing texels";
+	}
 
-	return min (r_lamphue.value * share * k, 1.0f);
+	// Recover perceived brightness in linear light, with a ceiling on
+	// gain so saturated reds and blues don't become new hot spots.
+	weight = fminf (1.6f, brightness / fmaxf (0.001f, Luminance (color)));
+	VectorScale (color, weight, color);
 }
 
 static void AddLightEntity (entity_info_t *e)
 {
 	elight_t	*l;
 	char		*classname, *v;
-	float		strength, wait, angle, soft, lerp, yaw, pitch, mx;
-	vec3_t		origin, color, lampcol, target;
-	qboolean	fixedcolor;
+	float		strength, wait, angle, soft, yaw, pitch, mx;
+	vec3_t		origin, color, target;
+	qboolean	fixedcolor, fire;
 
 	classname = ValueForKey (e, "classname");
 	if (Q_strncmp (classname, "light", 5))
@@ -1021,7 +1125,8 @@ static void AddLightEntity (entity_info_t *e)
 	if (strength == 0)
 		strength = 300;
 
-	if (strstr (classname, "flame") || strstr (classname, "torch"))
+	fire = strstr (classname, "flame") || strstr (classname, "torch");
+	if (fire)
 		VectorSet (color, 1, 0.6f, 0.28f), fixedcolor = true;
 	else if (strstr (classname, "fluoro"))
 		VectorSet (color, 0.86f, 0.94f, 1), fixedcolor = true;
@@ -1046,12 +1151,9 @@ static void AddLightEntity (entity_info_t *e)
 	}
 
 	lamp_source = fixedcolor ? "fixed" : "default";
+	lamp_texture[0] = 0;
 	if (!fixedcolor)
-	{
-		lerp = FindLampColour (origin, lampcol);
-		if (lerp > 0)
-			VectorLerp (color, lerp, lampcol, color);
-	}
+		FindLampColour (origin, color);
 
 	l = NewLight ();
 	if (!l)
@@ -1066,6 +1168,17 @@ static void AddLightEntity (entity_info_t *e)
 	if (FloatForKey (e, "_falloff") > 0)
 		l->radius = FloatForKey (e, "_falloff");
 	l->exponent = 4;
+	if (fire)
+	{
+		// Broaden the pool within its original reach and trade some peak
+		// intensity for the wider falloff. Shared by the bake and shaders.
+		l->exponent = 3;
+		l->intensity *= 0.82f;
+		l->fire = true;
+		l->tintfire = !v[0] && !strstr (classname, "white");
+		l->phase = origin[0] * 0.073f + origin[1] * 0.119f + origin[2] * 0.157f;
+		VectorCopy (color, l->firecolor);
+	}
 	l->style = bound (0, (int)FloatForKey (e, "style"), 63);
 
 	// spotlights aim at their target, or along mangle
@@ -1201,7 +1314,7 @@ static void AddGlowLights (void)
 					continue;
 				ninside++;
 				p = TexelAt (tx, (int)floorf (s), (int)floorf (t));
-				if (p >= 224)
+				if (p >= 224 && !(tx->fence && p == 255))
 				{
 					nfb++;
 					fbs += s;
@@ -1738,7 +1851,7 @@ static int			moverofsize;
 static int			nearmovers[MAX_BLOCKERS];	// those E_MoversNear found
 static int			numnearmovers;
 
-void E_MoversNow (void)
+static void E_MoversNow (void)
 {
 	model_t		*w = cl.worldmodel, *m;
 	entity_t	*e;
@@ -1832,7 +1945,7 @@ qboolean E_BlockedNow (vec3_t start, vec3_t end)
 E_TraceNow
 
 The face a ray strikes first, of the world or of a brush entity where it
-is now: where, its normal toward the ray's start, and its texture's mean
+is now: where, its normal toward the ray's start, and its local material
 colour.  Water and slime let it through; lava, the sky and a face not
 found end it with nothing struck.
 ================
@@ -1890,7 +2003,7 @@ qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit)
 		VectorNegate (best.node->plane->normal, hit->normal);
 	else
 		VectorCopy (best.node->plane->normal, hit->normal);
-	VectorCopy (SurfTexture (surf)->mean, hit->color);
+	ReflectedColour (surf, ss, tt, hit->color);
 	return true;
 }
 
@@ -1971,6 +2084,18 @@ typedef struct
 	int			sharesize;
 } bakesurf_t;
 
+// Sparse links from wall samples to the visible parts of lava faces.
+// Keep the world trace and diffuse weight. Only brush visibility can change.
+typedef struct
+{
+	int			sample, face;
+	float		weight[LAVA_POINTS];
+	unsigned	baked, visible;		// world rays visible at bake and in the last snapshot
+	float		pending;			// next correction, written by the worker
+	float		from, target;		// correction relative to the bake
+	int			style;
+} spill_t;
+
 // Each light's share of the bake at every sample it lights (falloff times
 // angle times spot, where it's seen), kept so the light can be taken back
 // out exactly when the world shader draws it with finer shadows
@@ -1981,6 +2106,13 @@ typedef struct
 	int			*lights;
 	int			*styles;		// the style whose samples each light went into
 	float		**shares;		// each [surface size]
+	spill_t		*spill;
+	int			numspill, capacity;
+	float		spillbox[6];	// bounds of all rays from this surface to lava
+	double		spillstart;
+	qboolean	spillfading, spillchanged;
+	qboolean	hasfire, bakedfire, livefire;
+	int			fireframe;
 } surfreach_t;
 
 static surfreach_t	*surfreach;			// per cl.worldmodel surface
@@ -2180,6 +2312,8 @@ static void KeepShares (msurface_t *surf, bakesurf_t *bs, int numnear)
 			;
 		if (i == bs->size)
 			continue;
+		if (elights[bs->near[c]].fire)
+			sr->hasfire = true;
 		sr->lights[sr->count] = bs->near[c];
 		sr->styles[sr->count] = StyleIn (bs, elights[bs->near[c]].style);
 		sr->shares[sr->count] = f;
@@ -2189,9 +2323,34 @@ static void KeepShares (msurface_t *surf, bakesurf_t *bs, int numnear)
 	}
 }
 
-static float Luminance (vec3_t c)
+static void KeepSpill (surfreach_t *sr, vec3_t p, int sample, int face, float *weights, float scale, unsigned mask)
 {
-	return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2];
+	spill_t *link;
+	int k;
+
+	if (sr->numspill == sr->capacity)
+	{
+		int capacity = sr->capacity ? sr->capacity * 2 : 8;
+		link = realloc (sr->spill, capacity * sizeof(*link));
+		if (!link)
+			return;
+		sr->spill = link;
+		sr->capacity = capacity;
+	}
+	if (!sr->numspill)
+		ClearBounds (sr->spillbox, sr->spillbox + 3);
+	AddPointToBounds (p, sr->spillbox, sr->spillbox + 3);
+	link = &sr->spill[sr->numspill++];
+	link->sample = sample;
+	link->face = face;
+	link->baked = link->visible = mask;
+	link->from = link->target = link->pending = 0;
+	for (k=0 ; k<LAVA_POINTS ; k++)
+	{
+		link->weight[k] = weights[k] * scale;
+		if (weights[k] > 0)
+			AddPointToBounds (lavafaces[face].points[k], sr->spillbox, sr->spillbox + 3);
+	}
 }
 
 // lava's own light at a sample, added to its pulse's slot; near: the
@@ -2201,7 +2360,10 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 {
 	lavaface_t	*lf;
 	vec3_t		d;
-	float		f, w, seen, all, dist, *dst;
+	float		f, w, seen, all, dist, *dst, weights[LAVA_POINTS];
+	unsigned	mask;
+	qboolean	reachable;
+	etrace_t	tr;
 	int			c, k;
 
 	for (c=0 ; c<numnear ; c++)
@@ -2220,6 +2382,9 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 
 		// as much as is seen of it, each point by how much it gives
 		seen = all = 0;
+		mask = 0;
+		reachable = false;
+		memset (weights, 0, sizeof(weights));
 		for (k=0 ; k<lf->numpoints ; k++)
 		{
 			VectorSubtract (lf->points[k], p, d);
@@ -2231,9 +2396,19 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 				continue;
 			w /= dist * dist;
 			all += w;
-			if (Visible (p, lf->points[k], owner))
+			if (Trace (p, lf->points[k], &tr) != TR_EMPTY)
+				continue;
+			reachable = true;
+			weights[k] = w;
+			if (!Blocked (p, lf->points[k], owner))
+			{
+				mask |= 1u << k;
 				seen += w;
+			}
 		}
+		// Keep even a fully covered face so a door can uncover it.
+		if (reachable && !owner && surfreach && baked_bouncemovers > 0)
+			KeepSpill (&surfreach[surf - cl.worldmodel->surfaces], p, sample, near[c], weights, f / all, mask);
 		if (seen <= 0)
 			continue;
 		f *= seen / all;
@@ -2249,6 +2424,17 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 			dsum[3] += w;
 		}
 	}
+}
+
+// A point source right against a face concentrates its cosine response
+// into a single texel. Give it a finite width near the source, tapering
+// to the original response at the edge. Match LIT_FALLOFF in gl_shader.c.
+float E_DiffuseDistance (float distance, float radius)
+{
+	float x = distance / radius;
+	float width = fminf (48, radius * 0.16f) * (1 - x*x);
+
+	return sqrtf (distance*distance + width*width);
 }
 
 static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qboolean bounce, float *dirout)
@@ -2331,7 +2517,7 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 				dist = Length (d);
 				if (dist >= l->radius || dist < 0.001f)
 					continue;
-				ndotl = DotProduct (d, normal) / dist;
+				ndotl = DotProduct (d, normal) / E_DiffuseDistance (dist, l->radius);
 				if (ndotl <= 0)
 					continue;
 				x = dist / l->radius;
@@ -2413,6 +2599,19 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 			}
 		}
 
+	if (surfreach)
+	{
+		surfreach_t *sr = &surfreach[surf - cl.worldmodel->surfaces];
+		for (i=0 ; i<sr->numspill ; i++)
+		{
+			spill_t *link = &sr->spill[i];
+			int style = lavafaces[link->face].style;
+			// A fully hidden pool also needs its pulse when uncovered.
+			if (!link->baked && bs->numslots < ENH_MAXSTYLES)
+				SlotFor (bs, style);
+			link->style = StyleIn (bs, style);
+		}
+	}
 	for (i=0 ; i<ENH_MAXSTYLES ; i++)
 		outstyles[i] = i < bs->numslots ? bs->slots[i].style : 255;
 	if (keep)
@@ -2473,9 +2672,9 @@ RayLight
 
 What a bounce ray brings back: the direct light where it first strikes
 the world or one of the brush entities given (not its own, skip), times
-that face's mean colour.  Nothing if it began in a wall or inside one of
-them, or meets the sky or lava first.  The world's trace from p to end is
-given (r, tr); they are looked for only before where it stopped.
+that face's local material colour. Nothing if it began in a wall or inside
+one of them, or meets the sky or lava first. The world's trace from p to
+end is given (r, tr); they are looked for only before where it stopped.
 ================
 */
 static void RayLight (vec3_t p, vec3_t end, int r, etrace_t *tr, blocker_t *list, int count, int skip, vec3_t out)
@@ -2530,9 +2729,9 @@ static void RayLight (vec3_t p, vec3_t end, int r, etrace_t *tr, blocker_t *list
 	if (!best || !(hit = SurfaceAtHit (best, &ss, &tt)))
 		return;
 	DirectLightAt (hit, ss, tt, out);
-	out[0] *= SurfTexture (hit)->mean[0];
-	out[1] *= SurfTexture (hit)->mean[1];
-	out[2] *= SurfTexture (hit)->mean[2];
+	ReflectedColour (hit, ss, tt, d);
+	for (i=0 ; i<3 ; i++)
+		out[i] *= d[i];
 }
 
 // how far a bounce ray went before it struck something, kept for the light
@@ -2655,20 +2854,19 @@ static void BounceSurface (msurface_t *surf, float *box)
 
 THE BOUNCE FOLLOWING WHAT MOVES
 
-The bake's bounce rays stop at the brush entities where they start.  When
-one comes to rest somewhere else, a door opened or a lift up, the world's
+The bake's bounce rays stop at the brush entities where they start. As
+a door opens or a lift travels through the room, the world's
 rays that pass where it was or where it is now are traced again in the
 background: once with each brush entity where the bounce has it, once
 with them where they are.  What that changes is added to the samples'
-bounce and faded in.  A brush entity's own faces keep the bounce of where
-it started.
+bounce and faded in. Translated faces sample the room as they travel
+(BrushBounce).
 
 =============================================================================
 */
 
-#define	MOVED_REST		0.2		// seconds still before it counts as somewhere new
-#define	MOVED_FADE		0.5		// seconds a change fades in over
-#define	MOVED_STEPS		8		// ...in steps, each building the surfaces' lightmaps again
+#define	MOVED_INTERVAL	0.075	// one job at a time while moving
+#define	MOVED_FADE		0.09	// overlap the next snapshot for continuous movement
 #define	MAX_FADING		8192
 
 typedef struct
@@ -2683,7 +2881,7 @@ typedef struct
 	SDL_atomic_t	done, cancel;
 	model_t		*model;
 	blocker_t	from[MAX_BLOCKERS], to[MAX_BLOCKERS];	// where the bounce has them, where they are
-	int			count;
+	int			fromcount, count;
 	int			changed[MAX_BLOCKERS];		// those that moved, among them
 	int			numchanged;
 	moved_t		*out;
@@ -2693,9 +2891,7 @@ typedef struct
 } movedjob_t;
 
 static float		(*seenbox)[6];			// per surface: what its bounce rays saw of the world, mins and maxs
-static vec3_t		placed[MAX_BLOCKERS];	// per blocker: where the bounce has it
-static vec3_t		lastseen[MAX_BLOCKERS];
-static double		movedtime[MAX_BLOCKERS];	// when it was last seen to move
+static double		nextsnapshot;
 static movedjob_t	movedjob;
 static msurface_t	*fading[MAX_FADING];	// surfaces whose bounce is fading to a new one
 static float		*fadeblock[MAX_FADING];	// ...their enh_fade, freed here even when the map is gone
@@ -2719,46 +2915,97 @@ static qboolean BoxesMeet (float *amins, float *amaxs, float *bmins, float *bmax
 		&& amaxs[1] >= bmins[1] - 1 && amins[2] <= bmaxs[2] + 1 && amaxs[2] >= bmins[2] - 1;
 }
 
-// whether a ray, from p to what it saw of the world, passes where one that
-// moved was or is
-static qboolean RayNearMoved (movedjob_t *job, vec3_t p, vec3_t reach)
+static qboolean RayNearMoved (blocker_t **boxes, int n, vec3_t p, vec3_t reach)
 {
-	blocker_t	*from, *to;
-	int			c;
+	int i;
+
+	for (i=0 ; i<n ; i++)
+		if (SegmentMeetsBox (p, reach, boxes[i]->mins, boxes[i]->maxs))
+			return true;
+	return false;
+}
+
+// A moving door repeatedly crosses the same rays. The world part of
+// each trace stays fixed until the next bake. Index by the sample's
+// distance entry (one per ray), checking the key on every cache hit.
+// Only the bounce worker accesses this table, and collisions just retrace.
+#define WORLD_RAY_CACHE 65536
+typedef struct
+{
+	const unsigned short *key;
+	etrace_t trace;
+	int result;
+} worldray_t;
+
+static worldray_t worldrays[WORLD_RAY_CACHE];
+
+static worldray_t *WorldRay (unsigned short *key, vec3_t p, vec3_t end)
+{
+	unsigned index = (unsigned)(key - seen_pool);
+	worldray_t *ray = &worldrays[index % WORLD_RAY_CACHE];
+
+	if (ray->key != key)
+	{
+		ray->result = TraceToLava (p, end, &ray->trace);
+		ray->key = key;
+	}
+	return ray;
+}
+
+// A surface's seen box includes the start and end of every bounce ray.
+// Filter both snapshots once here, preserving blocker order for ties.
+static int NearbyBlockers (float *box, blocker_t *list, int count, blocker_t *out)
+{
+	int i, n = 0;
+
+	for (i=0 ; i<count ; i++)
+		if (BoxesMeet (box, box + 3, list[i].mins, list[i].maxs))
+			out[n++] = list[i];
+	return n;
+}
+
+// Test only the old and new boxes that overlap this surface's rays.
+static int MovedBoxes (movedjob_t *job, float *box, blocker_t **boxes)
+{
+	int c, n = 0;
+	blocker_t *b;
 
 	for (c=0 ; c<job->numchanged ; c++)
 	{
-		from = &job->from[job->changed[c]];
-		to = &job->to[job->changed[c]];
-		if (SegmentMeetsBox (p, reach, from->mins, from->maxs) || SegmentMeetsBox (p, reach, to->mins, to->maxs))
-			return true;
+		int idx = job->changed[c];
+		b = &job->to[idx];
+		if (BoxesMeet (box, box + 3, b->mins, b->maxs))
+			boxes[n++] = b;
+		if (idx >= job->fromcount)
+			continue;
+		b = &job->from[idx];
+		if (BoxesMeet (box, box + 3, b->mins, b->maxs))
+			boxes[n++] = b;
 	}
-	return false;
+	return n;
 }
 
 // a world surface's samples, each ray near one that moved traced both ways:
 // what its bounce gains, in a new enh_fade, or NULL for nothing
 static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 {
-	int			size, idx, i, c, r;
-	vec3_t		normal, tangent, bitangent, dir, end, reach, was, now;
+	int			size, idx, i, n, before, after;
+	vec3_t		normal, tangent, bitangent, dirs[SKY_RAYS], end, reach, was, now;
 	float		*p, *diff = NULL;
 	unsigned short	*seen;
-	blocker_t	*from, *to;
-	etrace_t	tr;
+	blocker_t *boxes[MAX_BLOCKERS*2], from[MAX_BLOCKERS], to[MAX_BLOCKERS];
+	worldray_t *ray;
 
-	for (c=0 ; c<job->numchanged ; c++)
-	{
-		from = &job->from[job->changed[c]];
-		to = &job->to[job->changed[c]];
-		if (BoxesMeet (box, box + 3, from->mins, from->maxs) || BoxesMeet (box, box + 3, to->mins, to->maxs))
-			break;
-	}
-	if (c == job->numchanged)
+	n = MovedBoxes (job, box, boxes);
+	if (!n)
 		return NULL;
 
+	before = NearbyBlockers (box, job->from, job->fromcount, from);
+	after = NearbyBlockers (box, job->to, job->count, to);
 	size = ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);
 	E_SurfaceFrame (surf, normal, tangent, bitangent);
+	for (i=0 ; i<SKY_RAYS ; i++)
+		HemisphereRay (i, normal, tangent, bitangent, dirs[i]);
 	for (idx=0 ; idx<size ; idx++)
 	{
 		p = surf->enh_points + idx * 3;
@@ -2767,16 +3014,15 @@ static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 		{
 			if (!seen[i])
 				continue;		// it began in a wall
-			HemisphereRay (i, normal, tangent, bitangent, dir);
-			SeenEnd (p, dir, seen[i], reach);
+			SeenEnd (p, dirs[i], seen[i], reach);
 			job->looked++;
-			if (!RayNearMoved (job, p, reach))
+			if (!RayNearMoved (boxes, n, p, reach))
 				continue;
 			job->traced++;
-			VectorMA (p, 2048, dir, end);
-			r = TraceToLava (p, end, &tr);
-			RayLight (p, end, r, &tr, job->from, job->count, 0, was);
-			RayLight (p, end, r, &tr, job->to, job->count, 0, now);
+			VectorMA (p, 2048, dirs[i], end);
+			ray = WorldRay (seen + i, p, end);
+			RayLight (p, end, ray->result, &ray->trace, from, before, 0, was);
+			RayLight (p, end, ray->result, &ray->trace, to, after, 0, now);
 			if (VectorCompare (was, now))
 				continue;
 			if (!diff && !(diff = calloc (1 + size * 3, sizeof(float))))
@@ -2787,6 +3033,49 @@ static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 		}
 	}
 	return diff;
+}
+
+// Cull whole surfaces first. With only one or two nearby blockers it
+// costs less to test them directly than to check the previous poses too.
+// Include stationary brushes so overlapping doors still block each ray.
+static void MovedSpill (movedjob_t *job, msurface_t *surf, surfreach_t *sr)
+{
+	blocker_t *boxes[MAX_BLOCKERS*2], nearby[MAX_BLOCKERS];
+	int i, k, count, n;
+
+	n = MovedBoxes (job, sr->spillbox, boxes);
+	if (!n)
+		return;
+	count = NearbyBlockers (sr->spillbox, job->to, job->count, nearby);
+
+	for (i=0 ; i<sr->numspill ; i++)
+	{
+		spill_t *link = &sr->spill[i];
+		lavaface_t *lf = &lavafaces[link->face];
+		float *p = surf->enh_points + link->sample * 3;
+		unsigned mask = link->visible;
+
+		for (k=0 ; k<lf->numpoints ; k++)
+		{
+			if (!link->weight[k] || (count > 2 && !RayNearMoved (boxes, n, p, lf->points[k])))
+				continue;
+			if (BlockedBy (p, lf->points[k], 0, nearby, count))
+				mask &= ~(1u << k);
+			else
+				mask |= 1u << k;
+		}
+		if (mask == link->visible)
+			continue;
+		link->visible = mask;
+		link->pending = 0;
+		for (k=0 ; k<lf->numpoints ; k++)
+		{
+			unsigned bit = 1u << k;
+			if ((mask ^ link->baked) & bit)
+				link->pending += (mask & bit) ? link->weight[k] : -link->weight[k];
+		}
+		sr->spillchanged = true;
+	}
 }
 
 static int MovedThread (void *data)
@@ -2803,6 +3092,8 @@ static int MovedThread (void *data)
 	{
 		if (!surf->enh_points || !surf->enh_seen || OwnerOf (surf) || BounceSlot (surf) < 0)
 			continue;
+		if (surfreach && surfreach[i].numspill)
+			MovedSpill (job, surf, &surfreach[i]);
 		if (!(diff = MovedSurface (job, surf, seenbox[i])))
 			continue;
 		if (job->numout == job->maxout)
@@ -2860,14 +3151,34 @@ void E_StopWork (void)
 // as the bake has them: each blocker where it starts
 static void MovedReset (void)
 {
-	int		i;
+	memset (worldrays, 0, sizeof(worldrays));
+	movedjob.count = numblockers;
+	memcpy (movedjob.to, blockers, numblockers * sizeof(blocker_t));
+	nextsnapshot = 0;
+}
 
-	for (i=0 ; i<numblockers ; i++)
+// Blend from the colour on screen even when a new snapshot arrives
+// mid-transition. Leave the baked samples intact for the bounce worker.
+static float SpillMix (surfreach_t *sr)
+{
+	float t = bound (0, (realtime - sr->spillstart) / MOVED_FADE, 1);
+	return t * t * (3 - 2*t);
+}
+
+static void ApplySpill (surfreach_t *sr)
+{
+	float mix = SpillMix (sr);
+	int i;
+
+	for (i=0 ; i<sr->numspill ; i++)
 	{
-		VectorCopy (blockers[i].origin, placed[i]);
-		VectorCopy (blockers[i].origin, lastseen[i]);
-		movedtime[i] = realtime;
+		spill_t *link = &sr->spill[i];
+		link->from += mix * (link->target - link->from);
+		link->target = link->pending;
 	}
+	sr->spillchanged = false;
+	sr->spillstart = realtime;
+	sr->spillfading = true;
 }
 
 // the job's changes added to the samples' bounce, fading in from what
@@ -2880,6 +3191,9 @@ static void MovedApply (void)
 	float		*dst, *old;
 	int			i, j, k, c, size;
 
+	for (i=0 ; i<numsurfreach ; i++)
+		if (surfreach[i].spillchanged)
+			ApplySpill (&surfreach[i]);
 	for (i=0, o=movedjob.out ; i<movedjob.numout ; i++, o++)
 	{
 		surf = m->surfaces + o->surf;
@@ -2918,8 +3232,6 @@ static void MovedApply (void)
 		o->fade = NULL;
 	}
 	movedjob.numout = 0;
-	for (i=0 ; i<movedjob.numchanged ; i++)
-		VectorCopy (movedjob.to[movedjob.changed[i]].origin, placed[movedjob.changed[i]]);
 }
 
 static void MovedFade (void)
@@ -2930,9 +3242,10 @@ static void MovedFade (void)
 
 	for (i=0 ; i<numfading ; )
 	{
-		left = ceilf ((1 - (realtime - fadestart[i]) / MOVED_FADE) * MOVED_STEPS) / MOVED_STEPS;
+		left = 1 - (realtime - fadestart[i]) / MOVED_FADE;
 		if (left > 0)
 		{
+			left = left * left * (3 - 2 * left);
 			if (fadeblock[i][0] != left)
 			{
 				fadeblock[i][0] = left;
@@ -2953,31 +3266,12 @@ static void MovedFade (void)
 	}
 }
 
-static void MoveBlocker (blocker_t *b, vec3_t origin)
-{
-	vec3_t	d;
-
-	VectorSubtract (origin, b->origin, d);
-	VectorCopy (origin, b->origin);
-	VectorAdd (b->mins, d, b->mins);
-	VectorAdd (b->maxs, d, b->maxs);
-}
-
-/*
-================
-MovedLook
-
-Each frame: a job done is taken in, and if none is running, the blockers
-the client has this frame that rest somewhere new are given to one
-================
-*/
+// Keep the last known positions for entities outside the client's view.
+// Trains omitted from the initial bake join on their first appearance.
 static void MovedLook (void)
 {
-	blocker_t	*b;
-	entity_t	*e;
-	model_t		*m;
-	int			i, n;
-	char		names[64];
+	int i, j, n;
+	char names[64];
 
 	if (movedjob.thread)
 	{
@@ -2992,40 +3286,39 @@ static void MovedLook (void)
 			names, movedjob.looked, movedjob.traced, movedjob.numout, movedjob.ms);
 		MovedApply ();
 	}
-	if (baked_bouncemovers <= 0 || !seenbox)
+	if (baked_bouncemovers <= 0 || !seenbox || realtime < nextsnapshot)
 		return;
 
 	n = 0;
-	for (i=0, b=blockers ; i<numblockers ; i++, b++)
+	movedjob.fromcount = movedjob.count;
+	memcpy (movedjob.from, movedjob.to, movedjob.count * sizeof(blocker_t));
+	for (j=0 ; j<nummovers ; j++)
 	{
-		e = &cl_entities[b->entnum];
-		m = e->model;
-		if (!m || m->name[0] != '*' || atoi (m->name + 1) != b->submodel || e->msgtime != cl.mtime[0]
-			|| e->angles[0] || e->angles[1] || e->angles[2])
-			continue;		// not sent this frame, or not as it was
-		if (!VectorCompare (e->origin, lastseen[i]))
-		{
-			VectorCopy (e->origin, lastseen[i]);
-			movedtime[i] = realtime;
+		blocker_t *b = &movers[j];
+		if (cl_entities[b->entnum].alpha == ENTALPHA_ZERO)
 			continue;
+		for (i=0 ; i<movedjob.fromcount ; i++)
+			if (movedjob.from[i].entnum == b->entnum && movedjob.from[i].submodel == b->submodel)
+				break;
+		if (i == movedjob.fromcount)
+		{
+			if (movedjob.count == MAX_BLOCKERS)
+				continue;
+			i = movedjob.count++;
+			// Same bounds for ray culling, absent from the old lighting.
+			movedjob.from[i] = *b;
 		}
-		if (realtime - movedtime[i] >= MOVED_REST && !VectorCompare (e->origin, placed[i]))
-			movedjob.changed[n++] = i;
+		else if (VectorCompare (b->origin, movedjob.from[i].origin))
+			continue;
+		movedjob.to[i] = *b;
+		movedjob.changed[n++] = i;
 	}
+	// Poll cheaply while idle so the first move starts a job promptly.
+	nextsnapshot = realtime + (n ? MOVED_INTERVAL : 0.016);
 	if (!n)
 		return;
-
 	movedjob.model = cl.worldmodel;
-	movedjob.count = numblockers;
 	movedjob.numchanged = n;
-	for (i=0 ; i<numblockers ; i++)
-	{
-		movedjob.from[i] = blockers[i];
-		MoveBlocker (&movedjob.from[i], placed[i]);
-		movedjob.to[i] = movedjob.from[i];
-	}
-	for (i=0 ; i<n ; i++)
-		MoveBlocker (&movedjob.to[movedjob.changed[i]], lastseen[movedjob.changed[i]]);
 	movedjob.looked = movedjob.traced = 0;
 	SDL_AtomicSet (&movedjob.done, 0);
 	SDL_AtomicSet (&movedjob.cancel, 0);
@@ -3152,7 +3445,10 @@ static void FreeReach (void)
 
 	if (surfreach)
 		for (i=0 ; i<numsurfreach ; i++)
+		{
 			free (surfreach[i].shares);		// the surface's one block
+			free (surfreach[i].spill);
+		}
 	free (surfreach);
 	surfreach = NULL;
 	numsurfreach = 0;
@@ -3220,6 +3516,8 @@ static void Bake (void)
 	for (i=0, surf=m->surfaces ; i<m->numsurfaces ; i++, surf++)
 	{
 		surf->enh_samples = NULL;
+		if (surf->brushbounce)
+			memset (surf->brushbounce, 0, sizeof(brushbounce_t));
 		surf->enh_dir = NULL;
 		surf->enh_points = NULL;
 		surf->enh_seen = NULL;
@@ -3468,6 +3766,75 @@ qboolean E_SunInfo (vec3_t dir, vec3_t color)
 	return true;
 }
 
+// Keep the map's colour and intensity constant for light selection and
+// for subtracting the original bake. Only the light drawn now flickers.
+void E_CurrentLightColor (int i, vec3_t out)
+{
+	elight_t *l = &elights[i];
+	VectorScale (l->fire ? l->firecolor : l->color, l->intensity, out);
+}
+
+static int fireframe;
+static float fireamount;
+
+static void AnimateFire (void)
+{
+	int i, tick = (int)(cl.time * 10);
+	float amount = bound (0, r_fireflicker.value, 2);
+	float t = cl.time;
+	float frac = cl.time * 10 - tick;
+
+	// Lightmaps left to the CPU needn't upload at the display rate.
+	if (amount != fireamount)
+		E_InvalidateLightmaps ();
+	fireamount = amount;
+	fireframe = (int)(cl.time * 40);
+	for (i=0 ; i<num_maplights ; i++)
+	{
+		elight_t *l = &elights[i];
+		lightstyle_t *style;
+		float phase, wave, gain, heat;
+		if (!l->fire)
+			continue;
+		VectorCopy (l->color, l->firecolor);
+		if (!amount)
+			continue;
+
+		// Preserve switches, strobes and custom sequences. Interpolate only
+		// stock non-black flickers, relative to the engine's current step.
+		style = &cl_lightstyle[l->style];
+		gain = 1;
+		if (l->style >= 32)
+			continue;
+		if (style->length > 1)
+		{
+			int a, b;
+			if (strcmp (style->map, "mmnmmommommnonmmonqnmmo")
+				&& strcmp (style->map, "nmonqnmomnmomomno"))
+				continue;
+			a = style->map[tick % style->length] - 'a';
+			b = style->map[(tick + 1) % style->length] - 'a';
+			gain += (powf ((float)b / a, 2.2f) - 1) * frac * frac * (3 - 2*frac) * min (amount, 1);
+		}
+		else if (l->style != 0)
+			continue;
+
+		// Independent slow sway and faster flutter, tied to game time so
+		// pausing and replaying a demo don't advance a random generator.
+		phase = l->phase;
+		wave = 0.55f * sinf (8.3f*t + phase + 0.7f*sinf (3.2f*t + phase))
+			+ 0.30f * sinf (19.7f*t + 2.3f*phase) + 0.15f * sinf (34.9f*t + 3.7f*phase);
+		heat = amount * wave;
+		gain *= 1 + 0.115f * heat;
+		VectorScale (l->color, gain, l->firecolor);
+		if (l->tintfire)
+		{
+			l->firecolor[1] *= 1 + 0.045f * heat;
+			l->firecolor[2] *= 1 + 0.095f * heat;
+		}
+	}
+}
+
 void E_AnimateLight (void)
 {
 	int			i;
@@ -3484,15 +3851,20 @@ void E_AnimateLight (void)
 		return;
 
 	box = map_has_sky && Sky_BoxLight (sky);
-	if (r_lamphue.value != baked_lamphue || r_walltint.value != baked_walltint
+	// Apply slider changes together when the player leaves the menu.
+	if ((key_dest != key_menu && r_lamphue.value != baked_lamphue) || r_walltint.value != baked_walltint
 		|| (ENHANCED (r_bouncemovers) != 0) != baked_bouncemovers
 		|| box != sky_uses_box || (box && !VectorCompare (sky, sky_color)))
 		E_Rebake ();
+	// Share the brush positions with the flash bounce pass.
+	if (baked_bouncemovers || ENHANCED (r_flashbounce) > 0)
+		E_MoversNow ();
 	MovedFade ();
 	MovedLook ();
 
 	for (i=0 ; i<64 ; i++)
 		enh_stylescale[i] = r_maplights.value * powf (d_lightstylevalue[i] / 264.0f, 2.2f);
+	AnimateFire ();
 	enh_stylescale[STYLE_GLOW] = r_glowlights.value;
 	enh_stylescale[STYLE_SUN] = r_sun.value;
 	enh_stylescale[STYLE_SKY] = r_skylight.value * SkyExposure ();
@@ -3513,13 +3885,162 @@ qboolean E_Active (void)
 	return ENHANCED (r_enhancedlighting) && cl.worldmodel && sample_pool;
 }
 
+// A translated face can move from a bright shaft into a room lit only
+// by reflection. Sample one hemisphere per visible face, reusing it over
+// short moves. Leave the baked samples intact for the return trip.
+static float BrushBounceMix (vec3_t origin)
+{
+	float t = fminf (1, Length (origin) / 32);
+	return t * t * (3 - 2*t);
+}
+
+static qboolean BrushBounceChanged (msurface_t *surf)
+{
+	brushbounce_t *b = surf->brushbounce;
+	vec3_t delta;
+	entity_t *e = currententity;
+
+	if (!b || baked_bouncemovers <= 0 || !e || !e->model || e->model->name[0] != '*'
+		|| BounceSlot (surf) < 0)
+		return false;
+	if (!VectorCompare (e->angles, vec3_origin))
+		return b->mix != 0;
+	VectorSubtract (e->origin, b->origin, delta);
+	return DotProduct (delta, delta) >= 4 || b->mix != BrushBounceMix (e->origin)
+		|| !VectorCompare (b->target, b->shown);
+}
+
+static void SampleBrushBounce (msurface_t *surf, brushbounce_t *b)
+{
+	vec3_t normal, tangent, bitangent, p, dir, end, light, sum;
+	etrace_t tr;
+	int i, r, owner = OwnerOf (surf);
+
+	VectorCopy (currententity->origin, b->origin);
+	SurfaceBasis (surf, normal, tangent, bitangent, p);
+	VectorAdd (p, b->origin, p);
+	VectorMA (p, 1, normal, p);
+	VectorClear (sum);
+	for (i=0 ; i<SKY_RAYS ; i++)
+	{
+		HemisphereRay (i, normal, tangent, bitangent, dir);
+		VectorMA (p, 2048, dir, end);
+		r = TraceToLava (p, end, &tr);
+		RayLight (p, end, r, &tr, movers, nummovers, owner, light);
+		VectorAdd (sum, light, sum);
+	}
+	VectorScale (sum, 1.0f / SKY_RAYS, b->target);
+}
+
+// Retarget from the displayed colour. A new ray sample never resets an
+// unfinished transition. Skip the history for a teleport or first draw.
+static void BrushBounce (msurface_t *surf)
+{
+	brushbounce_t *b = surf->brushbounce;
+	vec3_t delta;
+	float dt = realtime - b->updated;
+
+	if (VectorCompare (currententity->origin, vec3_origin) || !VectorCompare (currententity->angles, vec3_origin))
+	{
+		memset (b, 0, sizeof(*b));
+		return;
+	}
+	VectorSubtract (currententity->origin, b->origin, delta);
+	if (!b->mix || DotProduct (delta, delta) >= 4)
+		SampleBrushBounce (surf, b);
+	if (!b->mix || dt > 0.25f || dt < 0 || DotProduct (delta, delta) > 128*128)
+		VectorCopy (b->target, b->shown);
+	else
+		VectorLerp (b->shown, 1 - expf (-dt / 0.03f), b->target, b->shown);
+	VectorSubtract (b->shown, b->target, delta);
+	if (DotProduct (delta, delta) < 1e-10f)
+		VectorCopy (b->target, b->shown);
+	b->mix = BrushBounceMix (currententity->origin);
+	b->updated = realtime;
+}
+
+static surfreach_t *SurfaceReach (msurface_t *surf)
+{
+	if (surfreach && surf >= cl.worldmodel->surfaces && surf < cl.worldmodel->surfaces + numsurfreach)
+		return &surfreach[surf - cl.worldmodel->surfaces];
+	return NULL;
+}
+
+// Live lights replace their baked share in the shader. For all other
+// flames apply just the RGB difference to their original sample weights.
+static void AddFire (msurface_t *surf, int first, int count, float *out, qboolean map)
+{
+	surfreach_t *sr = SurfaceReach (surf);
+	int i, j, k = 0, n = 0, *reach;
+	byte *layer;
+	vec3_t delta;
+
+	if (!sr || !sr->hasfire || !fireamount)
+		return;
+	if (map)
+	{
+		sr->livefire = r_livedirect;
+		sr->bakedfire = false;
+		sr->fireframe = fireframe;
+		if (r_livedirect)
+			n = R_ShadowLiveDirect (surf, &reach, &layer);
+	}
+	for (i=0 ; i<sr->count ; i++)
+	{
+		elight_t *l = &elights[sr->lights[i]];
+		if (k < n && reach[k] == i)
+		{
+			k++;
+			continue;
+		}
+		if (!l->fire)
+			continue;
+		if (map)
+			sr->bakedfire = true;
+		VectorSubtract (l->firecolor, l->color, delta);
+		VectorScale (delta, l->intensity * enh_stylescale[sr->styles[i]], delta);
+		for (j=0 ; j<count ; j++)
+			VectorMA (out + j*3, sr->shares[i][first+j], delta, out + j*3);
+	}
+}
+
+static void AddSpill (msurface_t *surf, int sample, float *out)
+{
+	surfreach_t *sr = SurfaceReach (surf);
+	float mix;
+	int i;
+
+	if (!sr || !sr->numspill)
+		return;
+	mix = SpillMix (sr);
+	if (sample < 0)
+		sr->spillfading = mix < 1;
+	for (i=0 ; i<sr->numspill ; i++)
+	{
+		spill_t *link = &sr->spill[i];
+		float scale, *dst;
+		if (sample >= 0 && link->sample != sample)
+			continue;
+		dst = sample < 0 ? out + link->sample * 3 : out;
+		scale = enh_stylescale[link->style] * (link->from + mix * (link->target - link->from));
+		VectorMA (dst, scale, lavafaces[link->face].color, dst);
+	}
+}
+
 qboolean E_StylesChanged (msurface_t *surf)
 {
+	surfreach_t *sr;
 	int		i;
 
 	if (!surf->enh_samples || !E_Active ())
 		return false;
-	if (surf->bounce || surf->bounced)
+	sr = SurfaceReach (surf);
+	if (sr && sr->hasfire && fireamount && (sr->livefire != r_livedirect
+		|| (sr->bakedfire && sr->fireframe != fireframe)))
+		return true;
+	if (sr && sr->spillfading)
+		return true;
+	if (surf->bounce || surf->bounced || BrushBounceChanged (surf))
 		return true;		// light bouncing from what moves on it, or till now
 	for (i=0 ; i<ENH_MAXSTYLES && surf->enh_styles[i] != 255 ; i++)
 		if (enh_stylescale[surf->enh_styles[i]] != surf->enh_cached[i])
@@ -3606,7 +4127,7 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 	float	accum[MAX_LIGHTMAP_SAMPLES*3];
 	int		smax, tmax, size, i, j, k, lnum, sd, td, s, t;
 	float	scale, *src, rad, dist, minlight, v;
-	vec3_t	impact, local;
+	vec3_t	impact, local, origin;
 	mtexinfo_t	*tex;
 
 	smax = (surf->extents[0] >> 4) + 1;
@@ -3625,6 +4146,8 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 			surf->bounced = true;
 		}
 
+		if (BrushBounceChanged (surf))
+			BrushBounce (surf);
 		src = surf->enh_samples;
 		for (k=0 ; k<ENH_MAXSTYLES && surf->enh_styles[k] != 255 ; k++, src += size * 3)
 		{
@@ -3632,9 +4155,20 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 			surf->enh_cached[k] = scale;
 			if (!scale)
 				continue;
+			if (surf->enh_styles[k] == STYLE_BOUNCE && baked_bouncemovers > 0 && surf->brushbounce && surf->brushbounce->mix)
+			{
+				// Blend over two lightmap intervals near the baked pose.
+				brushbounce_t *b = surf->brushbounce;
+				for (i=0 ; i<size*3 ; i++)
+					accum[i] += scale * (src[i] + b->mix * (b->shown[i%3] - src[i]));
+				continue;
+			}
 			for (i=0 ; i<size*3 ; i++)
 				accum[i] += src[i] * scale;
 		}
+
+		AddFire (surf, 0, size, accum, true);
+		AddSpill (surf, -1, accum);
 
 		// what the bake's bounce gained as a door or lift moved, still fading in
 		if (surf->enh_fade)
@@ -3652,15 +4186,16 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 			{
 				if (!(surf->dlightbits & (1<<lnum)) || (r_flashshadowmask & (1<<lnum)))
 					continue;
+				R_DlightOrigin (lnum, origin);
 				rad = cl_dlights[lnum].radius;
-				dist = DotProduct (cl_dlights[lnum].origin, surf->plane->normal) - surf->plane->dist;
+				dist = DotProduct (origin, surf->plane->normal) - surf->plane->dist;
 				rad -= fabs (dist);
 				minlight = cl_dlights[lnum].minlight;
 				if (rad < minlight)
 					continue;
 				minlight = rad - minlight;
 				for (i=0 ; i<3 ; i++)
-					impact[i] = cl_dlights[lnum].origin[i] - surf->plane->normal[i]*dist;
+					impact[i] = origin[i] - surf->plane->normal[i]*dist;
 				local[0] = DotProduct (impact, tex->vecs[0]) + tex->vecs[0][3] - surf->texturemins[0];
 				local[1] = DotProduct (impact, tex->vecs[1]) + tex->vecs[1][3] - surf->texturemins[1];
 				for (t=0 ; t<tmax ; t++)
@@ -3721,6 +4256,8 @@ void E_LightPoint (msurface_t *surf, int ds, int dt, vec3_t out)
 		scale = enh_stylescale[surf->enh_styles[k]];
 		VectorMA (out, scale, src + idx, out);
 	}
+	AddFire (surf, idx / 3, 1, out, false);
+	AddSpill (surf, idx / 3, out);
 	if (surf->bounce)
 		VectorAdd (out, surf->bounce + idx, out);
 	if (surf->enh_fade)
@@ -3900,7 +4437,7 @@ static void FindProbe (probe_t *pr, vec3_t p)
 			x = dist / l->radius;
 			CubeSides (d, l->intensity * powf (1 - x*x, l->exponent) * spot, PROBE_WRAP, pl->side);
 			pl->style = l->style;
-			pl->color = l->color;
+			pl->color = l->fire ? l->firecolor : l->color;
 		}
 		else
 		{
@@ -4215,6 +4752,7 @@ void E_Init (void)
 	Cvar_RegisterVariable (&r_maplights);
 	Cvar_RegisterVariable (&r_baked);
 	Cvar_RegisterVariable (&r_contrast);
+	Cvar_RegisterVariable (&r_fireflicker);
 	Cvar_RegisterVariable (&r_lamphue);
 	Cvar_RegisterVariable (&r_walltint);
 	Cvar_RegisterVariable (&r_glowlights);

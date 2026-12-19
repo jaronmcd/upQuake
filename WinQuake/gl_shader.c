@@ -2,6 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
+Modified 2026-12-18 for enhanced lighting.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -38,7 +39,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 cvar_t	gl_overbright = {"gl_overbright", "1", true};	// 0: clamp light at 1x, as GLQuake did
 cvar_t	gl_fullbrights = {"gl_fullbrights", "1", true};	// 0: light glowing texels like the rest
 cvar_t	r_lit = {"r_lit", "1", true};		// Quake's light in the colour of the map's .lit, when it has one
-static cvar_t r_shadowsourceradius = {"r_shadowsourceradius", "0"};	// experimental emitter radius for moving shadows on brush surfaces
+cvar_t r_shadowsourceradius = {"r_shadowsourceradius", "4", true};	// emitter radius for moving shadows
 
 static PFNGLCREATESHADERPROC		qglCreateShader;
 static PFNGLSHADERSOURCEPROC		qglShaderSource;
@@ -157,7 +158,7 @@ static qboolean		mark_unit;		// and for weapons' marks and blood
 static float		current_markat[4];	// the surface's table of them, as last sent
 static GLuint		current_dir;	// the bake's light's way, bound beside the lightmap
 static qboolean		current_recessed;
-static float		current_bakeshape;
+static float		current_bakeshape, current_brushmix;
 static vec3_t		current_facenormal;
 static qboolean		facenormal_sent;
 static qboolean		dir_unit;		// there's a texture unit for it
@@ -175,6 +176,7 @@ static float		slotpos[SHADOW_SLOTS][4];	// where this frame's shadow lights are,
 
 static void GLSL_InitLiquids (void);
 static void GLSL_InitShafts (void);
+static void GLSL_InitContacts (void);
 static void GLSL_InitGamma (void);
 static void GLSL_InitSim (void);
 
@@ -288,7 +290,9 @@ static const char *distance_fragment_source =
 	"	c = 0.25 * pow (max (c, 0.0) / 0.25, vec3 (contrast));\n" \
 	"	vec3 o = max (c - 0.7, 0.0);\n" \
 	"	c = min (c, 0.7) + 0.3 * o / (o + 0.3);\n" \
-	"	return pow (c, vec3 (1.0 / 2.2));\n" \
+	"	c = pow (c, vec3 (1.0 / 2.2));\n" \
+	"	float shade = 1.0 - smoothstep (0.0, 0.24, max (c.r, max (c.g, c.b)));\n" \
+	"	return c * (1.0 + 0.14 * shade * clamp ((contrast - 1.0) * 5.0, 0.0, 1.0));\n" \
 	"}\n"
 
 // texture (unit 0) and lightmap (unit 1): Quake's light/2 in alpha,
@@ -368,7 +372,7 @@ static const char *distance_fragment_source =
 	"	vec4 d1 = vec4 (DY (dir + a * k), DY (dir - a * k), DY (dir + b * k), DY (dir - b * k));\n" \
 	"	vec4 d2 = vec4 (DY (dir + (a + b) * (1.6 * k)), DY (dir - (a + b) * (1.6 * k)),\n" \
 	"		DY (dir + (a - b) * (1.6 * k)), DY (dir - (a - b) * (1.6 * k)));\n" \
-	"	return SHADOW_DEPTH * dot (step (d1, edge) + step (d2, edge), vec4 (0.125));\n" \
+	"	return SHADOW_DEPTH * max (shmore[c].w, dot (step (d1, edge) + step (d2, edge), vec4 (0.125)));\n" \
 	"}\n" \
 	"uniform vec4 sunpos;\n" \
 	"uniform vec3 sundir;\n" \
@@ -506,7 +510,8 @@ static const char *distance_fragment_source =
 	"	float t = 1.0 - dd / (pos.w * pos.w), f = t * t * t;\n" \
 	"	if (EXPONENT != 3.0)\n" \
 	"		f = EXPONENT == 4.0 ? f * t : pow (t, EXPONENT);\n" \
-	"	f *= dn * rinv;\n" \
+	"	float width = min (48.0, pos.w * 0.16) * t;\n" \
+	"	f *= dn * inversesqrt (dd + width * width);\n" \
 	"	if (spot.w > -1.5)\n" \
 	"	{\n" \
 	"		float x = -dot (d, spot.xyz) * rinv;\n" \
@@ -547,7 +552,7 @@ static const char *distance_fragment_source =
 // Moving casters are stored as distances from the light (DY). With a finite
 // source, use nearby blockers to estimate how wide the shadow edge is at
 // this receiver. A blocker close to the receiver leaves a sharp edge.
-#define LIT_MOVING \
+#define LIT_MOVING(weight,cover) \
 	"		vec4 near = vec4 (qd - 2.0 - 0.02 * qd);\n" \
 	"		float penumbra = 0.0;\n" \
 	"		if (shadowsourceradius > 0.0)\n" \
@@ -584,7 +589,7 @@ static const char *distance_fragment_source =
 	"				blocked = 0.5 * blocked + dot (step (vec4 (DY (m + (a + b) * 1.6),\n" \
 	"					DY (m - (a + b) * 1.6), DY (m + (a - b) * 1.6), DY (m - (a - b) * 1.6)), near), vec4 (0.125));\n" \
 	"		}\n" \
-	"		f *= 1.0 - SHADOW_DEPTH * blocked;\n"
+	"		f *= 1.0 - SHADOW_DEPTH * max (blocked, " cover ") * " weight ";\n"
 
 static const char *world_fragment_source =
 	FRAGMENT_COMMON
@@ -622,7 +627,17 @@ static const char *world_fragment_source =
 	"uniform sampler2D relief;\n"			// brightness's and joints' slopes along s and t (gl_relief.c)
 	"uniform sampler2D litmap;\n"			// Quake's light in colour, from the map's .lit (gl_rsurf.c)
 	"uniform sampler2D bakedir;\n"			// which way the bake's light comes from (rgb), how much of it that way (a) (gl_enhance.c)
-	"uniform float bakeshape;\n"			// 1: the shape shows by it
+	"uniform vec2 bakeshape;\n"			// direction texture enabled, blend to current lighting
+	"#if !COMPUTE && !TEXEL\n"
+	"vec3 incident = vec3 (0.0);\n"
+	"void AddDirection (vec3 dir, vec3 color)\n"
+	"{\n"
+	"	if (bakeshape.y > 0.0)\n"
+	"		incident += dir * dot (color, vec3 (0.3, 0.59, 0.11));\n"
+	"}\n"
+	"#else\n"
+	"#define AddDirection(dir, color)\n"
+	"#endif\n"
 	"#if COMPUTE\n"
 	"vec3 facenormal;\n"					// the texel's surface's, toward the eye
 	"#else\n"
@@ -727,8 +742,9 @@ static const char *world_fragment_source =
 	"		return 0.0;\n"
 	"	if (MOVING)\n"
 	"	{\n"
-	LIT_MOVING
+	LIT_MOVING ("1.0", "shmore[c].w")
 	"	}\n"
+	"	AddDirection (d * rinv, shcol[c].rgb * (f * seen));\n"
 	"	return f * seen;\n"
 	"}\n"
 	// every light drawn live: the light's own row of the table, its cube
@@ -798,8 +814,9 @@ static const char *world_fragment_source =
 	"	{\n"
 	LIT_OFFSET
 	LIT_AXES
-	LIT_MOVING
+	LIT_MOVING ("more.z", "more.w")
 	"	}\n"
+	"	AddDirection (d * rinv, col.rgb * (f * seen));\n"
 	"	return f * seen;\n"
 	"}\n"
 	"#endif\n"
@@ -898,6 +915,43 @@ static const char *world_fragment_source =
 	"	imageStore (texellit, a, vec4 (light, inmap));\n"
 	"}\n"
 	"#else\n"
+	"float SurfaceShape (vec2 lc, vec3 p, vec3 nr, float side, float wet, vec3 light, inout float sheen)\n"
+	"{\n"
+	"	float shape = 1.0;\n"
+	"	if (bakeshape.x > 0.5)\n"
+	"	{\n"
+	"		vec4 bd = texture2D (bakedir, lc);\n"
+	"		vec3 bl = bd.rgb * 2.0 - 1.0;\n"
+	// Translate and rotate away from the bake without snapping. Opposing
+	// lights cancel and diffuse bounce reduces the directional contrast.
+	"#if !TEXEL\n"
+	"		if (bakeshape.y > 0.0)\n"
+	"		{\n"
+	"			float lum = max (dot (light, vec3 (0.3, 0.59, 0.11)), 0.0001);\n"
+	"			vec3 current = incident / max (lum, length (incident));\n"
+	"			float blend = bakeshape.y;\n"
+	"#if !LIVE\n"
+	// With a limited set of shadow lights the bake still supplies the rest.
+	"			blend *= length (current);\n"
+	"#endif\n"
+	"			bl = mix (bl * bd.a, current, blend);\n"
+	"			bd.a = min (length (bl), 1.0);\n"
+	"			bl /= max (length (bl), 0.0001);\n"
+	"		}\n"
+	"#endif\n"
+	// The wet film above the water reflects the dominant light. Use the
+	// relief normal for broken highlights and the final shadowed light below.
+	"		if (wet > 0.0 && lineglow.w == 0.0 && worldpos.z >= waterline.x)\n"
+	"		{\n"
+	"			vec3 v = normalize (campos - p), normal = normalize (nr);\n"
+	"			float spec = clamp (dot (reflect (-v, normal), bl), 0.0, 1.0);\n"
+	"			float grazing = 1.0 - clamp (dot (v, normal), 0.0, 1.0);\n"
+	"			sheen = wet * bd.a * (0.75 * pow (spec, 16.0) + 0.14 * grazing * grazing);\n"
+	"		}\n"
+	"		shape = mix (1.0, clamp (dot (nr, bl) / max (side * dot (facenormal, bl), max (0.2 * length (bl), 0.0001)), 0.0, 2.0), bd.a);\n"
+	"	}\n"
+	"	return shape;\n"
+	"}\n"
 	"void main ()\n"
 	"{\n"
 	"	vec2 st = gl_TexCoord[0].xy * texsize;\n"
@@ -982,29 +1036,11 @@ static const char *world_fragment_source =
 	// loses, so the wall keeps its brightness and only its light moves
 	"			nr = 3.0 * (slope.x * ws + slope.y * wt) + n;\n"
 	"		}\n"
-	// The shape, the relief and the worn corners' rounding: every light here
-	// falls as on the flat face, then the whole is turned by the way the
-	// bake's light comes from, and by how much of it comes that way.  So the
-	// shape is the same wherever it's seen from and whichever lights are
-	// drawn here; the lights drawn here bring only their finer shadows.
-	// Worked out first, so the turned normal needn't be kept through the
-	// lights (kept, Intel's driver draws 8 pixels at a time, not 16).
-	"		float shape = 1.0;\n"
-	"		if (bakeshape > 0.5)\n"
-	"		{\n"
-	"			vec4 bd = texture2D (bakedir, lc);\n"
-	"			vec3 bl = bd.rgb * 2.0 - 1.0;\n"
-	// The wet film above the water reflects the dominant light. Use the
-	// relief normal for broken highlights and the final shadowed light below.
-	"			if (wet > 0.0 && lineglow.w == 0.0 && worldpos.z >= waterline.x)\n"
-	"			{\n"
-	"				vec3 v = normalize (campos - p), normal = normalize (nr);\n"
-	"				float spec = clamp (dot (reflect (-v, normal), bl), 0.0, 1.0);\n"
-	"				float grazing = 1.0 - clamp (dot (v, normal), 0.0, 1.0);\n"
-	"				sheen = wet * bd.a * (0.75 * pow (spec, 16.0) + 0.14 * grazing * grazing);\n"
-	"			}\n"
-	"			shape = mix (1.0, clamp (dot (nr, bl) / max (side * dot (facenormal, bl), 0.2 * length (bl)), 0.0, 2.0), bd.a);\n"
-	"		}\n"
+	// The texel atlas only draws static surfaces. Finish their shape
+	// before the light loop to keep the relief normal out of its registers.
+	"#if TEXEL\n"
+	"		float shape = SurfaceShape (lc, p, nr, side, wet, light, sheen);\n"
+	"#endif\n"
 	// lit once a texel (TEXEL): all but worn corners' roundings, which lie
 	// off the face's plane and are lit here by the pixel as without it
 	"#if TEXEL\n"
@@ -1016,7 +1052,7 @@ static const char *world_fragment_source =
 	// then each light reaching the surface, from its row; one switched off
 	// is passed by
 	"#if LIVE\n"
-	"		if (shlayered > 0.5 && livecount > 0)\n"
+	"		if (shlayered > 0.5 && (livecount > 0 || any(notEqual(livescale, vec4(0.0)))))\n"
 	"		{\n"
 	"			light -= texture (livedirect, vec3 (lc, 0.0)).rgb * livescale.x;\n"
 	"			if (livescale.y != 0.0)\n"
@@ -1055,11 +1091,15 @@ static const char *world_fragment_source =
 	"					if ((shmask & (1 << i)) != 0)\n"
 	"						light += shcol[i].rgb * Lit (i, p, side);\n"
 	"#else\n"
-	"			light += " SHADOW_LIT (0) " + " SHADOW_LIT (1) ";\n"
+	"			light += " SHADOW_LIT (0) ";\n"
+	"			light += " SHADOW_LIT (1) ";\n"
 	"#if SHADOW_SLOTS > 2\n"
-	"			light += " SHADOW_LIT (2) " + " SHADOW_LIT (3) "\n"
-	"				+ " SHADOW_LIT (4) " + " SHADOW_LIT (5) "\n"
-	"				+ " SHADOW_LIT (6) " + " SHADOW_LIT (7) ";\n"
+	"			light += " SHADOW_LIT (2) ";\n"
+	"			light += " SHADOW_LIT (3) ";\n"
+	"			light += " SHADOW_LIT (4) ";\n"
+	"			light += " SHADOW_LIT (5) ";\n"
+	"			light += " SHADOW_LIT (6) ";\n"
+	"			light += " SHADOW_LIT (7) ";\n"
 	"#endif\n"
 	"#endif\n"
 	"		}\n"
@@ -1084,8 +1124,12 @@ static const char *world_fragment_source =
 	"		{\n"
 	"			bool plane = sunplane && fence < 0.5 && dot (n, facenormal * side) > 0.9999;\n"
 	"			float inmap, lit = SunLit (p, facenormal * side, plane, inmap);\n"
+	"			AddDirection (sundir, suncol * (inmap * lit));\n"
 	"			light += suncol * inmap * (lit - texture2D (sunlayer, lc).r);\n"
 	"		}\n"
+	"#if !TEXEL\n"
+	"		float shape = SurfaceShape (lc, p, nr, side, wet, light, sheen);\n"
+	"#endif\n"
 	"		light = max (light * shape, vec3 (0.0));\n"
 	"		keep = min ((dot (light, vec3 (0.3, 0.59, 0.11)) + 1e-4) / lmlum, 2.0);\n"
 	"#if FLASHES\n"
@@ -1645,7 +1689,7 @@ static void GLSL_Locations (glprogram_t *prog)
 	prog->u_bakeshape = qglGetUniformLocation (prog->program, "bakeshape");
 	prog->u_facenormal = qglGetUniformLocation (prog->program, "facenormal");
 	if (prog->u_bakeshape >= 0)
-		qglUniform1f (prog->u_bakeshape, 0);
+		qglUniform2f (prog->u_bakeshape, 0, 0);
 	prog->u_wornedges = qglGetUniformLocation (prog->program, "wornedges");
 	prog->u_shlayered = qglGetUniformLocation (prog->program, "shlayered");
 	qglUniform1i (qglGetUniformLocation (prog->program, "sundy"), SUN_UNIT + 1);
@@ -2074,6 +2118,7 @@ void GLSL_Init (void)
 	GLSL_InitLiquids ();
 	GLSL_InitSim ();
 	GLSL_InitShafts ();
+	GLSL_InitContacts ();
 	GLSL_InitGamma ();
 }
 
@@ -2129,8 +2174,8 @@ static void GLSL_Use (glprogram_t *prog)
 	}
 	if (prog->u_bakeshape >= 0)
 	{
-		qglUniform1f (prog->u_bakeshape, 0);
-		current_bakeshape = 0;
+		qglUniform2f (prog->u_bakeshape, 0, 0);
+		current_bakeshape = current_brushmix = 0;
 		current_dir = 0;
 	}
 	if (prog->u_reliefk >= 0)
@@ -2380,7 +2425,7 @@ void GLSL_SetSurface (msurface_t *s)
 	entity_t	*e = currententity;
 	mtexinfo_t	*tex = s->texinfo;
 	vec3_t		n, sv, tv, forward, right, up;
-	float		d, sw, tw, layered;
+	float		d, sw, tw, layered, brushmix = 0;
 	GLuint		layer, sunlayer;
 	int			k;
 	qboolean	turned, listed, recessed, sunplane;
@@ -2464,12 +2509,21 @@ void GLSL_SetSurface (msurface_t *s)
 			glBindTexture (GL_TEXTURE_2D, layer);
 			qglActiveTexture (GL_TEXTURE0 + 1);
 		}
-		if ((layer != 0) != current_bakeshape)
-		{
-			qglUniform1f (world_program->u_bakeshape, layer != 0);
-			current_bakeshape = layer != 0;
-		}
 		current_dir = layer;
+	}
+	// Consecutive entities can share the same direction texture.
+	if (layer && (shadows_on || sun_on) && e && e->model != cl.worldmodel)
+	{
+		brushmix = fminf (1, Length (e->origin) / 32);
+		for (k=0 ; k<3 ; k++)
+			brushmix = fmaxf (brushmix, fminf (1, fabsf (remainderf (e->angles[k], 360)) / 15));
+		brushmix *= brushmix * (3 - 2 * brushmix);
+	}
+	if ((layer != 0) != current_bakeshape || brushmix != current_brushmix)
+	{
+		qglUniform2f (world_program->u_bakeshape, layer != 0, brushmix);
+		current_bakeshape = layer != 0;
+		current_brushmix = brushmix;
 	}
 
 	if (lit_drawn)
@@ -2497,25 +2551,39 @@ void GLSL_SetSurface (msurface_t *s)
 			AngleVectors (e->angles, forward, right, up);
 		if (live_on && layered)
 		{
-			int		*list = NULL, count;
+			int		*list = NULL, count, brushlist[LIVE_PER_SURFACE] = {0};
+			vec3_t	center;
 			byte	*styles = NULL;
 			float	scale[LIVE_STYLES];
 
 			// its lights drawn live, their styles' brightness now, and their
 			// light in its bake
 			// (lit once a texel, only worn corners' roundings loop over them)
-			count = R_ShadowLiveList (s, &list, &styles);
+			if (e && e->model != cl.worldmodel && (turned || !VectorCompare (e->origin, vec3_origin))
+				&& (s->lightreach || SurfaceReach (s)))
+			{
+				if (turned)
+					TurnToWorld (s->lightmid, forward, right, up, center);
+				else
+					VectorCopy (s->lightmid, center);
+				VectorAdd (center, e->origin, center);
+				list = brushlist;
+				count = R_ShadowBrushLights (s, center, n, list, &styles);
+			}
+			else
+				count = R_ShadowLiveList (s, &list, &styles);
 			listed = world_program->u_livelist >= 0 && (world_program->u_texelat < 0 || s->worn);
 			if (count != current_count || (listed && count && list != current_list))
 			{
 				if (listed && count)
 					qglUniform4iv (world_program->u_livelist, (count + 3) / 4, list);	// in fours: past count, the next surface's, not read
 				qglUniform1i (world_program->u_livecount, count);
-				current_list = listed ? list : NULL;
+				// Only the map's persistent lists can be cached by address.
+				current_list = listed && list != brushlist ? list : NULL;
 				current_count = count;
 			}
 			for (k=0 ; k<LIVE_STYLES ; k++)
-				scale[k] = count && styles[k] != 255 ? enh_stylescale[styles[k]] : 0;
+				scale[k] = (count || list == brushlist) && styles[k] != 255 ? enh_stylescale[styles[k]] : 0;
 			if (memcmp (scale, current_scale, sizeof(scale)))
 			{
 				qglUniform4fv (world_program->u_livescale, 1, scale);
@@ -2800,7 +2868,7 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 		more[4*i] = slots[i].inner;
 		more[4*i+1] = slots[i].moving;
 		more[4*i+2] = slots[i].layer;
-		more[4*i+3] = 0;
+		more[4*i+3] = slots[i].cover;
 		if (slots[i].pos[3] > 0)
 			count = i + 1;
 		memcpy (slotpos[i], slots[i].pos, sizeof(slotpos[i]));
@@ -4758,6 +4826,110 @@ void GLSL_UseSpread (float *viewport)
 	qglUseProgram (spread_program);
 	current_program = spread_program;
 	qglUniform4f (spread_viewport, viewport[0], viewport[1], viewport[2], viewport[3]);
+}
+
+// Contact shadows from the opaque scene, before flashes, particles and the gun.
+// Opposite samples have equal and opposite slopes on a plane (inverse depth
+// is linear in screen space). Only inward corners contribute. Reject large
+// gaps across silhouettes and use fixed pixel offsets to avoid crawling noise.
+static cvar_t r_contactshadows = {"r_contactshadows", "1", true};
+static glprogram_t contact_program;
+static GLuint contact_depth;
+static GLint contact_viewport, contact_range, contact_settings;
+static int contact_width, contact_height;
+
+static const char *contact_fragment_source =
+	LIQUID_COMMON
+	"uniform vec3 settings; // focal length in pixels, sample spacing, strength\n"
+	"float Pair (vec2 uv, vec2 stepUV, float z, float span)\n"
+	"{\n"
+	"	vec2 edge = min (uv, 1.0 - uv) - abs (stepUV);\n"
+	"	if (min (edge.x, edge.y) <= 0.0) return 0.0;\n"
+	"	float a = EyeDepth (texture2D (scenedepth, uv + stepUV).r);\n"
+	"	float b = EyeDepth (texture2D (scenedepth, uv - stepUV).r);\n"
+	"	vec2 dz = vec2 (z - a, z - b);\n"
+	"	float gap = max (abs (dz.x), abs (dz.y));\n"
+	"	float nearWeight = 1.0 - smoothstep (5.0, 16.0, length (vec2 (gap, span)));\n"
+	"	vec2 slope = dz * (z / span) / vec2 (a, b);\n"
+	"	vec2 horizon = slope * inversesqrt (1.0 + slope * slope);\n"
+	"	return nearWeight * max (0.0, horizon.x + horizon.y - 0.035);\n"
+	"}\n"
+	"float Ring (vec2 uv, float z, float pixels)\n"
+	"{\n"
+	"	vec2 d = pixels / viewport.zw;\n"
+	"	float span = pixels * z / settings.x;\n"
+	"	return Pair (uv, vec2 (d.x, 0.0), z, span) + Pair (uv, vec2 (0.0, d.y), z, span)\n"
+	"		 + Pair (uv, d, z, span * 1.4142) + Pair (uv, vec2 (d.x, -d.y), z, span * 1.4142);\n"
+	"}\n"
+	"void main ()\n"
+	"{\n"
+	"	vec2 uv = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
+	"	float z = EyeDepth (texture2D (scenedepth, uv).r);\n"
+	"	if (z <= 0.0 || z >= min (depthrange.w, 16.0 * settings.x / settings.y)) discard;\n"
+	"	float shade = Ring (uv, z, settings.y) + Ring (uv, z, 3.0 * settings.y)\n"
+	"				+ Ring (uv, z, 6.0 * settings.y);\n"
+	"	gl_FragColor = vec4 (0.0, 0.0, 0.0, min (0.32, shade * 0.024 * settings.z));\n"
+	"}\n";
+
+static void GLSL_InitContacts (void)
+{
+	GLuint p;
+
+	Cvar_RegisterVariable (&r_contactshadows);
+	if (!GLSL_TryProgram (&contact_program, underwater_vertex_source, contact_fragment_source, "contact shadows", false))
+		return;
+	p = contact_program.program;
+	qglUseProgram (p);
+	qglUniform1i (qglGetUniformLocation (p, "scenedepth"), 0);
+	contact_viewport = qglGetUniformLocation (p, "viewport");
+	contact_range = qglGetUniformLocation (p, "depthrange");
+	contact_settings = qglGetUniformLocation (p, "settings");
+	qglUseProgram (0);
+	current_program = 0;
+	contact_depth = texture_extension_number++;
+}
+
+void GLSL_DrawContacts (void)
+{
+	GLint vp[4];
+	float focal, strength = fminf (2, fmaxf (0, r_contactshadows.value));
+
+	if (!contact_program.program || !strength || !E_Active () || r_fullbright.value || mirror || envmap)
+		return;
+	glGetIntegerv (GL_VIEWPORT, vp);
+	if (vp[2] <= 0 || vp[3] <= 0)
+		return;
+	focal = vp[2] * 0.5f / tan (r_refdef.fov_x * M_PI / 360.0);
+	glBindTexture (GL_TEXTURE_2D, contact_depth);
+	currenttexture = -1;
+	if (vp[2] != contact_width || vp[3] != contact_height)
+	{
+		contact_width = vp[2];
+		contact_height = vp[3];
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, vp[2], vp[3], 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	}
+	glCopyTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, vp[0], vp[1], vp[2], vp[3]);
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+	glDisable (GL_ALPHA_TEST);
+	glDisable (GL_CULL_FACE);
+	glDisable (GL_DEPTH_TEST);
+	glEnable (GL_BLEND);
+	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	qglUseProgram (contact_program.program);
+	current_program = contact_program.program;
+	qglUniform4f (contact_viewport, vp[0], vp[1], vp[2], vp[3]);
+	qglUniform4f (contact_range, gldepthmin, gldepthmax, R_NEAR_CLIP, r_farclip);
+	qglUniform3f (contact_settings, focal, fmaxf (1, floorf (vp[2] / 400.0f + 0.5f)), strength);
+	glBegin (GL_QUADS);
+	glVertex2f (-1, -1);
+	glVertex2f (1, -1);
+	glVertex2f (1, 1);
+	glVertex2f (-1, 1);
+	glEnd ();
+	GLSL_Disable ();
+	glPopAttrib ();
 }
 
 /*

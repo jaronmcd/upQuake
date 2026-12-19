@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-18 for enhanced lighting.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -631,7 +632,6 @@ void R_BounceFrame (void)
 	if (!n)
 		return;
 
-	E_MoversNow ();
 	numpatches = 0;
 	for (i=0 ; i<n ; i++)
 		CastRays (&cl_dlights[chosen[i]], scale);

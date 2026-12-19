@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -139,9 +139,11 @@ typedef struct
 	float		cosouter, cosinner;
 	qboolean	liquid;				// lava's or slime's glow, from just above it
 } elightinfo_t;
+float E_DiffuseDistance (float distance, float radius);
 int E_NumLights (void);
 qboolean E_SunInfo (vec3_t dir, vec3_t color);
 void E_LightInfo (int i, elightinfo_t *out);
+void E_CurrentLightColor (int i, vec3_t out);
 typedef struct
 {
 	msurface_t	*surf;
@@ -162,12 +164,11 @@ typedef struct
 {
 	vec3_t		point;		// where it struck
 	vec3_t		normal;		// the face's, toward where the ray came from
-	vec3_t		color;		// the face's texture's mean, linear
+	vec3_t		color;		// local material colour, linear
 } ehit_t;
 void E_BounceRays (float (**dirs)[3]);	// the bounce rays' ways (ENH_RAYS), in a face's frame: along its tangent, bitangent and normal
 void E_SurfaceFrame (msurface_t *surf, vec3_t normal, vec3_t tangent, vec3_t bitangent);
 int E_SurfaceOwner (msurface_t *surf);	// its submodel, 0 the world's
-void E_MoversNow (void);				// the brush entities where they are now, once a frame, for these:
 qboolean E_MoverAt (int submodel, vec3_t origin);	// one among them, and where it is
 qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit);	// the face struck first, of the world or of them
 int E_AirRay (vec3_t start, vec3_t end, vec3_t point, vec3_t color, float *light, qboolean *liquid);	// for the air (gl_atmosphere.c)
@@ -187,10 +188,11 @@ void R_ShadowNewMap (void);
 void R_ShadowFrame (void);
 void R_ShadowView (void);
 void R_ShadowShares (vec3_t point, vec3_t light, float *share);
-extern cvar_t	r_livelights;
+extern cvar_t	r_livelights, r_shadowsourceradius;
 extern qboolean	r_livedirect;		// every map light drawn live this frame
 qboolean R_ShadowLive (int light);	// one of them: one the bake keeps isn't
 int R_ShadowLiveList (msurface_t *surf, int **list, byte **styles);	// a world surface's, as rows of their table: how many
+int R_ShadowBrushLights (msurface_t *surf, vec3_t center, vec3_t normal, int *list, byte **styles);
 int R_ShadowLiveDirect (msurface_t *surf, int **reach, byte **layer);	// the same, for their light in its bake
 #define	LIVE_PER_SURFACE	32	// of them on a world surface, at most: the rest stay in its bake
 #define	LIVE_STYLES			4	// the styles they're in on a world surface, likewise (the world shader's livescale holds four)
@@ -577,6 +579,7 @@ typedef struct
 	float	spot[4];		// direction, cos outer (-2: not a spot)
 	float	inner;			// cos inner
 	float	moving;			// 1: something's in its cube of moving things
+	float	cover;			// shadow as an opaque brush reaches the source
 	GLuint	statictex, dynamictex;	// in cube-map arrays, the arrays, the same for every slot
 	float	layer;			// ...and where in the static one its cube is (the moving things' is the slot's)
 } glshadowslot_t;
@@ -584,7 +587,7 @@ extern qboolean	gl_cubearrays;		// the lights' cubes are in cube-map arrays (gl_
 void GLSL_UseShadowDistance (qboolean along);
 void GLSL_SetShadowCutout (qboolean fence, float alpha);
 void GLSL_BindShadowMask (int texnum);
-qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse);
+qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup);
 void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *viewinverse, glsunshadow_t *sun,
 	float density, float frame, float waterabove, float waterunder, float *water, float *watermurk);
 
@@ -623,6 +626,7 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 // the view's brightness, the classic look's and the enhanced one's apart (gl_shader.c)
 extern cvar_t	r_classicgamma;
 float GL_Gamma (void);
+void GLSL_DrawContacts (void);
 void GLSL_DrawGamma (void);
 
 // set while uploading world textures and model skins: alpha becomes a
@@ -646,6 +650,7 @@ void R_DrawWaterSurfaces (void);
 void R_DrawBrushModel (entity_t *e);
 void R_RenderBrushPoly (msurface_t *fa);
 void R_AnimateLight (void);
+void R_DlightOrigin (int index, vec3_t origin);
 void R_MarkLights (dlight_t *light, int bit, mnode_t *node);
 void R_RenderDlights (void);
 int R_LightPoint (vec3_t p);
