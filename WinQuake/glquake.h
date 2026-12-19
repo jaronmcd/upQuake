@@ -169,7 +169,14 @@ typedef struct
 void E_BounceRays (float (**dirs)[3]);	// the bounce rays' ways (ENH_RAYS), in a face's frame: along its tangent, bitangent and normal
 void E_SurfaceFrame (msurface_t *surf, vec3_t normal, vec3_t tangent, vec3_t bitangent);
 int E_SurfaceOwner (msurface_t *surf);	// its submodel, 0 the world's
-qboolean E_MoverAt (int submodel, vec3_t origin);	// one among them, and where it is
+typedef struct
+{
+	vec3_t origin, angles, axis[3];
+	qboolean rotated;
+} brushpose_t;
+brushpose_t *E_MoverAt (int submodel);	// valid until the next frame
+void E_BrushRotate (brushpose_t *pose, vec3_t v);
+void E_BrushPoint (brushpose_t *pose, vec3_t local, vec3_t world);
 qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit);	// the face struck first, of the world or of them
 int E_AirRay (vec3_t start, vec3_t end, vec3_t point, vec3_t color, float *light, qboolean *liquid);	// for the air (gl_atmosphere.c)
 qboolean E_SkyAndSun (vec3_t sundir, vec3_t skycolor);

@@ -334,14 +334,15 @@ Brush entities where they start
 Doors closed, platforms where they wait: from the baselines the server
 sends, the bake's rays stop at them as at the world, so a closed trap's
 floor covers its lava.  Only the shapes the server draws (triggers send
-none), not those turned, and not trains, which never rest.  A surface's
+none), excluding trains, which never rest.  A surface's
 own brush entity doesn't block it.
 ================
 */
 typedef struct
 {
 	mnode_t	*head;			// its own tree among the world's nodes
-	vec3_t	origin, mins, maxs;
+	brushpose_t pose;
+	vec3_t	mins, maxs;
 	int		submodel;
 	int		entnum;
 } blocker_t;
@@ -350,6 +351,82 @@ typedef struct
 static blocker_t	blockers[MAX_BLOCKERS];
 static int			numblockers;
 static int			*surfowner;		// per world surface: its submodel, 0 the world's
+
+// Match the brush renderer: local Y points opposite Quake's right vector.
+// Keep the basis in the snapshot so worker rays never read live entities.
+static void BrushPose (brushpose_t *pose, vec3_t origin, vec3_t angles)
+{
+	VectorCopy (origin, pose->origin);
+	VectorCopy (angles, pose->angles);
+	pose->rotated = !VectorCompare (angles, vec3_origin);
+	if (pose->rotated)
+	{
+		AngleVectors (angles, pose->axis[0], pose->axis[1], pose->axis[2]);
+		VectorNegate (pose->axis[1], pose->axis[1]);
+	}
+}
+
+void E_BrushRotate (brushpose_t *pose, vec3_t v)
+{
+	vec3_t local;
+	int i;
+
+	if (!pose->rotated)
+		return;
+	VectorCopy (v, local);
+	for (i=0 ; i<3 ; i++)
+		v[i] = local[0]*pose->axis[0][i] + local[1]*pose->axis[1][i] + local[2]*pose->axis[2][i];
+}
+
+void E_BrushPoint (brushpose_t *pose, vec3_t local, vec3_t world)
+{
+	VectorCopy (local, world);
+	E_BrushRotate (pose, world);
+	VectorAdd (world, pose->origin, world);
+}
+
+static void BrushLocal (brushpose_t *pose, vec3_t world, vec3_t local)
+{
+	vec3_t d;
+	int i;
+
+	if (!pose->rotated)
+	{
+		VectorSubtract (world, pose->origin, local);
+		return;
+	}
+	VectorSubtract (world, pose->origin, d);
+	for (i=0 ; i<3 ; i++)
+		local[i] = DotProduct (d, pose->axis[i]);
+}
+
+static void SetBlocker (blocker_t *b, model_t *w, int sub, int entnum, vec3_t origin, vec3_t angles)
+{
+	dmodel_t *m = &w->submodels[sub];
+	int i, j;
+
+	b->head = w->nodes + m->headnode[0];
+	b->submodel = sub;
+	b->entnum = entnum;
+	BrushPose (&b->pose, origin, angles);
+	if (!b->pose.rotated)
+	{
+		VectorAdd (m->mins, origin, b->mins);
+		VectorAdd (m->maxs, origin, b->maxs);
+		return;
+	}
+	// Project each local interval onto the world axes for a tight ray test.
+	VectorCopy (origin, b->mins);
+	VectorCopy (origin, b->maxs);
+	for (i=0 ; i<3 ; i++)
+		for (j=0 ; j<3 ; j++)
+		{
+			float a = b->pose.axis[i][j] * m->mins[i];
+			float z = b->pose.axis[i][j] * m->maxs[i];
+			b->mins[j] += min (a, z);
+			b->maxs[j] += max (a, z);
+		}
+}
 
 static qboolean SegmentMeetsBox (vec3_t a, vec3_t b, vec3_t mins, vec3_t maxs)
 {
@@ -392,8 +469,8 @@ static qboolean BlockedBy (vec3_t start, vec3_t end, int skip, blocker_t *list, 
 	{
 		if (b->submodel == skip || !SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
-		VectorSubtract (start, b->origin, s);
-		VectorSubtract (end, b->origin, e);
+		BrushLocal (&b->pose, start, s);
+		BrushLocal (&b->pose, end, e);
 		memset (&tr, 0, sizeof(tr));
 		if (RecursiveTrace (b->head, s, e, &tr) == TR_SOLID)
 			return true;
@@ -408,7 +485,7 @@ static qboolean Blocked (vec3_t start, vec3_t end, int skip)
 
 typedef struct brushbounce_s
 {
-	vec3_t	origin, target, shown;
+	vec3_t	origin, angles, target, shown;
 	float	mix;
 	double	updated;
 } brushbounce_t;
@@ -463,18 +540,11 @@ static void GatherBlockers (void)
 		m = cl.model_precache[base->modelindex];
 		if (!m || m->type != mod_brush || m->name[0] != '*')
 			continue;
-		if (base->angles[0] || base->angles[1] || base->angles[2])
-			continue;		// turned: left out
 		sub = atoi (m->name + 1);
 		if (sub <= 0 || sub >= w->numsubmodels || (moving && moving[sub]))
 			continue;
 		b = &blockers[numblockers++];
-		b->head = w->nodes + w->submodels[sub].headnode[0];
-		VectorCopy (base->origin, b->origin);
-		VectorAdd (w->submodels[sub].mins, base->origin, b->mins);
-		VectorAdd (w->submodels[sub].maxs, base->origin, b->maxs);
-		b->submodel = sub;
-		b->entnum = i;
+		SetBlocker (b, w, sub, i, base->origin, base->angles);
 	}
 	free (moving);
 }
@@ -1839,7 +1909,7 @@ WHAT MOVES, WHERE IT IS NOW
 
 For the light bouncing from what moves (gl_bounce.c): the doors, lifts and
 platforms the client has this frame, where they are, as the bake's
-blockers are where they start; those turned are left out.
+blockers are where they start.
 
 =============================================================================
 */
@@ -1872,8 +1942,7 @@ static void E_MoversNow (void)
 	for (i=1, e=cl_entities+1 ; i<cl.num_entities && nummovers<MAX_BLOCKERS ; i++, e++)
 	{
 		m = e->model;
-		if (!m || m->type != mod_brush || m->name[0] != '*' || e->msgtime != cl.mtime[0]
-			|| e->angles[0] || e->angles[1] || e->angles[2])
+		if (!m || m->type != mod_brush || m->name[0] != '*' || e->msgtime != cl.mtime[0])
 			continue;
 		sub = atoi (m->name + 1);
 		if (sub <= 0 || sub >= w->numsubmodels)
@@ -1881,22 +1950,16 @@ static void E_MoversNow (void)
 		if (sub < moverofsize)
 			moverof[sub] = nummovers;
 		b = &movers[nummovers++];
-		b->head = w->nodes + w->submodels[sub].headnode[0];
-		VectorCopy (e->origin, b->origin);
-		VectorAdd (w->submodels[sub].mins, e->origin, b->mins);
-		VectorAdd (w->submodels[sub].maxs, e->origin, b->maxs);
-		b->submodel = sub;
-		b->entnum = i;
+		SetBlocker (b, w, sub, i, e->origin, e->angles);
 	}
 }
 
 // whether a submodel is among them, and where
-qboolean E_MoverAt (int submodel, vec3_t origin)
+brushpose_t *E_MoverAt (int submodel)
 {
 	if (submodel <= 0 || submodel >= moverofsize || moverof[submodel] < 0)
-		return false;
-	VectorCopy (movers[moverof[submodel]].origin, origin);
-	return true;
+		return NULL;
+	return &movers[moverof[submodel]].pose;
 }
 
 int E_SurfaceOwner (msurface_t *surf)
@@ -1931,8 +1994,8 @@ qboolean E_BlockedNow (vec3_t start, vec3_t end)
 		b = &movers[nearmovers[i]];
 		if (!SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
-		VectorSubtract (start, b->origin, s);
-		VectorSubtract (end, b->origin, e);
+		BrushLocal (&b->pose, start, s);
+		BrushLocal (&b->pose, end, e);
 		memset (&tr, 0, sizeof(tr));
 		if (RecursiveTrace (b->head, s, e, &tr) == TR_SOLID)
 			return true;
@@ -1977,8 +2040,8 @@ qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit)
 	{
 		if (!SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
-		VectorSubtract (start, b->origin, s);
-		VectorSubtract (end, b->origin, e);
+		BrushLocal (&b->pose, start, s);
+		BrushLocal (&b->pose, end, e);
 		memset (&tr, 0, sizeof(tr));
 		if (RecursiveTrace (b->head, s, e, &tr) != TR_SOLID || !tr.hit)
 			continue;
@@ -1997,12 +2060,15 @@ qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit)
 	if (!surf || (surf->flags & (SURF_DRAWSKY | SURF_DRAWTURB)))
 		return false;
 	VectorCopy (best.point, hit->point);
-	if (bestmover)
-		VectorAdd (hit->point, bestmover->origin, hit->point);
 	if (best.side)
 		VectorNegate (best.node->plane->normal, hit->normal);
 	else
 		VectorCopy (best.node->plane->normal, hit->normal);
+	if (bestmover)
+	{
+		E_BrushPoint (&bestmover->pose, best.point, hit->point);
+		E_BrushRotate (&bestmover->pose, hit->normal);
+	}
 	ReflectedColour (surf, ss, tt, hit->color);
 	return true;
 }
@@ -2731,8 +2797,8 @@ static void RayLight (vec3_t p, vec3_t end, int r, etrace_t *tr, blocker_t *list
 			continue;		// not near: quicker than the next
 		if (b->submodel == skip || !SegmentMeetsBox (p, stop, b->mins, b->maxs))
 			continue;
-		VectorSubtract (p, b->origin, s);
-		VectorSubtract (stop, b->origin, e);
+		BrushLocal (&b->pose, p, s);
+		BrushLocal (&b->pose, stop, e);
 		memset (&mtr, 0, sizeof(mtr));
 		if (RecursiveTrace (b->head, s, e, &mtr) != TR_SOLID)
 			continue;
@@ -3329,7 +3395,8 @@ static void MovedLook (void)
 			// Same bounds for ray culling, absent from the old lighting.
 			movedjob.from[i] = *b;
 		}
-		else if (VectorCompare (b->origin, movedjob.from[i].origin))
+		else if (VectorCompare (b->pose.origin, movedjob.from[i].pose.origin)
+			&& VectorCompare (b->pose.angles, movedjob.from[i].pose.angles))
 			continue;
 		movedjob.to[i] = *b;
 		movedjob.changed[n++] = i;
@@ -3906,28 +3973,41 @@ qboolean E_Active (void)
 	return ENHANCED (r_enhancedlighting) && cl.worldmodel && sample_pool;
 }
 
-// A translated face can move from a bright shaft into a room lit only
-// by reflection. Sample one hemisphere per visible face, reusing it over
-// short moves. Leave the baked samples intact for the return trip.
-static float BrushBounceMix (vec3_t origin)
+// Estimate travel at the edge of a rotating model, including turns
+// through zero. Use the same sampling and fade distances as a lift.
+static float BrushTravelSquared (entity_t *e, vec3_t origin, vec3_t angles)
 {
-	float t = fminf (1, Length (origin) / 32);
+	vec3_t delta;
+	float travel;
+	int i;
+
+	VectorSubtract (e->origin, origin, delta);
+	travel = DotProduct (delta, delta);
+	if (!VectorCompare (e->angles, angles))
+	{
+		for (i=0 ; i<3 ; i++)
+			delta[i] = remainderf (e->angles[i] - angles[i], 360);
+		float scale = fmaxf (32, e->model->radius) * (M_PI / 180);
+		travel += DotProduct (delta, delta) * scale * scale;
+	}
+	return travel;
+}
+
+static float BrushBounceMix (entity_t *e)
+{
+	float t = fminf (1, sqrtf (BrushTravelSquared (e, vec3_origin, vec3_origin)) / 32);
 	return t * t * (3 - 2*t);
 }
 
 static qboolean BrushBounceChanged (msurface_t *surf)
 {
 	brushbounce_t *b = surf->brushbounce;
-	vec3_t delta;
 	entity_t *e = currententity;
 
 	if (!b || baked_bouncemovers <= 0 || !e || !e->model || e->model->name[0] != '*'
 		|| BounceSlot (surf) < 0)
 		return false;
-	if (!VectorCompare (e->angles, vec3_origin))
-		return b->mix != 0;
-	VectorSubtract (e->origin, b->origin, delta);
-	return DotProduct (delta, delta) >= 4 || b->mix != BrushBounceMix (e->origin)
+	return BrushTravelSquared (e, b->origin, b->angles) >= 4 || b->mix != BrushBounceMix (e)
 		|| !VectorCompare (b->target, b->shown);
 }
 
@@ -3935,11 +4015,17 @@ static void SampleBrushBounce (msurface_t *surf, brushbounce_t *b)
 {
 	vec3_t normal, tangent, bitangent, p, dir, end, light, sum;
 	etrace_t tr;
+	brushpose_t pose;
 	int i, r, owner = OwnerOf (surf);
 
 	VectorCopy (currententity->origin, b->origin);
+	VectorCopy (currententity->angles, b->angles);
+	BrushPose (&pose, b->origin, b->angles);
 	SurfaceBasis (surf, normal, tangent, bitangent, p);
-	VectorAdd (p, b->origin, p);
+	E_BrushPoint (&pose, p, p);
+	E_BrushRotate (&pose, normal);
+	E_BrushRotate (&pose, tangent);
+	E_BrushRotate (&pose, bitangent);
 	VectorMA (p, 1, normal, p);
 	VectorClear (sum);
 	for (i=0 ; i<SKY_RAYS ; i++)
@@ -3960,23 +4046,24 @@ static void BrushBounce (msurface_t *surf)
 	brushbounce_t *b = surf->brushbounce;
 	vec3_t delta;
 	float dt = realtime - b->updated;
+	float travel, mix = BrushBounceMix (currententity);
 
-	if (VectorCompare (currententity->origin, vec3_origin) || !VectorCompare (currententity->angles, vec3_origin))
+	if (!mix)
 	{
 		memset (b, 0, sizeof(*b));
 		return;
 	}
-	VectorSubtract (currententity->origin, b->origin, delta);
-	if (!b->mix || DotProduct (delta, delta) >= 4)
+	travel = BrushTravelSquared (currententity, b->origin, b->angles);
+	if (!b->mix || travel >= 4)
 		SampleBrushBounce (surf, b);
-	if (!b->mix || dt > 0.25f || dt < 0 || DotProduct (delta, delta) > 128*128)
+	if (!b->mix || dt > 0.25f || dt < 0 || travel > 128*128)
 		VectorCopy (b->target, b->shown);
 	else
 		VectorLerp (b->shown, 1 - expf (-dt / 0.03f), b->target, b->shown);
 	VectorSubtract (b->shown, b->target, delta);
 	if (DotProduct (delta, delta) < 1e-10f)
 		VectorCopy (b->target, b->shown);
-	b->mix = BrushBounceMix (currententity->origin);
+	b->mix = mix;
 	b->updated = realtime;
 }
 
