@@ -552,6 +552,8 @@ static const char *distance_fragment_source =
 // Moving casters are stored as distances from the light (DY). With a finite
 // source, use nearby blockers to estimate how wide the shadow edge is at
 // this receiver. A blocker close to the receiver leaves a sharp edge.
+// Limit the filter footprint to one source radius so a close blocker
+// cannot smear the shadow across narrow gaps between separate solids.
 // This pass adds direct light only. Bounce is already in the lightmap,
 // so a fully covered source should contribute nothing at full weight.
 #define LIT_MOVING(weight,cover) \
@@ -559,7 +561,7 @@ static const char *distance_fragment_source =
 	"		float penumbra = 0.0;\n" \
 	"		if (shadowsourceradius > 0.0)\n" \
 	"		{\n" \
-	"			float search = min (4.0 * shadowsourceradius, 0.25 * qd);\n" \
+	"			float search = min (shadowsourceradius, 0.25 * qd);\n" \
 	"			vec3 m = q / max (0.5 * search, k);\n" \
 	"			vec4 depths = vec4 (DY (m + a), DY (m - a), DY (m + b), DY (m - b));\n" \
 	"			float center = DY (q);\n" \

@@ -1678,12 +1678,13 @@ static float BrushGap (mnode_t *node, vec3_t p, float limit)
 	return max (d, farGap);
 }
 
-// Ease into the shadow before the source passes through the solid.
-// Combine by maximum in the shader so already shaded pixels stay put.
+// The cube shadows individual rays until a brush reaches the emitter.
+// Fade the entire source only over its radius, reaching full cover at
+// the cube near plane where the closest surfaces start getting clipped.
 static float BrushCover (vec3_t origin)
 {
-	float reach = bound (0, 5 * r_shadowsourceradius.value, 32);
-	float gap = reach, x;
+	float reach = bound (0, r_shadowsourceradius.value, 32);
+	float gap = reach + 1, x;
 	int i, j;
 	vec3_t p, temp, forward, right, up;
 	entity_t *e;
@@ -1718,7 +1719,7 @@ static float BrushCover (vec3_t origin)
 		if (j == m->nummodelsurfaces)
 			gap = BrushGap (m->nodes + m->hulls[0].firstclipnode, p, gap);
 	}
-	x = 1 - gap / reach;
+	x = 1 - max (0, gap - 1) / reach;
 	return x * x * (3 - 2*x);
 }
 
