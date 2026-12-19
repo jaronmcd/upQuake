@@ -792,26 +792,27 @@ THE FRAME
 =============================================================================
 */
 
-static void AddCaster (castkind_t kind, entity_t *e, vec3_t mins, vec3_t maxs)
+static qboolean CasterMoving (entity_t *e)
 {
-	caster_t	*c;
-	vec3_t		d;
-
-	if (numcasters == MAX_CASTERS)
-		return;
-	c = &casters[numcasters++];
-	c->kind = kind;
-	c->e = e;
-	c->body = -1;
-	c->unseen = false;
-	c->moving = e && (!VectorCompare (e->msg_origins[0], e->msg_origins[1])
+	return e && (!VectorCompare (e->msg_origins[0], e->msg_origins[1])
 		|| !VectorCompare (e->msg_angles[0], e->msg_angles[1]));
+}
+
+static void InitCaster (caster_t *c, entity_t *e, int body, qboolean unseen, vec3_t mins, vec3_t maxs)
+{
+	vec3_t d;
+
+	c->kind = body < 0 ? CAST_ENTITY : CAST_BODY;
+	c->e = e;
+	c->body = body;
+	c->unseen = unseen;
+	c->moving = CasterMoving (e);
 	VectorAdd (mins, maxs, c->center);
 	VectorScale (c->center, 0.5f, c->center);
 	VectorSubtract (maxs, c->center, d);
 	c->radius = Length (d);
 	VectorCopy (d, c->halfsize);
-	c->movingbrush = kind == CAST_ENTITY && c->moving && e->model->name[0] == '*';
+	c->movingbrush = c->kind == CAST_ENTITY && c->moving && e->model->name[0] == '*';
 	c->inview = c->movingbrush && !R_CullBox (mins, maxs);
 }
 
@@ -875,7 +876,8 @@ static void GatherCasters (void)
 	entity_t	*e;
 	model_t		*m;
 	vec3_t		mins, maxs;
-	int			i, n;
+	int			i, n, slot;
+	int			model = MAX_CASTERS, brush = MAX_CASTERS;
 
 	numcasters = 0;
 	for (i=0 ; i<=cl_numvisedicts ; i++)
@@ -916,18 +918,41 @@ static void GatherCasters (void)
 		}
 		else
 			continue;
-		AddCaster (CAST_ENTITY, e, mins, maxs);
-		casters[numcasters-1].unseen = i == cl_numvisedicts;
+		if (numcasters < MAX_CASTERS)
+			slot = numcasters++;
+		else
+		{
+			// Keep doors and lifts even between moves. Replace ordinary
+			// models first, then stationary brushes only for moving ones.
+			// Each search walks the list backwards at most once per frame.
+			if (m->type != mod_brush || m->name[0] != '*')
+				continue;
+			while (model && casters[model-1].e->model->type == mod_brush)
+				model--;
+			if (model)
+				slot = --model;
+			else
+			{
+				if (!CasterMoving (e))
+					continue;
+				while (brush && casters[brush-1].movingbrush)
+					brush--;
+				if (!brush)
+					break;
+				slot = --brush;
+			}
+		}
+		InitCaster (&casters[slot], e, -1, i == cl_numvisedicts, mins, maxs);
 	}
 
 	// the bodies, the living on their rigs among them, each on its own; the
 	// living still move as their entities do
-	for (i=0 ; Rag_CasterBounds (i, mins, maxs, &n) ; i++)
+	for (i=0 ; numcasters < MAX_CASTERS && Rag_CasterBounds (i, mins, maxs, &n) ; i++)
 	{
-		if (mins[0] > maxs[0] || numcasters == MAX_CASTERS)
+		if (mins[0] > maxs[0])
 			continue;
-		AddCaster (CAST_BODY, n > 0 && n < MAX_EDICTS ? &cl_entities[n] : NULL, mins, maxs);
-		casters[numcasters-1].body = i;
+		e = n > 0 && n < MAX_EDICTS ? &cl_entities[n] : NULL;
+		InitCaster (&casters[numcasters++], e, i, false, mins, maxs);
 	}
 }
 
