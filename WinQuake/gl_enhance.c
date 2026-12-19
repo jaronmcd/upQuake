@@ -62,6 +62,7 @@ cvar_t	r_enhancedlighting = {"r_enhancedlighting", "1", true};	// enhanced light
 cvar_t	r_maplights = {"r_maplights", "0.5", true};		// map light entities
 cvar_t	r_baked = {"r_baked", "0.4", true};		// how much of Quake's own light stays
 cvar_t	r_contrast = {"r_contrast", "1.2", true};	// deepens the darks
+cvar_t	r_fireflicker = {"r_fireflicker", "1", true};
 cvar_t	r_lamphue = {"r_lamphue", "0.6", true};	// lights take their lamp's colour (rebakes)
 cvar_t	r_walltint = {"r_walltint", "1", true};	// ...and a little of their walls' (rebakes)
 cvar_t	r_glowlights = {"r_glowlights", "1", true};			// light thrown by glowing walls
@@ -91,6 +92,9 @@ typedef struct
 	vec3_t	origin;
 	vec3_t	color;			// linear
 	float	intensity;
+	qboolean fire, tintfire;
+	float	phase;
+	vec3_t	firecolor;		// current flame colour, before intensity and lightstyle
 	float	radius;
 	float	exponent;		// falloff (1 - (d/r)^2)^exponent
 	int		style;
@@ -1095,7 +1099,7 @@ static void AddLightEntity (entity_info_t *e)
 	char		*classname, *v;
 	float		strength, wait, angle, soft, yaw, pitch, mx;
 	vec3_t		origin, color, target;
-	qboolean	fixedcolor;
+	qboolean	fixedcolor, fire;
 
 	classname = ValueForKey (e, "classname");
 	if (Q_strncmp (classname, "light", 5))
@@ -1120,7 +1124,8 @@ static void AddLightEntity (entity_info_t *e)
 	if (strength == 0)
 		strength = 300;
 
-	if (strstr (classname, "flame") || strstr (classname, "torch"))
+	fire = strstr (classname, "flame") || strstr (classname, "torch");
+	if (fire)
 		VectorSet (color, 1, 0.6f, 0.28f), fixedcolor = true;
 	else if (strstr (classname, "fluoro"))
 		VectorSet (color, 0.86f, 0.94f, 1), fixedcolor = true;
@@ -1162,6 +1167,17 @@ static void AddLightEntity (entity_info_t *e)
 	if (FloatForKey (e, "_falloff") > 0)
 		l->radius = FloatForKey (e, "_falloff");
 	l->exponent = 4;
+	if (fire)
+	{
+		// Broaden the pool within its original reach and trade some peak
+		// intensity for the wider falloff. Shared by the bake and shaders.
+		l->exponent = 3;
+		l->intensity *= 0.82f;
+		l->fire = true;
+		l->tintfire = !v[0] && !strstr (classname, "white");
+		l->phase = origin[0] * 0.073f + origin[1] * 0.119f + origin[2] * 0.157f;
+		VectorCopy (color, l->firecolor);
+	}
 	l->style = bound (0, (int)FloatForKey (e, "style"), 63);
 
 	// spotlights aim at their target, or along mangle
@@ -2094,6 +2110,8 @@ typedef struct
 	float		spillbox[6];	// bounds of all rays from this surface to lava
 	double		spillstart;
 	qboolean	spillfading, spillchanged;
+	qboolean	hasfire, bakedfire, livefire;
+	int			fireframe;
 } surfreach_t;
 
 static surfreach_t	*surfreach;			// per cl.worldmodel surface
@@ -2293,6 +2311,8 @@ static void KeepShares (msurface_t *surf, bakesurf_t *bs, int numnear)
 			;
 		if (i == bs->size)
 			continue;
+		if (elights[bs->near[c]].fire)
+			sr->hasfire = true;
 		sr->lights[sr->count] = bs->near[c];
 		sr->styles[sr->count] = StyleIn (bs, elights[bs->near[c]].style);
 		sr->shares[sr->count] = f;
@@ -3702,6 +3722,75 @@ qboolean E_SunInfo (vec3_t dir, vec3_t color)
 	return true;
 }
 
+// Keep the map's colour and intensity constant for light selection and
+// for subtracting the original bake. Only the light drawn now flickers.
+void E_CurrentLightColor (int i, vec3_t out)
+{
+	elight_t *l = &elights[i];
+	VectorScale (l->fire ? l->firecolor : l->color, l->intensity, out);
+}
+
+static int fireframe;
+static float fireamount;
+
+static void AnimateFire (void)
+{
+	int i, tick = (int)(cl.time * 10);
+	float amount = bound (0, r_fireflicker.value, 2);
+	float t = cl.time;
+	float frac = cl.time * 10 - tick;
+
+	// Lightmaps left to the CPU needn't upload at the display rate.
+	if (amount != fireamount)
+		E_InvalidateLightmaps ();
+	fireamount = amount;
+	fireframe = (int)(cl.time * 40);
+	for (i=0 ; i<num_maplights ; i++)
+	{
+		elight_t *l = &elights[i];
+		lightstyle_t *style;
+		float phase, wave, gain, heat;
+		if (!l->fire)
+			continue;
+		VectorCopy (l->color, l->firecolor);
+		if (!amount)
+			continue;
+
+		// Preserve switches, strobes and custom sequences. Interpolate only
+		// stock non-black flickers, relative to the engine's current step.
+		style = &cl_lightstyle[l->style];
+		gain = 1;
+		if (l->style >= 32)
+			continue;
+		if (style->length > 1)
+		{
+			int a, b;
+			if (strcmp (style->map, "mmnmmommommnonmmonqnmmo")
+				&& strcmp (style->map, "nmonqnmomnmomomno"))
+				continue;
+			a = style->map[tick % style->length] - 'a';
+			b = style->map[(tick + 1) % style->length] - 'a';
+			gain += (powf ((float)b / a, 2.2f) - 1) * frac * frac * (3 - 2*frac) * min (amount, 1);
+		}
+		else if (l->style != 0)
+			continue;
+
+		// Independent slow sway and faster flutter, tied to game time so
+		// pausing and replaying a demo don't advance a random generator.
+		phase = l->phase;
+		wave = 0.55f * sinf (8.3f*t + phase + 0.7f*sinf (3.2f*t + phase))
+			+ 0.30f * sinf (19.7f*t + 2.3f*phase) + 0.15f * sinf (34.9f*t + 3.7f*phase);
+		heat = amount * wave;
+		gain *= 1 + 0.115f * heat;
+		VectorScale (l->color, gain, l->firecolor);
+		if (l->tintfire)
+		{
+			l->firecolor[1] *= 1 + 0.045f * heat;
+			l->firecolor[2] *= 1 + 0.095f * heat;
+		}
+	}
+}
+
 void E_AnimateLight (void)
 {
 	int			i;
@@ -3731,6 +3820,7 @@ void E_AnimateLight (void)
 
 	for (i=0 ; i<64 ; i++)
 		enh_stylescale[i] = r_maplights.value * powf (d_lightstylevalue[i] / 264.0f, 2.2f);
+	AnimateFire ();
 	enh_stylescale[STYLE_GLOW] = r_glowlights.value;
 	enh_stylescale[STYLE_SUN] = r_sun.value;
 	enh_stylescale[STYLE_SKY] = r_skylight.value * SkyExposure ();
@@ -3825,24 +3915,58 @@ static void BrushBounce (msurface_t *surf)
 	b->updated = realtime;
 }
 
-static surfreach_t *SurfaceSpill (msurface_t *surf)
+static surfreach_t *SurfaceReach (msurface_t *surf)
 {
 	if (surfreach && surf >= cl.worldmodel->surfaces && surf < cl.worldmodel->surfaces + numsurfreach)
-	{
-		surfreach_t *sr = &surfreach[surf - cl.worldmodel->surfaces];
-		if (sr->numspill)
-			return sr;
-	}
+		return &surfreach[surf - cl.worldmodel->surfaces];
 	return NULL;
+}
+
+// Live lights replace their baked share in the shader. For all other
+// flames apply just the RGB difference to their original sample weights.
+static void AddFire (msurface_t *surf, int first, int count, float *out, qboolean map)
+{
+	surfreach_t *sr = SurfaceReach (surf);
+	int i, j, k = 0, n = 0, *reach;
+	byte *layer;
+	vec3_t delta;
+
+	if (!sr || !sr->hasfire || !fireamount)
+		return;
+	if (map)
+	{
+		sr->livefire = r_livedirect;
+		sr->bakedfire = false;
+		sr->fireframe = fireframe;
+		if (r_livedirect)
+			n = R_ShadowLiveDirect (surf, &reach, &layer);
+	}
+	for (i=0 ; i<sr->count ; i++)
+	{
+		elight_t *l = &elights[sr->lights[i]];
+		if (k < n && reach[k] == i)
+		{
+			k++;
+			continue;
+		}
+		if (!l->fire)
+			continue;
+		if (map)
+			sr->bakedfire = true;
+		VectorSubtract (l->firecolor, l->color, delta);
+		VectorScale (delta, l->intensity * enh_stylescale[sr->styles[i]], delta);
+		for (j=0 ; j<count ; j++)
+			VectorMA (out + j*3, sr->shares[i][first+j], delta, out + j*3);
+	}
 }
 
 static void AddSpill (msurface_t *surf, int sample, float *out)
 {
-	surfreach_t *sr = SurfaceSpill (surf);
+	surfreach_t *sr = SurfaceReach (surf);
 	float mix;
 	int i;
 
-	if (!sr)
+	if (!sr || !sr->numspill)
 		return;
 	mix = SpillMix (sr);
 	if (sample < 0)
@@ -3866,7 +3990,10 @@ qboolean E_StylesChanged (msurface_t *surf)
 
 	if (!surf->enh_samples || !E_Active ())
 		return false;
-	sr = SurfaceSpill (surf);
+	sr = SurfaceReach (surf);
+	if (sr && sr->hasfire && fireamount && (sr->livefire != r_livedirect
+		|| (sr->bakedfire && sr->fireframe != fireframe)))
+		return true;
 	if (sr && sr->spillfading)
 		return true;
 	if (surf->bounce || surf->bounced || BrushBounceChanged (surf))
@@ -3996,6 +4123,7 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 				accum[i] += src[i] * scale;
 		}
 
+		AddFire (surf, 0, size, accum, true);
 		AddSpill (surf, -1, accum);
 
 		// what the bake's bounce gained as a door or lift moved, still fading in
@@ -4084,6 +4212,7 @@ void E_LightPoint (msurface_t *surf, int ds, int dt, vec3_t out)
 		scale = enh_stylescale[surf->enh_styles[k]];
 		VectorMA (out, scale, src + idx, out);
 	}
+	AddFire (surf, idx / 3, 1, out, false);
 	AddSpill (surf, idx / 3, out);
 	if (surf->bounce)
 		VectorAdd (out, surf->bounce + idx, out);
@@ -4264,7 +4393,7 @@ static void FindProbe (probe_t *pr, vec3_t p)
 			x = dist / l->radius;
 			CubeSides (d, l->intensity * powf (1 - x*x, l->exponent) * spot, PROBE_WRAP, pl->side);
 			pl->style = l->style;
-			pl->color = l->color;
+			pl->color = l->fire ? l->firecolor : l->color;
 		}
 		else
 		{
@@ -4579,6 +4708,7 @@ void E_Init (void)
 	Cvar_RegisterVariable (&r_maplights);
 	Cvar_RegisterVariable (&r_baked);
 	Cvar_RegisterVariable (&r_contrast);
+	Cvar_RegisterVariable (&r_fireflicker);
 	Cvar_RegisterVariable (&r_lamphue);
 	Cvar_RegisterVariable (&r_walltint);
 	Cvar_RegisterVariable (&r_glowlights);

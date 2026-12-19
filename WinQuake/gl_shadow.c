@@ -1689,11 +1689,13 @@ static void LiveTable (void)
 
 	for (r=0, li=rowinfo, d=rowdata ; r<numrows ; r++, li++, d+=16)
 	{
+		vec3_t color;
+		E_CurrentLightColor (rowlight[r], color);
 		scale = enh_stylescale[li->style];
 		for (k=0 ; k<3 ; k++)
 		{
 			d[k] = li->origin[k];
-			d[4+k] = li->color[k] * scale;
+			d[4+k] = color[k] * scale;
 			d[8+k] = li->spot ? li->spotdir[k] : 0;
 		}
 		d[3] = li->radius;
@@ -2356,7 +2358,8 @@ void R_ShadowView (void)
 		VectorCopy (sl->info.origin, gs[i].pos);
 		gs[i].pos[3] = sl->info.radius;
 		gs[i].cover = BrushCover (sl->info.origin);
-		VectorScale (sl->info.color, scale, gs[i].color);
+		E_CurrentLightColor (sl->light, gs[i].color);
+		VectorScale (gs[i].color, scale, gs[i].color);
 		gs[i].color[3] = sl->info.exponent;
 		if (sl->info.spot)
 		{
@@ -2453,7 +2456,7 @@ shadow
 void R_ShadowShares (vec3_t point, vec3_t light, float *share)
 {
 	shslot_t	*sl;
-	vec3_t		d;
+	vec3_t		d, color;
 	float		dist, x, f, total, lum;
 	int			i;
 
@@ -2487,7 +2490,8 @@ void R_ShadowShares (vec3_t point, vec3_t light, float *share)
 				f *= x * x * (3 - 2 * x);
 			}
 		}
-		lum = 0.3f * sl->info.color[0] + 0.59f * sl->info.color[1] + 0.11f * sl->info.color[2];
+		E_CurrentLightColor (sl->light, color);
+		lum = 0.3f * color[0] + 0.59f * color[1] + 0.11f * color[2];
 		share[i] = min (1, lum * enh_stylescale[sl->info.style] * sl->strength * f / total);
 	}
 }

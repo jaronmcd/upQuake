@@ -1635,6 +1635,7 @@ static enhancedrow_t	enhancedrows[] =
 #endif
 	{"Lighting", "r_enhancedlighting"},
 	{"Auto Color", "r_lamphue", 7, {0, 0.2f, 0.4f, 0.6f, 0.8f, 1, 1.2f}},
+	{"Fire flicker", "r_fireflicker", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Sunlight", "r_sun", 5, {0, 0.4f, 0.8f, 1.2f, 1.6f}},
 	{"Sky light", "r_skylight", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Light on models", "r_modellight"},

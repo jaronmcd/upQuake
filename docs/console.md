@@ -98,6 +98,7 @@ live**, **Light once a texel**, and **Glints**.
 | --- | --- | --- |
 | Lighting | `r_enhancedlighting` | Toggle |
 | Auto Color | `r_lamphue` | `0` off, `0.6` default, up to `1.2` for stronger color |
+| Fire flicker | `r_fireflicker` | `0` off, `1` default, up to `2` |
 | Sunlight | `r_sun` | `0` to `1.6` |
 | Sky light | `r_skylight` | `0` to `2` |
 | Light on models | `r_modellight` | Toggle |
@@ -124,6 +125,13 @@ rebuilds the lighting once, which may briefly pause the game.
 
 Use `r_lightinfo 8` to inspect the eight nearest lights and their color
 sources. Set `r_walltint 0` to ignore wall tint when choosing lamp colors.
+
+Torch and flame lights spread their light more evenly within their original
+radius. Fire flicker varies each flame independently and smooths the two
+standard Quake flicker patterns. White flames and flames with a map-defined
+color keep their hue. Set `r_fireflicker 0` to keep the softer falloff and
+use only the map's own animation. Switches and custom sequences keep their
+original timing at every setting.
 
 For world lighting, `r_pixellight 1` shades on the texture grid and
 `r_pixellight 0` gives smooth shading.

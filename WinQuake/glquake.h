@@ -143,6 +143,7 @@ float E_DiffuseDistance (float distance, float radius);
 int E_NumLights (void);
 qboolean E_SunInfo (vec3_t dir, vec3_t color);
 void E_LightInfo (int i, elightinfo_t *out);
+void E_CurrentLightColor (int i, vec3_t out);
 typedef struct
 {
 	msurface_t	*surf;
