@@ -423,12 +423,16 @@ static int BrickSpan (const byte *line, int stride, int length, int start, int m
 }
 
 // Give each block its own plane, pivoting about its centre. Keep the
-// mortar level and encode signed depth in 1/128 unit steps for the mesh.
+// mortar level and keep even the highest corner inside the BSP wall.
 // The shader-only fallback takes its slopes from the same tilted plane.
 static void StoneHeights (analysis_t *a, int ramp, float *joint, byte *depth)
 {
 	int w = a->width, h = a->height, row, first, y, x, start, k, i, u;
 	int rows = 0, cols = 0, left = 0, v = 0;
+	const float maxlean = 0.54f, maxpitch = 0.42f, base = 0.74f, variation = 0.54f;
+	// Each tilt spans half its range on either side of the block centre,
+	// and its random coefficient is at most 0.5.
+	const float peak = base + variation + 0.25f * (maxlean + maxpitch);
 	float face = 1, lean = 0, pitch = 0, rim, dark, height;
 
 	// AnalyzeStone only accepts courses separated by horizontal mortar.
@@ -454,27 +458,29 @@ static void StoneHeights (analysis_t *a, int ramp, float *joint, byte *depth)
 		{
 			u = (start + x) % w;
 			i = y*w + u;
-			height = 0.30f;
+			height = 0.12f;
 			if (!a->joints[i])
 			{
 				if (!x || a->joints[y*w + (u+w-1) % w])
 				{
 					left = x;
 					cols = BrickSpan (a->joints + y*w, 1, w, u, COLUMN_JOINT);
-					face = 0.74f + 0.54f * WearNoise (row, u);
-					lean = cols == w ? 0 : (WearNoise (row, u + w) - 0.5f) * min (0.54f, 0.032f * cols);
-					pitch = (WearNoise (row, u + 2*w) - 0.5f) * min (0.42f, 0.038f * rows);
+					face = base + variation * WearNoise (row, u);
+					lean = cols == w ? 0 : (WearNoise (row, u + w) - 0.5f) * min (maxlean, 0.032f * cols);
+					pitch = (WearNoise (row, u + 2*w) - 0.5f) * min (maxpitch, 0.038f * rows);
 				}
 				dark = bound (0, 1 - a->bright[i] / a->mean, 1);
 				rim = BrickRamp (a->joints + y*w, 1, w, u, ramp)
 					* BrickRamp (a->joints + u, w, h, y, ramp);
 				height = face + lean * ((x-left+0.5f)/cols - 0.5f)
 					+ pitch * ((v+0.5f)/rows - 0.5f);
-				height = 0.30f + (height - 0.30f) * rim * (1 - dark * (1 - rim));
+				// One raised brick can invalidate the entire wall in
+				// TriangleFitsSolid. Fit the relief behind the wall plane.
+				height = 0.12f + (height - 0.30f) * (0.88f / (peak - 0.30f)) * rim * (1 - dark * (1 - rim));
 			}
 			joint[i] = height;
 			if (depth)
-				depth[i] = (byte)(128 + (1 - height) * 128 + 0.5f);
+				depth[i] = (byte)((1 - height) * 255 + 0.5f);
 		}
 		if (rows)
 			v++;
@@ -2371,6 +2377,18 @@ typedef struct
 	int		numtris, maxtris;
 } meshbuild_t;
 
+// Check the flat triangles left between the bevels as well as the
+// recessed wall. A valid bevel alone need not leave a supported outline.
+static qboolean FaceFitsSolid (model_t *m, meshbuild_t *mesh)
+{
+	int t;
+	for (t=0 ; t<mesh->numtris ; t++)
+		if (!TriangleFitsSolid (m, mesh->verts, mesh->verts + 8, WORN_VERTEX,
+			mesh->tris[3*t], mesh->tris[3*t + 1], mesh->tris[3*t + 2]))
+			return false;
+	return true;
+}
+
 static int AddVertexAt (meshbuild_t *mb, msurface_t *s, const float *p, const float *n, float wear, float ss, float tt)
 {
 	mtexinfo_t	*tex = s->texinfo;
@@ -2656,7 +2674,7 @@ static float BrickDepth (const texturejoints_t *joints, int x, int y, float fx, 
 	float a = (1-fx)*z[y*w+x] + fx*z[y*w+nx];
 	float b = (1-fx)*z[ny*w+x] + fx*z[ny*w+nx];
 
-	return ((1-fy)*a + fy*b - 128) / 128.0f;
+	return ((1-fy)*a + fy*b) / 255.0f;
 }
 
 static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slope[2])
@@ -2731,21 +2749,21 @@ static int AddGrooveVertex (meshbuild_t *mb, model_t *m, msurface_t *s, vec3_t n
 	depth = GrooveDepth (joints, uv, slope) * margin;
 	VectorCopy (base, xyz);
 	VectorCopy (normal, n);
-	for (k=0 ; fabsf (depth) > 0.0625f && k<4 ; k++)
+	for (k=0 ; depth > 0.0625f && k<4 ; k++)
 	{
 		VectorMA (base, -depth, normal, xyz);
-		if (Mod_PointInLeaf (xyz, m)->contents == (depth > 0 ? CONTENTS_SOLID : CONTENTS_EMPTY))
+		if (Mod_PointInLeaf (xyz, m)->contents == CONTENTS_SOLID)
 			break;
 		depth *= 0.5f;
 	}
-	qboolean displaced = k < 4 && fabsf (depth) > 0.0625f;
+	qboolean displaced = k < 4 && depth > 0.0625f;
 	if (displaced)
 		*recessed = true;
 	else
 	{
 		VectorCopy (base, xyz);
 	}
-	// A tilted block can cross the wall plane without becoming flat.
+	// Keep the tilt where a block meets the original wall plane.
 	if (displaced || (joints->depth && !k))
 	{
 		VectorMA (n, margin * slope[0], tangent[0], n);
@@ -2919,11 +2937,7 @@ static qboolean RecessSurface (meshbuild_t *mb, model_t *m, msurface_t *s, textu
 			}
 		}
 	}
-	for (t=0 ; t<mesh.numtris ; t++)
-		if (!TriangleFitsSolid (m, mesh.verts, mesh.verts + 8, WORN_VERTEX,
-			mesh.tris[3*t], mesh.tris[3*t + 1], mesh.tris[3*t + 2]))
-			goto done;
-	if (recessed && mesh.numtris && GrooveContourFits (&mesh, boundary, count))
+	if (recessed && mesh.numtris && FaceFitsSolid (m, &mesh) && GrooveContourFits (&mesh, boundary, count))
 	{
 		extra = max (0, mesh.numtris - mb->numtris);
 		budget->remaining -= extra;
@@ -3233,7 +3247,8 @@ static wornmesh_t *FaceMesh (model_t *m, int f, texturejoints_t *joints, qboolea
 			count++;
 		}
 	}
-	if (count >= MAX_OUTLINE || !Triangulate (&mb, outline, uv, count, n, winding))
+	if (count >= MAX_OUTLINE || !Triangulate (&mb, outline, uv, count, n, winding)
+		|| (allowwearonly && !FaceFitsSolid (m, &mb)))
 	{
 		free (mb.verts);
 		free (mb.tris);
@@ -4084,9 +4099,9 @@ The corners made again when how worn they are changes (or enhancements
 go off or on)
 ================
 */
-static void R_WornFrame (void)
+static void R_WornFrame (qboolean changed)
 {
-	if (cl.worldmodel && (ENHANCED (r_wornedges) != builtworn || (ENHANCED (r_reliefjoints) > 0) != builtgrooves))
+	if (cl.worldmodel && ((changed && builtgrooves) || ENHANCED (r_wornedges) != builtworn || (ENHANCED (r_reliefjoints) > 0) != builtgrooves))
 	{
 		BuildWorn (false);
 		R_ShadowNewMap ();
@@ -4143,9 +4158,10 @@ void R_ReliefNewMap (void)
 // each frame: a change of roundness rebuilds them
 void R_ReliefFrame (void)
 {
-	if (cl.worldmodel && r_reliefround.value != builtround)
+	qboolean changed = cl.worldmodel && r_reliefround.value != builtround;
+	if (changed)
 		MakeReliefs ();
-	R_WornFrame ();
+	R_WornFrame (changed);
 }
 
 void R_ReliefInit (void)
