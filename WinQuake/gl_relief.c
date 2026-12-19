@@ -2607,39 +2607,78 @@ typedef struct
 typedef struct
 {
 	double origin[3], step[2][3];
+	qboolean floorplate;
 } grooveplane_t;
 
-static texturejoints_t *WallJoints (msurface_t *s)
+typedef enum { RELIEF_CLIFF, RELIEF_FLOOR, RELIEF_WALL } reliefpass_t;
+
+static texturejoints_t *SurfaceJoints (msurface_t *s, reliefpass_t pass)
 {
 	int i;
 	family_t family;
-	float vertical = fabsf (s->plane->normal[2]);
+	float z = s->plane->normal[2];
 
 	if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER))
 		return NULL;
-	if (IsRock (s->texinfo->texture) ? (!builtrock || vertical >= 0.92f) : (!builtgrooves || vertical >= 0.5f))
+	if (s->flags & SURF_PLANEBACK)
+		z = -z;
+	if ((pass == RELIEF_FLOOR && z < 0.99f)
+		|| (pass == RELIEF_CLIFF && fabsf (z) >= 0.92f)
+		|| (pass == RELIEF_WALL && fabsf (z) >= 0.5f))
 		return NULL;
 	family = WearFamily (s->texinfo->texture);
-	if (family != FAMILY_STONE && family != FAMILY_METAL)
+	if (family != FAMILY_METAL && (family != FAMILY_STONE || pass == RELIEF_FLOOR))
 		return NULL;
 	for (i=0 ; i<numtexturejoints ; i++)
-		if (texturejoints[i].tx == s->texinfo->texture)
+		if (texturejoints[i].tx == s->texinfo->texture && texturejoints[i].rock == (pass == RELIEF_CLIFF))
 			return &texturejoints[i];
 	return NULL;
 }
 
-static int GrooveCuts (texturejoints_t *joints, int axis, double low, double high, double *cut)
+// Metal seams run the length of the tile. Sample the lip on either
+// side and add a few rows along long strips for the changing depth.
+static int PlateCuts (const texturejoints_t *joints, int axis, float *cuts)
+{
+	int period = axis ? joints->height : joints->width;
+	int stride = axis ? joints->width : 1;
+	int bit = axis ? ROW_JOINT : COLUMN_JOINT;
+	int i, n = 0;
+	for (i=0 ; i<period ; i++)
+	{
+		int left = (i + period - 1) % period, right = (i + 1) % period;
+		if (!(joints->joints[i*stride] & bit))
+		{
+			if (joints->joints[left*stride] & bit)
+				cuts[n++] = i + 1.0f;
+			else if (joints->joints[right*stride] & bit)
+				cuts[n++] = i;
+		}
+		else if (!(joints->joints[left*stride] & joints->joints[right*stride] & bit))
+			cuts[n++] = i + 0.5f;
+	}
+	if (!n)
+		for (i=0 ; i<period ; i+=32)
+			cuts[n++] = i + 0.5f;
+	return n;
+}
+
+static int GrooveCuts (texturejoints_t *joints, int axis, double low, double high, double *cut, qboolean floorplate)
 {
 	int i, period = axis ? joints->height : joints->width;
 	int cycle, first = (int) floor (low / period), last = (int) floor (high / period);
 	int count = 1;
 	double at;
 
+	// AnalyzeMetal bounds both axes to 1024 texels.
+	float plates[1024];
+	int n = floorplate ? PlateCuts (joints, axis, plates) : joints->numcuts[axis];
+	const float *lines = floorplate ? plates : joints->cuts[axis];
+
 	cut[0] = low;
 	for (cycle=first ; cycle<=last ; cycle++)
-		for (i=0 ; i<joints->numcuts[axis] ; i++)
+		for (i=0 ; i<n ; i++)
 		{
-			at = (double) cycle * period + joints->cuts[axis][i];
+			at = (double) cycle * period + lines[i];
 			if (at <= low + 0.00001 || at >= high - 0.00001)
 				continue;
 			if (count == MAX_GROOVE_CUTS - 1)
@@ -2777,6 +2816,62 @@ static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slo
 	return a + (b - a)*fx + slope[1]*fy;
 }
 
+// A shallow crown rolls down into the painted seam over two texels.
+// Sample both sides of a joint so the normal at its bottom stays level.
+static float PlateDepth (texturejoints_t *joints, const double uv[2], const vec3_t p, float slope[2])
+{
+	float grain = StoneNoise ((p[0] + 0.63f*p[1]) / 31, 103);
+	float wear = StoneNoise ((p[1] - 0.47f*p[0]) / 17, 107);
+	float lip = 0.65f + 0.85f * wear;
+	float seam = 0;
+	int axis;
+
+	for (axis=0 ; axis<2 ; axis++)
+	{
+		int n = axis ? joints->height : joints->width;
+		int stride = axis ? joints->width : 1;
+		int bit = axis ? ROW_JOINT : COLUMN_JOINT;
+		double x = uv[axis] - 0.5;
+		int i = (int)floor (x), k;
+		float left = 2, right = 2;
+		for (k=-1 ; k<=2 ; k++)
+			if (joints->joints[((i+k)%n+n)%n * stride] & bit)
+			{
+				float d = i + k - x;
+				if (d <= 0)
+					left = min (left, -d);
+				if (d >= 0)
+					right = min (right, d);
+			}
+		float t = 1 - 0.5f * min (left, right);
+		float roll = t*t*(3 - 2*t);
+		slope[axis] = (right - left) * (-0.14f * lip) * (1 - seam);
+		if (axis)
+			slope[0] *= 1 - roll;
+		seam += (1 - seam) * roll;
+	}
+	return 0.1f + 0.45f * grain + lip * seam;
+}
+
+// Leave a ragged rim at real walls. A compiler split in an open floor
+// has air on both sides, so it gets no buildup.
+static float PlateRim (model_t *m, vec3_t p)
+{
+	float width = 4 + 6 * StoneNoise ((p[0] - p[1]) / 12, 113);
+	vec3_t probe;
+	int axis, sign;
+	for (axis=0 ; axis<2 ; axis++)
+		for (sign=-1 ; sign<=1 ; sign+=2)
+		{
+			VectorCopy (p, probe);
+			probe[2] += 2;
+			probe[axis] += sign * width;
+			if (Mod_PointInLeaf (probe, m)->contents == CONTENTS_SOLID)
+				return 0.25f;
+		}
+	return 1;
+}
+
 #define GROOVE_BUCKETS 2048
 
 typedef struct
@@ -2814,7 +2909,13 @@ static int AddGrooveVertex (meshbuild_t *mb, model_t *m, msurface_t *s, vec3_t n
 					return next - 1;
 			}
 	margin = GroovePosition (uv, outline, count, plane, joints->rock ? 12 : 1.5f, base);
-	if (joints->rock)
+	if (plane->floorplate)
+	{
+		if (margin > 0)
+			margin *= PlateRim (m, base);
+		depth = PlateDepth (joints, uv, base, slope) * margin;
+	}
+	else if (joints->rock)
 	{
 		// Sample the tilt at the scale of the facets. Fine grain stays in the shader.
 		double x = uv[0] - 0.5, y = uv[1] - 0.5;
@@ -2981,8 +3082,9 @@ static qboolean RecessSurface (meshbuild_t *mb, model_t *m, msurface_t *s, textu
 		plane.step[1][k] = (tangent[1][k]*ss - tangent[0][k]*st) / det;
 		plane.origin[k] = boundary[0].xyz[k] - off[0]*plane.step[0][k] - off[1]*plane.step[1][k];
 	}
+	plane.floorplate = normal[2] >= 0.99f;
 	for (j=0 ; j<2 ; j++)
-		num[j] = GrooveCuts (joints, j, low[j], high[j], cuts[j]);
+		num[j] = GrooveCuts (joints, j, low[j], high[j], cuts[j], plane.floorplate);
 	if (!num[0] || !num[1] || num[0] * num[1] > 8192)
 		return false;
 	hash = calloc (1, sizeof(*hash));
@@ -4124,17 +4226,19 @@ static void BuildWorn (qboolean newmap)
 	}
 
 	// Fit the grooves after the shared outlines have settled.
-	// Reserve at most a quarter for cliffs. Unused space returns to masonry.
-	groovebudget.remaining = 0;
+	// Cap cliffs and plates independently. Walls get all unused space.
 	groovebudget.limited = 0;
-	for (pass = builtrock ? 0 : 1 ; pass<2 ; pass++)
+	int remaining = MAX_GROOVE_MAP_TRIS;
+	for (pass=RELIEF_CLIFF ; pass<=RELIEF_WALL ; pass++)
 	{
-		int share = builtrock ? MAX_GROOVE_MAP_TRIS / 4 : 0;
-		groovebudget.remaining += pass ? MAX_GROOVE_MAP_TRIS - share : share;
+		if (pass == RELIEF_CLIFF ? !builtrock : !builtgrooves)
+			continue;
+		int share = pass == RELIEF_WALL ? remaining : MAX_GROOVE_MAP_TRIS / 4;
+		groovebudget.remaining = share;
 		for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
 		{
-			grooves = owner[i] ? NULL : WallJoints (s);
-			if (!grooves || grooves->rock != (pass == 0))
+			grooves = owner[i] ? NULL : SurfaceJoints (s, pass);
+			if (!grooves)
 				continue;
 			if (!groovebudget.remaining)
 			{
@@ -4148,8 +4252,10 @@ static void BuildWorn (qboolean newmap)
 				meshes[i] = recessed;
 			}
 		}
-		if (!pass && groovebudget.remaining < share)
-			Con_DPrintf ("Rock relief: %i added triangles\n", share - groovebudget.remaining);
+		remaining -= share - groovebudget.remaining;
+		if (pass != RELIEF_WALL && groovebudget.remaining < share)
+			Con_DPrintf ("%s relief: %i added triangles\n", pass == RELIEF_CLIFF ? "Rock" : "Floor",
+				share - groovebudget.remaining);
 	}
 
 	meshed = 0;
@@ -4173,7 +4279,7 @@ static void BuildWorn (qboolean newmap)
 		numcorners, numchips, numcaps, joints, meshed, k);
 	if (builtgrooves || builtrock)
 		Con_DPrintf ("Wall recesses: %i added triangles, %i candidates skipped at the geometry limit\n",
-			MAX_GROOVE_MAP_TRIS - groovebudget.remaining, groovebudget.limited);
+			MAX_GROOVE_MAP_TRIS - remaining, groovebudget.limited);
 	FreeFacesAbout ();
 	free (refusedjoint);
 
