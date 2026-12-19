@@ -160,3 +160,34 @@ WinQuake/build/glquake -basedir "/path/to/Quake" \
 
 The build directory is disposable. Copy the `profiles` folder somewhere
 permanent before cleaning the build if you want to keep the trained careers.
+
+## Learning opponents during a match
+
+At skill 2 and above, bots use sightings to learn where individual
+opponents tend to go. When a player disappears along a familiar route,
+a bot can try to cut them off or adjust a corner shot. Recent rushing,
+weaving and recognizable rocket or lightning sounds affect combat decisions.
+A bot associates a weapon sound with a player only near a recent sighting.
+These observations age out during play and stay out of saved careers.
+
+When the same player repeatedly takes an item near its respawn time,
+bots give it extra priority and can watch the likely approach while
+waiting. A recent approach can also raise interest in a major pickup.
+The bot still checks travel time and can prioritize retreat.
+
+Use `botstatus` to inspect each bot. The `intercepts` and `contests`
+counters count pursuit and pickup plans. They do not establish whether
+the opponent was caught or the item secured. The `heard shots` counter
+counts recognized weapon sounds per listener. Multiple bots can hear
+the same shot.
+
+Run the focused tests from the repository root after building the engine.
+
+```sh
+python3 -m unittest discover -s WinQuake/bots/tools
+cd WinQuake
+g++ -std=gnu++23 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -Ibots -Ibots/core -include CoreMinimal.h bots/tools/test_opponent.cpp \
+  bots/QuakeBotPickups.cpp bots/core/CorePlatform.cpp -o build/test_opponent
+build/test_opponent
+```

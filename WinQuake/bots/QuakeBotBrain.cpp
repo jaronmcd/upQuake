@@ -386,6 +386,7 @@ bool FQuakeBotBrain::GetDebugSnapshot(FQuakeBotDebugSnapshot& Out, bool bDetails
     Out.Transitions=BehaviorTransitions; Out.StuckRoutes=StuckRoutes;
     Out.FailedPlans=FailedPlans; Out.ConfinementFrames=ConfinementFrames;
     Out.HeardPickups=HeardPickups;
+    Out.LearnedIntercepts=LearnedIntercepts; Out.ContestedPlans=ContestedPlans; Out.RecognizedShots=RecognizedShots;
     Out.bCamping=bCamping || bCampRoute; Out.bUsingDevice=Buttons.IsActive() || TriggerAction.IsActive();
     Out.bWaitingForItem=AwaitedItem!=INDEX_NONE;
     {
@@ -544,6 +545,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     auto HoldPost=[&](FQuakeCPlayerCommand& Out) { return HoldAt(Out,CampTarget); };
     const bool bTimeReversed=LastThinkTime>=0.f && Time<LastThinkTime;
     const float Delta=LastThinkTime>=0.f && !bTimeReversed ? Time-LastThinkTime : 1.f/72.f;
+    if (bTimeReversed) { Opponents.Reset(); LastHeardSequence=0; }
     LastThinkTime=Time;
     const bool bWasDodging=bLastDodge; bLastDodge=false; bLedgeStop=false;
     // A command starts from where the bot is looking: a path that leaves the
@@ -804,9 +806,14 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         PendingPursuitSeenTime=LastVisibleEnemyTime;
     }
     bAllowPlanning=bAllowPlanning && !bContactGrace;
+    if (Opponents.Num()!=Server->GetMaxClients()+1) Opponents.SetNum(Server->GetMaxClients()+1);
+    FQuakeBotOpponent* Rival=nullptr;
     if (Enemy!=INDEX_NONE)
     {
         const uint64 Generation=Host.GetEntityGeneration(Enemy);
+        FQuakeBotOpponent& History=Opponents[Enemy];
+        if (History.Generation!=Generation) { History=FQuakeBotOpponent{}; History.Generation=Generation; }
+        if (SkillValue>=2.f) Rival=&History;
         if (ObservedEnemy!=Enemy || ObservedEnemyGeneration!=Generation || Time<ObservedEnemyTime)
         { Aim.LoseTarget(); TurnRate=0.f; ObservedEnemy=Enemy; ObservedEnemyGeneration=Generation; ObservedEnemyOrigin=EnemyOrigin; ObservedEnemyTime=Time; ObservedEnemyVelocity=FVector::ZeroVector; }
         else if (Time-ObservedEnemyTime>=.1f)
@@ -823,6 +830,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             ObservedEnemyVelocity=SeenDelta<=.3f ? Measured : FVector::ZeroVector;
             ObservedEnemyOrigin=EnemyOrigin; ObservedEnemyTime=Time;
         }
+        if (ObservedEnemyTime==Time) History.Observe(EnemyOrigin,Origin,Time,TurnRate);
         LastSeenOrigin=EnemyOrigin; LastSeenTime=Time;
     }
     float MovementFlags=0.f;
@@ -885,8 +893,23 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             };
             // Its own pickups it knows the moment of, as a player times the
             // armour they took.
+            // Anonymous sounds can update a clock, but only associate a
+            // habit with a player recently seen at the source.
+            FQuakeBotOpponent* Source=nullptr;
+            if (Sound.Entity!=Entity && Opponents.IsValidIndex(Sound.Entity))
+            {
+                auto& History=Opponents[Sound.Entity];
+                if (History.Generation && History.Generation==Host.GetEntityGeneration(Sound.Entity) &&
+                    History.MatchesSound(Sound.Origin,Sound.Time) && Hears()) Source=&History;
+            }
+            if (Source && (Sound.Sample==TEXT("weapons/lhit.wav") || Sound.Sample==TEXT("weapons/sgun1.wav")))
+            {
+                Source->Shot(Sound.Sample==TEXT("weapons/lhit.wav"),Sound.Time);
+                ++RecognizedShots;
+            }
             if (bPickup && (Sound.Entity==Entity || Hears()) &&
-                ItemMemory.ObserveHeardPickup(Sound.Sample,Sound.Origin,Sound.Time)) ++HeardPickups;
+                ItemMemory.ObserveHeardPickup(Sound.Sample,Sound.Origin,Sound.Time,Source ? Sound.Entity : INDEX_NONE,
+                    Source ? Source->Generation : 0,Source ? Source->Anchor-Source->Position : FVector::ZeroVector)) ++HeardPickups;
             if (Sound.Sample.StartsWith(TEXT("items/"))) continue;
             if (Enemy!=INDEX_NONE || Sound.Time<=LastSeenTime || Sound.Time-LastHeardTime<1.f || !Hears()) continue;
             LastHeardOrigin=FVector(FMath::RoundToDouble(Sound.Origin.X/64.0)*64.0,
@@ -910,6 +933,22 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             { bHasRoute=false; RouteDropLine=__LINE__; } NextPlanTime=FMath::Min(NextPlanTime,Time); CurrentItem=INDEX_NONE; Buttons.Reset(); TriggerAction.Reset(); PendingDoor=0; PendingItem=INDEX_NONE;
         }
     }
+    // A known return cycle outranks a recent approach. No position or
+    // velocity of an unseen player is queried when planning an interception.
+    auto Contest=[&](int32 Item,uint64 Generation,const FVector& Spot,FVector& Watch) {
+        const bool Timed=ItemMemory.Contested(Item,Generation,Time,&Watch);
+        if (Timed && !Watch.IsNearlyZero()) return .55f;
+        float Best=0.f;
+        for (int32 Slot=1; Slot<Opponents.Num(); ++Slot)
+        {
+            const auto& Other=Opponents[Slot];
+            if (!Other.Generation || Other.Generation!=Host.GetEntityGeneration(Slot)) continue;
+            FVector Direction;
+            const float Value=Other.Approach(Spot,Time,Direction);
+            if (Value>Best) { Best=Value; Watch=Direction; }
+        }
+        return Timed ? .55f : Best;
+    };
     if (bNearbyGoal)
     {
         bool bAvailable=false;
@@ -1146,6 +1185,11 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     else bLocatedThreat=Awareness.GetDangerOrigin(Time,TacticalEnemy);
     TacticalContext.Distance=bLocatedThreat ? FVector::Dist(Origin,TacticalEnemy) : 256.0;
     TacticalContext.EnemyHeight=bLocatedThreat ? TacticalEnemy.Z-Origin.Z : 0.0;
+    // A habitual lightning user is dangerous inside beam range.
+    // A rocket specialist has the advantage when firing down a long lane.
+    const float WeaponBias=Rival ? Rival->WeaponBias(Time) : 0.f;
+    const float Threat=TacticalContext.Distance<560. ? WeaponBias : -WeaponBias;
+    if (Rival) TacticalContext.Aggression=FMath::Clamp(TacticalContext.Aggression-.24f*FMath::Max(0.f,Threat),0.f,1.f);
     const auto TacticalDecision=Tactics.Update(TacticalContext,Time);
     FQuakeBotRecovery::FThreatStimulus Danger;
     Danger.Time=Damage.Time; Danger.bHasOrigin=Awareness.GetDangerOrigin(Time,Danger.Origin);
@@ -1371,7 +1415,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             { if (Error.IsEmpty()) Error=TEXT("Invalid bot target velocity"); return false; }
             // A long intercept assumes a steady run. Lead a weaving player
             // less, especially on distant shots. Preserve the vertical arc.
-            const double Trust=1.-.65*TurnRate*FMath::Min(1.,FVector::Dist2D(Origin,EnemyOrigin)/500.);
+            const float Weave=Rival ? FMath::Max(TurnRate,Rival->Weave*.8f) : TurnRate;
+            const double Trust=1.-.65*Weave*FMath::Min(1.,FVector::Dist2D(Origin,EnemyOrigin)/500.);
             EnemyVelocity.X*=Trust; EnemyVelocity.Y*=Trust;
             AimPoint=FQuakeBotAim::PredictTarget(Origin+View,EnemyEye,EnemyVelocity,1000.0);
             if (CurrentWeapon==32u && FQuakeBotTrial::Applies(Entity))
@@ -1539,10 +1584,12 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             // back in. Change the requested range, never bypass the floor
             // and hazard probes. A wound or a target switch ends the feint.
             float Spacing=Style.RangeScale();
+            if (Rival && CurrentWeapon==32u && Best<640.*640.)
+                Spacing*=1.f+.18f*FMath::Max(0.f,WeaponBias)+.12f*Rival->Rush;
             const bool bDuel=SkillValue>=2 && !TacticalDecision.bRetreat && Health>=80.f &&
                 !bRecentDamage && AirWater==0.f && (CurrentWeapon==32u || CurrentWeapon==64u);
             if (!bDuel || EnemyContactSince>FeintStart) FeintStart=-100.f;
-            if (bDuel && Time>=NextFeint && Time-EnemyContactSince>.5f &&
+            if (bDuel && Time>=NextFeint && Time-EnemyContactSince>(Rival && Rival->Rush>.4f ? .25f : .5f) &&
                 Best>Reach.Near*Reach.Near && Best<Reach.Near*Reach.Near*1.8 &&
                 FVector::DotProduct(ObservedEnemyVelocity,(Origin-EnemyOrigin).GetSafeNormal2D())>100.)
             {
@@ -1806,7 +1853,11 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         // A narrow shelf can have no walking link out. Before repeating a
         // short route, probe a drop into a different part of the level.
         // Recheck it at every grounded step and leave the ledge guard on.
-        if (bConfined && bAllowPlanning && Time>=NextEscape && Time>=NextShelfProbe && Health>40.f && !bAirborne &&
+        // A second failed plan from the same patch of ground is also
+        // evidence of a disconnected shelf, even before a full loop.
+        const bool RepeatedMiss=!bHasRoute && Time<WanderUntil && Time>=LastMiss &&
+            FVector::DistSquared(Origin,MissOrigin)<128.*128.;
+        if ((bConfined || RepeatedMiss) && bAllowPlanning && Time>=NextEscape && Time>=NextShelfProbe && Health>40.f && !bAirborne &&
             AirWater==0.f && !bMovementLocked && !bCamping && !bCampRoute && !bPursuitRoute &&
             !bNearbyGoal && !MechanismDestination && PendingControlRide==INDEX_NONE && !PendingDoor &&
             !Buttons.IsActive() && !TriggerAction.IsActive() && !RocketJump.IsActive() &&
@@ -1844,8 +1895,23 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                         break;
                     }
                 }
+                // Interrupt local exploration only if a verified way out
+                // exists. A failed probe must leave the working route intact.
+                if (!Buttons.IsActive() && bHasRoute && CurrentItem==INDEX_NONE)
+                {
+                    FQuakeBotNavigator Probe=Navigator;
+                    FString Ignored;
+                    if (Probe.SetRandomGoal(Origin,*Trace,Random,Ignored,nullptr,&ConfinedCenter,ConfinedRadius+128.,true) && !Probe.GetPath().Nodes.IsEmpty())
+                    {
+                        bHasRoute=Navigator.SetGoal(Origin,Probe.GetPath().Nodes.Last(),*Trace,Ignored);
+                        bHasLongTermGoal=false; ProgressOrigin=GroundProgressOrigin=Origin;
+                        ProgressTime=Time; GroundProgressSince=-1.f;
+                        if (bHasRoute) { NextEscape=Time+2.f; GoalSource=TEXT("leave-loop"); }
+                        else NextPlanTime=Time;
+                    }
+                }
                 FQuakeBotCombatMovement::FProbeBatch Batch;
-                for (int32 Pick=0; !Buttons.IsActive() && Pick<8; ++Pick)
+                for (int32 Pick=0; Time>=NextEscape && !Buttons.IsActive() && Pick<8; ++Pick)
                 {
                     const double Angle=PI*.25*(Pick+Entity);
                     const FVector Direction(FMath::Cos(Angle),FMath::Sin(Angle),0);
@@ -1935,7 +2001,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 // a real leg across the level instead of a few steps to a
                 // place the enemy has already left. Without observed motion
                 // the recorded spot is all the evidence there is.
-                FVector Target=LastSeenOrigin;
+                FVector Target=LastSeenOrigin; bool Learned=false;
                 const double Age=Time-LastSeenTime;
                 if (ObservedEnemy!=INDEX_NONE && ObservedEnemyTime>=LastSeenTime-.25f && Age<=Memory)
                 {
@@ -1944,8 +2010,11 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     // nearest cleared node to it is checked for a route anyway.
                     const FTraffic* Leg=Drift.Size2D()>140 && Age<=2. && LastSeenTime!=LastHeardTime ?
                         Traffic(TacticalMap,LastSeenOrigin,Drift) : nullptr;
-                    if (Leg) Target=Leg->End;
-                    else if (!Drift.IsNearlyZero())
+                    Learned=SkillValue>=2.f && LastSeenTime!=LastHeardTime && Opponents.IsValidIndex(ObservedEnemy) &&
+                        Host.GetEntityGeneration(ObservedEnemy)==ObservedEnemyGeneration &&
+                        Opponents[ObservedEnemy].Intercept(LastSeenOrigin,Drift,Time,Target);
+                    if (!Learned && Leg) Target=Leg->End;
+                    else if (!Learned && !Drift.IsNearlyZero())
                         Target+=Drift.GetSafeNormal()*FMath::Min(Drift.Size2D()*FMath::Max(Age,1.0),1024.0);
                 }
                 int32 Goal=INDEX_NONE; double Nearest=TNumericLimits<double>::Max();
@@ -1956,6 +2025,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     if (Distance<Nearest) { Nearest=Distance; Goal=I; }
                 }
                 if (Goal!=INDEX_NONE) bHasRoute=Navigator.SetGoal(Origin,Goal,*Trace,Ignored);
+                if (Learned && bHasRoute) ++LearnedIntercepts;
                 // A guessed spot can be unreachable. The recorded sighting is
                 // real ground, so fall back to it rather than giving up.
                 if (!bHasRoute && !Target.Equals(LastSeenOrigin,1.0))
@@ -2034,6 +2104,25 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     for (FCandidate& Item : Candidates)
                         if (Item.bMajor && FVector::DistSquared(Item.Position,Leg->End)<192.*192.)
                             Item.Weight*=1.12;
+                // Compete for a timed pickup when a rival has demonstrated
+                // a return cycle. Keep urgent recovery and route costs intact.
+                if (SkillValue>=2.f && !bConfined && !TacticalDecision.bRetreat && Health>=65.f)
+                {
+                    bool Changed=false;
+                    for (FCandidate& Item : Candidates)
+                    {
+                        if (!Item.bMajor || (Item.bPredicted && Item.AvailableAt>Time+8.f)) continue;
+                        FVector Watch=FVector::ZeroVector;
+                        const float Bonus=Contest(Item.Entity,Item.Generation,Item.Position+FVector(0,0,24),Watch);
+                        if (Bonus<=0.f) continue;
+                        Item.Weight*=1.+Bonus;
+                        Item.Score*=1.+Bonus;
+                        Item.bContestedRoute=true;
+                        Item.bWorthwhile=Item.Score>=FQuakeBotGoals::MinimumScore();
+                        Changed=true;
+                    }
+                    if (Changed) Candidates.Sort([](const FCandidate& A,const FCandidate& B) { return A.Score>B.Score; });
+                }
                 FQuakeBotPickups::RankRoutes(Navigator,*Trace,Origin,Tour,Time,Candidates);
             }
             // Players hunt along the armour, megahealth, powerups and weapons
@@ -2140,6 +2229,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     }
                     if (bWalk)
                     {
+                        if (Candidate.bContestedRoute) ++ContestedPlans;
                         bHasRoute=true; GoalSource=Candidate.bPredicted ? TEXT("item-timed") : TEXT("item-goal");
                         CurrentItem=Candidate.Entity; CurrentItemGeneration=Candidate.Generation; bCurrentItemTimed=Candidate.bPredicted; break;
                     }
@@ -2242,7 +2332,9 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 {
                     WanderHeading=FVector::ZeroVector;
                     if (SharedKnowledge) SharedKnowledge->RequestScout(Origin-FVector(0,0,24),Time);
-                    WanderUntil=Time+.65f;
+                    // Repeated misses need enough walking time to leave
+                    // the failed start before attempting the same plan.
+                    WanderUntil=Time+.9f;
                 }
                 MissOrigin=Origin; LastMiss=Time;
             }
@@ -2365,6 +2457,13 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             Command.ViewAngles=FVector(0,CurrentAngles.Y,0);
             const double Pace=Time<AwaitedAt-1.5f ? 32.0*(1.0-FMath::Cos(Time*3.0)) : 0.0;
             if (!HoldAt(Command,AwaitSpot+AwaitBack*Pace)) return false;
+            FVector Approach=FVector::ZeroVector;
+            if (SkillValue>=2.f && AwaitedAt-Time<3.f && Contest(AwaitedItem,AwaitedGeneration,AwaitSpot,Approach)>0.f &&
+                !Approach.IsNearlyZero())
+            {
+                OrdinaryLookIntent=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Approach.Y,Approach.X)),0);
+                bHasOrdinaryLookIntent=true; LookIntentSource=TEXT("watch-item-approach");
+            }
         }
         else
         {
@@ -2429,8 +2528,9 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     if (Facing.IsNearlyZero()) Facing=ViewForward;
                     if (Time<WanderUntil && !bOnlyTeleportHeld && AirWater==0.f)
                     {
+                        const FVector Outward=bConfined ? (Origin-ConfinedCenter).GetSafeNormal2D() : FVector::ZeroVector;
                         const double Side=(FailedPlans&1) ? 1. : -1.;
-                        Facing=FVector(-Facing.Y*Side,Facing.X*Side,0);
+                        Facing=!Outward.IsNearlyZero() ? Outward : FVector(-Facing.Y*Side,Facing.X*Side,0);
                     }
                     // The flat ways first; where none is clear, up or down
                     // stairs; then the flat ways for half as far (as the
@@ -2451,7 +2551,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             }
             // Moving changes what the planner can reach, so retry sooner than
             // the ordinary once-a-second cadence instead of coasting blind.
-            const float Retry=WanderHeading.IsNearlyZero() ? .25f : WanderWay==3 ? .9f : Time<WanderUntil ? .65f : .25f;
+            const float Retry=!WanderHeading.IsNearlyZero() && (WanderWay==3 || Time<WanderUntil) ? .9f : .25f;
             NextPlanTime=FMath::Min(NextPlanTime,Time+Retry);
         }
         if (bHasRoute || bCamping || Buttons.IsActive() || TriggerAction.IsActive()) WanderHeading=FVector::ZeroVector;
@@ -2697,6 +2797,14 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     {
                         if (!FQuakeBotBlindFire::Hideouts(*Trace,Entity,Origin+View,CurrentAngles,Profile.FieldOfView,LastSeenOrigin,
                             Velocity,Age+Range/1000.0,Found,Error)) return false;
+                        // Reweight only places the existing flight and
+                        // visibility probes admitted for this sighting.
+                        FVector Cutoff;
+                        if (!bHeard && SkillValue>=2.f && Opponents.IsValidIndex(ObservedEnemy) &&
+                            Host.GetEntityGeneration(ObservedEnemy)==ObservedEnemyGeneration &&
+                            Opponents[ObservedEnemy].Intercept(LastSeenOrigin,Velocity,Time,Cutoff))
+                            for (auto& Place : Found)
+                                if (FVector::Dist(Place.Origin,Cutoff)<112.) Place.Weight*=1.6;
                         if (!FQuakeBotBlindFire::Choose(*Trace,Entity,Origin,CurrentAngles.Y,FQuakeBotBlindFire::MaxTurn,Found,
                             FQuakeBotBlindFire::MinDamage,BlindShot,bHasBlindShot,Error)) return false;
                     }

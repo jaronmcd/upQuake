@@ -173,3 +173,30 @@ python3 WinQuake/bots/tools/demo_train.py --engine WinQuake/build/quake \
 The runner reports navigation, POV medians and server obituary totals in
 `summary.json`. Lava deaths are included in self or world deaths. The shelf
 crossings and pooled rocket counts above are separate demo checks.
+
+## Opponent learning and loop recovery
+
+Using the 25-round command above, each build played 100 matches at
+skill 3. Each pair below shows the result for `b4758ea` followed by
+the build with opponent learning, pickup contention and loop recovery.
+
+| Map | Confined frames | Failed plans | Stuck routes |
+| --- | ---: | ---: | ---: |
+| DM1 | 1,464 → 1,042 | 24 → 30 | 1 → 1 |
+| DM2 | 10,326 → 9,226 | 601 → 518 | 10 → 15 |
+| DM4 | 2,360 → 1,559 | 43 → 31 | 21 → 23 |
+| DM6 | 3,289 → 2,984 | 14 → 13 | 15 → 18 |
+| Total | 17,439 → 14,811 | 682 → 592 | 47 → 57 |
+
+Confinement fell 15% overall and failed plans fell 13%. More routes
+ended stuck, and lava deaths rose from 26 to 28. Total self or world
+deaths rose from 37 to 38. A separate trial that delayed drops until
+sustained confinement and changed camping and respawn behavior recorded
+15,848 confined frames, 63 stuck routes and 29 lava deaths. Those
+changes were left out. The trial changed several behaviors together,
+so it cannot isolate the effect of drop timing.
+
+The selected build recorded 17 learned pursuit plans, 49 contested
+pickup plans and 4,415 recognized weapon sounds across listeners.
+These counts show when bots used the new information. Judging how
+human the resulting decisions look still needs gameplay review.

@@ -43,6 +43,11 @@ PackFile: progs/rocket.mdl"""
         self.assertEqual(counts, dict(arrivals=8, stuck=4, failed=12, confined=16))
         with self.assertRaises(RuntimeError):
             demo_train.navigation(line*3)
+        extended = line.strip() + "  intercepts 2, contests 1, heard shots 4\n"
+        self.assertEqual(demo_train.navigation(extended*4),
+                         dict(counts, intercepts=8, contests=4, heard_shots=16))
+        with self.assertRaises(RuntimeError):
+            demo_train.navigation(line*3 + extended)
         row = dict(map="dm1", navigation=counts, outcomes=demo_train.outcomes("A rides B's rocket"), bots=4, humans=0, metrics={})
         summary = demo_train.summarize([row, row])["dm1"]
         self.assertEqual(summary["navigation"]["confined"], 32)

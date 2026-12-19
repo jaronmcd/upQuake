@@ -16,8 +16,17 @@ def navigation(log):
     rows = re.findall(r"arrived (\d+), stuck (\d+), failed plans (\d+), confined (\d+)", log)
     if len(rows) != 4:
         raise RuntimeError("Expected four end-of-match bot status lines")
-    return dict(zip(("arrivals", "stuck", "failed", "confined"),
-                    (sum(map(int, column)) for column in zip(*rows))))
+    counts = dict(zip(("arrivals", "stuck", "failed", "confined"),
+                      (sum(map(int, column)) for column in zip(*rows))))
+    # Older engines have no learning counters. Keep them comparable without
+    # reporting missing observations as zero.
+    habits = re.findall(r"intercepts (\d+), contests (\d+), heard shots (\d+)", log)
+    if habits:
+        if len(habits) != len(rows):
+            raise RuntimeError("Incomplete bot learning counters")
+        counts.update(zip(("intercepts", "contests", "heard_shots"),
+                          (sum(map(int, column)) for column in zip(*habits))))
+    return counts
 
 
 def outcomes(log):
