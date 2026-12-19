@@ -35,6 +35,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 namespace
 {
+#include "QuakeBotHabits.inl"
+
     // Players who recorded the archive's NetQuake deathmatch demos from their
     // own view, in the order the plan lists them. Each seed is {Aggression,
     // Patience, Range, RocketTaste}: the player's rank among the 20 measured,
@@ -44,14 +46,22 @@ namespace
     // starts at 0.5. Time nearly still doesn't separate players in the demos;
     // it is the only measure behind camping, so Patience uses it anyway.
     const FQuakeBotCharacters::FCharacter Characters[FQuakeBotCharacters::Count] = {
-        {TEXT("Thresh"), {.53f, .53f, .73f, .63f}}, {TEXT("Unholy"), {.1f, .63f, .87f, 0.f}},
-        {TEXT("Reload"), {.26f, .47f, .67f, .44f}}, {TEXT("Sujoy"), {.69f, .69f, 0.f, .69f}},
-        {TEXT("Romero"), {.06f, .9f, .5f, .97f}}, {TEXT("Reptile"), {0.f, .84f, .4f, .37f}},
-        {TEXT("MikeJ"), {.63f, .1f, .33f, .06f}}, {TEXT("Zombie"), {.16f, .37f, .27f, .87f}},
-        {TEXT("Danold"), {.21f, 0.f, .07f, .19f}}, {TEXT("Tophy"), {.74f, .26f, 1.f, .81f}},
-        {TEXT("Hattifnatt"), {.37f, .21f, .2f, .13f}}, {TEXT("Honus"), {.59f, .94f, .5f, .97f}},
-        {TEXT("sCary"), {.79f, .74f, .47f, .56f}}, {TEXT("Gollum"), {.47f, .59f, .53f, .5f}},
-        {TEXT("Rix"), {.84f, .16f, .8f, .24f}}, {TEXT("Lord Vader"), {.41f, .31f, .5f, .5f}},
+        {TEXT("Thresh"), {.53f, .53f, .73f, .63f, ThreshHabits}},
+        {TEXT("Unholy"), {.1f, .63f, .87f, 0.f, UnholyHabits}},
+        {TEXT("Reload"), {.26f, .47f, .67f, .44f, ReloadHabits}},
+        {TEXT("Sujoy"), {.69f, .69f, 0.f, .69f, SujoyHabits}},
+        {TEXT("Romero"), {.06f, .9f, .5f, .97f, RomeroHabits}},
+        {TEXT("Reptile"), {0.f, .84f, .4f, .37f, ReptileHabits}},
+        {TEXT("MikeJ"), {.63f, .1f, .33f, .06f, MikeJHabits}},
+        {TEXT("Zombie"), {.16f, .37f, .27f, .87f, ZombieHabits}},
+        {TEXT("Danold"), {.21f, 0.f, .07f, .19f, DanoldHabits}},
+        {TEXT("Tophy"), {.74f, .26f, 1.f, .81f, TophyHabits}},
+        {TEXT("Hattifnatt"), {.37f, .21f, .2f, .13f, HattifnattHabits}},
+        {TEXT("Honus"), {.59f, .94f, .5f, .97f, HonusHabits}},
+        {TEXT("sCary"), {.79f, .74f, .47f, .56f, sCaryHabits}},
+        {TEXT("Gollum"), {.47f, .59f, .53f, .5f, GollumHabits}},
+        {TEXT("Rix"), {.84f, .16f, .8f, .24f, RixHabits}},
+        {TEXT("Lord Vader"), {.41f, .31f, .5f, .5f, LordVaderHabits}},
     };
     const TCHAR* const Weapons[] = {TEXT("axe"), TEXT("sg"), TEXT("ssg"), TEXT("ng"), TEXT("sng"), TEXT("gl"), TEXT("rl"), TEXT("lg"), TEXT("tele")};
     constexpr int32 FormatVersion = 3;

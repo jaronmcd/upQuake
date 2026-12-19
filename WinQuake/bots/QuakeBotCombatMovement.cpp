@@ -366,7 +366,7 @@ it to the next, so what's drawn here is a little longer than what's measured:
 the bot's other turns (blocked sides, dodges) come between.
 */
 static constexpr float HoldMedian=.6f,HoldSpread=.75f;	// at skill 3: the median, and the spread of its log
-static constexpr float LeanLimit=66.f,LeanToward=.55f;	// degrees off sideways at most, and how often toward
+static constexpr float LeanLimit=66.f;  // degrees off sideways at most
 
 float FQuakeBotCombatMovement::DrawHold(float Skill)
 {
@@ -374,13 +374,21 @@ float FQuakeBotCombatMovement::DrawHold(float Skill)
     const float Slower=FMath::Lerp(1.5f,.65f,FMath::Clamp(Skill/3.f,0.f,1.f))/.65f;
     const float U=FMath::Max(Random.FRand(),1.e-6f),V=Random.FRand();
     const float Normal=FMath::Sqrt(-2.f*FMath::Loge(U))*FMath::Cos(2.f*PI*V);
-    return FMath::Clamp(HoldMedian*Slower*FMath::Exp(HoldSpread*Normal),.12f,4.f);
+    return FMath::Clamp(HoldMedian*Habits.HoldScale*Slower*FMath::Exp(HoldSpread*Normal),.12f,4.f);
 }
 
-float FQuakeBotCombatMovement::DrawLean()
+float FQuakeBotCombatMovement::DrawLean(bool bReversing)
 {
+    // Grounded strafing within weapon range (tools/demo_input.py). Players
+    // press in more with lightning than with rockets or the shotgun.
+    const float WeaponBias=LastWeapon==64u ? .62f : (LastWeapon==32u || LastWeapon==1u) ? .52f : .55f;
+    const float Base=WeaponBias+Habits.PressOffset;
+    // Across a planned side change, players also tend to change depth.
+    // Reduce the chance of repeating the last lean, preserving Base over
+    // a run of turns: the mean correction is zero when P(toward) = Base.
+    const float Toward=bReversing ? Base+.15f*(Base-(Lean>0.f ? 1.f : 0.f)) : Base;
     const float Angle=FMath::DegreesToRadians(Random.FRandRange(0.f,LeanLimit));
-    return FMath::Sin(Angle)*(Random.FRand()<LeanToward ? 1.f : -1.f);
+    return FMath::Sin(Angle)*(Random.FRand()<Toward ? 1.f : -1.f);
 }
 
 /*
@@ -418,7 +426,7 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     LastHopThink=Time;
     if (Time>=HopSpellUntil)
     {
-        bHopSpell=HopRandom.FRand()<HopShare*FMath::Clamp(Skill/3.f,0.f,1.f);
+        bHopSpell=HopRandom.FRand()<HopShare*Habits.HopScale*FMath::Clamp(Skill/3.f,0.f,1.f);
         HopSpellUntil=Time+FMath::Clamp(LogNormal(HopRandom,HopSpellMedian,HopSpellSpread),1.5f,30.f);
         NextHopTime=Time+HopRandom.FRandRange(.1f,1.2f);
     }
@@ -541,7 +549,7 @@ bool FQuakeBotCombatMovement::Update(FQuakeCServer& Server,const FQuakeCHullTrac
         if (FMath::IsFinite(Across) && FMath::Abs(Across)>=80.0) StrafeSign=Across>0 ? 1 : -1;
         bHasStrafePlan=true;
         NextStrafeTime=Time+DrawHold(Skill); SideCommittedUntil=Time+.35f;
-        Lean=DrawLean();
+        Lean=DrawLean(false);
     }
     // Lava or slime behind, away from the enemy, is where a hit throws the
     // bot: a lightning gun's every hit pushes it 240 units a second, and a
@@ -613,7 +621,7 @@ bool FQuakeBotCombatMovement::Update(FQuakeCServer& Server,const FQuakeCHullTrac
         // before committing; an unsafe proposal cannot replace a safe one.
         if (SideSpeed>0 && Time>=NextStrafeTime && Time>=SideCommittedUntil)
         {
-            const float NextLean=DrawLean();
+            const float NextLean=DrawLean(true);
             const FVector Opposite=RadialFor(NextLean)-Right*(StrafeSpeed*FMath::Sqrt(1.f-FMath::Square(Leaning(NextLean)))*StrafeSign);
             const FVector Turn=RangeDirection==0 ? Opposite : Radial-Side;
             bool bOppositeSafe=false;

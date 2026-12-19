@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma once
 
 #include "CoreMinimal.h"
+#include "QuakeBotStyle.h"
 
 class FQuakeCServer;
 class FQuakeCHullTrace;
@@ -84,13 +85,15 @@ public:
     // A hop's jump is held as long as a person holds the key, into the air.
     bool IsHopHeld(float Time) const { return Time<HopHeldUntil; }
     int32 GetHops() const { return Hops; }
+    void SetHabits(const FQuakeBotHabits& InHabits) { Habits=InHabits; }
     void Reset();
     const TCHAR* GetActivity() const;
     int32 GetBlockedMoves() const { return BlockedMoves; }
 private:
     // How long the next side is held, and how it leans, as people strafe.
+    FQuakeBotHabits Habits;
     float DrawHold(float Skill);
-    float DrawLean();
+    float DrawLean(bool bReversing);
     uint32 LastWeapon=0;
     int32 RangeDirection=0,StrafeSign=1,StrafeEntity=INDEX_NONE,BlockedMoves=0;
     float LastTime=-1.f,NextStrafeTime=0.f;

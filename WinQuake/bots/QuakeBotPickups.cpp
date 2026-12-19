@@ -227,7 +227,7 @@ void FQuakeBotPickups::FItemMemory::GetPredictions(float Time,TArray<FObservedIt
 bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Client,
     const FVector& Origin,const FVector& View,const FVector& Angles,float FieldOfView,float Time,
     FQuakeBotGoals::FAvoidedItems& Avoided,const FQuakeBotGoals::FTourMemory& Tour,
-    TArray<FCandidate>& Out,FString& Error,double Radius,FQuakeBotGoals::FInventory* OutInventory,FItemMemory* Memory,float Preference)
+    TArray<FCandidate>& Out,FString& Error,double Radius,FQuakeBotGoals::FInventory* OutInventory,FItemMemory* Memory,float Preference,float TimingScale)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotGatherPickups);
     Out.Reset();
@@ -393,7 +393,8 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
             if (Avoided.Contains(Item.Entity,Item.Generation,Time) || Out.ContainsByPredicate([&](const auto& Candidate) { return Candidate.Entity==Item.Entity; })) continue;
             const double Distance=FVector::Dist(Origin,Item.Position+FVector(0,0,24));
             if (Distance>Radius) continue;
-            const double Weight=FQuakeBotGoals::ItemWeight(Item.ClassName,Inventory,Item.Pickup,Preference);
+            // Only affect remembered respawns, never the value of a pickup in sight.
+            const double Weight=FQuakeBotGoals::ItemWeight(Item.ClassName,Inventory,Item.Pickup,Preference)*TimingScale;
             if (Weight<=0.0) continue;
             FCandidate Candidate; Candidate.Position=Item.Position; Candidate.Weight=Weight;
             Candidate.Entity=Item.Entity; Candidate.Generation=Item.Generation; Candidate.bPredicted=true; Candidate.AvailableAt=Item.AvailableAt;

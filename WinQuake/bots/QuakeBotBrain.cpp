@@ -114,6 +114,7 @@ void FQuakeBotBrain::SetStyle(const FQuakeBotStyle& InStyle)
     if (bCampRoute) { bHasRoute=false; RouteDropLine=__LINE__; }
     bCampRoute=false; bCamping=false; NextCampAttempt=-1.f; NextPlanTime=0.f;
     Style=InStyle;
+    CombatMovement.SetHabits(Style.Habits);
 }
 
 float FQuakeBotBrain::GetAggression() const
@@ -1626,7 +1627,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             NextNearbyTime=Time+.75f;
             TArray<FQuakeBotPickups::FCandidate> Nearby;
             if (!FQuakeBotPickups::Gather(*Server,*Trace,Entity,Origin,View,CurrentAngles,Profile.FieldOfView,Time,
-                AvoidedItems,Tour,Nearby,Error,Health<=40.f ? 768.0 : 384.0,nullptr,&ItemMemory,GetAggression())) return false;
+                AvoidedItems,Tour,Nearby,Error,Health<=40.f ? 768.0 : 384.0,nullptr,&ItemMemory,GetAggression(),Style.Habits.TimingScale)) return false;
             Nearby.RemoveAll([&](const auto& Candidate) { return Candidate.Entity==LongTermItem || Candidate.bPredicted; });
             if (!Nearby.IsEmpty())
             {
@@ -1832,7 +1833,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             if (!bHasRoute)
             {
                 if (!FQuakeBotPickups::Gather(*Server,*Trace,Entity,Origin,View,CurrentAngles,Profile.FieldOfView,Time,
-                    AvoidedItems,Tour,Candidates,Error,TNumericLimits<double>::Max(),&Inventory,&ItemMemory,GetAggression())) return false;
+                    AvoidedItems,Tour,Candidates,Error,TNumericLimits<double>::Max(),&Inventory,&ItemMemory,GetAggression(),Style.Habits.TimingScale)) return false;
                 FQuakeBotPickups::RankRoutes(Navigator,*Trace,Origin,Tour,Time,Candidates);
             }
             // Players hunt along the armour, megahealth, powerups and weapons
@@ -2088,7 +2089,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                         if (!FQuakeBotCamp::StillUseful(*Server,*Trace,Entity,Origin,CampWatch,bUseful,Error)) return false;
                         if (bUseful)
                         {
-                            bCamping=true; CampUntil=Time+FQuakeBotStyle::Blend(5.f,12.f,Style.CampBias())+(Entity%3); NextCampCheck=Time+.5f;
+                            bCamping=true; CampUntil=Time+FQuakeBotStyle::Blend(5.f,12.f,Style.CampBias())*Style.Habits.AmbushScale+(Entity%3); NextCampCheck=Time+.5f;
 #if WITH_DEV_AUTOMATION_TESTS
                             ++CampVisits;
 #endif

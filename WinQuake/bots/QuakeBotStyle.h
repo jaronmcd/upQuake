@@ -23,6 +23,19 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 enum class EQuakeBotPersonality : uint8;
 
+// Fixed habits measured from each recorder's own NetQuake demos. These
+// travel with the seed, independent of the four saved career knobs.
+struct FQuakeBotHabits
+{
+    float HoldScale = 1.f;
+    float HopScale = 1.f;
+    float PressOffset = 0.f;
+    float RocketScale = 1.f;
+    float AmbushScale = 1.f;
+    float TimingScale = 1.f;
+    bool operator==(const FQuakeBotHabits&) const = default;
+};
+
 /**
  * A bot's style: how it prefers to fight, separate from its skill. Each knob
  * runs from 0 to 1.
@@ -49,6 +62,7 @@ struct FQuakeBotStyle
     float Patience = .5f;
     float Range = .5f;
     float RocketTaste = .5f;
+    FQuakeBotHabits Habits;
 
     static FQuakeBotStyle FromPersonality(EQuakeBotPersonality Personality);
     // The knobs by number, for evolution: Aggression, Patience, Range, RocketTaste.
@@ -62,7 +76,7 @@ struct FQuakeBotStyle
     bool operator==(const FQuakeBotStyle& Other) const
     {
         return Aggression == Other.Aggression && Patience == Other.Patience && Range == Other.Range &&
-            RocketTaste == Other.RocketTaste;
+            RocketTaste == Other.RocketTaste && Habits == Other.Habits;
     }
 
     // How far the bot leans toward pursuit, 0 at Aggression 0.5 or less, 1 at 0.8 or more.
@@ -73,7 +87,7 @@ struct FQuakeBotStyle
     bool Camps() const { return Patience > .25f; }
     bool HoldsVantage() const { return CampBias() >= .5f; }
     float RangeScale() const { return Scale(Range, .8f, 1.2f); }
-    float RocketScale() const { return Scale(RocketTaste, .8f, 1.25f); }
+    float RocketScale() const { return FMath::Clamp(Scale(RocketTaste, .8f, 1.25f) * Habits.RocketScale, .8f, 1.25f); }
 
     // From Low at 0 through exactly 1 at 0.5 to High at 1.
     static float Scale(float Knob, float Low, float High)

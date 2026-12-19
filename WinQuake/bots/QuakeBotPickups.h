@@ -87,7 +87,7 @@ struct FQuakeBotPickups
         const FVector& Origin,const FVector& View,const FVector& Angles,float FieldOfView,float Time,
         FQuakeBotGoals::FAvoidedItems& Avoided,const FQuakeBotGoals::FTourMemory& Tour,
         TArray<FCandidate>& Out,FString& Error,double Radius=TNumericLimits<double>::Max(),
-        FQuakeBotGoals::FInventory* OutInventory=nullptr,FItemMemory* Memory=nullptr,float Preference=.5f);
+        FQuakeBotGoals::FInventory* OutInventory=nullptr,FItemMemory* Memory=nullptr,float Preference=.5f,float TimingScale=1.f);
     // Whether the bot believes a map pickup is there. What it can see decides,
     // and is remembered; out of sight, a timed pickup is believed there unless
     // the bot saw it gone or heard it taken and its respawn has not come. A
