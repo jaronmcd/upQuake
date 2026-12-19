@@ -3606,7 +3606,7 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 	float	accum[MAX_LIGHTMAP_SAMPLES*3];
 	int		smax, tmax, size, i, j, k, lnum, sd, td, s, t;
 	float	scale, *src, rad, dist, minlight, v;
-	vec3_t	impact, local;
+	vec3_t	impact, local, origin;
 	mtexinfo_t	*tex;
 
 	smax = (surf->extents[0] >> 4) + 1;
@@ -3652,15 +3652,16 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 			{
 				if (!(surf->dlightbits & (1<<lnum)) || (r_flashshadowmask & (1<<lnum)))
 					continue;
+				R_DlightOrigin (lnum, origin);
 				rad = cl_dlights[lnum].radius;
-				dist = DotProduct (cl_dlights[lnum].origin, surf->plane->normal) - surf->plane->dist;
+				dist = DotProduct (origin, surf->plane->normal) - surf->plane->dist;
 				rad -= fabs (dist);
 				minlight = cl_dlights[lnum].minlight;
 				if (rad < minlight)
 					continue;
 				minlight = rad - minlight;
 				for (i=0 ; i<3 ; i++)
-					impact[i] = cl_dlights[lnum].origin[i] - surf->plane->normal[i]*dist;
+					impact[i] = origin[i] - surf->plane->normal[i]*dist;
 				local[0] = DotProduct (impact, tex->vecs[0]) + tex->vecs[0][3] - surf->texturemins[0];
 				local[1] = DotProduct (impact, tex->vecs[1]) + tex->vecs[1][3] - surf->texturemins[1];
 				for (t=0 ; t<tmax ; t++)

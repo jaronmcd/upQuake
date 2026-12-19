@@ -1016,7 +1016,7 @@ static const char *world_fragment_source =
 	// then each light reaching the surface, from its row; one switched off
 	// is passed by
 	"#if LIVE\n"
-	"		if (shlayered > 0.5 && livecount > 0)\n"
+	"		if (shlayered > 0.5 && (livecount > 0 || any(notEqual(livescale, vec4(0.0)))))\n"
 	"		{\n"
 	"			light -= texture (livedirect, vec3 (lc, 0.0)).rgb * livescale.x;\n"
 	"			if (livescale.y != 0.0)\n"
@@ -2497,25 +2497,39 @@ void GLSL_SetSurface (msurface_t *s)
 			AngleVectors (e->angles, forward, right, up);
 		if (live_on && layered)
 		{
-			int		*list = NULL, count;
+			int		*list = NULL, count, brushlist[LIVE_PER_SURFACE] = {0};
+			vec3_t	center;
 			byte	*styles = NULL;
 			float	scale[LIVE_STYLES];
 
 			// its lights drawn live, their styles' brightness now, and their
 			// light in its bake
 			// (lit once a texel, only worn corners' roundings loop over them)
-			count = R_ShadowLiveList (s, &list, &styles);
+			if (e && e->model != cl.worldmodel && (turned || !VectorCompare (e->origin, vec3_origin))
+				&& (s->lightreach || SurfaceReach (s)))
+			{
+				if (turned)
+					TurnToWorld (s->lightmid, forward, right, up, center);
+				else
+					VectorCopy (s->lightmid, center);
+				VectorAdd (center, e->origin, center);
+				list = brushlist;
+				count = R_ShadowBrushLights (s, center, n, list, &styles);
+			}
+			else
+				count = R_ShadowLiveList (s, &list, &styles);
 			listed = world_program->u_livelist >= 0 && (world_program->u_texelat < 0 || s->worn);
 			if (count != current_count || (listed && count && list != current_list))
 			{
 				if (listed && count)
 					qglUniform4iv (world_program->u_livelist, (count + 3) / 4, list);	// in fours: past count, the next surface's, not read
 				qglUniform1i (world_program->u_livecount, count);
-				current_list = listed ? list : NULL;
+				// Only the map's persistent lists can be cached by address.
+				current_list = listed && list != brushlist ? list : NULL;
 				current_count = count;
 			}
 			for (k=0 ; k<LIVE_STYLES ; k++)
-				scale[k] = count && styles[k] != 255 ? enh_stylescale[styles[k]] : 0;
+				scale[k] = (count || list == brushlist) && styles[k] != 255 ? enh_stylescale[styles[k]] : 0;
 			if (memcmp (scale, current_scale, sizeof(scale)))
 			{
 				qglUniform4fv (world_program->u_livescale, 1, scale);

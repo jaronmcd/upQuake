@@ -191,6 +191,7 @@ extern cvar_t	r_livelights;
 extern qboolean	r_livedirect;		// every map light drawn live this frame
 qboolean R_ShadowLive (int light);	// one of them: one the bake keeps isn't
 int R_ShadowLiveList (msurface_t *surf, int **list, byte **styles);	// a world surface's, as rows of their table: how many
+int R_ShadowBrushLights (msurface_t *surf, vec3_t center, vec3_t normal, int *list, byte **styles);
 int R_ShadowLiveDirect (msurface_t *surf, int **reach, byte **layer);	// the same, for their light in its bake
 #define	LIVE_PER_SURFACE	32	// of them on a world surface, at most: the rest stay in its bake
 #define	LIVE_STYLES			4	// the styles they're in on a world surface, likewise (the world shader's livescale holds four)
@@ -646,6 +647,7 @@ void R_DrawWaterSurfaces (void);
 void R_DrawBrushModel (entity_t *e);
 void R_RenderBrushPoly (msurface_t *fa);
 void R_AnimateLight (void);
+void R_DlightOrigin (int index, vec3_t origin);
 void R_MarkLights (dlight_t *light, int bit, mnode_t *node);
 void R_RenderDlights (void);
 int R_LightPoint (vec3_t p);

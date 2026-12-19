@@ -233,6 +233,30 @@ GLuint R_LitTexture (int i)
 	return lit_on ? lit_textures + i : 0;
 }
 
+// Brush planes and lightmap axes stay in model space. Use the same
+// transform for BSP marking and both lightmap passes.
+void R_DlightOrigin (int index, vec3_t origin)
+{
+	entity_t *e = currententity;
+	vec3_t delta, forward, right, up;
+
+	if (!e || e->model == cl.worldmodel)
+	{
+		VectorCopy (cl_dlights[index].origin, origin);
+		return;
+	}
+	VectorSubtract (cl_dlights[index].origin, e->origin, delta);
+	if (VectorCompare (e->angles, vec3_origin))
+	{
+		VectorCopy (delta, origin);
+		return;
+	}
+	AngleVectors (e->angles, forward, right, up);
+	origin[0] = DotProduct (delta, forward);
+	origin[1] = -DotProduct (delta, right);
+	origin[2] = DotProduct (delta, up);
+}
+
 /*
 ===============
 R_AddDynamicLights
@@ -243,7 +267,7 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 	int			lnum;
 	int			sd, td;
 	float		dist, rad, minlight;
-	vec3_t		impact, local;
+	vec3_t		impact, local, origin;
 	int			s, t;
 	int			i;
 	int			smax, tmax;
@@ -260,8 +284,9 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 		if (r_flashshadowmask & (1<<lnum))
 			continue;		// the world shader draws it, with its shadows
 
+		R_DlightOrigin (lnum, origin);
 		rad = cl_dlights[lnum].radius;
-		dist = DotProduct (cl_dlights[lnum].origin, surf->plane->normal) -
+		dist = DotProduct (origin, surf->plane->normal) -
 				surf->plane->dist;
 		rad -= fabs(dist);
 		minlight = cl_dlights[lnum].minlight;
@@ -271,7 +296,7 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 
 		for (i=0 ; i<3 ; i++)
 		{
-			impact[i] = cl_dlights[lnum].origin[i] -
+			impact[i] = origin[i] -
 					surf->plane->normal[i]*dist;
 		}
 
@@ -1663,11 +1688,15 @@ void R_DrawBrushModel (entity_t *e)
 	{
 		for (k=0 ; k<MAX_DLIGHTS ; k++)
 		{
+			dlight_t light;
+
 			if ((cl_dlights[k].die < cl.time) ||
 				(!cl_dlights[k].radius) || (r_flashshadowmask & (1<<k)))
 				continue;
 
-			R_MarkLights (&cl_dlights[k], 1<<k,
+			light = cl_dlights[k];
+			R_DlightOrigin (k, light.origin);
+			R_MarkLights (&light, 1<<k,
 				clmodel->nodes + clmodel->hulls[0].firstclipnode);
 		}
 	}

@@ -1551,6 +1551,46 @@ int R_ShadowLiveList (msurface_t *surf, int **list, byte **styles)
 	return run[1];
 }
 
+// The direct atlas still holds the styles baked at the original position.
+// Replace their contribution even if the brush has moved into darkness.
+// Select replacements at the current face, keeping the strongest falloffs
+// when more lights reach it than the shader can take.
+int R_ShadowBrushLights (msurface_t *surf, vec3_t center, vec3_t normal, int *list, byte **styles)
+{
+	float scores[LIVE_PER_SURFACE], reach, dist2, score;
+	int r, n = 0, j;
+	vec3_t delta;
+	elightinfo_t *li;
+
+	*styles = surfstyles + (surf - cl.worldmodel->surfaces) * LIVE_STYLES;
+	for (r=0, li=rowinfo ; r<numrows ; r++, li++)
+	{
+		if (!rowon[r])
+			continue;
+		VectorSubtract (li->origin, center, delta);
+		reach = li->radius + surf->lightreach;
+		dist2 = DotProduct (delta, delta);
+		if (dist2 >= reach * reach || DotProduct (delta, normal) < -12)
+			continue;
+		score = dist2 / (reach * reach);
+		if (n == LIVE_PER_SURFACE && score >= scores[n-1])
+			continue;
+		if (n < LIVE_PER_SURFACE)
+			n++;
+		for (j=n-1 ; j>0 && scores[j-1] > score ; j--)
+		{
+			scores[j] = scores[j-1];
+			list[j] = list[j-1];
+		}
+		scores[j] = score;
+		list[j] = r;
+	}
+	for (j=0 ; j<n ; j++)
+		rowseen[list[j]] = r_framecount;
+	livesent += n;
+	return n;
+}
+
 // the same, for their light in the bake (gl_rsurf.c): each one's place in
 // its surface's reach, and which of the surface's styles it's in
 int R_ShadowLiveDirect (msurface_t *surf, int **reach, byte **layer)
