@@ -139,6 +139,7 @@ typedef struct
 	float		cosouter, cosinner;
 	qboolean	liquid;				// lava's or slime's glow, from just above it
 } elightinfo_t;
+float E_DiffuseDistance (float distance, float radius);
 int E_NumLights (void);
 qboolean E_SunInfo (vec3_t dir, vec3_t color);
 void E_LightInfo (int i, elightinfo_t *out);

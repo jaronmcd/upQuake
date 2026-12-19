@@ -59,9 +59,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // table of them all and a list of each surface's lights, with a cube of
 // the static world drawn for every light once the bake is in, as fine as
 // the slots' (all of them in one texture).  So none waits for one, and a
-// light's shadows are the same wherever they're seen from: nothing changes
-// cubes as the view moves, and nothing fades.  Lights beyond the slots
-// that something moves near get cubes of what moves too, in the moving
+// light's static shadows stay the same wherever they're seen from.
+// Lights beyond the slots can get cubes of what moves too, in the moving
 // array's layers after the slots', drawn only in the faces that hold a
 // moving thing and face the view.  A light that's off, or out of the view,
 // is left out of the lists sent and does no work.  The bake then keeps the
@@ -153,7 +152,7 @@ static shslot_t		slots[SHADOW_SLOTS];
 typedef struct
 {
 	int				light;			// -1: none
-	double			chosen;			// realtime something last moved in its reach
+	qboolean		wanted;			// keep drawing until the shadow has faded
 	qboolean		facefilled[6];	// something drawn in that face last time
 } shextra_t;
 
@@ -315,8 +314,8 @@ static void R_ShadowInfo_f (void)
 		VectorSubtract (rowinfo[r].origin, r_refdef.vieworg, d);
 		if (rowmoving[r])
 			moving++;
-		Con_Printf ("  light %i, %.0f away, r%.0f, style %i%s%s\n", rowlight[r], Length (d),
-			rowinfo[r].radius, rowinfo[r].style, rowon[r] ? "" : ", off",
+		Con_Printf ("  light %i, %.0f away, r%.0f, style %i, shadow %.3f%s%s\n", rowlight[r], Length (d),
+			rowinfo[r].radius, rowinfo[r].style, rowdata[16*r+14], rowon[r] ? "" : ", off",
 			!rowmoving[r] ? "" : rowmoving[r] <= SHADOW_SLOTS ? ", what moves (the slot's)" : ", what moves (its own)");
 	}
 	Con_Printf ("live in view: %i, %i with cubes of what moves\n", inview, moving);
@@ -1628,7 +1627,9 @@ static void LiveTable (void)
 		d[11] = li->spot ? li->cosouter : -2;
 		d[12] = li->cosinner;
 		d[13] = rowmoving[r];
-		d[14] = d[15] = 0;
+		// Fade the occlusion alone. d[15] belongs to the light, even
+		// while its cube moves between a slot and an extra layer.
+		d[14] = d[15] * d[15] * (3 - 2 * d[15]);
 	}
 }
 
@@ -1664,57 +1665,63 @@ static qboolean RowInView (int r)
 ================
 LiveMoving
 
-Cubes of what moves for live lights beyond the slots: lights in view with
-something moving in their reach (a body counts as moving), the nearest to
-the view first, as many as MOVING_EXTRA, each kept while something moves
-in its reach and a while after.  Only the faces holding something and
-looking into the view's frustum are drawn; the rest are cleared once, if
-they held something.  Their layers follow the slots' in the array.
+Keep a shadow through a change of layer. A departing slot can reserve
+an extra layer while it still draws the cube. If there is no room, draw
+the old cube until its occlusion reaches zero before reusing the layer.
 ================
 */
-static void LiveMoving (int size)
+#define LIVE_FADE_RATE 4.0f
+
+static void LiveMoving (int size, float dt)
 {
 	shextra_t	*ex;
 	caster_t	*c;
 	vec3_t		d;
-	float		best, s;
-	int			i, j, r, faces, k, pick;
-	static float	score[MOVING_EXTRA * 4];
-	static int		cand[MOVING_EXTRA * 4];
-	int			ncand = 0;
+	int			i, j, r, faces, k, n, picks[MOVING_EXTRA];
+	static float score[MAX_CHOICE];
+	static int slot[MAX_CHOICE], extra[MAX_CHOICE];
 
 	for (r=0 ; r<numrows ; r++)
+	{
 		rowmoving[r] = 0;
+		slot[r] = extra[r] = -1;
+		score[r] = 0;
+	}
 	for (i=0 ; i<SHADOW_SLOTS ; i++)
-		if (slots[i].light >= 0 && slots[i].stat && R_ShadowLive (slots[i].light))
+		if (slots[i].stat && R_ShadowLive (slots[i].light))
+		{
+			r = liverow[slots[i].light];
+			slot[r] = i;
 			for (k=0 ; k<6 ; k++)
 				if (slots[i].facefilled[k])
-					rowmoving[liverow[slots[i].light]] = i + 1;
+					rowmoving[r] = i + 1;
+		}
 
-	// those kept: still live, not a slot's, and something moved in reach lately
 	for (i=0, ex=extras ; i<MOVING_EXTRA ; i++, ex++)
 	{
-		if (ex->light < 0)
-			continue;
-		for (j=0 ; j<SHADOW_SLOTS && slots[j].light != ex->light ; j++)
-			;
-		if (j < SHADOW_SLOTS || !R_ShadowLive (ex->light) || realtime - ex->chosen >= SHADOW_HOLD)
+		ex->wanted = false;
+		if (!R_ShadowLive (ex->light))
+		{
 			ex->light = -1;
+			continue;
+		}
+		r = liverow[ex->light];
+		if (slot[r] >= 0 && slots[slot[r]].wanted)
+			ex->light = -1;		// promoted, same light and strength
+		else
+			extra[r] = i;
 	}
 
-	// each light in view, not a slot's, with something moving in its reach:
-	// kept a while longer if it has a cube, else weighed by nearness
+	// Stopped doors and lifts still block light. Give existing layers
+	// a margin so small changes in distance don't swap two candidates.
 	for (r=0 ; r<numrows ; r++)
 	{
-		if (!RowInView (r) || rowmoving[r])
-			continue;
-		for (j=0 ; j<SHADOW_SLOTS && slots[j].light != rowlight[r] ; j++)
-			;
-		if (j < SHADOW_SLOTS)
+		if (!RowInView (r) || (slot[r] >= 0 && slots[slot[r]].wanted))
 			continue;
 		for (j=0, c=casters ; j<numcasters ; j++, c++)
 		{
-			if ((c->kind == CAST_ENTITY && !c->moving) || c->unseen)
+			if (c->unseen || (c->kind == CAST_ENTITY && !c->moving
+				&& c->e->model->name[0] != '*'))
 				continue;
 			VectorSubtract (c->center, rowinfo[r].origin, d);
 			if (Length (d) < rowinfo[r].radius + c->radius)
@@ -1722,49 +1729,34 @@ static void LiveMoving (int size)
 		}
 		if (j == numcasters)
 			continue;
-		for (i=0, ex=extras ; i<MOVING_EXTRA && ex->light != rowlight[r] ; i++, ex++)
-			;
-		if (i < MOVING_EXTRA)
-		{
-			ex->chosen = realtime;
-			continue;
-		}
 		VectorSubtract (rowinfo[r].origin, r_origin, d);
-		s = rowinfo[r].radius / max (Length (d), 1);
-		if (ncand < MOVING_EXTRA * 4)
-		{
-			score[ncand] = s;
-			cand[ncand++] = r;
-		}
-		else
-		{
-			for (k=0, pick=0 ; k<ncand ; k++)
-				if (score[k] < score[pick])
-					pick = k;
-			if (s > score[pick])
-			{
-				score[pick] = s;
-				cand[pick] = r;
-			}
-		}
+		score[r] = rowinfo[r].radius / max (Length (d), 1);
+		if (extra[r] >= 0 || slot[r] >= 0)
+			score[r] *= 1.35f;
 	}
-
-	// the free ones to the best of those
-	for (i=0, ex=extras ; i<MOVING_EXTRA ; i++, ex++)
+	n = PickBest (score, numrows, MOVING_EXTRA, picks, 0);
+	for (j=0 ; j<n ; j++)
 	{
-		if (ex->light >= 0)
-			continue;
-		for (k=0, pick=-1, best=0 ; k<ncand ; k++)
-			if (cand[k] >= 0 && (pick < 0 || score[k] > best))
-			{
-				pick = k;
-				best = score[k];
-			}
-		if (pick < 0)
-			break;
-		ex->light = rowlight[cand[pick]];
-		ex->chosen = realtime;
-		cand[pick] = -1;
+		r = picks[j];
+		if (extra[r] < 0)
+		{
+			for (i=0 ; i<MOVING_EXTRA && extras[i].light >= 0 ; i++)
+				;
+			if (i == MOVING_EXTRA)
+				continue;
+			extra[r] = i;
+			extras[i].light = rowlight[r];
+		}
+		extras[extra[r]].wanted = true;
+	}
+	for (r=0 ; r<numrows ; r++)
+	{
+		float *fade = rowdata + 16*r + 15;
+		qboolean wanted = (slot[r] >= 0 && slots[slot[r]].wanted)
+			|| (extra[r] >= 0 && extras[extra[r]].wanted);
+		*fade = bound (0, *fade + (wanted ? dt : -dt) * LIVE_FADE_RATE, 1);
+		if (extra[r] >= 0 && !wanted && *fade <= 0)
+			extras[extra[r]].light = -1;
 	}
 
 	// drawn, in the faces in view
@@ -1779,6 +1771,8 @@ static void LiveMoving (int size)
 			continue;
 		}
 		r = liverow[ex->light];
+		if (slot[r] >= 0)
+			continue;		// reserved, still drawn by the slot
 		for (k=0, faces=0 ; k<6 ; k++)
 			if (FaceInView (k, rowinfo[r].origin, rowinfo[r].radius))
 				faces |= 1 << k;
@@ -2155,17 +2149,21 @@ void R_ShadowFrame (void)
 	{
 		if (sl->light < 0)
 			continue;
-		if (r_livedirect)
-			sl->strength = sl->wanted;		// models', glints' and what moves' only: at once
-		else
-			sl->strength += (sl->wanted ? dt : -dt) * FADE_RATE;
-		if (sl->strength <= 0)
+		sl->strength += (sl->wanted ? dt : -dt) * (r_livedirect ? LIVE_FADE_RATE : FADE_RATE);
+		sl->strength = bound (0, sl->strength, 1);
+		if (!sl->wanted && !sl->strength)
 		{
-			sl->light = -1;
-			sl->strength = 0;
-			continue;
+			// A recently promoted slot may still carry a full shadow.
+			// Keep its cube until the row fades or an extra takes over.
+			for (j=0 ; j<MOVING_EXTRA && extras[j].light != sl->light ; j++)
+				;
+			if (!r_livedirect || !R_ShadowLive (sl->light) || j < MOVING_EXTRA
+				|| rowdata[16*liverow[sl->light]+15] <= 0)
+			{
+				sl->light = -1;
+				continue;
+			}
 		}
-		sl->strength = min (sl->strength, 1);
 		sl->stat = StaticCube (sl->light, size, &sl->info);
 		if (gl_cubearrays)
 		{
@@ -2189,7 +2187,7 @@ void R_ShadowFrame (void)
 
 	// every light live: cubes of what moves beyond the slots
 	if (r_livedirect && shadow_ok)
-		LiveMoving (size);
+		LiveMoving (size, dt);
 
 	if (shadow_ok)
 		SunFrame ();
@@ -2360,7 +2358,7 @@ void R_ShadowShares (vec3_t point, vec3_t light, float *share)
 		if (dist >= sl->info.radius || dist < 0.001f || d[2] <= 0)
 			continue;
 		x = dist / sl->info.radius;
-		f = powf (1 - x * x, sl->info.exponent) * d[2] / dist;
+		f = powf (1 - x * x, sl->info.exponent) * d[2] / E_DiffuseDistance (dist, sl->info.radius);
 		if (sl->info.spot)
 		{
 			x = -DotProduct (d, sl->info.spotdir) / dist;

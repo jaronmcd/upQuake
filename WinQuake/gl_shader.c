@@ -506,7 +506,8 @@ static const char *distance_fragment_source =
 	"	float t = 1.0 - dd / (pos.w * pos.w), f = t * t * t;\n" \
 	"	if (EXPONENT != 3.0)\n" \
 	"		f = EXPONENT == 4.0 ? f * t : pow (t, EXPONENT);\n" \
-	"	f *= dn * rinv;\n" \
+	"	float width = min (48.0, pos.w * 0.16) * t;\n" \
+	"	f *= dn * inversesqrt (dd + width * width);\n" \
 	"	if (spot.w > -1.5)\n" \
 	"	{\n" \
 	"		float x = -dot (d, spot.xyz) * rinv;\n" \
@@ -547,7 +548,7 @@ static const char *distance_fragment_source =
 // Moving casters are stored as distances from the light (DY). With a finite
 // source, use nearby blockers to estimate how wide the shadow edge is at
 // this receiver. A blocker close to the receiver leaves a sharp edge.
-#define LIT_MOVING \
+#define LIT_MOVING(weight) \
 	"		vec4 near = vec4 (qd - 2.0 - 0.02 * qd);\n" \
 	"		float penumbra = 0.0;\n" \
 	"		if (shadowsourceradius > 0.0)\n" \
@@ -584,7 +585,7 @@ static const char *distance_fragment_source =
 	"				blocked = 0.5 * blocked + dot (step (vec4 (DY (m + (a + b) * 1.6),\n" \
 	"					DY (m - (a + b) * 1.6), DY (m + (a - b) * 1.6), DY (m - (a - b) * 1.6)), near), vec4 (0.125));\n" \
 	"		}\n" \
-	"		f *= 1.0 - SHADOW_DEPTH * blocked;\n"
+	"		f *= 1.0 - SHADOW_DEPTH * blocked * " weight ";\n"
 
 static const char *world_fragment_source =
 	FRAGMENT_COMMON
@@ -727,7 +728,7 @@ static const char *world_fragment_source =
 	"		return 0.0;\n"
 	"	if (MOVING)\n"
 	"	{\n"
-	LIT_MOVING
+	LIT_MOVING ("1.0")
 	"	}\n"
 	"	return f * seen;\n"
 	"}\n"
@@ -798,7 +799,7 @@ static const char *world_fragment_source =
 	"	{\n"
 	LIT_OFFSET
 	LIT_AXES
-	LIT_MOVING
+	LIT_MOVING ("more.z")
 	"	}\n"
 	"	return f * seen;\n"
 	"}\n"

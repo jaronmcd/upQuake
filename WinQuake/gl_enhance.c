@@ -2251,6 +2251,17 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 	}
 }
 
+// A point source right against a face concentrates its cosine response
+// into a single texel. Give it a finite width near the source, tapering
+// to the original response at the edge. Match LIT_FALLOFF in gl_shader.c.
+float E_DiffuseDistance (float distance, float radius)
+{
+	float x = distance / radius;
+	float width = fminf (48, radius * 0.16f) * (1 - x*x);
+
+	return sqrtf (distance*distance + width*width);
+}
+
 static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qboolean bounce, float *dirout)
 {
 	int			smax, tmax, size, si, ti, i, j, hits, c, numnear, numlava, numverts, owner = OwnerOf (surf);
@@ -2331,7 +2342,7 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 				dist = Length (d);
 				if (dist >= l->radius || dist < 0.001f)
 					continue;
-				ndotl = DotProduct (d, normal) / dist;
+				ndotl = DotProduct (d, normal) / E_DiffuseDistance (dist, l->radius);
 				if (ndotl <= 0)
 					continue;
 				x = dist / l->radius;
@@ -2660,14 +2671,14 @@ one comes to rest somewhere else, a door opened or a lift up, the world's
 rays that pass where it was or where it is now are traced again in the
 background: once with each brush entity where the bounce has it, once
 with them where they are.  What that changes is added to the samples'
-bounce and faded in.  A brush entity's own faces keep the bounce of where
-it started.
+bounce and faded in. Translated faces sample the room as they travel
+(BrushBounce).
 
 =============================================================================
 */
 
 #define	MOVED_REST		0.2		// seconds still before it counts as somewhere new
-#define	MOVED_FADE		0.5		// seconds a change fades in over
+#define	MOVED_FADE		0.25		// seconds a change fades in over
 #define	MOVED_STEPS		8		// ...in steps, each building the surfaces' lightmaps again
 #define	MAX_FADING		8192
 
@@ -2933,6 +2944,7 @@ static void MovedFade (void)
 		left = ceilf ((1 - (realtime - fadestart[i]) / MOVED_FADE) * MOVED_STEPS) / MOVED_STEPS;
 		if (left > 0)
 		{
+			left = left * left * (3 - 2 * left);
 			if (fadeblock[i][0] != left)
 			{
 				fadeblock[i][0] = left;
@@ -3220,6 +3232,7 @@ static void Bake (void)
 	for (i=0, surf=m->surfaces ; i<m->numsurfaces ; i++, surf++)
 	{
 		surf->enh_samples = NULL;
+		VectorClear (surf->bounce_origin);
 		surf->enh_dir = NULL;
 		surf->enh_points = NULL;
 		surf->enh_seen = NULL;
@@ -3513,13 +3526,54 @@ qboolean E_Active (void)
 	return ENHANCED (r_enhancedlighting) && cl.worldmodel && sample_pool;
 }
 
+// A translated face can move from a bright shaft into a room lit only
+// by reflection. Sample one hemisphere per visible face, reusing it over
+// short moves. Leave the baked samples intact for the return trip.
+static qboolean BrushBounceChanged (msurface_t *surf)
+{
+	vec3_t delta;
+	entity_t *e = currententity;
+
+	if (baked_bouncemovers <= 0 || !e || e->model == cl.worldmodel
+		|| !e->model || e->model->name[0] != '*' || !VectorCompare (e->angles, vec3_origin))
+		return false;
+	if (VectorCompare (e->origin, vec3_origin))
+		return !VectorCompare (surf->bounce_origin, vec3_origin);
+	VectorSubtract (e->origin, surf->bounce_origin, delta);
+	return DotProduct (delta, delta) >= 16 && BounceSlot (surf) >= 0;
+}
+
+static void BrushBounce (msurface_t *surf)
+{
+	vec3_t normal, tangent, bitangent, p, dir, end, light, sum;
+	etrace_t tr;
+	int i, r, owner = OwnerOf (surf);
+
+	VectorCopy (currententity->origin, surf->bounce_origin);
+	if (VectorCompare (surf->bounce_origin, vec3_origin))
+		return;
+	SurfaceBasis (surf, normal, tangent, bitangent, p);
+	VectorAdd (p, surf->bounce_origin, p);
+	VectorMA (p, 1, normal, p);
+	VectorClear (sum);
+	for (i=0 ; i<SKY_RAYS ; i++)
+	{
+		HemisphereRay (i, normal, tangent, bitangent, dir);
+		VectorMA (p, 2048, dir, end);
+		r = TraceToLava (p, end, &tr);
+		RayLight (p, end, r, &tr, blockers, numblockers, owner, light);
+		VectorAdd (sum, light, sum);
+	}
+	VectorScale (sum, 1.0f / SKY_RAYS, surf->brush_bounce);
+}
+
 qboolean E_StylesChanged (msurface_t *surf)
 {
 	int		i;
 
 	if (!surf->enh_samples || !E_Active ())
 		return false;
-	if (surf->bounce || surf->bounced)
+	if (surf->bounce || surf->bounced || BrushBounceChanged (surf))
 		return true;		// light bouncing from what moves on it, or till now
 	for (i=0 ; i<ENH_MAXSTYLES && surf->enh_styles[i] != 255 ; i++)
 		if (enh_stylescale[surf->enh_styles[i]] != surf->enh_cached[i])
@@ -3625,6 +3679,8 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 			surf->bounced = true;
 		}
 
+		if (BrushBounceChanged (surf))
+			BrushBounce (surf);
 		src = surf->enh_samples;
 		for (k=0 ; k<ENH_MAXSTYLES && surf->enh_styles[k] != 255 ; k++, src += size * 3)
 		{
@@ -3632,6 +3688,14 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 			surf->enh_cached[k] = scale;
 			if (!scale)
 				continue;
+			if (surf->enh_styles[k] == STYLE_BOUNCE && !VectorCompare (surf->bounce_origin, vec3_origin))
+			{
+				// Blend over two lightmap intervals near the baked pose.
+				float mix = fminf (1, Length (surf->bounce_origin) / 32);
+				for (i=0 ; i<size*3 ; i++)
+					accum[i] += scale * (src[i] + mix * (surf->brush_bounce[i%3] - src[i]));
+				continue;
+			}
 			for (i=0 ; i<size*3 ; i++)
 				accum[i] += src[i] * scale;
 		}
