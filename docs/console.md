@@ -141,10 +141,12 @@ objects outside the view have no effect. The Full preset sets them to
 With Every light live enabled, lights close to moving surfaces get priority
 for dynamic shadows, even when viewed from a distance. Highlights and
 texture relief on moving surfaces follow the lights that reach them.
-With Bounce off doors enabled, reflected light
-on sliding doors, lifts and nearby walls blends as they move. Rotating
-surfaces keep their baked reflected light. Set `r_bouncemovers 0` to skip
-the background updates during movement.
+
+With Bounce off doors enabled, reflected light blends as doors and lifts
+move. The warm glow on nearby walls also follows how much lava the moving
+floor exposes. `r_lavalight` controls the strength of the glow and defaults
+to `1`. Rotating surfaces keep their baked reflected light.
+Set `r_bouncemovers 0` to skip the background updates during movement.
 
 ### Liquids
 

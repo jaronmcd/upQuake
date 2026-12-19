@@ -376,14 +376,14 @@ static qboolean SegmentMeetsBox (vec3_t a, vec3_t b, vec3_t mins, vec3_t maxs)
 	return true;
 }
 
-static qboolean Blocked (vec3_t start, vec3_t end, int skip)
+static qboolean BlockedBy (vec3_t start, vec3_t end, int skip, blocker_t *list, int count)
 {
 	blocker_t	*b;
 	vec3_t		s, e;
 	etrace_t	tr;
 	int			i;
 
-	for (i=0, b=blockers ; i<numblockers ; i++, b++)
+	for (i=0, b=list ; i<count ; i++, b++)
 	{
 		if (b->submodel == skip || !SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
@@ -394,6 +394,11 @@ static qboolean Blocked (vec3_t start, vec3_t end, int skip)
 			return true;
 	}
 	return false;
+}
+
+static qboolean Blocked (vec3_t start, vec3_t end, int skip)
+{
+	return BlockedBy (start, end, skip, blockers, numblockers);
 }
 
 typedef struct brushbounce_s
@@ -2062,6 +2067,18 @@ typedef struct
 	int			sharesize;
 } bakesurf_t;
 
+// Sparse links from wall samples to the visible parts of lava faces.
+// Keep the world trace and diffuse weight. Only brush visibility can change.
+typedef struct
+{
+	int			sample, face;
+	float		weight[LAVA_POINTS];
+	unsigned	baked, visible;		// world rays visible at bake and in the last snapshot
+	float		pending;			// next correction, written by the worker
+	float		from, target;		// correction relative to the bake
+	int			style;
+} spill_t;
+
 // Each light's share of the bake at every sample it lights (falloff times
 // angle times spot, where it's seen), kept so the light can be taken back
 // out exactly when the world shader draws it with finer shadows
@@ -2072,6 +2089,11 @@ typedef struct
 	int			*lights;
 	int			*styles;		// the style whose samples each light went into
 	float		**shares;		// each [surface size]
+	spill_t		*spill;
+	int			numspill, capacity;
+	float		spillbox[6];	// bounds of all rays from this surface to lava
+	double		spillstart;
+	qboolean	spillfading, spillchanged;
 } surfreach_t;
 
 static surfreach_t	*surfreach;			// per cl.worldmodel surface
@@ -2280,6 +2302,36 @@ static void KeepShares (msurface_t *surf, bakesurf_t *bs, int numnear)
 	}
 }
 
+static void KeepSpill (surfreach_t *sr, vec3_t p, int sample, int face, float *weights, float scale, unsigned mask)
+{
+	spill_t *link;
+	int k;
+
+	if (sr->numspill == sr->capacity)
+	{
+		int capacity = sr->capacity ? sr->capacity * 2 : 8;
+		link = realloc (sr->spill, capacity * sizeof(*link));
+		if (!link)
+			return;
+		sr->spill = link;
+		sr->capacity = capacity;
+	}
+	if (!sr->numspill)
+		ClearBounds (sr->spillbox, sr->spillbox + 3);
+	AddPointToBounds (p, sr->spillbox, sr->spillbox + 3);
+	link = &sr->spill[sr->numspill++];
+	link->sample = sample;
+	link->face = face;
+	link->baked = link->visible = mask;
+	link->from = link->target = link->pending = 0;
+	for (k=0 ; k<LAVA_POINTS ; k++)
+	{
+		link->weight[k] = weights[k] * scale;
+		if (weights[k] > 0)
+			AddPointToBounds (lavafaces[face].points[k], sr->spillbox, sr->spillbox + 3);
+	}
+}
+
 // lava's own light at a sample, added to its pulse's slot; near: the
 // faces that may reach the surface
 static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear, int owner,
@@ -2287,7 +2339,10 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 {
 	lavaface_t	*lf;
 	vec3_t		d;
-	float		f, w, seen, all, dist, *dst;
+	float		f, w, seen, all, dist, *dst, weights[LAVA_POINTS];
+	unsigned	mask;
+	qboolean	reachable;
+	etrace_t	tr;
 	int			c, k;
 
 	for (c=0 ; c<numnear ; c++)
@@ -2306,6 +2361,9 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 
 		// as much as is seen of it, each point by how much it gives
 		seen = all = 0;
+		mask = 0;
+		reachable = false;
+		memset (weights, 0, sizeof(weights));
 		for (k=0 ; k<lf->numpoints ; k++)
 		{
 			VectorSubtract (lf->points[k], p, d);
@@ -2317,9 +2375,19 @@ static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear,
 				continue;
 			w /= dist * dist;
 			all += w;
-			if (Visible (p, lf->points[k], owner))
+			if (Trace (p, lf->points[k], &tr) != TR_EMPTY)
+				continue;
+			reachable = true;
+			weights[k] = w;
+			if (!Blocked (p, lf->points[k], owner))
+			{
+				mask |= 1u << k;
 				seen += w;
+			}
 		}
+		// Keep even a fully covered face so a door can uncover it.
+		if (reachable && !owner && surfreach && baked_bouncemovers > 0)
+			KeepSpill (&surfreach[surf - cl.worldmodel->surfaces], p, sample, near[c], weights, f / all, mask);
 		if (seen <= 0)
 			continue;
 		f *= seen / all;
@@ -2510,6 +2578,19 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 			}
 		}
 
+	if (surfreach)
+	{
+		surfreach_t *sr = &surfreach[surf - cl.worldmodel->surfaces];
+		for (i=0 ; i<sr->numspill ; i++)
+		{
+			spill_t *link = &sr->spill[i];
+			int style = lavafaces[link->face].style;
+			// A fully hidden pool also needs its pulse when uncovered.
+			if (!link->baked && bs->numslots < ENH_MAXSTYLES)
+				SlotFor (bs, style);
+			link->style = StyleIn (bs, style);
+		}
+	}
 	for (i=0 ; i<ENH_MAXSTYLES ; i++)
 		outstyles[i] = i < bs->numslots ? bs->slots[i].style : 255;
 	if (keep)
@@ -2830,25 +2911,32 @@ static qboolean RayNearMoved (movedjob_t *job, vec3_t p, vec3_t reach)
 	return false;
 }
 
-// a world surface's samples, each ray near one that moved traced both ways:
-// what its bounce gains, in a new enh_fade, or NULL for nothing
-static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
+static qboolean BoxNearMoved (movedjob_t *job, float *box)
 {
-	int			size, idx, i, c, r;
-	vec3_t		normal, tangent, bitangent, dir, end, reach, was, now;
-	float		*p, *diff = NULL;
-	unsigned short	*seen;
-	blocker_t	*from, *to;
-	etrace_t	tr;
+	blocker_t *from, *to;
+	int c;
 
 	for (c=0 ; c<job->numchanged ; c++)
 	{
 		from = &job->from[job->changed[c]];
 		to = &job->to[job->changed[c]];
 		if (BoxesMeet (box, box + 3, from->mins, from->maxs) || BoxesMeet (box, box + 3, to->mins, to->maxs))
-			break;
+			return true;
 	}
-	if (c == job->numchanged)
+	return false;
+}
+
+// a world surface's samples, each ray near one that moved traced both ways:
+// what its bounce gains, in a new enh_fade, or NULL for nothing
+static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
+{
+	int			size, idx, i, r;
+	vec3_t		normal, tangent, bitangent, dir, end, reach, was, now;
+	float		*p, *diff = NULL;
+	unsigned short	*seen;
+	etrace_t	tr;
+
+	if (!BoxNearMoved (job, box))
 		return NULL;
 
 	size = ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);
@@ -2883,6 +2971,50 @@ static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 	return diff;
 }
 
+// Cull whole surfaces first. With only one or two nearby blockers it
+// costs less to test them directly than to check the previous poses too.
+// Include stationary brushes so overlapping doors still block each ray.
+static void MovedSpill (movedjob_t *job, msurface_t *surf, surfreach_t *sr)
+{
+	blocker_t nearby[MAX_BLOCKERS];
+	int i, k, count = 0;
+
+	if (!BoxNearMoved (job, sr->spillbox))
+		return;
+	for (i=0 ; i<job->count ; i++)
+		if (BoxesMeet (sr->spillbox, sr->spillbox + 3, job->to[i].mins, job->to[i].maxs))
+			nearby[count++] = job->to[i];
+
+	for (i=0 ; i<sr->numspill ; i++)
+	{
+		spill_t *link = &sr->spill[i];
+		lavaface_t *lf = &lavafaces[link->face];
+		float *p = surf->enh_points + link->sample * 3;
+		unsigned mask = link->visible;
+
+		for (k=0 ; k<lf->numpoints ; k++)
+		{
+			if (!link->weight[k] || (count > 2 && !RayNearMoved (job, p, lf->points[k])))
+				continue;
+			if (BlockedBy (p, lf->points[k], 0, nearby, count))
+				mask &= ~(1u << k);
+			else
+				mask |= 1u << k;
+		}
+		if (mask == link->visible)
+			continue;
+		link->visible = mask;
+		link->pending = 0;
+		for (k=0 ; k<lf->numpoints ; k++)
+		{
+			unsigned bit = 1u << k;
+			if ((mask ^ link->baked) & bit)
+				link->pending += (mask & bit) ? link->weight[k] : -link->weight[k];
+		}
+		sr->spillchanged = true;
+	}
+}
+
 static int MovedThread (void *data)
 {
 	movedjob_t	*job = data;
@@ -2897,6 +3029,8 @@ static int MovedThread (void *data)
 	{
 		if (!surf->enh_points || !surf->enh_seen || OwnerOf (surf) || BounceSlot (surf) < 0)
 			continue;
+		if (surfreach && surfreach[i].numspill)
+			MovedSpill (job, surf, &surfreach[i]);
 		if (!(diff = MovedSurface (job, surf, seenbox[i])))
 			continue;
 		if (job->numout == job->maxout)
@@ -2959,6 +3093,30 @@ static void MovedReset (void)
 	nextsnapshot = 0;
 }
 
+// Blend from the colour on screen even when a new snapshot arrives
+// mid-transition. Leave the baked samples intact for the bounce worker.
+static float SpillMix (surfreach_t *sr)
+{
+	float t = bound (0, (realtime - sr->spillstart) / MOVED_FADE, 1);
+	return t * t * (3 - 2*t);
+}
+
+static void ApplySpill (surfreach_t *sr)
+{
+	float mix = SpillMix (sr);
+	int i;
+
+	for (i=0 ; i<sr->numspill ; i++)
+	{
+		spill_t *link = &sr->spill[i];
+		link->from += mix * (link->target - link->from);
+		link->target = link->pending;
+	}
+	sr->spillchanged = false;
+	sr->spillstart = realtime;
+	sr->spillfading = true;
+}
+
 // the job's changes added to the samples' bounce, fading in from what
 // was shown
 static void MovedApply (void)
@@ -2969,6 +3127,9 @@ static void MovedApply (void)
 	float		*dst, *old;
 	int			i, j, k, c, size;
 
+	for (i=0 ; i<numsurfreach ; i++)
+		if (surfreach[i].spillchanged)
+			ApplySpill (&surfreach[i]);
 	for (i=0, o=movedjob.out ; i<movedjob.numout ; i++, o++)
 	{
 		surf = m->surfaces + o->surf;
@@ -3220,7 +3381,10 @@ static void FreeReach (void)
 
 	if (surfreach)
 		for (i=0 ; i<numsurfreach ; i++)
+		{
 			free (surfreach[i].shares);		// the surface's one block
+			free (surfreach[i].spill);
+		}
 	free (surfreach);
 	surfreach = NULL;
 	numsurfreach = 0;
@@ -3661,12 +3825,50 @@ static void BrushBounce (msurface_t *surf)
 	b->updated = realtime;
 }
 
+static surfreach_t *SurfaceSpill (msurface_t *surf)
+{
+	if (surfreach && surf >= cl.worldmodel->surfaces && surf < cl.worldmodel->surfaces + numsurfreach)
+	{
+		surfreach_t *sr = &surfreach[surf - cl.worldmodel->surfaces];
+		if (sr->numspill)
+			return sr;
+	}
+	return NULL;
+}
+
+static void AddSpill (msurface_t *surf, int sample, float *out)
+{
+	surfreach_t *sr = SurfaceSpill (surf);
+	float mix;
+	int i;
+
+	if (!sr)
+		return;
+	mix = SpillMix (sr);
+	if (sample < 0)
+		sr->spillfading = mix < 1;
+	for (i=0 ; i<sr->numspill ; i++)
+	{
+		spill_t *link = &sr->spill[i];
+		float scale, *dst;
+		if (sample >= 0 && link->sample != sample)
+			continue;
+		dst = sample < 0 ? out + link->sample * 3 : out;
+		scale = enh_stylescale[link->style] * (link->from + mix * (link->target - link->from));
+		VectorMA (dst, scale, lavafaces[link->face].color, dst);
+	}
+}
+
 qboolean E_StylesChanged (msurface_t *surf)
 {
+	surfreach_t *sr;
 	int		i;
 
 	if (!surf->enh_samples || !E_Active ())
 		return false;
+	sr = SurfaceSpill (surf);
+	if (sr && sr->spillfading)
+		return true;
 	if (surf->bounce || surf->bounced || BrushBounceChanged (surf))
 		return true;		// light bouncing from what moves on it, or till now
 	for (i=0 ; i<ENH_MAXSTYLES && surf->enh_styles[i] != 255 ; i++)
@@ -3794,6 +3996,8 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 				accum[i] += src[i] * scale;
 		}
 
+		AddSpill (surf, -1, accum);
+
 		// what the bake's bounce gained as a door or lift moved, still fading in
 		if (surf->enh_fade)
 		{
@@ -3880,6 +4084,7 @@ void E_LightPoint (msurface_t *surf, int ds, int dt, vec3_t out)
 		scale = enh_stylescale[surf->enh_styles[k]];
 		VectorMA (out, scale, src + idx, out);
 	}
+	AddSpill (surf, idx / 3, out);
 	if (surf->bounce)
 		VectorAdd (out, surf->bounce + idx, out);
 	if (surf->enh_fade)
