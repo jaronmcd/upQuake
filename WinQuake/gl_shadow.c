@@ -2050,6 +2050,14 @@ static void SunFrame (void)
 		if (i == m->numleafs)
 			sunon = false;
 	}
+	// Keep both sun samplers complete even indoors. Switching from an
+	// incomplete texture to R32F can make drivers compile another shader
+	// variant on the first outdoor draw. Tiny maps suffice until then.
+	if (!sunon && !sunstatic)
+	{
+		sunstatic = NewMap (1);
+		sundynamic = NewMap (1);
+	}
 	sunstrength = sunon;
 	if (!sunon)
 		return;
@@ -2425,9 +2433,10 @@ void R_ShadowView (void)
 		VectorCopy (sunv, sun.v);
 		sun.v[3] = sunsize;
 		VectorScale (suncolor, sunstrength, sun.color);
-		sun.statictex = sunstatic;
-		sun.dynamictex = sundynamic;
 	}
+	// sun.pos[3] gates lighting independently of the texture bindings.
+	sun.statictex = sunstatic;
+	sun.dynamictex = sundynamic;
 	memset (fl, 0, sizeof(fl));
 	for (i=0 ; i<FLASH_SLOTS ; i++)
 		if (shadow_ok && i < numflashslots && flashes[i].index >= 0 && flashes[i].tex)
