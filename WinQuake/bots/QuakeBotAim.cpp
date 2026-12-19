@@ -118,7 +118,7 @@ FVector FQuakeBotAim::LobPosition(const FVector& Origin,double Pitch,double Yaw,
 }
 
 bool FQuakeBotAim::Update(int32 Target,const FVector& CurrentView,const FVector& Desired,float Time,float Delta,float Skill,
-    FVector& OutView,bool& bReady,FString& Error)
+    FVector& OutView,bool& bReady,FString& Error,uint32 Weapon)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotAim);
     Error.Reset(); bReady=false;
@@ -127,25 +127,50 @@ bool FQuakeBotAim::Update(int32 Target,const FVector& CurrentView,const FVector&
     { Error=TEXT("Invalid bot aim state"); return false; }
     const FQuakeBotSkill Profile=FQuakeBotSkill::FromValue(Skill);
     if (TargetEntity!=Target || Time<Acquired)
-    { TargetEntity=Target; Acquired=Time; View=CurrentView; Speed=FVector::ZeroVector; }
+    {
+        TargetEntity=Target; Acquired=Time; View=CurrentView; Speed=FVector::ZeroVector;
+        // A corner shot follows a sighting with contact grace or a sound
+        // that has already passed the hearing reaction delay.
+        Reaction=Profile.Reaction*(Target==MAX_int32 ? .5f : Hand.FRandRange(.7f,1.15f));
+        NextCorrection=Time+Reaction;
+        Bias=FVector::ZeroVector;
+    }
     else if (FMath::Abs(FMath::FindDeltaAngleDegrees(View.Y,CurrentView.Y))>30.0 ||
         FMath::Abs(FMath::FindDeltaAngleDegrees(View.X,CurrentView.X))>30.0)
     { View=CurrentView; Speed=FVector::ZeroVector; }
     const double Step=FMath::Min(static_cast<double>(Delta),.1);
-    if (Time-Acquired>=Profile.Reaction)
+    if (Time-Acquired>=Reaction)
     {
+        // NetQuake contact turns last a median 125 ms. Hold a small
+        // over/undershoot for one stroke, then correct against the live
+        // bearing. Never apply a hand error to a planned blind shot.
+        if (Time>=NextCorrection && Target!=MAX_int32)
+        {
+            NextCorrection=Time+Hand.FRandRange(.085f,.165f);
+            const double Spread=1.6+(3.-Skill)*.65;
+            for (int32 Axis=0; Axis<2; ++Axis)
+            {
+                const double Gap=FMath::FindDeltaAngleDegrees(View[Axis],Desired[Axis]);
+                const double ErrorScale=FMath::Min(1.,FMath::Abs(Gap)/8.);
+                Bias[Axis]=ErrorScale*Hand.FRandRange(-1.f,1.f)*(Spread+FMath::Min(3.,FMath::Abs(Gap)*.06));
+            }
+        }
         for (int32 Axis=0; Axis<2; ++Axis)
         {
-            const double Difference=FMath::FindDeltaAngleDegrees(View[Axis],Desired[Axis]);
-            const double DesiredSpeed=FMath::Clamp(Difference*6.0,-static_cast<double>(Profile.MaxTurnSpeed),static_cast<double>(Profile.MaxTurnSpeed));
+            const double Difference=FMath::FindDeltaAngleDegrees(View[Axis],Desired[Axis]+Bias[Axis]);
+            const double Gain=Target==MAX_int32 ? 6. : FMath::Abs(Difference)<20. ? 4.8 : 6.;
+            const double DesiredSpeed=FMath::Clamp(Difference*Gain,-static_cast<double>(Profile.MaxTurnSpeed),static_cast<double>(Profile.MaxTurnSpeed));
             const double Change=Profile.TurnAcceleration*Step;
             Speed[Axis]=FMath::Clamp(DesiredSpeed,Speed[Axis]-Change,Speed[Axis]+Change);
             double Rotation=Speed[Axis]*Step;
             if (FMath::Abs(Rotation)>FMath::Abs(Difference) && Rotation*Difference>0) { Rotation=Difference; Speed[Axis]=0; }
             View[Axis]=FMath::UnwindDegrees(View[Axis]+Rotation);
         }
+        // Allow a moving shot as the crosshair sweeps past. Keep pitch
+        // tight for splash placement and use the real bearing, without bias.
+        const double YawWindow=Weapon==32u ? 11. : Weapon==64u ? 9. : 6.;
         bReady=FMath::Abs(FMath::FindDeltaAngleDegrees(View.X,Desired.X))<=6.0 &&
-            FMath::Abs(FMath::FindDeltaAngleDegrees(View.Y,Desired.Y))<=6.0;
+            FMath::Abs(FMath::FindDeltaAngleDegrees(View.Y,Desired.Y))<=YawWindow;
     }
     View.Z=0; OutView=View; return true;
 }

@@ -432,16 +432,26 @@ bool FQuakeBotButtons::SelectSequenceStep(FQuakeCServer& Server,FQuakeBotNavigat
             const FVector Above=Center+Offset+FVector(0,0,FloorButton ? Extent.Z+26 : 16); FQuakeCTraceResult Floor;
             if (!ContactTrace->TraceWorldHull(Above,Above-FVector(0,0,192),FVector(-16,-16,-24),FVector(16,16,32),Floor,Error)) return false;
             if (Floor.bStartSolid || Floor.bAllSolid || Floor.Fraction>=1.f || Floor.PlaneNormal.Z<.7) continue;
-            // Stand on the face the button moves away from. Its own solid is
-            // exempt during the press; it must not push us into unchecked floor.
-            if (FVector::DotProduct(Source->Pos2-Source->Pos1,Floor.EndPosition-Center)>.01) continue;
+            // A short horizontal button can project out toward the player.
+            // Require room to stand through its full stroke on the same floor.
+            const FVector Stroke=Source->Pos2-Source->Pos1;
+            const bool Pushes=FVector::DotProduct(Stroke,Floor.EndPosition-Center)>.01;
+            if (Pushes && (FMath::Abs(Stroke.Z)>.01 || Stroke.Size2D()>16.)) continue;
             bool Safe=false;
             if (!CheckGroundContact(Server,*ContactTrace,ContactClient,Candidate.Entity,Floor.EndPosition,Center,Safe,Error)) return false;
             if (!Safe) continue;
             FQuakeCTraceResult Contact;
             if (!ContactTrace->TraceEntityHull(Floor.EndPosition,FVector(Center.X,Center.Y,Floor.EndPosition.Z),
                 FVector(-16,-16,-24),FVector(16,16,32),0,ContactClient,Contact,Error)) return false;
-            const FBox Area=SequenceBounds(Floor.EndPosition,Contact.EndPosition);
+            if (Pushes)
+            {
+                if (Contact.HitEntity!=Candidate.Entity) continue;
+                const FVector Back=Contact.EndPosition+Stroke;
+                if (!CheckGroundContact(Server,*ContactTrace,ContactClient,Candidate.Entity,Contact.EndPosition,Back,Safe,Error)) return false;
+                if (!Safe) continue;
+            }
+            FBox Area=SequenceBounds(Floor.EndPosition,Contact.EndPosition);
+            if (Pushes) Area+=SequenceBounds(Contact.EndPosition,Contact.EndPosition+Stroke);
             if (Effects.MoverSweeps.ContainsByPredicate([&](const FBox& Sweep) { return Sweep.Intersect(Area); })) continue;
             FString Ignored; const FVector Approach=Floor.EndPosition-FVector(0,0,24);
             if (!Probe.SetGoalNear(Origin,Approach,*ContactTrace,Ignored))

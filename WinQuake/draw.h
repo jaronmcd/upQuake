@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
-Modified by the upQuake developers on 2026-12-13.
+Modified by the upQuake developers on 2026-12-13, 2026-12-19.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -44,3 +44,6 @@ void Draw_FadeScreen (void);
 void Draw_String (int x, int y, char *str);
 qpic_t *Draw_PicFromWad (char *name);
 qpic_t *Draw_CachePic (char *path);
+#ifdef GLQUAKE
+qpic_t *Draw_UploadPic (qpic_t *pic);
+#endif

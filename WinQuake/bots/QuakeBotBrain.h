@@ -51,6 +51,7 @@ namespace QuakeBotWater
 #include "QuakeBotWallSlide.h"
 #include "QuakeBotLedgeGuard.h"
 #include "QuakeBotTactics.h"
+#include "QuakeBotOpponent.h"
 #include "QuakeBotPickups.h"
 #include "QuakeBotViewMotor.h"
 #include "QuakeBotBlindFire.h"
@@ -76,6 +77,7 @@ public:
     // Called between world frames; stages exactly one command for this client.
     bool Think(FString& Error,bool bAllowPlanning=true);
     float GetSkillOverride() const { return SkillOverride; }
+    void SetTacticalMap(const FString& Name) { TacticalMap=Name; }
     void SetStyle(const FQuakeBotStyle& InStyle);
     void SetPersonality(EQuakeBotPersonality InPersonality) { SetStyle(FQuakeBotStyle::FromPersonality(InPersonality)); }
     const FQuakeBotStyle& GetStyle() const { return Style; }
@@ -155,6 +157,15 @@ private:
     uint64 OwnedGeneration = 0;
     FVector LastWishMove = FVector::ZeroVector;
     float SkillOverride=-1.f;
+    FString TacticalMap;
+    float NextPatrol=0.f,NextEscape=0.f,NextShelfProbe=0.f;
+    int32 LastExit=INDEX_NONE;
+    float LastMiss=-100.f,WanderUntil=0.f;
+    FVector MissOrigin=FVector::ZeroVector;
+    TArray<FQuakeBotOpponent> Opponents;
+    float TurnRate=0.f;
+    float Momentum=0.f,PreviousScore=0.f;
+    float NextFeint=0.f,FeintStart=-100.f;
     FQuakeBotStyle Style;
     uint32 AggressivePlans=0;
     const FQuakeBotNavigation& Graph;
@@ -216,6 +227,7 @@ private:
     // stopped for, frames spent travelling through one, and the longest
     // unbroken sighting, which is what the patience above is measured against.
     int32 FightRoutesPlanned=0,TravelFightFrames=0,StuckRoutes=0,FailedPlans=0,ConfinementFrames=0,HeardPickups=0;
+    int32 LearnedIntercepts=0,ContestedPlans=0,RecognizedShots=0;
     float LongestContact=0.f;
     uint64 ContactGeneration=0;
     int32 DodgeStarts=0;

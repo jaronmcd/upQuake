@@ -52,7 +52,9 @@ struct FQuakeBotPickups
         // the sound from the player who took it, so the item is the nearest one
         // of that kind within a player's reach of the sound. False when the sound
         // is no pickup or no remembered item matches.
-        bool ObserveHeardPickup(const FString& Sample,const FVector& Origin,float Time);
+        bool ObserveHeardPickup(const FString& Sample,const FVector& Origin,float Time,
+            int32 Rival=INDEX_NONE,uint64 RivalGeneration=0,const FVector& Approach=FVector::ZeroVector);
+        bool Contested(int32 Entity,uint64 Generation,float Time,FVector* Watch=nullptr) const;
         static bool PickupSoundMatches(const FString& Sample,const FString& ClassName);
         bool GetExpectedAvailability(int32 Entity,uint64 Generation,float Time,float& OutAvailableAt) const;
         bool GetObservedItem(int32 Entity,uint64 Generation,FObservedItem& Out) const;
@@ -62,7 +64,15 @@ struct FQuakeBotPickups
         void GetPredictions(float Time,TArray<FObservedItem>& Out) const;
     private:
         friend struct FQuakeBotPickups;
-        struct FEntry { FObservedItem Item; float LastSeen=0.f,MissingSince=-1.f; };
+        struct FEntry
+        {
+            FObservedItem Item;
+            float LastSeen=0.f,MissingSince=-1.f,LastRivalPickup=-1000.f;
+            int32 Rival=INDEX_NONE;
+            uint64 RivalGeneration=0;
+            FVector Approach=FVector::ZeroVector;
+            bool bReturns=false;
+        };
         static constexpr int32 Maximum=128;
         TArray<FEntry> Entries;
         FQuakeCServer* Owner=nullptr;
@@ -80,14 +90,14 @@ struct FQuakeBotPickups
         bool bRocketGoal=false,bWorthwhile=false,bVerifiedRoute=false,bPredicted=false;
         // Armour, megahealth, a powerup or a weapon the bot lacks: what
         // players route between.
-        bool bMajor=false;
+        bool bMajor=false,bContestedRoute=false;
         float AvailableAt=0.f;
     };
     static bool Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Client,
         const FVector& Origin,const FVector& View,const FVector& Angles,float FieldOfView,float Time,
         FQuakeBotGoals::FAvoidedItems& Avoided,const FQuakeBotGoals::FTourMemory& Tour,
         TArray<FCandidate>& Out,FString& Error,double Radius=TNumericLimits<double>::Max(),
-        FQuakeBotGoals::FInventory* OutInventory=nullptr,FItemMemory* Memory=nullptr,float Preference=.5f);
+        FQuakeBotGoals::FInventory* OutInventory=nullptr,FItemMemory* Memory=nullptr,float Preference=.5f,float TimingScale=1.f);
     // Whether the bot believes a map pickup is there. What it can see decides,
     // and is remembered; out of sight, a timed pickup is believed there unless
     // the bot saw it gone or heard it taken and its respawn has not come. A

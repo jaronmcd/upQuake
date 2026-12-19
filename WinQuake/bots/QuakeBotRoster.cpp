@@ -69,7 +69,10 @@ namespace
     {
         // The character's style now: evolved over its career, or its seed.
         FQuakeBotCharacters& Characters=FQuakeBotCharacters::Instance();
-        FQuakeBotStyle Style=Characters.StyleOf(Character);
+        // Replaying a training checkpoint can exclude unfinished trials
+        // without rewriting the career or losing progress on its next run.
+        const bool bSettled=FParse::Param(FCommandLine::Get(),TEXT("QuakeBotSettled"));
+        FQuakeBotStyle Style=Characters.StyleOf(Character,!bSettled);
         // -QuakeBotStyleHalf=a|b: that half plays the style each character has
         // settled on and the other half its seed, so an evolved character can
         // be set against its own seed in the same matches.
@@ -639,6 +642,7 @@ bool FQuakeBotRoster::FinishClients(int32 Count,TConstArrayView<float> Skills,FS
     for (int32 I=0; I<Count; ++I)
     {
         Clients.Add(MakeUnique<FQuakeBotBrain>(Game,I+2,Graph,Fit,&Teleports,Skills.IsValidIndex(I) ? Skills[I] : -1.f,&Platforms,&SharedNavigation));
+        Clients.Last()->SetTacticalMap(MemoryIdentity.MapName);
         Clients.Last()->SetStyle(StyleFor(SlotCharacters[I],I+2));
     }
     // Whoever cannot have a free point yet arrives from Think instead.
@@ -766,6 +770,7 @@ bool FQuakeBotRoster::Add(FString& Error)
     { Error=TEXT("No native bot slots are available"); return false; }
     if (!ResolveCharacter(Index,Error)) return false;
     Clients.Add(MakeUnique<FQuakeBotBrain>(Game,Entity,Graph,Fit,&Teleports,-1.f,&Platforms,&SharedNavigation));
+    Clients.Last()->SetTacticalMap(MemoryIdentity.MapName);
     Clients.Last()->SetStyle(StyleFor(SlotCharacters[Index],Entity));
     // The bot belongs to the roster at once and takes a spawn point as soon as
     // one is free, which is usually this same frame.

@@ -67,6 +67,8 @@ void FQuakeBotPickups::FItemMemory::ObservePresent(const FObservedItem& Item,flo
         }
         Entry=&Entries.AddDefaulted_GetRef();
     }
+    if (Entry->Item.Generation!=Item.Generation || !Entry->Item.Position.Equals(Item.Position,1.))
+        *Entry=FEntry{};
     Entry->Item=Item; Entry->Item.AvailableAt=0.f; Entry->LastSeen=Time; Entry->MissingSince=-1.f;
 }
 
@@ -159,7 +161,8 @@ bool FQuakeBotPickups::FItemMemory::PickupSoundMatches(const FString& Sample,con
     return false;
 }
 
-bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,const FVector& Origin,float Time)
+bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,const FVector& Origin,float Time,
+    int32 Rival,uint64 RivalGeneration,const FVector& Approach)
 {
     if (Origin.ContainsNaN() || !FMath::IsFinite(Time)) return false;
     // The sound comes from the centre of the taker's box; the item lies at its
@@ -176,7 +179,27 @@ bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,con
     if (!Best) return false;
     if (Best->MissingSince<0.f || Time>Best->Item.AvailableAt)
     { Best->MissingSince=Time; Best->Item.AvailableAt=Time+Best->Item.RespawnDelay; }
+    // A repeat within a few seconds of the native respawn suggests a
+    // deliberate return. A different taker breaks that prediction.
+    if (Time-Best->LastRivalPickup>1.f)
+    {
+        Best->bReturns=Rival>0 && RivalGeneration && Best->Rival==Rival && Best->RivalGeneration==RivalGeneration &&
+            FMath::Abs(Time-Best->LastRivalPickup-Best->Item.RespawnDelay)<=6.f;
+        Best->Rival=Rival; Best->RivalGeneration=RivalGeneration;
+        Best->LastRivalPickup=Time;
+        Best->Approach=Approach.GetSafeNormal2D();
+    }
     Best->LastSeen=Time;
+    return true;
+}
+
+bool FQuakeBotPickups::FItemMemory::Contested(int32 Entity,uint64 Generation,float Time,FVector* Watch) const
+{
+    const FEntry* Entry=Entries.FindByPredicate([&](const FEntry& E) { return E.Item.Entity==Entity && E.Item.Generation==Generation; });
+    if (!Entry || Entry->Rival<=0 || !Entry->bReturns || Time<Entry->LastRivalPickup ||
+        Time>Entry->LastRivalPickup+Entry->Item.RespawnDelay+5.f ||
+        (Owner && Owner->GetHost().GetEntityGeneration(Entry->Rival)!=Entry->RivalGeneration)) return false;
+    if (Watch) *Watch=Entry->Approach;
     return true;
 }
 
@@ -227,7 +250,7 @@ void FQuakeBotPickups::FItemMemory::GetPredictions(float Time,TArray<FObservedIt
 bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Client,
     const FVector& Origin,const FVector& View,const FVector& Angles,float FieldOfView,float Time,
     FQuakeBotGoals::FAvoidedItems& Avoided,const FQuakeBotGoals::FTourMemory& Tour,
-    TArray<FCandidate>& Out,FString& Error,double Radius,FQuakeBotGoals::FInventory* OutInventory,FItemMemory* Memory,float Preference)
+    TArray<FCandidate>& Out,FString& Error,double Radius,FQuakeBotGoals::FInventory* OutInventory,FItemMemory* Memory,float Preference,float TimingScale)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotGatherPickups);
     Out.Reset();
@@ -393,7 +416,8 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
             if (Avoided.Contains(Item.Entity,Item.Generation,Time) || Out.ContainsByPredicate([&](const auto& Candidate) { return Candidate.Entity==Item.Entity; })) continue;
             const double Distance=FVector::Dist(Origin,Item.Position+FVector(0,0,24));
             if (Distance>Radius) continue;
-            const double Weight=FQuakeBotGoals::ItemWeight(Item.ClassName,Inventory,Item.Pickup,Preference);
+            // Only affect remembered respawns, never the value of a pickup in sight.
+            const double Weight=FQuakeBotGoals::ItemWeight(Item.ClassName,Inventory,Item.Pickup,Preference)*TimingScale;
             if (Weight<=0.0) continue;
             FCandidate Candidate; Candidate.Position=Item.Position; Candidate.Weight=Weight;
             Candidate.Entity=Item.Entity; Candidate.Generation=Item.Generation; Candidate.bPredicted=true; Candidate.AvailableAt=Item.AvailableAt;

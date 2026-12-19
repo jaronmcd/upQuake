@@ -35,6 +35,9 @@ The measures, per subject:
             ground at speed: a keyboard gives eight directions, which shows
             as the share within 7.5 degrees of a multiple of 45 (a third if
             even)
+  strafe    share of grounded strafing time moving toward the nearest visible
+            enemy inside each weapon’s preferred range, and seconds sampled. Also how often a
+            side change carries the player inward, by prior direction
   jumps     takeoffs a minute in contact and out, the share of time in the
             air, and of takeoffs straight off a landing (a bunny hop)
   view      turning speed, its rest share, and the view's sub-movements:
@@ -295,7 +298,7 @@ def nq_tracks(label, data, load_map, kind="nq"):
         my_pants = detail.colors.get(me, 0) & 15
         teammates = {s for s, c in detail.colors.items()
                      if s != me and (c & 15) == my_pants and names.get(s, "").strip()}
-        team_game = bool(teammates) and len([n for n in names.values() if n.strip()]) >= 3
+        team_game = kind != "bot" and bool(teammates) and len([n for n in names.values() if n.strip()]) >= 3
 
         class View:
             models = detail.models
@@ -303,6 +306,7 @@ def nq_tracks(label, data, load_map, kind="nq"):
                 return self.models[i - 1] if 0 < i <= len(self.models) else ""
         view = View()
         tr = Track(kind, label, dc.canonical(names.get(me, "")) or "recorder", mapname)
+        tr.team = team_game
         tr.name = qd.plain(names.get(me, ""))
         for i, s in enumerate(samples):
             t, origin, angles, velocity, health, armor, weapon, onground, inwater = s
@@ -356,6 +360,61 @@ def runs(mask):
     return list(zip(edges[0::2], edges[1::2]))
 
 
+# Horizontal ranges from QuakeBotCombatMovement::GetRange at ordinary aggression.
+STRAFE_RANGES = {"sg": (160, 360), "rl": (320, 720), "lg": (180, 480)}
+
+
+def strafe_stats(tr, dt, mask, steady):
+    """Project velocity onto the enemy bearing, independent of where the player aims."""
+    ids = np.flatnonzero(mask) + 1
+    if not len(ids):
+        return {}
+    delta = np.asarray([tr.target[i][1] for i in ids])[:, :2] - tr.origin[ids, :2]
+    distance = np.linalg.norm(delta, axis=1)
+    velocity = tr.vel[ids, :2]
+    lateral = velocity[:, 0] * delta[:, 1] - velocity[:, 1] * delta[:, 0]
+    strafing = np.abs(lateral) > dc.LATERAL_DEADBAND * distance
+    toward = (velocity * delta).sum(axis=1) > 0
+    weights = dt[ids - 1]
+    result = {}
+
+    # Sample 150 ms either side of a reversal, beyond the braking frames.
+    # Break on a gap or a different nearest opponent. A cumulative clock
+    # stays sorted even when the recording resets its timestamps.
+    target = np.asarray([tr.target[i][0] for i in ids])
+    segment = np.cumsum(np.r_[True, (np.diff(ids) != 1) | (np.diff(target) != 0)])
+    clock = np.cumsum(weights)
+    moving = strafing & tr.ground[ids] & (distance >= 160) & (distance < 800)
+    side = np.flatnonzero(moving)
+    left, right = side[:-1], side[1:]
+    turns = (lateral[left] * lateral[right] < 0) & (clock[right] - clock[left] <= .2)
+    left, right = left[turns], right[turns]
+    before = np.searchsorted(clock, clock[left] - .15, side="right") - 1
+    after = np.searchsorted(clock, clock[right] + .15)
+    valid = (before >= 0) & (after < len(ids))
+    before, after = before[valid], after[valid]
+    left, right = left[valid], right[valid]
+    valid = ((segment[before] == segment[after]) & moving[before] & moving[after]
+             & (lateral[before] * lateral[left] > 0) & (lateral[after] * lateral[right] > 0))
+    for prior, name in ((True, "in"), (False, "out")):
+        sample = toward[after[valid & (toward[before] == prior)]]
+        if len(sample):
+            result[f"turns_from_{name}"] = len(sample)
+            result[f"toward_after_{name}"] = float(sample.mean())
+
+    if tr.kind == "qw-net":  # other clients lack active weapon stats
+        return result
+    weapons = np.asarray(tr.weapon)[ids]
+    strafing &= steady[ids - 1]
+    for weapon, (near, far) in STRAFE_RANGES.items():
+        use = strafing & (weapons == weapon) & (distance >= near) & (distance < far)
+        seconds = float(weights[use].sum())
+        if seconds:
+            result[f"strafe_s_{weapon}"] = seconds
+            result[f"strafe_toward_{weapon}"] = float(weights[use & toward].sum()) / seconds
+    return result
+
+
 def measure(tr):
     n = len(tr.t)
     dt = np.diff(tr.t)
@@ -380,6 +439,9 @@ def measure(tr):
     row = {"kind": tr.kind, "player": tr.player, "map": tr.map, "demo": tr.label,
            "alive_s": round(alive_time), "contact_s": round(contact_time),
            "rate": float(np.sum(ok) / alive_time)}
+
+    if hasattr(tr, "team"):
+        row["team"] = tr.team
 
     # View: resampled to one rate for every source, so a client drawing more
     # frames than its mouse reports (QuakeWorld's commands alternate moving
@@ -494,6 +556,7 @@ def measure(tr):
     # Where the body moves against where the view looks.
     hv = np.hypot(tr.vel[1:, 0], tr.vel[1:, 1])
     steady = ok & tr.ground[1:] & (hv >= STEADY_SPEED)
+    row.update(strafe_stats(tr, dt, contact, steady))
     if steady.sum() > 200:
         ang = wrap(np.degrees(np.arctan2(tr.vel[1:, 1], tr.vel[1:, 0]))[steady] - tr.yaw[1:][steady])
         a = np.abs(ang)
@@ -564,6 +627,14 @@ def measure(tr):
     row["jumps_per_min_contact"] = sum(1 for x in jumps if x[1]) / (contact_time / 60) if contact_time > 20 else None
     row["jumps_per_min_free"] = sum(1 for x in jumps if not x[1]) / (free_time / 60) if free_time > 20 else None
     row["launches_per_min"] = sum(1 for x in takeoffs if x[3]) / (alive_time / 60)
+    # High launches include enemy knockback. Require a rocket sound from
+    # the recorder near takeoff before using one as a rocket jump proxy.
+    if tr.kind in ("nq", "bot"):
+        rockets = [t for t, weapon in tr.shots if weapon == "rl"]
+        row["rocket_launches"] = sum(1 for t, _, _, launched in takeoffs if launched
+                                     and any(abs(t - shot) <= .15 for shot in rockets))
+        row["jump_count"] = len(jumps)
+        row["quick_jumps"] = sum(1 for _, _, ground, _ in jumps if ground <= .05)
     if len(jumps) >= 10:
         row["bunny_share"] = sum(1 for x in jumps if x[2] <= 0.05) / len(jumps)
         row["jump_ground_med"] = q([x[2] for x in jumps], .5)
@@ -838,6 +909,8 @@ SUMMARY = [
               "key_nofwd_right_contact", "key_fwd_right_contact", "key_back_right_contact", "key_fwd_noside_contact",
               "key_back_noside_contact", "key_side_free", "key_diag_free", "key_fwd_noside_free", "key_none_free",
               "side_hold_med", "side_hold_p10", "side_hold_p90", "side_direct_reversal"]),
+    ("strafe", [f"strafe_{metric}_{w}" for w in STRAFE_RANGES for metric in ("s", "toward")]),
+    ("reversals", ["turns_from_in", "toward_after_in", "turns_from_out", "toward_after_out"]),
     ("jump", ["jumps_per_min_contact", "jumps_per_min_free", "launches_per_min", "bunny_share", "jump_ground_med",
               "air_share", "air_share_contact", "air_strafe_agree", "air_side_key", "jump_press_med"]),
     ("react", ["sightings", "react_turn_med", "react_turn_p10", "react_on_med", "react_on_share", "react_fire_med"]),

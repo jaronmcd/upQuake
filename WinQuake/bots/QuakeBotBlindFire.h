@@ -43,8 +43,8 @@ struct FQuakeBotBlindFire
     // with a field of view FieldOfView wide, sees no one: places within its
     // run of Seen over the floor and up steps, and off ledges, that the eye
     // has no line to or that are out of its view, Seen itself among them.
-    // Those along the way it was going weigh up to three times the rest. None
-    // if the eye sees them all.
+    // Favor motion along the observed heading, including a short-lived
+    // wall slide. Include one possible reappearance beside verified cover.
     static bool Hideouts(const FQuakeCHullTrace& Trace,int32 Entity,const FVector& Eye,const FVector& View,double FieldOfView,
         const FVector& Seen,const FVector& Velocity,double Ahead,TArray<FPlace>& Out,FString& Error);
 

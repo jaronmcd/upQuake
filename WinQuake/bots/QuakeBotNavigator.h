@@ -57,7 +57,7 @@ public:
     // Heading, when given, is the way the bot was already travelling: exploring
     // prefers to carry on rather than turn back down the corridor it just walked.
     bool SetRandomGoal(const FVector& Origin,const FQuakeCHullTrace& Trace,FRandomStream& Random,FString& Error,
-        const FVector* Heading=nullptr,const FVector* AvoidCenter=nullptr,double AvoidRadius=0.0);
+        const FVector* Heading=nullptr,const FVector* AvoidCenter=nullptr,double AvoidRadius=0.0,bool bRequireExit=false);
     // Pickup callers may accept a wall hit within the final arrival tolerance.
     bool SetGoalNear(const FVector& Origin,const FVector& Target,const FQuakeCHullTrace& Trace,FString& Error,bool bPickupApproach=false);
     // Price a fresh route, including the connectors at both ends, without

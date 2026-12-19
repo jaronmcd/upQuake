@@ -1,0 +1,193 @@
+# Bot habits
+
+Try `botmatch 8 dm4 spectate` and then `changelevel dm6`. Each character keeps
+its habits across maps and career updates. The game needs no demo files or
+Python at runtime. The four saved style settings still evolve independently.
+
+The common movement model uses NetQuake and QuakeWorld recordings. For
+individual habits we use only NetQuake recorder views, which include the
+player's inventory and pickup messages. Each measurement compares the
+recorder with other names on the same map, separating team games from
+duels and free-for-alls. A segment needs two minutes alive and twenty seconds
+with an opponent visible. The original sample has six qualifying segments for
+Thresh, two each for Reload and Unholy, and one for each remaining character.
+
+| Observed difference | Effect in play |
+| --- | --- |
+| More lateral reversals per second in contact | Shorter planned strafes |
+| More takeoffs per minute in contact | More frequent spells of jumping |
+| More time closing than retreating, relative to peers | More forward pressure during strafes |
+| More rocket use when holding either weapon with both loaded at 180–480 units | Higher rocket preference relative to lightning |
+| More encounters preceded by at least 0.4 seconds stationary after a second out of sight | Longer stays at chosen ambush spots |
+| More consecutive red or yellow armor pickups of the same color 20–32 seconds apart | Higher priority for remembered respawns |
+
+The player’s share of jumps within 50 ms of landing sets the chance of
+trying a follow-up hop. A high launch within 150 ms of the recorder's own
+rocket shot is a proxy for rocket jumping. Frequent launches lower the
+detour needed to justify trying a rocket jump. Both moves still require
+the usual safety checks.
+
+These are estimates. Waiting can happen for reasons besides ambushing, and
+armor of the same color can come from different locations. The generator
+adds neutral observations and caps the adjustments. Missing comparisons
+leave that behavior unchanged. Movement safety checks still apply.
+
+## Rebuilding the profiles
+
+From the repository root, substitute the directories containing the game
+PAKs and demos. Review the segment counts before replacing the shipped file.
+
+```sh
+python3 WinQuake/bots/tools/demo_combat.py --data "/path/to/id1" --people "/path/to/demos" --json /tmp/combat.json
+python3 WinQuake/bots/tools/demo_input.py --only nq --jobs 4 --data "/path/to/id1" --people "/path/to/demos" --json /tmp/people.json
+python3 WinQuake/bots/tools/demo_habits.py /tmp/combat.json /tmp/people.json > /tmp/QuakeBotHabits.inl
+diff -u WinQuake/bots/QuakeBotHabits.inl /tmp/QuakeBotHabits.inl
+python3 WinQuake/bots/tools/test_demo_habits.py
+```
+
+To measure movement in another set of recordings, run
+`WinQuake/bots/tools/demo_input.py` with Python and NumPy, the same
+`--data` and `--people` options and optionally `--bots` pointing to a
+directory of bot POV recordings.
+
+## Map tactics
+
+On DM2, DM3, DM4 and DM6 the bots use short runs observed in at least
+three distinct recordings. The data includes 20 runs per map. A bot can
+patrol a busy area, watch an exit, or favor a known major pickup near the
+end of a run. When an opponent disappears, a nearby run in the direction
+they were moving can guide the chase for two seconds. A predicted exit is
+a navigation goal. The bot still has to find a route through the level.
+
+The extractor groups the start and end of 1.25 seconds of travel into
+256 × 256 × 128 unit cells. Each recording votes once per pair. It selects
+an actual run near the center of each group. To inspect a new set, run
+`python3 WinQuake/bots/tools/demo_routes.py "/path/to/demos" > /tmp/routes.inl`
+and compare the result to `WinQuake/bots/QuakeBotRoutes.inl`.
+
+## Automated comparison
+
+With the software build, Python 3 and NumPy, make a reference once, then
+record a match for each build and map you want to compare. Run these
+commands from the repository root.
+
+```sh
+python3 WinQuake/bots/tools/demo_input.py --only nq --jobs 4 \
+  --data "/path/to/id1" --people "/path/to/demos" --json /tmp/people.json
+python3 WinQuake/bots/tools/demo_match.py --data "/path/to/id1" \
+  --reference /tmp/people.json --map dm4 --bots 4 --skill 3 \
+  --seconds 480 --output /tmp/dm4-match
+```
+
+The runner copies the two original PAKs to a temporary game directory,
+starts an offline dedicated server and advances the game at a fixed
+50 ms per tick. It stops by demo time. The new output directory holds
+the server log, each bot's POV and a JSON report. Use `--engine` to test
+a different executable or `--recorded` to analyze an existing directory
+of bot demos without launching a server.
+
+The report compares medians across qualifying segments on one map.
+A segment needs 120 seconds alive and 20 seconds of visible contact.
+Team games inferred from player colors are excluded. Duels and free-for-all
+matches share a group, so player count and weapon availability can still
+affect results. Maps with only team recordings need more reference demos.
+Each metric includes its sample counts and the human 10th and 90th
+percentiles. A shot angle measures how far the view points from the
+nearest visible enemy. It includes intentional lead and splash shots.
+Treat small samples as clues and repeat matches before drawing conclusions.
+
+## Getting out of loops
+
+The bot checks its own recent ground movement on every level. If it keeps
+travelling inside a small area, it gives leaving that area priority over
+nearby detours. A bot at 40 health or less can still look for emergency
+supplies. The bot can ask the navigator for an outward destination even
+on maps with no demos. After repeated failed plans from nearly the same
+position, it asks the shared scout for a connection and changes its walking
+direction if the floor is clear.
+On a shelf the bot can also try a simulated drop to a dry landing. It
+checks the drop again as it approaches the edge.
+
+On maps with human data, the bot can also try the end of a recorded run.
+These longer runs cover 400 to 960 horizontal units in about 2.5 seconds.
+Two distinct recordings must support the same start and end cells.
+The bot still checks reachability during play. Only DM2, DM3, DM4 and DM6
+have these hints in the shipped table. To generate hints for another map,
+include its name in the list below and provide multiplayer recorder demos.
+
+```sh
+python3 WinQuake/bots/tools/demo_routes.py "/path/to/demos" --exits \
+  --maps dm2 dm3 dm4 dm6 > /tmp/exits.inl
+diff -u WinQuake/bots/QuakeBotExits.inl /tmp/exits.inl
+```
+
+## Accelerated self-play
+
+Run from the repository root with the reference JSON from the automated
+comparison above. Give each run a new output directory.
+
+```sh
+python3 WinQuake/bots/tools/demo_train.py --data "/path/to/id1" \
+  --reference /tmp/people.json --output WinQuake/build/selfplay \
+  --maps dm2 dm4 dm6 dm1 --seconds 210 --rounds 50
+```
+
+Four groups of four characters play 50 matches each. Use `--jobs 1` to run
+the groups one at a time. Each group carries its careers from one match to
+the next. The engine tests small changes to aggression, patience, spacing
+and weapon preference against each character's own previous performance.
+It scores frags minus deaths per minute relative to the lobby. A trial
+lasts four three-minute periods. It must beat the baseline by a margin
+that accounts for ordinary variation. Short matches still need a complete
+period for learning, so the runner requires at least 190 game seconds.
+
+The human comparisons are diagnostics. They do not determine which trials
+the engine accepts. Every match has its own demos, profiles, server log
+and report. The top-level `summary.json` combines the navigation counters
+and human comparisons by map. A map without matching human data still
+produces navigation counts. The runner uses temporary game directories
+and does not carry navigation memory between games.
+
+To play using the combined output without changing your normal careers,
+use an absolute profile directory and read-only mode. The settled option
+leaves unfinished trials out of play.
+
+```sh
+WinQuake/build/glquake -basedir "/path/to/Quake" \
+  -QuakeBotProfileDir="$PWD/WinQuake/build/selfplay/profiles" \
+  -QuakeBotProfiles=1 -QuakeBotSettled +botmatch 4 dm2 spectate
+```
+
+The build directory is disposable. Copy the `profiles` folder somewhere
+permanent before cleaning the build if you want to keep the trained careers.
+
+## Learning opponents during a match
+
+At skill 2 and above, bots use sightings to learn where individual
+opponents tend to go. When a player disappears along a familiar route,
+a bot can try to cut them off or adjust a corner shot. Recent rushing,
+weaving and recognizable rocket or lightning sounds affect combat decisions.
+A bot associates a weapon sound with a player only near a recent sighting.
+These observations age out during play and stay out of saved careers.
+
+When the same player repeatedly takes an item near its respawn time,
+bots give it extra priority and can watch the likely approach while
+waiting. A recent approach can also raise interest in a major pickup.
+The bot still checks travel time and can prioritize retreat.
+
+Use `botstatus` to inspect each bot. The `intercepts` and `contests`
+counters count pursuit and pickup plans. They do not establish whether
+the opponent was caught or the item secured. The `heard shots` counter
+counts recognized weapon sounds per listener. Multiple bots can hear
+the same shot.
+
+Run the focused tests from the repository root after building the engine.
+
+```sh
+python3 -m unittest discover -s WinQuake/bots/tools
+cd WinQuake
+g++ -std=gnu++23 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -Ibots -Ibots/core -include CoreMinimal.h bots/tools/test_opponent.cpp \
+  bots/QuakeBotPickups.cpp bots/core/CorePlatform.cpp -o build/test_opponent
+build/test_opponent
+```

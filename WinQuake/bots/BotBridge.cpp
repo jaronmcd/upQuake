@@ -1903,9 +1903,10 @@ namespace
             if (!GRoster->GetDebugSnapshot(Index + 2, Snapshot)) { Print(FString::Printf(TEXT("  %2d  waiting\n"), Index + 2)); continue; }
             int32 Kills = 0, Deaths = 0; float Seconds = 0.f;
             GRoster->GetRecord(Index, Kills, Deaths, Seconds);
-            Print(FString::Printf(TEXT("  %2d %-12s %3.0f frags %3.0f health  %d/%d  arrived %d, stuck %d, failed plans %d, confined %d  %s, %s\n"),
+            Print(FString::Printf(TEXT("  %2d %-12s %3.0f frags %3.0f health  %d/%d  arrived %d, stuck %d, failed plans %d, confined %d  %s, %s  intercepts %d, contests %d, heard shots %d\n"),
                 Index + 2, *Snapshot.Name, Snapshot.Frags, Snapshot.Health, Kills, Deaths, Snapshot.GoalArrivals, Snapshot.StuckRoutes,
-                Snapshot.FailedPlans, Snapshot.ConfinementFrames, *Snapshot.Activity, *Snapshot.Intent));
+                Snapshot.FailedPlans, Snapshot.ConfinementFrames, *Snapshot.Activity, *Snapshot.Intent,
+                Snapshot.LearnedIntercepts, Snapshot.ContestedPlans, Snapshot.RecognizedShots));
         }
     }
 }

@@ -149,7 +149,7 @@ class Bsp:
 
 def map_loader(data_dir):
     paks = []
-    for name in ("PAK0.PAK", "PAK1.PAK", "pak2.pak"):
+    for name in ("PAK0.PAK", "pak0.pak", "PAK1.PAK", "pak1.pak", "pak2.pak", "PAK2.PAK"):
         path = os.path.join(data_dir, name)
         if os.path.exists(path):
             paks.append(path)
@@ -248,6 +248,10 @@ def measure(detail, samples, bsp, mapname):
     reversals, last_side = 0, 0
     heights, turns, held = [], [], Counter()
     quad_close = quad_open = 0.0
+    unseen = stationary = 0.0
+    encounters = waiting = jumps = 0
+    choice = Counter()
+    last_target = None
     visible_at = [None] * len(samples)
 
     previous = None
@@ -258,7 +262,7 @@ def measure(detail, samples, bsp, mapname):
             previous = None
             continue
         eye = (origin[0], origin[1], origin[2] + EYE)
-        nearest, nearest_d = None, 1e9
+        nearest, nearest_d, target = None, 1e9, None
         for ent, state in detail.others[i].items():
             slot = ent - 1
             if team_game and slot in teammates:
@@ -268,8 +272,14 @@ def measure(detail, samples, bsp, mapname):
             o = state[3]
             dist = math.dist(origin, o)
             if dist < nearest_d and bsp.sees(eye, o):
-                nearest, nearest_d = o, dist
+                nearest, nearest_d, target = o, dist, ent
         visible_at[i] = (nearest, nearest_d) if nearest else None
+        if previous is None or not 0 < t - previous[0] <= MOVE_GAP:
+            unseen = stationary = 0.0
+            last_side = 0
+        if target != last_target:
+            last_side = 0
+        last_target = target
         if previous is not None:
             dt = t - previous[0]
             if 0 < dt <= MOVE_GAP:
@@ -282,6 +292,14 @@ def measure(detail, samples, bsp, mapname):
                 turn = math.hypot(yaw_delta(previous[2][1], angles[1]), angles[0] - previous[2][0]) / dt
                 turns.append(turn)
                 if nearest:
+                    if unseen >= 1.0:
+                        encounters += 1
+                        waiting += stationary >= .4
+                    unseen = stationary = 0.0
+                    if items & 96 == 96 and ammo[2] and ammo[3] and weapon in (32, 64) and 180 <= nearest_d <= 480:
+                        choice[weapon] += dt
+                    if 200 <= velocity[2] <= 330 and previous[3][2] <= 40 and not previous[4]:
+                        jumps += 1
                     contact_time += dt
                     held[WEAPON_BITS.get(weapon, "other")] += dt
                     heights.append(origin[2] - nearest[2])
@@ -306,7 +324,9 @@ def measure(detail, samples, bsp, mapname):
                         last_side = side
                 else:
                     last_side = 0
-        previous = (t, origin, angles)
+                    unseen += dt
+                    stationary = stationary + dt if onground and speed < STILL else 0.0
+        previous = (t, origin, angles, velocity, inwater)
 
     if alive_time < 120.0 or contact_time < 20.0:
         return None
@@ -394,6 +414,14 @@ def measure(detail, samples, bsp, mapname):
         "frags_per_min": sum(kills.values()) / minutes,
         "deaths_per_min": deaths / minutes,
         "contact_share": contact_time / alive_time,
+        "contact_s": contact_time,
+        "contact_jumps": jumps,
+        "encounters": encounters, "waiting": waiting,
+        "choice_rl_s": choice[32], "choice_lg_s": choice[64],
+        "radial_s": closing + opening,
+        "armor_returns": sum(len(pickups[k]) - 1 for k in ("ra", "ya") if pickups[k]),
+        "armor_on_time": sum(20 <= b - a <= 32 for k in ("ra", "ya")
+                             for a, b in zip(pickups[k], pickups[k][1:])),
         "closing": closing / (closing + opening) if closing + opening > 0 else None,
         "stack_closing": median(radial_health["closing"]),
         "stack_opening": median(radial_health["opening"]),
