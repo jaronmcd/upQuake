@@ -85,6 +85,7 @@ cvar_t	r_livelights = {"r_livelights", "1", true};		// every map light drawn liv
 
 #define	SHADOW_CACHE	24			// static cubes kept
 #define	SHADOW_CLEAR	60000.0f	// nothing seen (half floats reach 65504)
+#define	MAX_CHOICE		4096		// lights weighed, as many as the bake makes
 #define	MAX_CASTERS		256
 #define	FADE_RATE		1.5f		// of strength a second: a slot's sharper shadows on the world come and go gently
 #define	SHADOW_HOLD		1.5			// seconds a light chosen stays, so the choice doesn't flicker
@@ -185,6 +186,14 @@ typedef struct
 // light nearer than this: beside a lamp it would black out half the room
 // behind a silhouette nobody can see
 #define	UNSEEN_NEAREST	192
+
+// Key by map light so a change of shadow layer keeps the same transition.
+static struct
+{
+	double time;
+	int frame;
+	float amount;
+} brushcover[MAX_CHOICE];
 
 static caster_t		casters[MAX_CASTERS];
 static int			numcasters;
@@ -414,6 +423,7 @@ void R_ShadowNewMap (void)
 	mleaf_t		*leaf;
 	int			i, k;
 
+	memset (brushcover, 0, sizeof(brushcover));
 	for (i=0 ; i<SHADOW_CACHE ; i++)
 		cache[i].light = -1;
 	for (i=0 ; i<SHADOW_SLOTS ; i++)
@@ -977,7 +987,6 @@ flicker this frame; and a light already chosen counts half again more, so
 the choice holds still.
 ================
 */
-#define	MAX_CHOICE		4096		// lights weighed, as many as the bake makes
 #define	MOVER_SLOTS		2			// of the lights chosen, those what moves can claim
 
 static float rowfade[MAX_CHOICE], brushweight[MAX_CHOICE];
@@ -1706,7 +1715,7 @@ static float BrushGap (mnode_t *node, vec3_t p, float limit)
 // The cube shadows individual rays until a brush reaches the emitter.
 // Fade the entire source only over its radius, reaching full cover at
 // the cube near plane where the closest surfaces start getting clipped.
-static float BrushCover (vec3_t origin)
+static float BrushCover (int light, vec3_t origin)
 {
 	float reach = bound (0, r_shadowsourceradius.value, 32);
 	float gap = reach + 1, x;
@@ -1745,7 +1754,25 @@ static float BrushCover (vec3_t origin)
 			gap = BrushGap (m->nodes + m->hulls[0].firstclipnode, p, gap);
 	}
 	x = 1 - max (0, gap - 1) / reach;
-	return x * x * (3 - 2*x);
+	x = x * x * (3 - 2*x);
+	// A lift can clear the source in two frames. Limit only the return
+	// of light. Growing from a 1% floor keeps the first step small and
+	// reaches full brightness in log(101)/24 seconds, independent of FPS.
+	if (light >= 0 && light < MAX_CHOICE)
+	{
+		double dt = cl.time - brushcover[light].time;
+		if (brushcover[light].frame >= r_framecount - 1 && dt >= 0 && dt < 0.2
+			&& x < brushcover[light].amount)
+		{
+			float visible = 1 - brushcover[light].amount;
+			visible = (visible + 0.01f) * expf (dt * 24) - 0.01f;
+			x = fmaxf (x, 1 - visible);
+		}
+		brushcover[light].amount = x;
+		brushcover[light].time = cl.time;
+		brushcover[light].frame = r_framecount;
+	}
+	return x;
 }
 
 // this frame's table: each light's colour now and its cube of what moves
@@ -1774,7 +1801,7 @@ static void LiveTable (void)
 		d[13] = rowmoving[r];
 		// Fade the occlusion alone, keeping it across layer changes.
 		d[14] = rowfade[r] * rowfade[r] * (3 - 2 * rowfade[r]);
-		d[15] = rowmoving[r] ? BrushCover (li->origin) : 0;
+		d[15] = rowmoving[r] ? BrushCover (rowlight[r], li->origin) : 0;
 	}
 }
 
@@ -2441,7 +2468,7 @@ void R_ShadowView (void)
 		scale = enh_stylescale[sl->info.style] * sl->strength;
 		VectorCopy (sl->info.origin, gs[i].pos);
 		gs[i].pos[3] = sl->info.radius;
-		gs[i].cover = BrushCover (sl->info.origin);
+		gs[i].cover = BrushCover (sl->light, sl->info.origin);
 		E_CurrentLightColor (sl->light, gs[i].color);
 		VectorScale (gs[i].color, scale, gs[i].color);
 		gs[i].color[3] = sl->info.exponent;

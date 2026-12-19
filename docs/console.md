@@ -140,8 +140,9 @@ For world lighting, `r_pixellight 1` shades on the texture grid and
 Edges stay sharper near the object casting the shadow. The filter spans
 at most one source radius on either side of an edge to preserve narrow
 gaps. Doors, lifts and crushers dim the whole lamp only as they cross
-its source radius plus a one-unit allowance for shadow clipping. Set the
-radius to `0` for sharper shadows and fewer shadow samples.
+its source radius plus a one-unit allowance for shadow clipping. When a
+moving surface clears the lamp, the light returns over up to 0.2 seconds.
+Set the radius to `0` for sharper shadows and fewer shadow samples.
 
 Contact shadows gently darken visible corners and places where objects
 meet the floor or a wall. They use the current view's depth buffer, so
