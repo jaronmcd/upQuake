@@ -84,6 +84,7 @@ public:
         const FVector& Move,float Time,float Skill,bool& bOutJump,FString& Error);
     // A hop's jump is held as long as a person holds the key, into the air.
     bool IsHopHeld(float Time) const { return Time<HopHeldUntil; }
+    void SteerHop(const FVector& Origin,const FVector& Velocity,float Time,FQuakeCPlayerCommand& Command) const;
     int32 GetHops() const { return Hops; }
     void SetHabits(const FQuakeBotHabits& InHabits) { Habits=InHabits; }
     void Reset();
@@ -110,6 +111,8 @@ private:
     // when, the next hop, how long the key is held. Their own stream, so the
     // strafe draws are the same as without them.
     float HopSpellUntil=-1.f,NextHopTime=-1.f,HopHeldUntil=-1.f,LastHopThink=-1.f;
+    FVector HopLanding=FVector::ZeroVector;
+    float HopLandingTime=-1.f;
     bool bHopSpell=false;
     int32 HopEntity=INDEX_NONE,Hops=0;
     FRandomStream HopRandom;

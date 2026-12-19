@@ -25,15 +25,28 @@ class TrainingTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 demo_train.careers(folder, 3)
 
+    def test_server_outcomes(self):
+        log = """Lord Vader rides Thresh's rocket
+Reload was gibbed by Lord Vader's rocket
+Zombie was gibbed by Thresh's grenade
+Sujoy visits the Volcano God
+Thresh turned into hot slag
+Lord Vader burst into flames
+Reload becomes bored with life
+MikeJ tries to put the pin back in
+PackFile: progs/rocket.mdl"""
+        self.assertEqual(demo_train.outcomes(log), dict(rocket_kills=2, lava_deaths=3, self_or_world_deaths=5))
+
     def test_status_and_unmatched_map(self):
         line = "arrived 2, stuck 1, failed plans 3, confined 4  following route\n"
         counts = demo_train.navigation(line*4)
         self.assertEqual(counts, dict(arrivals=8, stuck=4, failed=12, confined=16))
         with self.assertRaises(RuntimeError):
             demo_train.navigation(line*3)
-        row = dict(map="dm1", navigation=counts, bots=4, humans=0, metrics={})
+        row = dict(map="dm1", navigation=counts, outcomes=demo_train.outcomes("A rides B's rocket"), bots=4, humans=0, metrics={})
         summary = demo_train.summarize([row, row])["dm1"]
         self.assertEqual(summary["navigation"]["confined"], 32)
+        self.assertEqual(summary["outcomes"]["rocket_kills"], 2)
         self.assertEqual(summary["metrics"], {})
 
 

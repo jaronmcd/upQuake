@@ -129,7 +129,9 @@ bool FQuakeBotAim::Update(int32 Target,const FVector& CurrentView,const FVector&
     if (TargetEntity!=Target || Time<Acquired)
     {
         TargetEntity=Target; Acquired=Time; View=CurrentView; Speed=FVector::ZeroVector;
-        Reaction=Profile.Reaction*(Target==MAX_int32 ? 1.f : Hand.FRandRange(.7f,1.15f));
+        // A corner shot follows a sighting with contact grace or a sound
+        // that has already passed the hearing reaction delay.
+        Reaction=Profile.Reaction*(Target==MAX_int32 ? .5f : Hand.FRandRange(.7f,1.15f));
         NextCorrection=Time+Reaction;
         Bias=FVector::ZeroVector;
     }

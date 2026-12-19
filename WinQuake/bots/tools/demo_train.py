@@ -20,6 +20,21 @@ def navigation(log):
                     (sum(map(int, column)) for column in zip(*rows))))
 
 
+def outcomes(log):
+    """Count server-confirmed outcomes even for short or quiet POVs."""
+    totals = dict(rocket_kills=0, lava_deaths=0, self_or_world_deaths=0)
+    for line in log.splitlines():
+        if any(pattern.fullmatch(line) for pattern, weapon in match.di.dc.KILLS if weapon == "rl"):
+            totals["rocket_kills"] += 1
+        death = match.di.dc.SELF_DEATHS.fullmatch(line)
+        if death:
+            totals["self_or_world_deaths"] += 1
+            cause = death.group(2)
+            if cause in ("visits the Volcano God", "turned into hot slag", "burst into flames"):
+                totals["lava_deaths"] += 1
+    return totals
+
+
 def careers(directory, number):
     result = {}
     for path in directory.glob("*.json"):
@@ -52,8 +67,9 @@ def train(args, group):
             if error:
                 raise RuntimeError(f"{name} {error}")
             players.extend(r for r in rows if r["map"] == args.map and r["contact_s"] >= 20)
+        log = (output / "server.log").read_text(errors="replace")
         report = dict(map=args.map, group=group, round=i+1, profiles=careers(prior, i+1),
-                      navigation=navigation((output / "server.log").read_text(errors="replace")),
+                      navigation=navigation(log), outcomes=outcomes(log),
                       humans=len(people), bots=len(players), metrics=match.compare(people, players))
         (output / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False))
         reports.append(report)
@@ -67,6 +83,7 @@ def summarize(rounds):
     for level in sorted({r["map"] for r in rounds}):
         games = [r for r in rounds if r["map"] == level]
         counts = {k: sum(r["navigation"][k] for r in games) for k in games[0]["navigation"]}
+        events = {k: sum(r["outcomes"][k] for r in games) for k in games[0]["outcomes"]}
         metrics = {}
         for name in match.METRICS:
             values = [r["metrics"][name] for r in games if name in r["metrics"]]
@@ -74,7 +91,7 @@ def summarize(rounds):
                 metrics[name] = dict(matches=len(values), human=values[0]["human"],
                                      median=statistics.median(v["bot"] for v in values),
                                      inside=sum(v["status"] == "inside" for v in values))
-        by_map[level] = dict(matches=len(games), navigation=counts, metrics=metrics,
+        by_map[level] = dict(matches=len(games), navigation=counts, outcomes=events, metrics=metrics,
                              reference_segments=games[0]["humans"], bot_segments=sum(r["bots"] for r in games))
     return by_map
 

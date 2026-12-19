@@ -1559,7 +1559,13 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             if (!CombatMovement.Hop(*Server,*Trace,Entity,Origin,EnemyOrigin,Near,SpacingMove,Time,SkillValue,bHop,Error)) return false;
             if (bHop) Command.bJump=true;
         }
-        else if (bAirborne && !bAirControl && CombatMovement.IsHopHeld(Time)) Command.bJump=true;
+        else if (bAirborne && !bAirControl && !bMovementLocked && !bRecoveryControls && !bHold && AirWater==0.f)
+        {
+            if (CombatMovement.IsHopHeld(Time)) Command.bJump=true;
+            FQuakeCDefinition VelocityField; FVector Velocity;
+            if (!Program.FindField(TEXT("velocity"),VelocityField) || !Vector(Entity,VelocityField,Velocity)) return false;
+            CombatMovement.SteerHop(Origin,Velocity,Time,Command);
+        }
         if (bHold && !HoldPost(Command)) return false;
     }
     else if (!bRecoveryControls)
@@ -1810,18 +1816,46 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             if (!bHasRoute || (Navigator.GetDebugGoal(Goal) &&
                 FVector::DistSquared2D(Goal,ConfinedCenter)<FMath::Square(ConfinedRadius+128.)))
             {
-                NextShelfProbe=Time+.5f;
+                NextShelfProbe=Time+.25f;
+                // A gate may cut off the only exit before there is even a
+                // graph link through it. Ask the ordinary button planner
+                // about the first gate blocking a horizontal hull sweep.
+                if (Time>=NextButtonTime)
+                {
+                    FQuakeCDefinition Class;
+                    if (!Program.FindField(TEXT("classname"),Class)) return false;
+                    for (int32 Pick=0; Pick<8; ++Pick)
+                    {
+                        const double Angle=PI*.25*Pick;
+                        const FVector Direction(FMath::Cos(Angle),FMath::Sin(Angle),0);
+                        FQuakeCTraceResult Hit;
+                        if (!Trace->TraceEntityHull(Origin,Origin+Direction*384.,FVector(-16,-16,-24),
+                            FVector(16,16,32),1,Entity,Hit,Error)) return false;
+                        if (Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction>=1.f || Hit.HitEntity<=Server->GetMaxClients()) continue;
+                        uint32 Name=0;
+                        if (!Host.ReadEntityField(Hit.HitEntity,Class.Offset,1,&Name,Error)) return false;
+                        if (Name>MAX_int32 || !QuakeBotDevices::IsDoor(Server->GetRuntime().GetString(int32(Name)))) continue;
+                        NextButtonTime=Time+2.f;
+                        bool Found=false;
+                        if (!PlanRequiredMechanism(*Server,*Trace,Origin,Hit.HitEntity,Time,Found,Error)) return false;
+                        if (!Found) break;
+                        bHasRoute=bHasLongTermGoal=false; RouteDropLine=__LINE__; CurrentItem=INDEX_NONE;
+                        GoalSource=TEXT("gate-exit");
+                        break;
+                    }
+                }
                 FQuakeBotCombatMovement::FProbeBatch Batch;
-                for (int32 Pick=0; Pick<8; ++Pick)
+                for (int32 Pick=0; !Buttons.IsActive() && Pick<8; ++Pick)
                 {
                     const double Angle=PI*.25*(Pick+Entity);
                     const FVector Direction(FMath::Cos(Angle),FMath::Sin(Angle),0);
                     FVector Landing; bool bClear=false;
-                    if (!FQuakeBotCombatMovement::CanDrop(*Server,*Trace,Entity,Origin,Direction,128.f,bClear,Error,&Batch,&Landing)) return false;
-                    if (!bClear || Landing.Z>Origin.Z-48.) continue;
+                    if (!FQuakeBotCombatMovement::CanDrop(*Server,*Trace,Entity,Origin,Direction,192.f,bClear,Error,&Batch,&Landing)) return false;
+                    if (!bClear || Landing.Z>Origin.Z-32.) continue;
                     WanderHeading=Direction; WanderWay=3;
                     bHasRoute=bHasLongTermGoal=false; RouteDropLine=__LINE__; CurrentItem=INDEX_NONE;
-                    NextPlanTime=Time+.65f; NextEscape=Time+2.f;
+                    // Allow a run-up from the full probe distance before replanning.
+                    NextPlanTime=Time+.9f; NextEscape=Time+2.f;
                     GoalSource=TEXT("shelf-exit");
                     break;
                 }
@@ -2376,7 +2410,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     {
                         bSafe=false;
                         return AirWater>0.f || Time>=NextEscape ||
-                            FQuakeBotCombatMovement::CanDrop(*Server,*Trace,Entity,Origin,Direction,128.f,bSafe,Error,&Batch);
+                            FQuakeBotCombatMovement::CanDrop(*Server,*Trace,Entity,Origin,Direction,192.f,bSafe,Error,&Batch);
                     }
                     return Way==1 ? FQuakeBotCombatMovement::CanWalkStairs(*Server,*Trace,Entity,Origin,Direction,96.f,bSafe,Error,&Batch,AirWater>0.f)
                         : FQuakeBotCombatMovement::CanWalk(*Server,*Trace,Entity,Origin,Direction,Way==2 ? 48.f : 96.f,bSafe,Error,&Batch,AirWater>0.f);
@@ -2417,7 +2451,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             }
             // Moving changes what the planner can reach, so retry sooner than
             // the ordinary once-a-second cadence instead of coasting blind.
-            NextPlanTime=FMath::Min(NextPlanTime,Time+((Time<WanderUntil || WanderWay==3) && !WanderHeading.IsNearlyZero() ? .65f : .25f));
+            const float Retry=WanderHeading.IsNearlyZero() ? .25f : WanderWay==3 ? .9f : Time<WanderUntil ? .65f : .25f;
+            NextPlanTime=FMath::Min(NextPlanTime,Time+Retry);
         }
         if (bHasRoute || bCamping || Buttons.IsActive() || TriggerAction.IsActive()) WanderHeading=FVector::ZeroVector;
         if (bHasRoute || AirWater==0.f) { SwimOut.Reset(); bSwimPlanFailed=false; }
@@ -2625,7 +2660,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     // An opponent just gone out of sight, or just heard, can still be caught
     // by a rocket's burst at the corner or the doorway it went by, as people
     // do (FQuakeBotBlindFire): up to two rockets in the two seconds after a
-    // sighting, one in the second after a sound, from a launcher in hand with
+    // sighting, one in the second after a sound, from a launcher with
     // rockets to spare. The move beneath stays the route's.
     bool bBlindFire=false; FVector BlindDesired=FVector::ZeroVector;
     if (Enemy==INDEX_NONE && !bContactGrace && bCanReorient && SkillValue>=1.f && Time>=LastSeenTime)
@@ -2642,7 +2677,12 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             if (!Program.FindField(TEXT("weapon"),WeaponField) || !Program.FindField(TEXT("impulse"),ImpulseField) ||
                 !Number(Entity,WeaponField,Weapon) || !Number(Entity,ImpulseField,Impulse))
             { if (Error.IsEmpty()) Error=TEXT("Invalid bot weapon state"); return false; }
-            if (Weapon==32.f && Impulse==0.f && Rockets>=3.f && BlindShots<(bHeard ? 1 : 2))
+            // A visible target may have called for lightning. Only draw the
+            // launcher for a predicted burst if there is a viable shot.
+            const bool bDrawLauncher=Weapon!=32.f && (TacticalContext.Inventory.Items&32u)!=0 &&
+                SkillValue>=2.f && Time>=NextWeaponTime && Rockets>=5.f && Age<(bHeard ? .65f : 1.4f);
+            if ((Weapon==32.f || bDrawLauncher) && Impulse==0.f && Command.Impulse==0 && !Command.bAttack &&
+                Rockets>=3.f && BlindShots<(bHeard ? 1 : 2))
             {
                 if (Time>=NextBlindCheck)
                 {
@@ -2661,7 +2701,12 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                             FQuakeBotBlindFire::MinDamage,BlindShot,bHasBlindShot,Error)) return false;
                     }
                 }
-                if (bHasBlindShot)
+                if (bHasBlindShot && bDrawLauncher)
+                {
+                    Command.Impulse=7;
+                    NextWeaponTime=Time+.5f;
+                }
+                else if (bHasBlindShot)
                 {
                     const FVector Direction=BlindShot.Aim-(Origin+FVector(0,0,FQuakeBotBlindFire::LaunchHeight));
                     BlindDesired=FVector(-FMath::RadiansToDegrees(FMath::Atan2(Direction.Z,Direction.Size2D())),
@@ -2705,7 +2750,12 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             const FVector Shot(FMath::Cos(Pitch)*FMath::Cos(Yaw),FMath::Cos(Pitch)*FMath::Sin(Yaw),-FMath::Sin(Pitch));
             const FVector Launch=Origin+FVector(0,0,FQuakeBotBlindFire::LaunchHeight);
             FQuakeCTraceResult Near;
-            if (!Trace->TraceLine(Launch,Launch+Shot*(FQuakeBotBlindFire::SafeDistance+12.0),1,Entity,Near,Error)) return false;
+            // Allow for the firer's own approach during rocket flight.
+            FQuakeCDefinition VelocityField; FVector Velocity;
+            if (!Program.FindField(TEXT("velocity"),VelocityField) || !Vector(Entity,VelocityField,Velocity)) return false;
+            const double Closing=FMath::Clamp(FVector::DotProduct(Velocity,Shot),0.,500.);
+            const double Clearance=(FQuakeBotBlindFire::SafeDistance+12.)/(1.-Closing/1000.);
+            if (!Trace->TraceLine(Launch,Launch+Shot*Clearance,1,Entity,Near,Error)) return false;
             Command.bAttack=!Near.bStartSolid && !Near.bAllSolid && Near.Fraction>=1.f;
         }
     }

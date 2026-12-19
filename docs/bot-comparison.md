@@ -108,3 +108,68 @@ of turns followed by a correction during visible contact.
 
 DM1 had no qualifying human reference. Similarity on one measure does
 not establish an overall human likeness or a competitive improvement.
+
+## Gate exits, combat jumps and predictive rockets
+
+The baseline was `9cbec3b`. Each build played 100 matches of 210 game
+seconds, 25 on each map. The four groups of four skill 3 bots each started
+with fresh careers. Careers carried over between matches within a group.
+The runs used the same lineups, map rotation and 50 ms tick. Games diverge
+after changes to movement or firing. We used these maps during development,
+so this is a tuning comparison. DM1 has no recorded route hints.
+
+| Map | Confined frames before → after | Failed plans before → after | Lava deaths before → after |
+| --- | ---: | ---: | ---: |
+| DM1 | 1,091 → 1,464 | 29 → 24 | 1 → 0 |
+| DM2 | 45,595 → 10,326 | 466 → 601 | 27 → 21 |
+| DM4 | 2,923 → 2,360 | 39 → 43 | 9 → 5 |
+| DM6 | 2,246 → 3,289 | 21 → 14 | 0 → 0 |
+| Total | 51,855 → 17,439 | 555 → 682 | 37 → 26 |
+
+Most of the reduction came from DM2. Bots in a loop can now check for
+a button-operated gate even when the navigation graph has no link through
+it. The planner checks the floor behind the player for short buttons that
+move toward them. There are no DM2 coordinates in the decision logic.
+
+To check this particular exit, we counted live POVs leaving the red armor
+shelf through its west end. We counted a crossing when at least 20 consecutive
+samples inside 2260 < x < 2616, −2032 < y < −1950, |z − 120| < 10 were
+followed by x ≤ 2260. There was one crossing before and 42 after. This
+counts passages, including those where somebody else opened the gate.
+Unsuccessful planning attempts rose on DM2 even as time confined fell.
+
+The table below gives medians of match medians from the same runs. Jumps
+are per minute of visible contact. The last column includes rockets and
+grenades fired with no visible opponent, using the qualifying POVs in
+`demo_input.py`. The human reference is the same as above.
+
+| Map | Jumps before → after (human) | Out-of-sight share before → after (human) |
+| --- | ---: | ---: |
+| DM2 | 2.30 → 4.64 (13.17) | 25.0% → 24.0% (67.6%) |
+| DM4 | 1.01 → 1.42 (8.99) | 22.7% → 23.6% (58.2%) |
+| DM6 | 5.64 → 6.20 (3.57) | 16.7% → 19.2% (60.6%) |
+
+All 25 matches per map contributed jumps. For out-of-sight fire, 17, 20
+and 25 baseline matches qualified on DM2, DM4 and DM6 respectively, and
+17, 18 and 25 updated matches qualified. Bots still jump too often on
+DM6 and too little on DM2 and DM4.
+
+As a separate check across all 300 POVs per build on those three maps,
+the baseline fired 4,416 rockets with 898 out of sight. The update fired
+4,649 with 1,052 out of sight. Server logs recorded 682 and 709 rocket
+kills respectively. Kills per 100 rockets went from 15.4 to 15.3.
+This includes all rocket kills, so the effectiveness of individual
+predictions remains uncertain.
+
+To repeat either run, use the corresponding binary and a new output folder.
+
+```sh
+python3 WinQuake/bots/tools/demo_train.py --engine WinQuake/build/quake \
+  --data "/path/to/id1" --reference /tmp/people.json \
+  --output WinQuake/build/comparison-run --rounds 25 --seconds 210 \
+  --maps dm2 dm4 dm6 dm1
+```
+
+The runner reports navigation, POV medians and server obituary totals in
+`summary.json`. Lava deaths are included in self or world deaths. The shelf
+crossings and pooled rocket counts above are separate demo checks.

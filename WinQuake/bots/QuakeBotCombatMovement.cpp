@@ -424,15 +424,19 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     // A fight taken up again after a pause starts a spell of its own.
     if (Time<LastHopThink || Time-LastHopThink>2.f) HopSpellUntil=-1.f;
     LastHopThink=Time;
+    // In rooms with few safe takeoffs, check short openings more often.
+    bool Constrained=false;
+    if (Time<HopSpellUntil && (!bHopSpell || Time<NextHopTime)) return true;
+    if (!Trace.IsBurningNear(FBox(Origin-FVector(384,384,1024),Origin+FVector(384,384,64)),Constrained,Error)) return false;
     if (Time>=HopSpellUntil)
     {
         bHopSpell=HopRandom.FRand()<HopShare*Habits.HopScale*FMath::Clamp(Skill/3.f,0.f,1.f);
         HopSpellUntil=Time+FMath::Clamp(LogNormal(HopRandom,HopSpellMedian,HopSpellSpread),1.5f,30.f);
-        NextHopTime=Time+HopRandom.FRandRange(.1f,1.2f);
+        NextHopTime=Time+(Constrained ? HopRandom.FRandRange(.08f,.55f) : HopRandom.FRandRange(.1f,1.2f));
     }
     if (!bHopSpell || Time<NextHopTime) return true;
     // A hop refused here is tried again shortly, from wherever the strafe has gone.
-    NextHopTime=Time+.25f;
+    NextHopTime=Time+(Constrained ? .12f : .25f);
     FQuakeCDefinition WaterField,VelocityField; uint32 WaterWord=0,VelocityWords[3]={}; float WaterLevel=0.f,VelocityValues[3]={};
     if (!Server.GetProgram().FindField(TEXT("waterlevel"),WaterField) || !Server.GetProgram().FindField(TEXT("velocity"),VelocityField) ||
         !Server.GetHost().ReadEntityField(Entity,WaterField.Offset,1,&WaterWord,Error) ||
@@ -441,8 +445,8 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     FVector Velocity(VelocityValues[0],VelocityValues[1],0);
     if (!FMath::IsFinite(WaterLevel) || Velocity.ContainsNaN()) { Error=TEXT("Invalid combat hop state"); return false; }
     // Out of the water, on the move, and going where the strafe goes.
-    if (WaterLevel>0.f || Move.Size2D()<100.0 || Velocity.Size2D()<150.0 || Velocity.Size2D()>500.0 ||
-        FVector::DotProduct(Velocity.GetSafeNormal2D(),Move.GetSafeNormal2D())<.5) return true;
+    if (WaterLevel>0.f || Move.Size2D()<100.0 || Velocity.Size2D()<(Constrained ? 100. : 150.) || Velocity.Size2D()>500.0 ||
+        FVector::DotProduct(Velocity.GetSafeNormal2D(),Move.GetSafeNormal2D())<(Constrained ? .25 : .5)) return true;
     // This frame's push from the keys, then the jump, as the server runs them.
     const auto& Cvars=FQuakeCvars::Get();
     FQuakeCUserMoveConfig Config;
@@ -499,12 +503,34 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     for (const FVector& Point : Path) Flight+=Point;
     bool bBurning=false;
     if (!Trace.IsBurningNear(FBox(Flight.Min-FVector(KnockRoom,KnockRoom,1024.0),Flight.Max+FVector(KnockRoom,KnockRoom,64.0)),bBurning,Error)) return false;
-    if (bBurning) return true;
+    if (bBurning)
+    {
+        // A pool under a solid upper storey cannot catch a knocked player.
+        // Reject nearby liquid at foot height, then require solid world
+        // support under the entire knockback area, including both edges.
+        const FVector Low=Flight.Min-FVector(KnockRoom,KnockRoom,64);
+        const FVector High=Flight.Max+FVector(KnockRoom,KnockRoom,64);
+        if (!Trace.IsBurningNear(FBox(Low,High),bBurning,Error)) return false;
+        if (bBurning) return true;
+        const int32 NX=FMath::CeilToInt((High.X-Low.X)/24.0);
+        const int32 NY=FMath::CeilToInt((High.Y-Low.Y)/24.0);
+        for (int32 X=0; X<=NX; ++X)
+            for (int32 Y=0; Y<=NY; ++Y)
+            {
+                const FVector At(Low.X+(High.X-Low.X)*X/NX,Low.Y+(High.Y-Low.Y)*Y/NY,Origin.Z+18.);
+                FQuakeCTraceResult Support;
+                if (!Trace.TraceWorldHull(At,At-FVector(0,0,58),Mins,Maxs,Support,Error)) return false;
+                if (!Support.bStartSolid && !Support.bAllSolid &&
+                    (Support.Fraction>=1.f || Support.PlaneNormal.Z<.7)) return true;
+            }
+    }
     bool bClear=false;
     if (!ClearOfTriggers(Server,Path,nullptr,bClear,Error)) return false;
     if (!bClear) return true;
     bOutJump=true; ++Hops;
     HopHeldUntil=Time+HopPress;
+    HopLanding=Landing;
+    HopLandingTime=Time+float((Path.Num()-1)*Step);
     // Occasionally try again at landing. Hop is called on the ground,
     // so the next jump still needs a fresh sweep and a safe landing.
     const bool bFollow=HopRandom.FRand()<Habits.QuickHopChance;
@@ -512,8 +538,24 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     return true;
 }
 
+// Correct sideways drift toward the swept landing without braking the run.
+// Quake caps the component along an air move at 30 units/s. Stop steering
+// after a hard hit or when the planned landing is no longer ahead.
+void FQuakeBotCombatMovement::SteerHop(const FVector& Origin,const FVector& Velocity,float Time,FQuakeCPlayerCommand& Command) const
+{
+    const double Left=HopLandingTime-Time;
+    if (Left<=.05 || Left>1.0 || Velocity.Size2D()<80.) return;
+    const FVector Ahead=Velocity.GetSafeNormal2D();
+    const FVector Side(-Ahead.Y,Ahead.X,0);
+    const FVector To=HopLanding-Origin;
+    const double Drift=FVector::DotProduct(To,Side);
+    if (FVector::DotProduct(To,Ahead)<=0 || FMath::Abs(Drift)>32. || FMath::Abs(Drift)<2.) return;
+    ApplyWorldMove(Side*FMath::Clamp(Drift/Left,-30.,30.),Command);
+}
+
 void FQuakeBotCombatMovement::Reset()
 {
+    HopLandingTime=HopHeldUntil=-1.f;
     LastWeapon=0; RangeDirection=0; LastTime=-1.f; NextStrafeTime=0.f;
     SideBlockedSince=SideCommittedUntil=KeptUntil=-1.f; bHasStrafePlan=false;
 }

@@ -53,11 +53,20 @@ bool FQuakeBotBlindFire::Hideouts(const FQuakeCHullTrace& Trace,int32 Entity,con
         bHidden=Line.bStartSolid || Line.bAllSolid || Line.Fraction<1.f;
         return true;
     };
+    // Keep the nearest visible approach on the same floor as the cue.
+    // It is useful only if a runner can also reach cover beside it.
+    FVector Opening=FVector::ZeroVector;
+    double OpeningDistance=160.;
     auto Add=[&](const FVector& Place,const FVector& Direction) {
         bool bHidden=false;
         if (!Hidden(Place,bHidden)) return false;
         if (bHidden)
             Out.Add({Place,(1.0-Pace)+Pace*(.2+2.8*FMath::Max(0.0,FVector::DotProduct(Direction,Way)))});
+        else if (FMath::Abs(Place.Z-Seen.Z)<=StepHeight && FVector::Dist2D(Place,Seen)<OpeningDistance)
+        {
+            Opening=Place;
+            OpeningDistance=FVector::Dist2D(Place,Seen);
+        }
         return true;
     };
     if (!Add(Seen,FVector::ZeroVector)) return false;
@@ -67,6 +76,34 @@ bool FQuakeBotBlindFire::Hideouts(const FQuakeCHullTrace& Trace,int32 Entity,con
     FQuakeCTraceResult Up;
     if (!Trace.TraceWorldHull(Seen,Seen+FVector(0,0,StepHeight),PlayerMins,PlayerMaxs,Up,Error)) return false;
     if (Up.bStartSolid || Up.bAllSolid) return true;
+    // A runner cutting behind a corner often continues along the wall.
+    // Project only the last observed motion, sliding the remaining travel
+    // along the first obstruction. Fade this evidence as the sighting ages.
+    if (Pace>.35 && Ahead<1.5)
+    {
+        FQuakeCTraceResult Along,Floor;
+        const FVector Travel=Going*Ahead;
+        if (!Trace.TraceWorldHull(Up.EndPosition,Up.EndPosition+Travel,PlayerMins,PlayerMaxs,Along,Error)) return false;
+        if (!Along.bStartSolid && !Along.bAllSolid)
+        {
+            FVector Stop=Along.EndPosition;
+            if (Along.Fraction<1.f)
+            {
+                const FVector Remaining=Travel*(1.0-Along.Fraction);
+                const FVector Slide=Remaining-Along.PlaneNormal*FVector::DotProduct(Remaining,Along.PlaneNormal);
+                FQuakeCTraceResult Around;
+                if (!Trace.TraceWorldHull(Stop,Stop+Slide,PlayerMins,PlayerMaxs,Around,Error)) return false;
+                if (!Around.bStartSolid && !Around.bAllSolid) Stop=Around.EndPosition;
+            }
+            if (!Trace.TraceWorldHull(Stop,Stop-FVector(0,0,256),PlayerMins,PlayerMaxs,Floor,Error)) return false;
+            if (!Floor.bStartSolid && !Floor.bAllSolid && Floor.Fraction<1.f && Floor.PlaneNormal.Z>=.7)
+            {
+                bool bHidden=false;
+                if (!Hidden(Floor.EndPosition,bHidden)) return false;
+                if (bHidden) Out.Add({Floor.EndPosition,8.0*Pace*(1.5-Ahead)});
+            }
+        }
+    }
     for (int32 Side=0; Side<12; ++Side)
     {
         const double Angle=Side*UE_PI/6.0;
@@ -82,6 +119,25 @@ bool FQuakeBotBlindFire::Hideouts(const FQuakeCHullTrace& Trace,int32 Entity,con
             // Stopped short by a wall, the further place is the same one.
             if (Across.Fraction<1.f) break;
         }
+    }
+    // A player who ducked behind a corner can step back into the open
+    // during rocket flight. Do not infer a corner from the view cone alone.
+    if (OpeningDistance<160. && Ahead<1.8 && !Out.IsEmpty())
+    {
+        bool bCanPeek=false;
+        for (const FPlace& Place : Out)
+        {
+            if (FVector::Dist(Opening,Place.Origin)>160.) continue;
+            FQuakeCTraceResult Cover;
+            if (!Trace.TraceLine(Eye,Place.Origin,1,Entity,Cover,Error)) return false;
+            if (Cover.Fraction>=1.f || Cover.bStartSolid || Cover.bAllSolid) continue;
+            FQuakeCTraceResult Step;
+            if (!Trace.TraceWorldHull(Place.Origin,Opening,PlayerMins,PlayerMaxs,Step,Error)) return false;
+            if (Step.bStartSolid || Step.bAllSolid || Step.Fraction<1.f) continue;
+            bCanPeek=true;
+            break;
+        }
+        if (bCanPeek) Out.Add({Opening,6.0*(1.8-Ahead)});
     }
     return true;
 }
