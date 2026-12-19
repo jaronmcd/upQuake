@@ -116,6 +116,14 @@ live**, **Light once a texel**, and **Glints**.
 | Worn edges | `r_wornedges` | `0` to `2` |
 | Roundness | `r_reliefround` | `0` square, `1` round, `2` rounder, `3` roundest |
 
+**Stone and brick** use the mortar in the original texture to locate
+individual blocks. Roundness controls how far their edges roll into the
+mortar. Worn edges controls the shape of exposed corners, including chips
+where mortar crosses a corner. Set `r_wornedges 0` to keep the original
+outline. Set `r_reliefjoints 0` to disable the joints as well.
+When the map reaches its wall triangle budget, additional walls still
+use the block shapes for lighting. Collision stays unchanged.
+
 **Auto Color** gives uncolored map lights a tint from nearby fixtures,
 lava, slime and walls. Small patches of glow have less influence than
 a nearby light panel. The slider also controls how much local material

@@ -75,6 +75,7 @@ static int		jointed[4];		// textures whose joints were found, by family
 typedef struct
 {
 	texture_t	*tx;
+	byte		*depth;		// stone profile before SendSlopes builds the mip levels
 	byte		*joints;		// ROW_JOINT | COLUMN_JOINT per texel
 	int			width, height;
 	float		*cuts[2];
@@ -377,6 +378,82 @@ THE RELIEF TEXTURES
 =============================================================================
 */
 
+// Stable across rebuilds, without changing the game's random stream.
+static float WearNoise (unsigned edge, unsigned step)
+{
+	unsigned value = edge * 0x9e3779b9u + step * 0x85ebca6bu + 1u;
+
+	value ^= value >> 16;
+	value *= 0x7feb352du;
+	value ^= value >> 15;
+	return (value & 65535u) / 65535.0f;
+}
+
+// Continuous along an edge even when the BSP splits it into pieces.
+static float StoneNoise (float x, unsigned seed)
+{
+	int i = (int)floorf (x);
+	float t = x - i;
+	t = t * t * (3 - 2 * t);
+	return (1 - t) * WearNoise (seed, i) + t * WearNoise (seed, i + 1);
+}
+
+// Distance to the mortar in either direction along a row or column.
+// The two ramps multiply at a brick corner, rounding it in both axes.
+static float BrickRamp (const byte *line, int stride, int length, int pos, int ramp)
+{
+	int d;
+	float t;
+
+	for (d=1 ; d<ramp && d<length ; d++)
+		if (line[((pos + d) % length)*stride] || line[((pos + length - d) % length)*stride])
+			break;
+	t = d < length ? (float)d / ramp : 1;
+	return t * sqrtf (3 - 2 * t);
+}
+
+// Start each course and each brick at its mortar so the face height
+// carries across texture seams. Darker patches erode the rim. Save the
+// same profile for the wall mesh before SendSlopes builds the mip levels.
+static void StoneHeights (analysis_t *a, int ramp, float *joint, byte *depth)
+{
+	int w = a->width, h = a->height, row, first, y, x, start, k, i, u;
+	float face, rim, dark, height;
+
+	// AnalyzeStone only accepts courses separated by horizontal mortar.
+	for (row=0 ; row<h && !(a->joints[row*w] & ROW_JOINT) ; row++)
+		;
+	for (first=row, k=0 ; k<h ; k++)
+	{
+		y = (first + k) % h;
+		if (a->joints[y*w] & ROW_JOINT)
+			row = y;
+		for (start=0 ; start<w && !a->joints[y*w + start] ; start++)
+			;
+		face = 0.88f;
+		for (x=0 ; x<w ; x++)
+		{
+			u = (start + x) % w;
+			i = y*w + u;
+			if (a->joints[i])
+			{
+				face = 0.76f + 0.24f * WearNoise (row, u);
+				height = 0.30f;
+			}
+			else
+			{
+				dark = bound (0, 1 - a->bright[i] / a->mean, 1);
+				rim = BrickRamp (a->joints + y*w, 1, w, u, ramp)
+					* BrickRamp (a->joints + u, w, h, y, ramp);
+				height = 0.30f + (face - 0.30f) * rim * (1 - dark * (1 - rim));
+			}
+			joint[i] = height;
+			if (depth)
+				depth[i] = (byte)((1 - height) * 255 + 0.5f);
+		}
+	}
+}
+
 /*
 ================
 JointHeights
@@ -549,7 +626,8 @@ static void MakeRelief (texture_t *tx)
 	analysis_t	a;
 	family_t	family;
 	byte		*pixels, *data, *pal;
-	float		*joint = NULL, *height, l;
+	float		*joint, *height, l;
+	byte		*depth = NULL;
 	int			i, n, ramp;
 	GLuint		tex;
 
@@ -590,22 +668,12 @@ static void MakeRelief (texture_t *tx)
 		else if (family == FAMILY_WOOD)
 			FindPlanks (&a);
 	}
-	if (a.joints)
-	{
-		jointed[family]++;
-		ramp = family == FAMILY_STONE ? STONE_RAMP : CRISP_RAMP;
-		ramp = bound (1, (int)(ramp * r_reliefround.value + 0.5f), 16);
-		joint = malloc (n * sizeof(float));
-		if (joint)
-			JointHeights (&a, ramp, joint);
-	}
+	joint = malloc (n * sizeof(float));
 
 	// the brightness height (its square root: darks spread wider), rounded
 	// so a rivet is a dome rather than a texel's noise; the joints', 1 where
 	// there are none
 	height = malloc (n * sizeof(float));
-	if (!joint)
-		joint = malloc (n * sizeof(float));
 	if (!height || !joint)
 	{
 		free (a.bright);
@@ -622,6 +690,20 @@ static void MakeRelief (texture_t *tx)
 			joint[i] = 1;
 	}
 	RoundHeights (height, tx->width, tx->height, bound (0, (int)(r_reliefround.value + 0.5f), 4));
+
+	if (a.joints)
+	{
+		jointed[family]++;
+		ramp = family == FAMILY_STONE ? STONE_RAMP : CRISP_RAMP;
+		ramp = bound (1, (int)(ramp * r_reliefround.value + 0.5f), 16);
+		if (family == FAMILY_STONE)
+		{
+			depth = malloc (n);
+			StoneHeights (&a, ramp, joint, depth);
+		}
+		else
+			JointHeights (&a, ramp, joint);
+	}
 
 	tex = texture_extension_number++;		// as GLQuake names all its textures
 	glBindTexture (GL_TEXTURE_2D, tex);
@@ -657,6 +739,7 @@ static void MakeRelief (texture_t *tx)
 		geometry = &texturejoints[numtexturejoints++];
 		geometry->tx = tx;
 		geometry->joints = a.joints;
+		geometry->depth = depth;
 		geometry->width = a.width;
 		geometry->height = a.height;
 		MakeGrooveCuts (geometry);
@@ -726,7 +809,8 @@ typedef struct
 	float	len;
 	vec3_t	ina, inb;		// across each face from it, in its plane
 	vec3_t	na, nb;			// each face's normal
-	float	t, phase;		// how far onto each face the rounding reaches, before it wanders
+	float	t;				// how far onto each face the rounding reaches, before it wanders
+	float	phase, along;	// offset and direction along the stone edge
 	float	halfangle;		// tan of half the angle between the faces, inside: radius over width
 	family_t	family;
 	chips_t	*chips;			// marks along the edge, NULL if none
@@ -900,7 +984,10 @@ static float RawWidth (corner_t *c, float s)
 	int		k;
 
 	if (c->family == FAMILY_STONE)
-		w = 1 + 0.22f * sinf (s * 0.19f + c->phase) + 0.11f * sinf (s * 0.61f + 2.3f * c->phase);
+	{
+		float x = c->phase + c->along * s;
+		w = 0.50f + 0.92f * StoneNoise (x / 31, 11) + 0.38f * StoneNoise (x / 7, 17);
+	}
 	else if (c->family == FAMILY_WOOD)
 		w = 1 + 0.12f * sinf (s * 0.13f + c->phase);
 	else
@@ -989,17 +1076,6 @@ static void AddChip (chips_t *chips, float s, float depth, float before, float a
 	chips->count++;
 }
 
-// Stable across rebuilds, without changing the game's random stream.
-static float WearNoise (unsigned edge, unsigned step)
-{
-	unsigned value = edge * 0x9e3779b9u + step * 0x85ebca6bu + 1u;
-
-	value ^= value >> 16;
-	value *= 0x7feb352du;
-	value ^= value >> 15;
-	return (value & 65535u) / 65535.0f;
-}
-
 /*
 ================
 FindChips
@@ -1050,10 +1126,9 @@ static void FindChips (msurface_t *s, vec3_t v0, vec3_t dir, float len, int edge
 				if (i == chips->count)
 				{
 					noise = WearNoise (edge, (unsigned)at);
-					half = noise > 0.92f ? 4.5f : 1.8f + noise;
-					AddChip (chips, at, noise > 0.92f ? 1.25f : 0.4f + noise * 0.35f, half, half);
-					AddChip (chips, max (0, at - half), 0.22f, 1, 1.4f);
-					AddChip (chips, min (len, at + half), 0.16f, 1.3f, 0.9f);
+					half = 1.4f + 2.8f * noise;
+					AddChip (chips, at, 0.2f + 1.35f * noise * noise,
+						half * (0.5f + WearNoise (edge, (unsigned)at + 37)), half);
 				}
 			}
 			start = -1;
@@ -1123,6 +1198,16 @@ static void AddCorner (model_t *m, int i, int a, int b, family_t family, float s
 	chips.count = 0;
 	if (family == FAMILY_STONE)
 	{
+		// Give the line a stable direction and offset from the origin.
+		// Parallel corners then wear differently at the same height.
+		vec3_t offset;
+		int axis = fabsf (c->dir[0]) > fabsf (c->dir[1]) ? 0 : 1;
+		if (fabsf (c->dir[2]) > fabsf (c->dir[axis]))
+			axis = 2;
+		c->along = c->dir[axis] < 0 ? -1 : 1;
+		d = DotProduct (c->v0, c->dir);
+		VectorMA (c->v0, -d, c->dir, offset);
+		c->phase = d * c->along + offset[0]*0.73f + offset[1]*1.37f + offset[2]*0.47f;
 		FindChips (sa, c->v0, c->dir, c->len, i, &chips);
 		FindChips (sb, c->v0, c->dir, c->len, i, &chips);
 	}
@@ -1893,7 +1978,7 @@ sphere, each face's exactly where the next corner's on that face is too.
 static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, float *n, float *wear)
 {
 	vec3_t	centre;
-	float	w, r, ref, f, bevel = 0, *at;
+	float	w, r, ref, f, bevel = 0, *at, skew = 0, polish = 1;
 	vec3_t	line, arc, normal;
 	int		k;
 	cap_t	*cp;
@@ -1902,6 +1987,15 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 	r = w * c->halfangle;
 	VectorMA (e, w, c->ina, centre);
 	VectorMA (centre, -r, c->na, centre);
+	if (c->family == FAMILY_STONE && capend < 0)
+	{
+		float x = c->phase + c->along * s;
+		float start = c->cap[0] >= 0 ? c->capped[0] : 0;
+		float end = c->len - (c->cap[1] >= 0 ? c->capped[1] : 0);
+		float fade = bound (0, min (s - start, end - s) / 8, 1);
+		skew = fade * (StoneNoise (x / 15, 29) - 0.5f) * 0.85f;
+		polish = 1 - fade * (0.94f - 0.88f * StoneNoise (x / 9, 41));
+	}
 	if (c->family == FAMILY_METAL && capend < 0)
 	{
 		bevel = 1;
@@ -1954,7 +2048,19 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 				VectorNormalize (n);
 			}
 		}
-		wear[k] = (1 - fabs (2 * f - 1)) * bound (0, w / ref, 1);
+		// Compress one side of the arc along its face. Transform the
+		// normal by the inverse transpose. Shared end rows stay circular.
+		if (skew != 0 && w > 0)
+		{
+			float *axis = skew > 0 ? c->ina : c->inb;
+			float *across = skew > 0 ? c->nb : c->na;
+			float dot = DotProduct (axis, across), amount = fabsf (skew);
+			VectorSubtract (p, e, arc);
+			VectorMA (p, -amount * DotProduct (arc, across) / dot, axis, p);
+			VectorMA (n, amount * DotProduct (n, axis) / ((1 - amount) * dot), across, n);
+			VectorNormalize (n);
+		}
+		wear[k] = polish * (1 - fabs (2 * f - 1)) * bound (0, w / ref, 1);
 	}
 }
 
@@ -2415,10 +2521,20 @@ static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slo
 	y = (y % h + h) % h;
 	nx = (x + 1) % w;
 	ny = (y + 1) % h;
-	a = joints->joints[y*w + x] != 0;
-	b = joints->joints[y*w + nx] != 0;
-	c = joints->joints[ny*w + x] != 0;
-	d = joints->joints[ny*w + nx] != 0;
+	if (joints->depth)
+	{
+		a = joints->depth[y*w + x] / 255.0f;
+		b = joints->depth[y*w + nx] / 255.0f;
+		c = joints->depth[ny*w + x] / 255.0f;
+		d = joints->depth[ny*w + nx] / 255.0f;
+	}
+	else
+	{
+		a = joints->joints[y*w + x] != 0;
+		b = joints->joints[y*w + nx] != 0;
+		c = joints->joints[ny*w + x] != 0;
+		d = joints->joints[ny*w + nx] != 0;
+	}
 	slope[0] = (b - a)*(1 - fy) + (d - c)*fy;
 	slope[1] = (c - a)*(1 - fx) + (d - b)*fx;
 	return a + (b - a)*fx + slope[1]*fy;
@@ -3837,6 +3953,7 @@ static void MakeReliefs (void)
 
 	for (i=0 ; i<numtexturejoints ; i++)
 	{
+		free (texturejoints[i].depth);
 		free (texturejoints[i].joints);
 		free (texturejoints[i].cuts[0]);
 		free (texturejoints[i].cuts[1]);
