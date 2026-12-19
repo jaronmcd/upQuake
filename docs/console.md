@@ -167,6 +167,10 @@ Set `r_bouncemovers 0` to skip the background updates during movement.
 
 ### Liquids
 
+With enhanced liquids on, cutaway views from inside solid geometry tint
+submerged walls and floors, including areas under walkways. The tint uses
+the pool's color and `r_murk` density. It works with caustics off.
+
 | Menu label | Setting | Values |
 | --- | --- | --- |
 | Water | `r_liquids` | Toggle enhanced liquid rendering |

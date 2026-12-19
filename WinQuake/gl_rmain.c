@@ -1957,7 +1957,8 @@ R_Clear
 void R_Clear (void)
 {
 	static int trickframe;
-	qboolean freecam = CL_FreeSpectating ();
+	qboolean freecam = CL_FreeSpectating ()
+		|| (noclip_anglehack && Mod_PointInLeaf (r_refdef.vieworg, cl.worldmodel)->contents == CONTENTS_SOLID);
 	GLbitfield clear = freecam || gl_clear.value ? GL_COLOR_BUFFER_BIT : 0;
 
 	if (r_mirroralpha.value != 1.0)

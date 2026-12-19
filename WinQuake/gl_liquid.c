@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-18 for cutaway water.
 Modified 2026-12-16 and 2026-12-17 for water lighting, texture filtering and surfacing.
 
 This program is free software; you can redistribute it and/or
@@ -150,7 +151,7 @@ typedef struct
 } underwaterface_t;
 
 static underwaterface_t *underfaces;
-static int		numunderfaces;
+static int		numunderfaces, numopenfaces;
 
 // where the water's open to the air, seen from above, OPEN_TEXEL units a
 // texel: the light the caustics gather comes in only there
@@ -807,7 +808,7 @@ void R_DrawLiquids (void)
 	R_WaterLightBake ();		// as soon as the bake's done, before the water's seen
 
 	under = r_viewleaf->contents <= CONTENTS_WATER && R_LiquidMedium (r_viewleaf->contents) >= CONTENTS_LAVA;
-	cutaway = CL_FreeSpectating () && r_viewleaf->contents == CONTENTS_SOLID;
+	cutaway = r_viewleaf->contents == CONTENTS_SOLID;
 	eyekind = LIQUID_WATER;
 	eyein = 0;
 	seenmurk[3] = 0;
@@ -987,13 +988,14 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 	const float		*place, *bodyparams, *watermurk, *box;
 	GLuint			simtex = 0;
 	int				i, j, drawn, body, lastwater = -1;
+	int				count = cutaway ? numunderfaces : numopenfaces;
 	qboolean		alphatest = false;
 
 	strength = cutaway ? 0 : ENHANCED (r_caustics);
-	if (!ENHANCED (r_liquids) || (!cutaway && strength <= 0) || !numunderfaces || !cl.worldmodel)
+	if (!ENHANCED (r_liquids) || (!cutaway && strength <= 0) || !count || !cl.worldmodel)
 		return;
 	drawn = 0;
-	for (i=0, face=underfaces ; i<numunderfaces ; i++, face++)
+	for (i=0, face=underfaces ; i<count ; i++, face++)
 	{
 		s = cl.worldmodel->surfaces + face->face;
 		if (s->visframe != r_framecount)
@@ -1028,6 +1030,11 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 				liquidtexture_t *lt = LiquidTexture (water->texinfo->texture);
 
 				LiquidMurk (lt, SurfaceLight (water, lt->kind), murk);
+				// Side views miss the water film and its colour absorption.
+				// Give even a grey pool a cool scattering tint, once per water face.
+				murk[0] *= 0.78f;
+				murk[1] += 0.065f;
+				murk[2] += 0.10f;
 				watermurk = murk;
 				box = body >= 0 && poolbounds ? poolbounds[body] : NULL;
 				lastwater = face->waterface;
@@ -1062,7 +1069,7 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 		glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		glDisable (GL_BLEND);
 		if (cutaway)
-			glDepthFunc (GL_LEQUAL);	// the free camera uses a freshly cleared depth buffer
+			glDepthFunc (gldepthmin > gldepthmax ? GL_GEQUAL : GL_LEQUAL);
 		if (alphatest)
 			glEnable (GL_ALPHA_TEST);
 		glDepthMask (GL_TRUE);
@@ -1523,6 +1530,33 @@ static void MakeOpenWater (void)
 	Con_DPrintf ("Open water: %i texels of %.0f units, of %i x %i\n", numopen, texel, size[0], size[1]);
 }
 
+// Fully roofed water still scatters light in a cutaway. Choose a nearby
+// surface for its colour and height at map load, never for caustics.
+static const waterlevel_t *NearbyWater (vec3_t p, const waterlevel_t *levels, int count)
+{
+	const waterlevel_t *best = NULL;
+	float nearest = 1e30f;
+	int i;
+
+	for (i=0 ; i<count ; i++)
+	{
+		const waterlevel_t *l = &levels[i];
+		float x, y, z = l->top - p[2], dist;
+
+		if (z <= 0)
+			continue;
+		x = fmaxf (0, fmaxf (l->mins[0] - p[0], p[0] - l->maxs[0]));
+		y = fmaxf (0, fmaxf (l->mins[1] - p[1], p[1] - l->maxs[1]));
+		dist = x*x + y*y + z*z;
+		if (dist < nearest)
+		{
+			nearest = dist;
+			best = l;
+		}
+	}
+	return best;
+}
+
 static void FindUnderwater (void)
 {
 	model_t			*m;
@@ -1532,15 +1566,16 @@ static void FindUnderwater (void)
 	const waterlevel_t *over;
 	float			*v, *normal, sign, mins[3], maxs[3];
 	vec3_t			c, p, q;
-	int				i, j, n, numliquids, corners;
+	int				i, j, n, numliquids, corners, covered;
 
 	free (underfaces);
 	underfaces = NULL;
-	numunderfaces = 0;
+	numopenfaces = numunderfaces = 0;
 	m = cl.worldmodel;
 	if (!m)
 		return;
 	n = m->nummodelsurfaces;
+	covered = n;
 	underfaces = malloc (n * sizeof(*underfaces) + 1);
 	liquids = malloc (n * sizeof(*liquids) + 1);
 	if (!underfaces || !liquids)
@@ -1588,11 +1623,18 @@ static void FindUnderwater (void)
 				VectorMA (q, sign, normal, q);
 				over = OpenOver (q, liquids, numliquids);
 			}
-		if (over)
+		// Store covered faces at the far end until the open set is complete.
+		if (!over)
+		{
+			over = NearbyWater (p, liquids, numliquids);
+			if (over)
+				underfaces[--covered] = (underwaterface_t){i, over->face, over->top};
+		}
+		else
 		{
 			int body = surfbody && over->face < numsurfbody ? surfbody[over->face] : -1;
 
-			underfaces[numunderfaces++] = (underwaterface_t){i, over->face, over->top};
+			underfaces[numopenfaces++] = (underwaterface_t){i, over->face, over->top};
 			if (body >= 0 && poolbounds)
 			{
 				SurfaceBounds (s, mins, maxs);
@@ -1600,9 +1642,11 @@ static void FindUnderwater (void)
 			}
 		}
 	}
+	memmove (underfaces + numopenfaces, underfaces + covered, (n - covered) * sizeof(*underfaces));
+	numunderfaces = numopenfaces + (n - covered);
 	free (liquids);
 	MakeOpenWater ();
-	Con_DPrintf ("%i surfaces under open water\n", numunderfaces);
+	Con_DPrintf ("%i surfaces under open water\n", numopenfaces);
 }
 
 /*
