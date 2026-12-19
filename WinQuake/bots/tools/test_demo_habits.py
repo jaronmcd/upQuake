@@ -2,7 +2,7 @@
 # Licensed under GPL version 2 or later. See LICENSE.
 import unittest
 
-from demo_habits import habits
+from demo_habits import habits, movement
 
 
 def record(name, **changes):
@@ -17,6 +17,16 @@ class HabitsTest(unittest.TestCase):
         rows = [record("A"), record("B", team=True, closing=1), record("C", map="dm4", closing=0),
                 record("A", closing=.8)]
         self.assertEqual(habits(rows, "A"), [1, 1, 0, 1, 1, 1])
+
+    def test_jump_estimates(self):
+        self.assertAlmostEqual(movement([], "A")[0], .06)
+        self.assertEqual(movement([], "A")[1], 1.)
+        sample = dict(kind="nq", team=False, map="dm4", alive_s=600, contact_s=60,
+                      rocket_launches=0, jump_count=30, quick_jumps=0)
+        rows = [dict(sample, player="A", quick_jumps=10, rocket_launches=3), dict(sample, player="B")]
+        quick, detour = movement(rows, "A")
+        self.assertGreater(quick, .06)
+        self.assertLess(detour, 1.)
 
     def test_directions_and_bounds(self):
         rows = [record("A", strafe_reversals=1.5, contact_jumps=100, closing=.9,

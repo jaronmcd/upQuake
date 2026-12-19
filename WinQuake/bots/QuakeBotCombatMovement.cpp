@@ -505,7 +505,10 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     if (!bClear) return true;
     bOutJump=true; ++Hops;
     HopHeldUntil=Time+HopPress;
-    NextHopTime=Time+FMath::Clamp(LogNormal(HopRandom,HopGapMedian,HopGapSpread),.8f,12.f);
+    // Occasionally try again at landing. Hop is called on the ground,
+    // so the next jump still needs a fresh sweep and a safe landing.
+    const bool bFollow=HopRandom.FRand()<Habits.QuickHopChance;
+    NextHopTime=Time+(bFollow ? .45f : FMath::Clamp(LogNormal(HopRandom,HopGapMedian,HopGapSpread),.8f,12.f));
     return true;
 }
 

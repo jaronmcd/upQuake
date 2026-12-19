@@ -33,6 +33,8 @@ struct FQuakeBotHabits
     float RocketScale = 1.f;
     float AmbushScale = 1.f;
     float TimingScale = 1.f;
+    float QuickHopChance = .06f;
+    float DetourScale = 1.f;
     bool operator==(const FQuakeBotHabits&) const = default;
 };
 

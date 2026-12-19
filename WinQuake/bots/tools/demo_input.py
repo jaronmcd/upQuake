@@ -298,7 +298,7 @@ def nq_tracks(label, data, load_map, kind="nq"):
         my_pants = detail.colors.get(me, 0) & 15
         teammates = {s for s, c in detail.colors.items()
                      if s != me and (c & 15) == my_pants and names.get(s, "").strip()}
-        team_game = bool(teammates) and len([n for n in names.values() if n.strip()]) >= 3
+        team_game = kind != "bot" and bool(teammates) and len([n for n in names.values() if n.strip()]) >= 3
 
         class View:
             models = detail.models
@@ -306,6 +306,7 @@ def nq_tracks(label, data, load_map, kind="nq"):
                 return self.models[i - 1] if 0 < i <= len(self.models) else ""
         view = View()
         tr = Track(kind, label, dc.canonical(names.get(me, "")) or "recorder", mapname)
+        tr.team = team_game
         tr.name = qd.plain(names.get(me, ""))
         for i, s in enumerate(samples):
             t, origin, angles, velocity, health, armor, weapon, onground, inwater = s
@@ -438,6 +439,9 @@ def measure(tr):
     row = {"kind": tr.kind, "player": tr.player, "map": tr.map, "demo": tr.label,
            "alive_s": round(alive_time), "contact_s": round(contact_time),
            "rate": float(np.sum(ok) / alive_time)}
+
+    if hasattr(tr, "team"):
+        row["team"] = tr.team
 
     # View: resampled to one rate for every source, so a client drawing more
     # frames than its mouse reports (QuakeWorld's commands alternate moving
@@ -623,6 +627,14 @@ def measure(tr):
     row["jumps_per_min_contact"] = sum(1 for x in jumps if x[1]) / (contact_time / 60) if contact_time > 20 else None
     row["jumps_per_min_free"] = sum(1 for x in jumps if not x[1]) / (free_time / 60) if free_time > 20 else None
     row["launches_per_min"] = sum(1 for x in takeoffs if x[3]) / (alive_time / 60)
+    # High launches include enemy knockback. Require a rocket sound from
+    # the recorder near takeoff before using one as a rocket jump proxy.
+    if tr.kind in ("nq", "bot"):
+        rockets = [t for t, weapon in tr.shots if weapon == "rl"]
+        row["rocket_launches"] = sum(1 for t, _, _, launched in takeoffs if launched
+                                     and any(abs(t - shot) <= .15 for shot in rockets))
+        row["jump_count"] = len(jumps)
+        row["quick_jumps"] = sum(1 for _, _, ground, _ in jumps if ground <= .05)
     if len(jumps) >= 10:
         row["bunny_share"] = sum(1 for x in jumps if x[2] <= 0.05) / len(jumps)
         row["jump_ground_med"] = q([x[2] for x in jumps], .5)

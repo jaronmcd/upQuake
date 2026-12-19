@@ -76,6 +76,7 @@ public:
     // Called between world frames; stages exactly one command for this client.
     bool Think(FString& Error,bool bAllowPlanning=true);
     float GetSkillOverride() const { return SkillOverride; }
+    void SetTacticalMap(const FString& Name) { TacticalMap=Name; }
     void SetStyle(const FQuakeBotStyle& InStyle);
     void SetPersonality(EQuakeBotPersonality InPersonality) { SetStyle(FQuakeBotStyle::FromPersonality(InPersonality)); }
     const FQuakeBotStyle& GetStyle() const { return Style; }
@@ -155,6 +156,11 @@ private:
     uint64 OwnedGeneration = 0;
     FVector LastWishMove = FVector::ZeroVector;
     float SkillOverride=-1.f;
+    FString TacticalMap;
+    float NextPatrol=0.f;
+    float TurnRate=0.f;
+    float Momentum=0.f,PreviousScore=0.f;
+    float NextFeint=0.f,FeintStart=-100.f;
     FQuakeBotStyle Style;
     uint32 AggressivePlans=0;
     const FQuakeBotNavigation& Graph;

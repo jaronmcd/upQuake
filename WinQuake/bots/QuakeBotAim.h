@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 class FQuakeBotAim
 {
 public:
+    void Seed(int32 Entity) { Hand.Initialize(211*Entity+17); }
     void LoseTarget();
     // Predict a constant-velocity intercept, limited to one second. Invalid or
     // unreachable intercepts fall back to the target's current position.
@@ -60,10 +61,12 @@ public:
     // Skill 0..3, finite times and angles. Returns an aim direction and
     // whether reaction time has elapsed and the target is within tolerance.
     bool Update(int32 Target,const FVector& CurrentView,const FVector& Desired,float Time,float Delta,float Skill,
-        FVector& OutView,bool& bReady,FString& Error);
+        FVector& OutView,bool& bReady,FString& Error,uint32 Weapon=0);
 private:
     int32 TargetEntity=INDEX_NONE;
-    float Acquired=0.f;
+    FRandomStream Hand;
+    float Acquired=0.f,Reaction=0.f,NextCorrection=0.f;
+    FVector Bias=FVector::ZeroVector;
     FVector View=FVector::ZeroVector;
     FVector Speed=FVector::ZeroVector;
 };

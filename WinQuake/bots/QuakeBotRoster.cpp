@@ -639,6 +639,7 @@ bool FQuakeBotRoster::FinishClients(int32 Count,TConstArrayView<float> Skills,FS
     for (int32 I=0; I<Count; ++I)
     {
         Clients.Add(MakeUnique<FQuakeBotBrain>(Game,I+2,Graph,Fit,&Teleports,Skills.IsValidIndex(I) ? Skills[I] : -1.f,&Platforms,&SharedNavigation));
+        Clients.Last()->SetTacticalMap(MemoryIdentity.MapName);
         Clients.Last()->SetStyle(StyleFor(SlotCharacters[I],I+2));
     }
     // Whoever cannot have a free point yet arrives from Think instead.
@@ -766,6 +767,7 @@ bool FQuakeBotRoster::Add(FString& Error)
     { Error=TEXT("No native bot slots are available"); return false; }
     if (!ResolveCharacter(Index,Error)) return false;
     Clients.Add(MakeUnique<FQuakeBotBrain>(Game,Entity,Graph,Fit,&Teleports,-1.f,&Platforms,&SharedNavigation));
+    Clients.Last()->SetTacticalMap(MemoryIdentity.MapName);
     Clients.Last()->SetStyle(StyleFor(SlotCharacters[Index],Entity));
     // The bot belongs to the roster at once and takes a spawn point as soon as
     // one is free, which is usually this same frame.
