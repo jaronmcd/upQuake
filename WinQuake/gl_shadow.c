@@ -276,6 +276,17 @@ typedef struct
 	int		size;
 } flashslot_t;
 
+// Track the light independently of the cube used to draw it. Rockets
+// renew their entity key each frame. Unkeyed explosions keep a fixed die time.
+typedef struct
+{
+	int key;
+	float die, strength;
+	qboolean active, wanted;
+} flashhistory_t;
+
+static flashhistory_t flashhistory[MAX_DLIGHTS];
+static double flashtime;
 static flashslot_t	flashes[FLASH_SLOTS];
 static int			numflashslots;		// as many as the texture units allow
 int					r_flashshadowmask;
@@ -424,6 +435,10 @@ void R_ShadowNewMap (void)
 	int			i, k;
 
 	memset (brushcover, 0, sizeof(brushcover));
+	// A rebake can occur after flash selection. Leave this frame's
+	// strengths intact and start fresh at the next selection.
+	for (i=0 ; i<MAX_DLIGHTS ; i++)
+		flashhistory[i].active = false;
 	for (i=0 ; i<SHADOW_CACHE ; i++)
 		cache[i].light = -1;
 	for (i=0 ; i<SHADOW_SLOTS ; i++)
@@ -2200,38 +2215,102 @@ shader with shadows, and the lightmaps leave them out
 void R_ShadowChooseFlashes (void)
 {
 	dlight_t	*dl;
+	flashhistory_t *h;
 	vec3_t		d;
-	float		score[FLASH_SLOTS], s;
-	int			i, k, n = 0;
+	float		score[FLASH_SLOTS], s, step;
+	int			chosen[FLASH_SLOTS], i, k, n = 0;
+	unsigned	continuing = 0;
+	double		dt = cl.time - flashtime;
 
+	flashtime = cl.time;
 	r_flashshadowmask = 0;
-	for (i=0 ; i<FLASH_SLOTS ; i++)
-		flashes[i].index = -1;
 	if (!shadow_ok || !ENHANCED (r_dynshadows) || !ENHANCED (r_flashshadows) || !E_Active () || gl_flashblend.value
 		|| !numflashslots || !cl.worldmodel)
-		return;
-
-	for (i=0, dl=cl_dlights ; i<MAX_DLIGHTS ; i++, dl++)
 	{
+		for (i=0 ; i<FLASH_SLOTS ; i++)
+			flashes[i].index = -1;
+		memset (flashhistory, 0, sizeof(flashhistory));
+		return;
+	}
+
+	for (i=0, dl=cl_dlights, h=flashhistory ; i<MAX_DLIGHTS ; i++, dl++, h++)
+	{
+		qboolean keep = h->wanted;
+		h->wanted = false;
 		if (dl->die < cl.time || dl->radius <= 0)
+		{
+			h->active = false;
 			continue;
+		}
+		if (h->active && dt >= 0 && dt <= 0.1 && h->key == dl->key && (dl->key || h->die == dl->die))
+			continuing |= 1u << i;
+		else
+		{
+			keep = false;
+			h->strength = 0;
+		}
+		h->active = true;
+		h->key = dl->key;
+		h->die = dl->die;
+
 		VectorSubtract (dl->origin, r_refdef.vieworg, d);
 		s = dl->radius / (1 + max (0, Length (d) - dl->radius) / 256);
+		if (keep)
+			s *= 1.15f;	// avoid swapping shadows as similarly bright lights pass
 		if (n < numflashslots || s > score[n-1])
 		{
 			k = n < numflashslots ? n++ : n - 1;
 			while (k > 0 && score[k-1] < s)
 			{
 				score[k] = score[k-1];
-				flashes[k].index = flashes[k-1].index;
+				chosen[k] = chosen[k-1];
 				k--;
 			}
 			score[k] = s;
-			flashes[k].index = i;
+			chosen[k] = i;
 		}
 	}
 	for (i=0 ; i<n ; i++)
-		r_flashshadowmask |= 1 << flashes[i].index;
+		flashhistory[chosen[i]].wanted = true;
+
+	// Fade just the occlusion, keeping each light entirely in the shader
+	// or entirely in the lightmap. Reuse the cube once its shadow is gone.
+	step = bound (0, dt * 25, 1);
+	for (k=0 ; k<numflashslots ; k++)
+	{
+		i = flashes[k].index;
+		if (i < 0)
+			continue;
+		h = &flashhistory[i];
+		if (!(continuing & (1u << i)))
+			flashes[k].index = -1;
+		else
+		{
+			if (!h->wanted)
+				h->strength = max (0, h->strength - step);
+			if (!h->wanted && !h->strength)
+				flashes[k].index = -1;
+			else
+				r_flashshadowmask |= 1u << i;
+		}
+	}
+	for (k=0 ; k<n ; k++)
+	{
+		int slot;
+		i = chosen[k];
+		h = &flashhistory[i];
+		if (!(r_flashshadowmask & (1u << i)))
+		{
+			for (slot=0 ; slot<numflashslots && flashes[slot].index >= 0 ; slot++)
+				;
+			if (slot == numflashslots)
+				continue;
+			flashes[slot].index = i;
+			r_flashshadowmask |= 1u << i;
+		}
+		// A new flash with a free cube starts fully shadowed.
+		h->strength = (continuing & (1u << i)) ? min (1, h->strength + step) : 1;
+	}
 }
 
 static void DrawFlashCube (flashslot_t *fs)
@@ -2513,6 +2592,7 @@ void R_ShadowView (void)
 			VectorCopy (dl->origin, fl[i].pos);
 			fl[i].pos[3] = dl->radius;
 			fl[i].minlight = dl->minlight;
+			fl[i].strength = flashhistory[flashes[i].index].strength;
 			VectorCopy (dl->color, fl[i].color);
 			fl[i].tex = flashes[i].tex;
 		}

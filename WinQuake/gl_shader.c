@@ -411,7 +411,7 @@ static const char *distance_fragment_source =
 // unchanged.
 #define FLASH_LIGHT(i) \
 	"uniform vec4 flpos" #i ";\n" \
-	"uniform vec3 flcol" #i ";\n" \
+	"uniform vec4 flcol" #i ";\n" \
 	"uniform samplerCube flcube" #i ";\n"
 
 // How a still liquid stirs of its own, as a breeze would raise it over a
@@ -702,7 +702,7 @@ static const char *world_fragment_source =
 	// blast against a wall lights the wall almost along it, where a texel of
 	// the cube spans a long way of the wall and its far part shadows itself,
 	// in rings parallel to the edges of the cube's faces.
-	"void Flash (vec4 pos, float minlight, vec3 col, samplerCube c, vec3 p, vec2 g, inout vec4 ql, inout vec3 light)\n"
+	"void Flash (vec4 pos, float minlight, vec4 col, samplerCube c, vec3 p, vec2 g, inout vec4 ql, inout vec3 light)\n"
 	"{\n"
 	"	float pd = dot (pos.xyz, flplane.xyz) - flplane.w;\n"
 	"	float rad = pos.w - abs (pd);\n"
@@ -719,9 +719,9 @@ static const char *world_fragment_source =
 	"		return;\n"
 	"	float texel = 2.0 * distance (pos.xyz, p) / flsize;\n"
 	"	vec3 q = p + flplane.xyz * (pd < 0.0 ? -texel : texel) - pos.xyz;\n"
-	"	float s = Seen (c, q, length (q));\n"
+	"	float s = mix (1.0, Seen (c, q, length (q)), col.a);\n"
 	"	ql += lit * s;\n"
-	"	light += dot (FlashWeights (g), flscale * pow (lit / 128.0, vec4 (2.2)) * s) * col;\n"
+	"	light += dot (FlashWeights (g), flscale * pow (lit / 128.0, vec4 (2.2)) * s) * col.rgb;\n"
 	"}\n"
 	"#endif\n"
 	// how much of light c reaches the point.  The static world's cube is
@@ -2919,7 +2919,7 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 			for (i=0 ; i<FLASH_SLOTS ; i++)
 			{
 				qglUniform4f (p->u_flpos[i], flashes[i].pos[0], flashes[i].pos[1], flashes[i].pos[2], flashes[i].pos[3]);
-				qglUniform3f (p->u_flcol[i], flashes[i].color[0], flashes[i].color[1], flashes[i].color[2]);
+				qglUniform4f (p->u_flcol[i], flashes[i].color[0], flashes[i].color[1], flashes[i].color[2], flashes[i].strength);
 				minlight[i] = flashes[i].minlight;
 				if (flashes[i].pos[3] > 0)
 					flashes_on = true;

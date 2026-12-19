@@ -144,6 +144,12 @@ its source radius plus a one-unit allowance for shadow clipping. When a
 moving surface clears the lamp, the light returns over up to 0.2 seconds.
 Set the radius to `0` for sharper shadows and fewer shadow samples.
 
+With `r_flashshadows` enabled, rockets, muzzle flashes and explosions
+share up to four shadow maps (one on macOS). Close calls favor lights
+already selected. When a stronger light takes over, the outgoing shadow
+fades out and the incoming shadow fades in. The light itself stays on
+for the duration of the effect.
+
 Contact shadows gently darken visible corners and places where objects
 meet the floor or a wall. They use the current view's depth buffer, so
 objects outside the view have no effect. The Full preset sets them to

@@ -247,7 +247,7 @@ typedef struct
 typedef struct
 {
 	float	pos[4];			// origin, radius (0: none)
-	float	minlight;
+	float	minlight, strength;
 	float	color[3];
 	GLuint	tex;
 } glflash_t;
