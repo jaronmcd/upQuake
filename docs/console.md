@@ -16,6 +16,9 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `botmatch 4 dm4 spectate` | Watch the same match. |
 | `cd info` / `cd play 2` | Check which music tracks are available or play track 2. Use `cd stop` to stop playback. |
 
+After a local bot match, `map` restores the previous game mode and player
+limit. Use `changelevel` to take the bots to another map instead.
+
 Bot matches need a map with a deathmatch start. Omit the bot count to use
 `sv_bots`, initially `8`. Set `sv_botmemory` to `0` to ignore learned routes,
 `1` to use existing routes, or `2` to use and save them. The default is `2`.

@@ -86,7 +86,11 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 		changes = "".join (f"unbind {key}\n" for key in CLEARED_BINDINGS)
 		changes += "".join (f'bind {key} "{value}"\n' for key, value in CUSTOM_BINDINGS.items ())
 		changes += "".join (f"{name} {value}\n" for name, value in graphics.items ())
-		commands = (f"developer 1\nhost_maxfps 72\nmap {level}\n{wait}status\n"
+		# A console map after local bots must spawn campaign entities
+		# and allow saves. Exercise the shared server path once.
+		bots = game == "id1" and level == "e1m1" and driver == "dummy" and not gameplay_only
+		match = f"sv_botmemory 0\nbotmatch 1 {level}\n{wait}status\necho leaving bots\n" if bots else ""
+		commands = (f"developer 1\nhost_maxfps 72\n{match}map {level}\n{wait}status\n"
 			f"save {SAVE}\ndisconnect\nload {SAVE}\n{wait}status\n"
 			f"{changes}echo {FINISHED}\ntoggleconsole\nquit\n")
 		folder = install / game
@@ -102,12 +106,22 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 		if problem:
 			return problem, output
 		before, load, after = output.partition ("Loading game from ")
+		if bots:
+			match_log, marker, before = before.partition ("leaving bots")
+			if not marker or "Native deathmatch on " not in match_log or "CL_SignonReply: 4" not in match_log:
+				return "bot match did not start", output
+			if "players: 1 active (1 max)" not in before:
+				return "map after bots kept multiplayer slots", output
 		map_status = f"map:     {level}"
 		save = folder / SAVE
 		if map_status not in before or "CL_SignonReply: 4" not in before:
 			return f"client did not join {level}", output
 		if not save.is_file () or save.stat ().st_size == 0:
 			return f"did not write {SAVE}", output
+		if bots:
+			entities = save.read_bytes ().split (b"}")
+			if not any (b'"classname" "func_button"' in ent and b'"spawnflags" "2048.' in ent for ent in entities):
+				return "map after bots omitted the campaign buttons", output
 		if not load or map_status not in after or "CL_SignonReply: 4" not in after:
 			return f"client did not rejoin {level} after loading {SAVE}", output
 		if FINISHED not in after:

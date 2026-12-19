@@ -360,6 +360,7 @@ void Bot_Shutdown (void);
 void Bot_Frame (void);
 void Bot_MapSpawned (void);
 void Bot_MapEnding (int transition);
+void Bot_ServerStopped (void);
 void Bot_MapCommand (void);
 void Bot_HeardSound (int entity, const char *sample, float volume, float attenuation, const float origin[3]);
 void Bot_MuzzleFlash (int entity);

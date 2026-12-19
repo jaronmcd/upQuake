@@ -3784,9 +3784,8 @@ static void M_GameOptions_Start (void)
 	else if (startbots)
 	{	// sixteen players, every one for themselves (Bot Match has
 		// no rows for the game type or teams, which may be left set)
-		Cvar_SetValue ("coop", 0);
 		Cvar_SetValue ("teamplay", 0);
-		Cbuf_AddText ("maxplayers 16\n");
+		Cbuf_AddText ("listen 1\n");	// botmatch sets the slots after saving the previous game mode
 		Cbuf_AddText (va ("botmatch %i --map %s%s\n", startbots, map, m_botmatchpage && startspectate ? " spectate" : ""));
 		return;
 	}
@@ -4062,10 +4061,9 @@ static void M_Training_Start (void)
 	if (sv.active)
 		Cbuf_AddText ("disconnect\n");
 	Cbuf_AddText ("listen 0\n");
-	Cvar_SetValue ("coop", 0);
 	Cvar_SetValue ("teamplay", 0);
 	Cvar_SetValue ("skill", trainingskill);
-	Cbuf_AddText ("maxplayers 16\n");
+	Cbuf_AddText ("listen 1\n");	// botmatch sets the slots after saving the previous game mode
 	Cbuf_AddText (va ("bottrain %i --map %s %s\n", trainingbots, botmaps[trainingmap].name,
 		Cvar_VariableValue ("sv_trainingcycle") ? "cycle" : "stay"));
 	key_dest = key_game;
