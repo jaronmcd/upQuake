@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
-2026-12-13, 2026-12-15, 2026-12-18.
+2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -706,6 +706,83 @@ void M_Menu_MultiPlayer_f (void)
 }
 
 
+// The large menu type is baked into pictures. Read the indexed originals
+// before the GL renderer replaces their pixels with texture coordinates.
+static qpic_t *M_MenuSource (char *path, int width, int height)
+{
+	qpic_t *src = (qpic_t *)COM_LoadTempFile (path);
+	if (!src || com_filesize < 8 + width * height)
+		return NULL;
+	SwapPic (src);
+	return src->width == width && src->height == height ? src : NULL;
+}
+
+enum { BOT_LABEL_WIDTH = 168, BOT_LABEL_HEIGHT = 20 };
+typedef struct
+{
+	int width, height;
+	byte data[BOT_LABEL_WIDTH * BOT_LABEL_HEIGHT];
+} botlabel_t;
+
+static void M_Letter (botlabel_t *dst, int x, int y, qpic_t *src,
+                      int sx, int sy, int width, int height)
+{
+	int i;
+	for (i = 0; i < height; i++)
+		memcpy (dst->data + (y+i)*dst->width + x,
+		        src->data + (sy+i)*src->width + sx, width);
+}
+
+static qpic_t *M_BotMatchPic (void)
+{
+	static botlabel_t label = {BOT_LABEL_WIDTH, BOT_LABEL_HEIGHT, {0}};
+	static qboolean tried;
+	static qpic_t *cached;
+	botlabel_t *p = &label;
+	qpic_t *src;
+	int i;
+	static const byte bowl[] = {43, 44, 45, 47, 49, 50, 51, 52};
+
+	if (tried)
+		return cached;
+	tried = true; // use plain text for incompatible replacement menus
+	src = M_MenuSource ("gfx/mainmenu.lmp", 240, 112);
+	if (!src)
+		return NULL;
+	memset (p->data, 255, sizeof(p->data));
+	M_Letter (p, 70, 0, src, 1, 21, 22, 17); // M from Multiplayer
+	M_Letter (p, 145, 2, src, 1, 61, 21, 3); // H from Help, in small caps
+	M_Letter (p, 145, 5, src, 1, 66, 21, 6);
+	M_Letter (p, 145, 11, src, 1, 73, 21, 4);
+
+	src = M_MenuSource ("gfx/mp_menu.lmp", 232, 64);
+	if (!src)
+		return NULL;
+
+	// Stack two shortened bowls from the P in Setup to form the B.
+	for (i = 0; i < 8; i++)
+	{
+		M_Letter (p, 1, i, src, 79, bowl[i], 19, 1);
+		M_Letter (p, 1, i+8, src, 79, bowl[i], 19, 1);
+	}
+	M_Letter (p, 1, 7, src, 79, 47, 8, 2);
+	M_Letter (p, 10, 7, src, 88, 51, 6, 1);
+	M_Letter (p, 1, 14, src, 79, 54, 8, 2);
+	M_Letter (p, 21, 2, src, 14, 2, 21, 13); // O from Join
+	M_Letter (p, 43, 2, src, 40, 43, 18, 16); // T from Setup
+	M_Letter (p, 92, 1, src, 71, 1, 19, 14); // A from Join a Game
+	M_Letter (p, 109, 2, src, 40, 43, 18, 16);
+	// Open the O on the right and finish it with the serifs from E.
+	M_Letter (p, 126, 2, src, 14, 2, 12, 13);
+	M_Letter (p, 138, 2, src, 32, 43, 7, 5);
+	M_Letter (p, 138, 10, src, 32, 51, 7, 5);
+	cached = (qpic_t *)p;
+#ifdef GLQUAKE
+	Draw_UploadPic (cached);
+#endif
+	return cached;
+}
+
 void M_MultiPlayer_Draw (void)
 {
 	int		f;
@@ -720,10 +797,11 @@ void M_MultiPlayer_Draw (void)
 
 	M_DrawTransPic (54, 32 + m_multiplayer_cursor * 20,Draw_CachePic( va("gfx/menudot%i.lmp", f+1 ) ) );
 
-	// Bot Match, the row under id's three: there's no picture of it in
-	// the paks, so its name is boxed, level with where a fourth would be
-	M_DrawTextBox (72, 92, 9, 1);
-	M_Print (80, 100, "Bot Match");
+	p = M_BotMatchPic ();
+	if (p)
+		M_DrawTransPic (72, 92, p);
+	else
+		M_Print (74, 96, "Bot Match");
 
 	if (serialAvailable || ipxAvailable || tcpipAvailable)
 		return;
