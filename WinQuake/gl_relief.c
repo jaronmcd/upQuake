@@ -915,7 +915,7 @@ typedef struct
 	float	phase, along;	// offset and direction along the stone edge
 	float	halfangle;		// tan of half the angle between the faces, inside: radius over width
 	family_t	family;
-	qboolean rock;
+	qboolean rock, eroded;
 	chips_t	*chips;			// marks along the edge, NULL if none
 	int		cap[2];			// the cap rounding the end at v0, at v1; -1 none
 	float	capped[2];		// how far along from each end the cap takes over
@@ -1109,6 +1109,14 @@ static float RawWidth (corner_t *c, float s)
 		f = 1 - fabsf (distance) / (distance < 0 ? c->chips->before[k] : c->chips->after[k]);
 		if (f > 0)
 			w += c->chips->depth[k] * f * f * (3 - 2 * f);
+	}
+	// Upright stone corners lose whole patches of their exposed edge.
+	// Keep the chips at the mortar crossings and vary the loss between them.
+	if (c->eroded)
+	{
+		float x = c->phase + c->along * s;
+		float loss = StoneNoise (x / 22, 79);
+		w = min (5, 0.75f * w + 4.2f * loss * loss);
 	}
 	return c->t * w;
 }
@@ -1319,6 +1327,8 @@ static void AddCorner (model_t *m, int i, int a, int b, family_t family, float s
 		d = DotProduct (c->v0, c->dir);
 		VectorMA (c->v0, -d, c->dir, offset);
 		c->rock = IsRock (sa->texinfo->texture) && IsRock (sb->texinfo->texture);
+		c->eroded = !c->rock && fabsf (c->dir[2]) > 0.95f
+			&& Fits (m, sa, c->v0, c->ina, 5 * c->t) && Fits (m, sb, c->v0, c->inb, 5 * c->t);
 		c->phase = d * c->along + offset[0]*0.73f + offset[1]*1.37f + offset[2]*0.47f;
 		FindChips (sa, c->v0, c->dir, c->len, i, &chips);
 		FindChips (sb, c->v0, c->dir, c->len, i, &chips);
