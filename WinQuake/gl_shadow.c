@@ -102,6 +102,7 @@ static PFNGLBINDRENDERBUFFERPROC		qglBindRenderbuffer;
 static PFNGLRENDERBUFFERSTORAGEPROC		qglRenderbufferStorage;
 static PFNGLFRAMEBUFFERRENDERBUFFERPROC	qglFramebufferRenderbuffer;
 static PFNGLCHECKFRAMEBUFFERSTATUSPROC	qglCheckFramebufferStatus;
+static PFNGLCOPYIMAGESUBDATAPROC qglCopyImageSubData;
 static PFNGLFRAMEBUFFERTEXTURELAYERPROC	qglFramebufferTextureLayer;
 static PFNGLTEXIMAGE3DPROC				qglTexImage3D;
 
@@ -346,6 +347,9 @@ void R_ShadowInit (void)
 	qglCheckFramebufferStatus = SDL_GL_GetProcAddress ("glCheckFramebufferStatus");
 	qglFramebufferTextureLayer = SDL_GL_GetProcAddress ("glFramebufferTextureLayer");
 	qglTexImage3D = SDL_GL_GetProcAddress ("glTexImage3D");
+	qglCopyImageSubData = NULL;
+	if (atof (gl_version) >= 4.3 || SDL_GL_ExtensionSupported ("GL_ARB_copy_image"))
+		qglCopyImageSubData = SDL_GL_GetProcAddress ("glCopyImageSubData");
 	// the float and red-green textures are core from OpenGL 3.0, and the
 	// extension list can't be trusted to name them (see GL_Init)
 	shadow_ok = qglGenFramebuffers && qglBindFramebuffer && qglFramebufferTexture2D && qglGenRenderbuffers
@@ -565,11 +569,28 @@ void R_CubeFace (int face, vec3_t origin)
 	FaceMatrix (face, origin);
 }
 
-// whether a sphere (centre relative to the light) reaches into a cube face
-static qboolean InFace (int face, vec3_t c, float r)
+// whether a caster (centre relative to the light) reaches into a cube face
+static qboolean InFace (int face, vec3_t c, caster_t *caster)
 {
 	int		k = face >> 1, j, n;
-	float	s = (face & 1) ? -1 : 1, reach = r * 1.4143f;
+	float	s = (face & 1) ? -1 : 1, reach = caster->radius * 1.4143f;
+
+	// A platform's sphere can reach almost every face. Its box has
+	// support halfsize[k] + halfsize[j] on each diagonal side plane.
+	// Keep the sphere for animated models whose poses can change.
+	if (caster->kind == CAST_ENTITY && caster->e->model->type == mod_brush)
+	{
+		float farthest = s * c[k] + caster->halfsize[k] + 1;
+		if (farthest < 0)
+			return false;
+		for (n=1 ; n<3 ; n++)
+		{
+			j = (k + n) % 3;
+			if (fabsf (c[j]) > farthest + caster->halfsize[j] + 1)
+				return false;
+		}
+		return true;
+	}
 
 	for (n=1 ; n<3 ; n++)
 	{
@@ -599,7 +620,7 @@ static void ReachCasters (vec3_t origin, float radius, entity_t *skip)
 		if ((c->unseen && dist < UNSEEN_NEAREST) || dist > radius + c->radius)
 			continue;
 		for (face=0, faces=0 ; face<6 ; face++)
-			if (InFace (face, d, c->radius))
+			if (InFace (face, d, c))
 				faces |= 1 << face;
 		if (!faces)
 			continue;
@@ -1090,6 +1111,21 @@ static shcache_t *StaticCube (int light, int size, elightinfo_t *li)
 	oldest->size = size;
 	oldest->light = light;
 	oldest->used = r_framecount;
+	// At matching resolution the live atlas already has the same six
+	// R16F faces, including this frame's animated fences. Copy them when
+	// a light enters a slot instead of drawing the whole world again.
+	if (r_livedirect && qglCopyImageSubData && size == cubesize && R_ShadowLive (light))
+	{
+		int row = liverow[light];
+		int x = (row % cubeacross) * 3 * size;
+		int y = (row / cubeacross) * 2 * size;
+
+		for (i=0 ; i<6 ; i++)
+			qglCopyImageSubData (cubeatlas, GL_TEXTURE_2D, 0, x + (i % 3) * size, y + (i / 3) * size, 0,
+				staticarray, GL_TEXTURE_CUBE_MAP_ARRAY, 0, 0, 0, (oldest - cache) * 6 + i, size, size, 1);
+		oldest->animframe = rowanimated[row] ? fenceframe : -1;
+		return oldest;
+	}
 	oldest->animframe = DrawCube (oldest->tex, gl_cubearrays ? oldest - cache : -1,
 		size, li->origin, li->radius, true, NULL, 63) ? fenceframe : -1;
 	return oldest;

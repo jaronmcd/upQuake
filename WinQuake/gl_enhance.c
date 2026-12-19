@@ -2914,53 +2914,97 @@ static qboolean BoxesMeet (float *amins, float *amaxs, float *bmins, float *bmax
 		&& amaxs[1] >= bmins[1] - 1 && amins[2] <= bmaxs[2] + 1 && amaxs[2] >= bmins[2] - 1;
 }
 
-// whether a ray, from p to what it saw of the world, passes where one that
-// moved was or is
-static qboolean RayNearMoved (movedjob_t *job, vec3_t p, vec3_t reach)
+static qboolean RayNearMoved (blocker_t **boxes, int n, vec3_t p, vec3_t reach)
 {
-	blocker_t	*from, *to;
-	int			c;
+	int i;
 
-	for (c=0 ; c<job->numchanged ; c++)
-	{
-		from = &job->from[job->changed[c]];
-		to = &job->to[job->changed[c]];
-		if (SegmentMeetsBox (p, reach, from->mins, from->maxs) || SegmentMeetsBox (p, reach, to->mins, to->maxs))
+	for (i=0 ; i<n ; i++)
+		if (SegmentMeetsBox (p, reach, boxes[i]->mins, boxes[i]->maxs))
 			return true;
-	}
 	return false;
 }
 
-static qboolean BoxNearMoved (movedjob_t *job, float *box)
+// A moving door repeatedly crosses the same rays. The world part of
+// each trace stays fixed until the next bake. Index by the sample's
+// distance entry (one per ray), checking the key on every cache hit.
+// Only the bounce worker accesses this table, and collisions just retrace.
+#define WORLD_RAY_CACHE 65536
+typedef struct
 {
-	blocker_t *from, *to;
-	int c;
+	const unsigned short *key;
+	etrace_t trace;
+	int result;
+} worldray_t;
+
+static worldray_t worldrays[WORLD_RAY_CACHE];
+
+static worldray_t *WorldRay (unsigned short *key, vec3_t p, vec3_t end)
+{
+	unsigned index = (unsigned)(key - seen_pool);
+	worldray_t *ray = &worldrays[index % WORLD_RAY_CACHE];
+
+	if (ray->key != key)
+	{
+		ray->result = TraceToLava (p, end, &ray->trace);
+		ray->key = key;
+	}
+	return ray;
+}
+
+// A surface's seen box includes the start and end of every bounce ray.
+// Filter both snapshots once here, preserving blocker order for ties.
+static int NearbyBlockers (float *box, blocker_t *list, int count, blocker_t *out)
+{
+	int i, n = 0;
+
+	for (i=0 ; i<count ; i++)
+		if (BoxesMeet (box, box + 3, list[i].mins, list[i].maxs))
+			out[n++] = list[i];
+	return n;
+}
+
+// Test only the old and new boxes that overlap this surface's rays.
+static int MovedBoxes (movedjob_t *job, float *box, blocker_t **boxes)
+{
+	int c, n = 0;
+	blocker_t *b;
 
 	for (c=0 ; c<job->numchanged ; c++)
 	{
-		from = &job->from[job->changed[c]];
-		to = &job->to[job->changed[c]];
-		if (BoxesMeet (box, box + 3, from->mins, from->maxs) || BoxesMeet (box, box + 3, to->mins, to->maxs))
-			return true;
+		int idx = job->changed[c];
+		b = &job->to[idx];
+		if (BoxesMeet (box, box + 3, b->mins, b->maxs))
+			boxes[n++] = b;
+		if (idx >= job->fromcount)
+			continue;
+		b = &job->from[idx];
+		if (BoxesMeet (box, box + 3, b->mins, b->maxs))
+			boxes[n++] = b;
 	}
-	return false;
+	return n;
 }
 
 // a world surface's samples, each ray near one that moved traced both ways:
 // what its bounce gains, in a new enh_fade, or NULL for nothing
 static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 {
-	int			size, idx, i, r;
-	vec3_t		normal, tangent, bitangent, dir, end, reach, was, now;
+	int			size, idx, i, n, before, after;
+	vec3_t		normal, tangent, bitangent, dirs[SKY_RAYS], end, reach, was, now;
 	float		*p, *diff = NULL;
 	unsigned short	*seen;
-	etrace_t	tr;
+	blocker_t *boxes[MAX_BLOCKERS*2], from[MAX_BLOCKERS], to[MAX_BLOCKERS];
+	worldray_t *ray;
 
-	if (!BoxNearMoved (job, box))
+	n = MovedBoxes (job, box, boxes);
+	if (!n)
 		return NULL;
 
+	before = NearbyBlockers (box, job->from, job->fromcount, from);
+	after = NearbyBlockers (box, job->to, job->count, to);
 	size = ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);
 	E_SurfaceFrame (surf, normal, tangent, bitangent);
+	for (i=0 ; i<SKY_RAYS ; i++)
+		HemisphereRay (i, normal, tangent, bitangent, dirs[i]);
 	for (idx=0 ; idx<size ; idx++)
 	{
 		p = surf->enh_points + idx * 3;
@@ -2969,16 +3013,15 @@ static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 		{
 			if (!seen[i])
 				continue;		// it began in a wall
-			HemisphereRay (i, normal, tangent, bitangent, dir);
-			SeenEnd (p, dir, seen[i], reach);
+			SeenEnd (p, dirs[i], seen[i], reach);
 			job->looked++;
-			if (!RayNearMoved (job, p, reach))
+			if (!RayNearMoved (boxes, n, p, reach))
 				continue;
 			job->traced++;
-			VectorMA (p, 2048, dir, end);
-			r = TraceToLava (p, end, &tr);
-			RayLight (p, end, r, &tr, job->from, job->fromcount, 0, was);
-			RayLight (p, end, r, &tr, job->to, job->count, 0, now);
+			VectorMA (p, 2048, dirs[i], end);
+			ray = WorldRay (seen + i, p, end);
+			RayLight (p, end, ray->result, &ray->trace, from, before, 0, was);
+			RayLight (p, end, ray->result, &ray->trace, to, after, 0, now);
 			if (VectorCompare (was, now))
 				continue;
 			if (!diff && !(diff = calloc (1 + size * 3, sizeof(float))))
@@ -2996,14 +3039,13 @@ static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 // Include stationary brushes so overlapping doors still block each ray.
 static void MovedSpill (movedjob_t *job, msurface_t *surf, surfreach_t *sr)
 {
-	blocker_t nearby[MAX_BLOCKERS];
-	int i, k, count = 0;
+	blocker_t *boxes[MAX_BLOCKERS*2], nearby[MAX_BLOCKERS];
+	int i, k, count, n;
 
-	if (!BoxNearMoved (job, sr->spillbox))
+	n = MovedBoxes (job, sr->spillbox, boxes);
+	if (!n)
 		return;
-	for (i=0 ; i<job->count ; i++)
-		if (BoxesMeet (sr->spillbox, sr->spillbox + 3, job->to[i].mins, job->to[i].maxs))
-			nearby[count++] = job->to[i];
+	count = NearbyBlockers (sr->spillbox, job->to, job->count, nearby);
 
 	for (i=0 ; i<sr->numspill ; i++)
 	{
@@ -3014,7 +3056,7 @@ static void MovedSpill (movedjob_t *job, msurface_t *surf, surfreach_t *sr)
 
 		for (k=0 ; k<lf->numpoints ; k++)
 		{
-			if (!link->weight[k] || (count > 2 && !RayNearMoved (job, p, lf->points[k])))
+			if (!link->weight[k] || (count > 2 && !RayNearMoved (boxes, n, p, lf->points[k])))
 				continue;
 			if (BlockedBy (p, lf->points[k], 0, nearby, count))
 				mask &= ~(1u << k);
@@ -3108,6 +3150,7 @@ void E_StopWork (void)
 // as the bake has them: each blocker where it starts
 static void MovedReset (void)
 {
+	memset (worldrays, 0, sizeof(worldrays));
 	movedjob.count = numblockers;
 	memcpy (movedjob.to, blockers, numblockers * sizeof(blocker_t));
 	nextsnapshot = 0;
