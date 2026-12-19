@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13.
+2026-12-09, 2026-12-13, 2026-12-18.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1275,13 +1275,16 @@ static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf
 typedef struct
 {
 	int		entnum;
+	int		priority;
 	float	distance;
 } sv_visible_entity_t;
 
-static int SV_CompareEntityDistance (const void *a, const void *b)
+static int SV_CompareEntityUpdates (const void *a, const void *b)
 {
 	const sv_visible_entity_t *ea = a, *eb = b;
 
+	if (ea->priority != eb->priority)
+		return eb->priority - ea->priority;
 	if (ea->distance < eb->distance)
 		return -1;
 	if (ea->distance > eb->distance)
@@ -1304,9 +1307,10 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg, int limit)
 	byte	*pvs;
 	vec3_t	org, delta;
 	int		e, count = 0;
-	qboolean nearest = sv.protocol != PROTOCOL_VERSION && msg->maxsize == NET_DATAGRAM;
+	qboolean limited = msg->maxsize == NET_DATAGRAM;
+	qboolean nearest = sv.protocol != PROTOCOL_VERSION && limited;
 	qboolean freecam = client->spectate == SPECTATE_FREE;
-	qboolean ownfirst = nearest || freecam;
+	qboolean ownfirst = limited || freecam;
 
 	VectorAdd (clent->v.origin, clent->v.view_ofs, org);
 	pvs = SV_FatPVS (org);
@@ -1326,23 +1330,39 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg, int limit)
 		}
 		if ((ownfirst && ent == clent) || !SV_EntityVisibleToClient (ent, clent, player ? NULL : pvs))
 			continue;
-		if (!nearest || player)
+		if (!limited || player)
 		{
 			if (!SV_WriteEntityUpdate (ent, e, ent == clent, msg))
 				return;
 			continue;
 		}
 
-		// Brush models can have an origin far from their actual bounds.
-		// Measure the distance to the nearest point of the linked box.
-		for (int i=0 ; i<3 ; i++)
-			delta[i] = fmaxf (0, fmaxf (ent->v.absmin[i] - org[i], org[i] - ent->v.absmax[i]));
-		visible[count].distance = DotProduct (delta, delta);
+		// Keep moving solids in the packet even behind many nearer pickups.
+		// Include waypoint waits so a train doesn't disappear as it reverses.
+		// Players and incoming projectiles still take precedence.
+		if (e <= svs.maxclients || ent->v.movetype == MOVETYPE_FLYMISSILE
+			|| ent->v.movetype == MOVETYPE_BOUNCE)
+			visible[count].priority = 2;
+		else if (ent->v.movetype == MOVETYPE_PUSH && ent->v.solid == SOLID_BSP
+			&& (ent->v.nextthink > 0 || !VectorCompare (ent->v.velocity, vec3_origin)))
+			visible[count].priority = 1;
+		else
+			visible[count].priority = 0;
+
+		// Keep protocol 15's entity order within each priority. For other
+		// protocols measure from the box, since a brush origin can be remote.
+		visible[count].distance = 0;
+		if (nearest)
+		{
+			for (int i=0 ; i<3 ; i++)
+				delta[i] = fmaxf (0, fmaxf (ent->v.absmin[i] - org[i], org[i] - ent->v.absmax[i]));
+			visible[count].distance = DotProduct (delta, delta);
+		}
 		visible[count++].entnum = e;
 	}
 
-	if (count)
-		qsort (visible, count, sizeof(visible[0]), SV_CompareEntityDistance);
+	if (count && (nearest || count * 18 > msg->maxsize - msg->cursize))
+		qsort (visible, count, sizeof(visible[0]), SV_CompareEntityUpdates);
 	for (e=0 ; e<count ; e++)
 		if (!SV_WriteEntityUpdate (EDICT_NUM(visible[e].entnum), visible[e].entnum, false, msg))
 			return;
