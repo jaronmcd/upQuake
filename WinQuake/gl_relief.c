@@ -412,13 +412,24 @@ static float BrickRamp (const byte *line, int stride, int length, int pos, int r
 	return t * sqrtf (3 - 2 * t);
 }
 
-// Start each course and each brick at its mortar so the face height
-// carries across texture seams. Darker patches erode the rim. Save the
-// same profile for the wall mesh before SendSlopes builds the mip levels.
+// Count an uninterrupted stretch, including blocks crossing a texture seam.
+static int BrickSpan (const byte *line, int stride, int length, int start, int mask)
+{
+	int n;
+
+	for (n=0 ; n<length && !(line[((start+n) % length)*stride] & mask) ; n++)
+		;
+	return n;
+}
+
+// Give each block its own plane, pivoting about its centre. Keep the
+// mortar level and encode signed depth in 1/128 unit steps for the mesh.
+// The shader-only fallback takes its slopes from the same tilted plane.
 static void StoneHeights (analysis_t *a, int ramp, float *joint, byte *depth)
 {
 	int w = a->width, h = a->height, row, first, y, x, start, k, i, u;
-	float face, rim, dark, height;
+	int rows = 0, cols = 0, left = 0, v = 0;
+	float face = 1, lean = 0, pitch = 0, rim, dark, height;
 
 	// AnalyzeStone only accepts courses separated by horizontal mortar.
 	for (row=0 ; row<h && !(a->joints[row*w] & ROW_JOINT) ; row++)
@@ -427,30 +438,46 @@ static void StoneHeights (analysis_t *a, int ramp, float *joint, byte *depth)
 	{
 		y = (first + k) % h;
 		if (a->joints[y*w] & ROW_JOINT)
+		{
 			row = y;
-		for (start=0 ; start<w && !a->joints[y*w + start] ; start++)
-			;
-		face = 0.88f;
+			v = 0;
+			rows = 0;
+		}
+		else if (!rows)
+		{
+			// A column joint can cross the entire course. Count rows
+			// using the horizontal mortar bit alone.
+			rows = BrickSpan (a->joints, w, h, y, ROW_JOINT);
+		}
+		start = BrickSpan (a->joints + y*w, 1, w, 0, COLUMN_JOINT);
 		for (x=0 ; x<w ; x++)
 		{
 			u = (start + x) % w;
 			i = y*w + u;
-			if (a->joints[i])
+			height = 0.30f;
+			if (!a->joints[i])
 			{
-				face = 0.76f + 0.24f * WearNoise (row, u);
-				height = 0.30f;
-			}
-			else
-			{
+				if (!x || a->joints[y*w + (u+w-1) % w])
+				{
+					left = x;
+					cols = BrickSpan (a->joints + y*w, 1, w, u, COLUMN_JOINT);
+					face = 0.74f + 0.54f * WearNoise (row, u);
+					lean = cols == w ? 0 : (WearNoise (row, u + w) - 0.5f) * min (0.54f, 0.032f * cols);
+					pitch = (WearNoise (row, u + 2*w) - 0.5f) * min (0.42f, 0.038f * rows);
+				}
 				dark = bound (0, 1 - a->bright[i] / a->mean, 1);
 				rim = BrickRamp (a->joints + y*w, 1, w, u, ramp)
 					* BrickRamp (a->joints + u, w, h, y, ramp);
-				height = 0.30f + (face - 0.30f) * rim * (1 - dark * (1 - rim));
+				height = face + lean * ((x-left+0.5f)/cols - 0.5f)
+					+ pitch * ((v+0.5f)/rows - 0.5f);
+				height = 0.30f + (height - 0.30f) * rim * (1 - dark * (1 - rim));
 			}
 			joint[i] = height;
 			if (depth)
-				depth[i] = (byte)((1 - height) * 255 + 0.5f);
+				depth[i] = (byte)(128 + (1 - height) * 128 + 0.5f);
 		}
+		if (rows)
+			v++;
 	}
 }
 
@@ -584,7 +611,30 @@ static void SendSlopes (float *height, float *joint, int w, int h, byte *data)
 	}
 }
 
-// Place grid lines at texel centers either side of each joint boundary.
+// One valley per mortar run and a shoulder on each adjacent block.
+// Sample far enough onto the face to retain its tilt on the coarse mesh.
+static void BrickCuts (const byte *line, int stride, int length, int bit, byte *used)
+{
+	int i, n, j;
+
+	for (i=0 ; i<length ; i++)
+	{
+		if (!(line[i*stride] & bit) || (line[((i+length-1) % length)*stride] & bit))
+			continue;
+		for (n=1 ; n<length && (line[((i+n) % length)*stride] & bit) ; n++)
+			;
+		used[(i+n/2) % length] = 1;
+		j = (i+n) % length;
+		n = BrickSpan (line, stride, length, j, bit);
+		if (n)
+		{
+			int inset = min (2, (n-1)/2);
+			used[(j+inset) % length] = 1;
+			used[(j+n-1-inset) % length] = 1;
+		}
+	}
+}
+
 static void MakeGrooveCuts (texturejoints_t *joints)
 {
 	int w = joints->width, h = joints->height, x, y, axis, i, n;
@@ -592,17 +642,27 @@ static void MakeGrooveCuts (texturejoints_t *joints)
 
 	if (!used)
 		Sys_Error ("MakeGrooveCuts: out of memory");
-	for (y=0 ; y<h ; y++)
-		for (x=0 ; x<w ; x++)
-		{
-			qboolean low = joints->joints[y*w + x] != 0;
-			int left = (x + w - 1) % w, above = (y + h - 1) % h;
+	if (joints->depth)
+	{
+		// Horizontal mortar crosses every column.
+		BrickCuts (joints->joints, w, h, ROW_JOINT, used + w);
+		for (y=0 ; y<h ; y++)
+			BrickCuts (joints->joints + y*w, 1, w, COLUMN_JOINT, used);
+	}
+	else
+	{
+		for (y=0 ; y<h ; y++)
+			for (x=0 ; x<w ; x++)
+			{
+				qboolean low = joints->joints[y*w + x] != 0;
+				int left = (x + w - 1) % w, above = (y + h - 1) % h;
 
-			if (low != (joints->joints[y*w + left] != 0))
-				used[x] = used[left] = 1;
-			if (low != (joints->joints[above*w + x] != 0))
-				used[w + y] = used[w + above] = 1;
-		}
+				if (low != (joints->joints[y*w + left] != 0))
+					used[x] = used[left] = 1;
+				if (low != (joints->joints[above*w + x] != 0))
+					used[w + y] = used[w + above] = 1;
+			}
+	}
 	for (axis=0 ; axis<2 ; axis++)
 	{
 		byte *marked = axis ? used + w : used;
@@ -986,7 +1046,10 @@ static float RawWidth (corner_t *c, float s)
 	if (c->family == FAMILY_STONE)
 	{
 		float x = c->phase + c->along * s;
-		w = 0.50f + 0.92f * StoneNoise (x / 31, 11) + 0.38f * StoneNoise (x / 7, 17);
+		// Broad missing patches span several courses. Reuse the existing
+		// rows along the edge, including those on unjointed ledges.
+		float loss = StoneNoise (x / 38, 61) - 0.48f;
+		w = 0.50f + 3.2f * max (0, loss) + 0.92f * StoneNoise (x / 31, 11) + 0.38f * StoneNoise (x / 7, 17);
 	}
 	else if (c->family == FAMILY_WOOD)
 		w = 1 + 0.12f * sinf (s * 0.13f + c->phase);
@@ -1126,7 +1189,7 @@ static void FindChips (msurface_t *s, vec3_t v0, vec3_t dir, float len, int edge
 				if (i == chips->count)
 				{
 					noise = WearNoise (edge, (unsigned)at);
-					half = 1.4f + 2.8f * noise;
+					half = 1.4f + 2.8f * noise + (noise > 0.84f ? 5.0f : 0);
 					AddChip (chips, at, 0.2f + 1.35f * noise * noise,
 						half * (0.5f + WearNoise (edge, (unsigned)at + 37)), half);
 				}
@@ -1994,6 +2057,10 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 		float end = c->len - (c->cap[1] >= 0 ? c->capped[1] : 0);
 		float fade = bound (0, min (s - start, end - s) / 8, 1);
 		skew = fade * (StoneNoise (x / 15, 29) - 0.5f) * 0.85f;
+		// A deep break exposes a flatter facet through the rounded edge.
+		bevel = fade * bound (0, (w / ref - 1.25f) * 0.56f, 0.86f);
+		if (bevel > 0)
+			ArcNormal (c->na, c->nb, 0.5f, normal);
 		polish = 1 - fade * (0.94f - 0.88f * StoneNoise (x / 9, 41));
 	}
 	if (c->family == FAMILY_METAL && capend < 0)
@@ -2509,6 +2576,16 @@ static float GroovePosition (const double uv[2], const grooveedge_t *outline, in
 	return (float) sqrt (limit * (1.0 / 2.25));
 }
 
+static float BrickDepth (const texturejoints_t *joints, int x, int y, float fx, float fy)
+{
+	int w = joints->width, nx = (x+1) % w, ny = (y+1) % joints->height;
+	const byte *z = joints->depth;
+	float a = (1-fx)*z[y*w+x] + fx*z[y*w+nx];
+	float b = (1-fx)*z[ny*w+x] + fx*z[ny*w+nx];
+
+	return ((1-fy)*a + fy*b - 128) / 128.0f;
+}
+
 static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slope[2])
 {
 	int w = joints->width, h = joints->height;
@@ -2523,10 +2600,11 @@ static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slo
 	ny = (y + 1) % h;
 	if (joints->depth)
 	{
-		a = joints->depth[y*w + x] / 255.0f;
-		b = joints->depth[y*w + nx] / 255.0f;
-		c = joints->depth[ny*w + x] / 255.0f;
-		d = joints->depth[ny*w + nx] / 255.0f;
+		// At a texel centre either adjacent cell could own the vertex.
+		// Blend their slopes so the bottom of a joint stays centred.
+		slope[0] = 0.5f * (BrickDepth (joints, nx, y, fx, fy) - BrickDepth (joints, (x+w-1)%w, y, fx, fy));
+		slope[1] = 0.5f * (BrickDepth (joints, x, ny, fx, fy) - BrickDepth (joints, x, (y+h-1)%h, fx, fy));
+		return BrickDepth (joints, x, y, fx, fy);
 	}
 	else
 	{
@@ -2580,20 +2658,23 @@ static int AddGrooveVertex (meshbuild_t *mb, model_t *m, msurface_t *s, vec3_t n
 	depth = GrooveDepth (joints, uv, slope) * margin;
 	VectorCopy (base, xyz);
 	VectorCopy (normal, n);
-	for (k=0 ; depth > 0.0625f && k<4 ; k++)
+	for (k=0 ; fabsf (depth) > 0.0625f && k<4 ; k++)
 	{
 		VectorMA (base, -depth, normal, xyz);
-		if (Mod_PointInLeaf (xyz, m)->contents == CONTENTS_SOLID)
+		if (Mod_PointInLeaf (xyz, m)->contents == (depth > 0 ? CONTENTS_SOLID : CONTENTS_EMPTY))
 			break;
 		depth *= 0.5f;
 	}
-	if (k == 4 || depth <= 0.0625f)
+	qboolean displaced = k < 4 && fabsf (depth) > 0.0625f;
+	if (displaced)
+		*recessed = true;
+	else
 	{
 		VectorCopy (base, xyz);
 	}
-	else
+	// A tilted block can cross the wall plane without becoming flat.
+	if (displaced || (joints->depth && !k))
 	{
-		*recessed = true;
 		VectorMA (n, margin * slope[0], tangent[0], n);
 		VectorMA (n, margin * slope[1], tangent[1], n);
 		VectorNormalize (n);
