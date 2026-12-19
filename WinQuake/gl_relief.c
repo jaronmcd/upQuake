@@ -55,6 +55,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 cvar_t	r_relief = {"r_relief", "1", true};			// how strongly brightness stands proud (0 off)
 cvar_t	r_reliefjoints = {"r_reliefjoints", "1", true};	// how deep joints between blocks, plates and planks sit (0 off)
 cvar_t	r_wornedges = {"r_wornedges", "0.5", true};	// how far outside corners are worn round (0 off)
+static cvar_t r_rockrelief = {"r_rockrelief", "1", true};
 cvar_t	r_reliefround = {"r_reliefround", "1", true};	// how round: joints' edges, and bumps smoothed (0 square, rebuilds)
 
 #define	ROW_JOINT	1
@@ -71,13 +72,14 @@ cvar_t	r_reliefround = {"r_reliefround", "1", true};	// how round: joints' edges
 static GLuint	*reliefs;		// the textures made, to free on the next map
 static int		jointed[4];		// textures whose joints were found, by family
 
-// Stone and metal joints, kept for cutting the wall mesh and its worn edges.
+// Rock profiles and stone and metal joints, kept for cutting the wall mesh and its worn edges.
 typedef struct
 {
 	texture_t	*tx;
 	byte		*depth;		// stone profile before SendSlopes builds the mip levels
 	byte		*joints;		// ROW_JOINT | COLUMN_JOINT per texel
 	int			width, height;
+	qboolean	rock;
 	float		*cuts[2];
 	int			numcuts[2];
 } texturejoints_t;
@@ -687,6 +689,28 @@ static void MakeGrooveCuts (texturejoints_t *joints)
 	free (used);
 }
 
+static qboolean IsRock (texture_t *tx)
+{
+	return !Q_strncasecmp (tx->name, "rock", 4) && COM_TextureFamily (tx->name) == FAMILY_STONE;
+}
+
+// One unevenly spaced cut per cell, repeating with the original artwork.
+static void MakeRockCuts (texturejoints_t *geometry)
+{
+	int axis, i;
+	for (axis=0 ; axis<2 ; axis++)
+	{
+		int period = axis ? geometry->height : geometry->width;
+		int count = max (1, period / 16);
+		geometry->numcuts[axis] = count;
+		geometry->cuts[axis] = malloc (count * sizeof(float));
+		if (!geometry->cuts[axis])
+			Sys_Error ("MakeRockCuts: out of memory");
+		for (i=0 ; i<count ; i++)
+			geometry->cuts[axis][i] = (i + 0.2f + 0.6f * WearNoise (axis + 93, i)) * period / count;
+	}
+}
+
 static void MakeRelief (texture_t *tx)
 {
 	analysis_t	a;
@@ -770,6 +794,14 @@ static void MakeRelief (texture_t *tx)
 		else
 			JointHeights (&a, ramp, joint);
 	}
+	else if (a.mean >= 1 && IsRock (tx))
+	{
+		float mean = sqrtf (a.mean / 255);
+		depth = malloc (n);
+		if (depth)
+			for (i=0 ; i<n ; i++)
+				depth[i] = 255 * bound (0, 0.5f + 1.4f * (mean - height[i]) / mean, 1);
+	}
 
 	tex = texture_extension_number++;		// as GLQuake names all its textures
 	glBindTexture (GL_TEXTURE_2D, tex);
@@ -791,7 +823,7 @@ static void MakeRelief (texture_t *tx)
 	if (reliefs)
 		reliefs[numreliefs++] = tex;
 
-	if (a.joints && (family == FAMILY_STONE || family == FAMILY_METAL))
+	if (depth || (a.joints && (family == FAMILY_STONE || family == FAMILY_METAL)))
 	{
 		texturejoints_t *geometry;
 
@@ -808,7 +840,11 @@ static void MakeRelief (texture_t *tx)
 		geometry->depth = depth;
 		geometry->width = a.width;
 		geometry->height = a.height;
-		MakeGrooveCuts (geometry);
+		geometry->rock = !a.joints;
+		if (geometry->rock)
+			MakeRockCuts (geometry);
+		else
+			MakeGrooveCuts (geometry);
 		a.joints = NULL;
 	}
 
@@ -879,6 +915,7 @@ typedef struct
 	float	phase, along;	// offset and direction along the stone edge
 	float	halfangle;		// tan of half the angle between the faces, inside: radius over width
 	family_t	family;
+	qboolean rock;
 	chips_t	*chips;			// marks along the edge, NULL if none
 	int		cap[2];			// the cap rounding the end at v0, at v1; -1 none
 	float	capped[2];		// how far along from each end the cap takes over
@@ -946,6 +983,7 @@ static wornmesh_t	**meshes;		// per world surface, what it was given
 static int			nummeshes;
 static float		builtworn = -1;		// r_wornedges as built
 static qboolean	builtgrooves;
+static float builtrock;
 
 // edges by their two points, either way round: the BSP gives an edge to two
 // faces at most, and a third along the same two points gets another
@@ -1058,6 +1096,8 @@ static float RawWidth (corner_t *c, float s)
 		// rows along the edge, including those on unjointed ledges.
 		float loss = StoneNoise (x / 38, 61) - 0.48f;
 		w = 0.50f + 3.2f * max (0, loss) + 0.92f * StoneNoise (x / 31, 11) + 0.38f * StoneNoise (x / 7, 17);
+		if (c->rock)
+			w += builtrock * fabsf (StoneNoise (x / 24, 47) - 0.5f) * 2.4f;
 	}
 	else if (c->family == FAMILY_WOOD)
 		w = 1 + 0.12f * sinf (s * 0.13f + c->phase);
@@ -1168,7 +1208,7 @@ static void FindChips (msurface_t *s, vec3_t v0, vec3_t dir, float len, int edge
 	for (i=0 ; i<numtexturejoints ; i++)
 		if (texturejoints[i].tx == tex->texture)
 			sj = &texturejoints[i];
-	if (!sj)
+	if (!sj || sj->rock)
 		return;
 	for (x=0.5f ; x<=len + 0.5f ; x+=1)
 	{
@@ -1278,6 +1318,7 @@ static void AddCorner (model_t *m, int i, int a, int b, family_t family, float s
 		c->along = c->dir[axis] < 0 ? -1 : 1;
 		d = DotProduct (c->v0, c->dir);
 		VectorMA (c->v0, -d, c->dir, offset);
+		c->rock = IsRock (sa->texinfo->texture) && IsRock (sb->texinfo->texture);
 		c->phase = d * c->along + offset[0]*0.73f + offset[1]*1.37f + offset[2]*0.47f;
 		FindChips (sa, c->v0, c->dir, c->len, i, &chips);
 		FindChips (sb, c->v0, c->dir, c->len, i, &chips);
@@ -2562,9 +2603,11 @@ static texturejoints_t *WallJoints (msurface_t *s)
 {
 	int i;
 	family_t family;
+	float vertical = fabsf (s->plane->normal[2]);
 
-	if (ENHANCED (r_reliefjoints) <= 0 || fabsf (s->plane->normal[2]) >= 0.5f
-		|| (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER)))
+	if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER))
+		return NULL;
+	if (IsRock (s->texinfo->texture) ? (!builtrock || vertical >= 0.92f) : (!builtgrooves || vertical >= 0.5f))
 		return NULL;
 	family = WearFamily (s->texinfo->texture);
 	if (family != FAMILY_STONE && family != FAMILY_METAL)
@@ -2628,9 +2671,9 @@ static int GrooveClip (const groovevert_t *in, int count, groovevert_t *out, int
 // Leave the polygon's perimeter at its original height. Its neighboring
 // walls and worn bevels share that edge.
 static float GroovePosition (const double uv[2], const grooveedge_t *outline, int count,
-	const grooveplane_t *plane, vec3_t xyz)
+	const grooveplane_t *plane, float fade, vec3_t xyz)
 {
-	double u, v, x, y, along, minspan = 0, limit = 2.25, length, distance;
+	double u, v, x, y, along, minspan = 0, limit = fade * fade, length, distance;
 	int i, j, from = 0, to = 0, k;
 	const float *a, *b;
 
@@ -2664,10 +2707,10 @@ static float GroovePosition (const double uv[2], const grooveedge_t *outline, in
 	}
 	for (k=0 ; k<3 ; k++)
 		xyz[k] = plane->origin[k] + uv[0] * plane->step[0][k] + uv[1] * plane->step[1][k];
-	return (float) sqrt (limit * (1.0 / 2.25));
+	return (float) sqrt (limit / (fade * fade));
 }
 
-static float BrickDepth (const texturejoints_t *joints, int x, int y, float fx, float fy)
+static float ProfileDepth (const texturejoints_t *joints, int x, int y, float fx, float fy)
 {
 	int w = joints->width, nx = (x+1) % w, ny = (y+1) % joints->height;
 	const byte *z = joints->depth;
@@ -2675,6 +2718,21 @@ static float BrickDepth (const texturejoints_t *joints, int x, int y, float fx, 
 	float b = (1-fx)*z[ny*w+x] + fx*z[ny*w+nx];
 
 	return ((1-fy)*a + fy*b) / 255.0f;
+}
+
+// Two oblique fracture directions in world space break up the texture repeat.
+// The dark streaks in the rock carry most of the depth.
+static float RockDepth (const texturejoints_t *joints, double u, double v, vec3_t p)
+{
+	int w = joints->width, h = joints->height;
+	int x = (int) floor (u), y = (int) floor (v);
+	float fx = u - x, fy = v - y;
+	float a = (0.61f*p[0] + 0.43f*p[1] + p[2]) / 79;
+	float b = (p[0] - 0.87f*p[1] - 0.35f*p[2]) / 57;
+	float ridge = min (fabsf (a - floorf (a) - 0.5f), fabsf (b - floorf (b) - 0.5f));
+	x = (x % w + w) % w;
+	y = (y % h + h) % h;
+	return builtrock * (3.8f * ProfileDepth (joints, x, y, fx, fy) + 4 * ridge);
 }
 
 static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slope[2])
@@ -2693,9 +2751,9 @@ static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slo
 	{
 		// At a texel centre either adjacent cell could own the vertex.
 		// Blend their slopes so the bottom of a joint stays centred.
-		slope[0] = 0.5f * (BrickDepth (joints, nx, y, fx, fy) - BrickDepth (joints, (x+w-1)%w, y, fx, fy));
-		slope[1] = 0.5f * (BrickDepth (joints, x, ny, fx, fy) - BrickDepth (joints, x, (y+h-1)%h, fx, fy));
-		return BrickDepth (joints, x, y, fx, fy);
+		slope[0] = 0.5f * (ProfileDepth (joints, nx, y, fx, fy) - ProfileDepth (joints, (x+w-1)%w, y, fx, fy));
+		slope[1] = 0.5f * (ProfileDepth (joints, x, ny, fx, fy) - ProfileDepth (joints, x, (y+h-1)%h, fx, fy));
+		return ProfileDepth (joints, x, y, fx, fy);
 	}
 	else
 	{
@@ -2745,8 +2803,26 @@ static int AddGrooveVertex (meshbuild_t *mb, model_t *m, msurface_t *s, vec3_t n
 					&& fabs (st[1]*joints->height - uv[1]) <= 0.00024)
 					return next - 1;
 			}
-	margin = GroovePosition (uv, outline, count, plane, base);
-	depth = GrooveDepth (joints, uv, slope) * margin;
+	margin = GroovePosition (uv, outline, count, plane, joints->rock ? 12 : 1.5f, base);
+	if (joints->rock)
+	{
+		// Sample the tilt at the scale of the facets. Fine grain stays in the shader.
+		double x = uv[0] - 0.5, y = uv[1] - 0.5;
+		depth = RockDepth (joints, x, y, base) * margin;
+		for (i=0 ; i<2 ; i++)
+		{
+			vec3_t lo, hi;
+			int dx = i ? 0 : 7, dy = i ? 7 : 0;
+			for (j=0 ; j<3 ; j++)
+			{
+				lo[j] = base[j] - 7 * plane->step[i][j];
+				hi[j] = base[j] + 7 * plane->step[i][j];
+			}
+			slope[i] = (RockDepth (joints, x+dx, y+dy, hi) - RockDepth (joints, x-dx, y-dy, lo)) / 14;
+		}
+	}
+	else
+		depth = GrooveDepth (joints, uv, slope) * margin;
 	VectorCopy (base, xyz);
 	VectorCopy (normal, n);
 	for (k=0 ; depth > 0.0625f && k<4 ; k++)
@@ -3850,8 +3926,9 @@ static void BuildWorn (qboolean newmap)
 			m->surfaces[i].worn = NULL;
 	FreeWorn ();
 	builtworn = ENHANCED (r_wornedges);
+	builtrock = bound (0, ENHANCED (r_rockrelief), 2);
 	builtgrooves = ENHANCED (r_reliefjoints) > 0;
-	if (!m || !m->numedges || (builtworn <= 0 && !builtgrooves))
+	if (!m || !m->numedges || (builtworn <= 0 && !builtgrooves && !builtrock))
 		return;
 
 	first = malloc (m->numedges * sizeof(int));
@@ -4037,24 +4114,32 @@ static void BuildWorn (qboolean newmap)
 	}
 
 	// Fit the grooves after the shared outlines have settled.
-	groovebudget.remaining = MAX_GROOVE_MAP_TRIS;
+	// Reserve at most a quarter for cliffs. Unused space returns to masonry.
+	groovebudget.remaining = 0;
 	groovebudget.limited = 0;
-	for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
+	for (pass = builtrock ? 0 : 1 ; pass<2 ; pass++)
 	{
-		grooves = owner[i] ? NULL : WallJoints (s);
-		if (!grooves)
-			continue;
-		if (!groovebudget.remaining)
+		int share = builtrock ? MAX_GROOVE_MAP_TRIS / 4 : 0;
+		groovebudget.remaining += pass ? MAX_GROOVE_MAP_TRIS - share : share;
+		for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
 		{
-			groovebudget.limited++;
-			continue;
+			grooves = owner[i] ? NULL : WallJoints (s);
+			if (!grooves || grooves->rock != (pass == 0))
+				continue;
+			if (!groovebudget.remaining)
+			{
+				groovebudget.limited++;
+				continue;
+			}
+			recessed = FaceMesh (m, i, grooves, false, &groovebudget);
+			if (recessed)
+			{
+				FreeFaceMesh (meshes[i]);
+				meshes[i] = recessed;
+			}
 		}
-		recessed = FaceMesh (m, i, grooves, false, &groovebudget);
-		if (recessed)
-		{
-			FreeFaceMesh (meshes[i]);
-			meshes[i] = recessed;
-		}
+		if (!pass && groovebudget.remaining < share)
+			Con_DPrintf ("Rock relief: %i added triangles\n", share - groovebudget.remaining);
 	}
 
 	meshed = 0;
@@ -4076,7 +4161,7 @@ static void BuildWorn (qboolean newmap)
 		k += meshes[i] && meshes[i]->recessed;
 	Con_DPrintf ("Worn edges: %i corners, %i chips or nicks, %i caps, %i points where they run on, %i faces, %i recessed walls\n",
 		numcorners, numchips, numcaps, joints, meshed, k);
-	if (builtgrooves)
+	if (builtgrooves || builtrock)
 		Con_DPrintf ("Wall recesses: %i added triangles, %i candidates skipped at the geometry limit\n",
 			MAX_GROOVE_MAP_TRIS - groovebudget.remaining, groovebudget.limited);
 	FreeFacesAbout ();
@@ -4101,7 +4186,9 @@ go off or on)
 */
 static void R_WornFrame (qboolean changed)
 {
-	if (cl.worldmodel && ((changed && builtgrooves) || ENHANCED (r_wornedges) != builtworn || (ENHANCED (r_reliefjoints) > 0) != builtgrooves))
+	if (cl.worldmodel && ((changed && (builtgrooves || builtrock))
+		|| bound (0, ENHANCED (r_rockrelief), 2) != builtrock
+		|| ENHANCED (r_wornedges) != builtworn || (ENHANCED (r_reliefjoints) > 0) != builtgrooves))
 	{
 		BuildWorn (false);
 		R_ShadowNewMap ();
@@ -4176,6 +4263,7 @@ void R_ReliefInit (void)
 	Cvar_RegisterVariable (&r_relief);
 	Cvar_RegisterVariable (&r_reliefjoints);
 	Cvar_RegisterVariable (&r_reliefround);
+	Cvar_RegisterVariable (&r_rockrelief);
 	Cvar_RegisterVariable (&r_wornedges);
 	Cmd_AddCommand ("r_worncheck", R_WornCheck_f);
 }

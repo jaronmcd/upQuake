@@ -117,6 +117,7 @@ live**, **Light once a texel**, and **Glints**.
 | Relief | `r_relief` | `0` to `2` |
 | Joint relief | `r_reliefjoints` | `0` to `2` |
 | Worn edges | `r_wornedges` | `0` to `2` |
+| Rock relief | `r_rockrelief` | `0` off, `1` default, `2` deeper |
 | Roundness | `r_reliefround` | `0` square, `1` round, `2` rounder, `3` roundest |
 
 **Stone and brick** use the mortar in the original texture to locate
@@ -127,6 +128,12 @@ on exposed corners and ledges. Set `r_wornedges 0` to keep the original
 outline. Set `r_reliefjoints 0` to disable the joints as well.
 When the map reaches its wall triangle budget, additional walls still
 use the block shapes for lighting. Collision stays unchanged.
+
+**Rock relief** follows dark veins in rock textures on steep, dry walls.
+It cuts shallow facets into the surface and varies the width of worn
+rock corners. Set `r_rockrelief 0` to keep only the usual edge wear.
+Cliffs can use up to a quarter of the existing wall triangle budget.
+Changing the setting rebuilds the geometry and shadows.
 
 **Auto Color** gives uncolored map lights a tint from nearby fixtures,
 lava, slime and walls. Small patches of glow have less influence than
