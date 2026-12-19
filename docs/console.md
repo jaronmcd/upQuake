@@ -138,8 +138,10 @@ meet the floor or a wall. They use the current view's depth buffer, so
 objects outside the view have no effect. The Full preset sets them to
 `1` and Balanced turns them off to save GPU time.
 
-With live lighting, highlights and texture relief on moving surfaces follow
-the lights that reach them. With Bounce off doors enabled, reflected light
+With Every light live enabled, lights close to moving surfaces get priority
+for dynamic shadows, even when viewed from a distance. Highlights and
+texture relief on moving surfaces follow the lights that reach them.
+With Bounce off doors enabled, reflected light
 on sliding doors, lifts and nearby walls blends as they move. Rotating
 surfaces keep their baked reflected light. Set `r_bouncemovers 0` to skip
 the background updates during movement.

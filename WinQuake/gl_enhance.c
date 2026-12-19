@@ -2763,8 +2763,8 @@ bounce and faded in. Translated faces sample the room as they travel
 =============================================================================
 */
 
-#define	MOVED_INTERVAL	0.125	// at most eight snapshots a second, one job at a time
-#define	MOVED_FADE		0.16	// overlap the next snapshot for continuous movement
+#define	MOVED_INTERVAL	0.075	// one job at a time while moving
+#define	MOVED_FADE		0.09	// overlap the next snapshot for continuous movement
 #define	MAX_FADING		8192
 
 typedef struct
@@ -3063,7 +3063,6 @@ static void MovedLook (void)
 	}
 	if (baked_bouncemovers <= 0 || !seenbox || realtime < nextsnapshot)
 		return;
-	nextsnapshot = realtime + MOVED_INTERVAL;
 
 	n = 0;
 	movedjob.fromcount = movedjob.count;
@@ -3089,6 +3088,8 @@ static void MovedLook (void)
 		movedjob.to[i] = *b;
 		movedjob.changed[n++] = i;
 	}
+	// Poll cheaply while idle so the first move starts a job promptly.
+	nextsnapshot = realtime + (n ? MOVED_INTERVAL : 0.016);
 	if (!n)
 		return;
 	movedjob.model = cl.worldmodel;
@@ -3607,7 +3608,7 @@ static qboolean BrushBounceChanged (msurface_t *surf)
 	if (!VectorCompare (e->angles, vec3_origin))
 		return b->mix != 0;
 	VectorSubtract (e->origin, b->origin, delta);
-	return DotProduct (delta, delta) >= 16 || b->mix != BrushBounceMix (e->origin)
+	return DotProduct (delta, delta) >= 4 || b->mix != BrushBounceMix (e->origin)
 		|| !VectorCompare (b->target, b->shown);
 }
 
@@ -3647,12 +3648,12 @@ static void BrushBounce (msurface_t *surf)
 		return;
 	}
 	VectorSubtract (currententity->origin, b->origin, delta);
-	if (!b->mix || DotProduct (delta, delta) >= 16)
+	if (!b->mix || DotProduct (delta, delta) >= 4)
 		SampleBrushBounce (surf, b);
 	if (!b->mix || dt > 0.25f || dt < 0 || DotProduct (delta, delta) > 128*128)
 		VectorCopy (b->target, b->shown);
 	else
-		VectorLerp (b->shown, 1 - expf (-dt / 0.055f), b->target, b->shown);
+		VectorLerp (b->shown, 1 - expf (-dt / 0.03f), b->target, b->shown);
 	VectorSubtract (b->shown, b->target, delta);
 	if (DotProduct (delta, delta) < 1e-10f)
 		VectorCopy (b->target, b->shown);

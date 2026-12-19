@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-17 for underwater shadow bounds.
+Modified 2026-12-17 for underwater shadow bounds and 2026-12-18 for moving lights.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -90,7 +90,8 @@ cvar_t	r_livelights = {"r_livelights", "1", true};		// every map light drawn liv
 #define	SHADOW_HOLD		1.5			// seconds a light chosen stays, so the choice doesn't flicker
 #define	LIVE_CUBE		256			// a live light's cube's faces, texels a side, if the atlas holds them all
 #define	LIVE_ATLAS		16384		// the atlas's width and height, at most
-#define	MOVING_EXTRA	8			// cubes of what moves for live lights beyond the slots
+#define	MOVING_ACTIVE	8			// live lights beyond the slots
+#define	MOVING_EXTRA	(MOVING_ACTIVE + 2)	// room to overlap fading shadows
 #define	MOVING_LAYERS	(SHADOW_SLOTS + MOVING_EXTRA)	// in the array of them
 
 static PFNGLGENFRAMEBUFFERSPROC			qglGenFramebuffers;
@@ -168,6 +169,8 @@ typedef struct
 	vec3_t		center;
 	float		radius;
 	qboolean	unseen;		// the player in the first person
+	qboolean	movingbrush, inview;
+	vec3_t		halfsize;
 	qboolean	moving;		// it moved between the server's last two updates
 } caster_t;
 
@@ -779,6 +782,9 @@ static void AddCaster (castkind_t kind, entity_t *e, vec3_t mins, vec3_t maxs)
 	VectorScale (c->center, 0.5f, c->center);
 	VectorSubtract (maxs, c->center, d);
 	c->radius = Length (d);
+	VectorCopy (d, c->halfsize);
+	c->movingbrush = kind == CAST_ENTITY && c->moving && e->model->name[0] == '*';
+	c->inview = c->movingbrush && !R_CullBox (mins, maxs);
 }
 
 // Reuse the moving shadow list for the caustic pass. Only the closest
@@ -921,7 +927,7 @@ the choice holds still.
 #define	MAX_CHOICE		4096		// lights weighed, as many as the bake makes
 #define	MOVER_SLOTS		2			// of the lights chosen, those what moves can claim
 
-static float rowfade[MAX_CHOICE];
+static float rowfade[MAX_CHOICE], brushweight[MAX_CHOICE];
 
 // the best by score not chosen already, until there are upto
 static int PickBest (float *score, int nl, int upto, int *chosen, int n)
@@ -1429,6 +1435,7 @@ static void LiveSetup (void)
 		}
 	numrows = rows;
 	memset (rowfade, 0, sizeof(rowfade));
+	memset (brushweight, 0, sizeof(brushweight));
 
 	// each world surface's lights, a run of rows, as many as the shader
 	// takes, in as many styles as their light in the bake is kept apart in
@@ -1744,7 +1751,7 @@ static void LiveMoving (int size, float dt)
 	shextra_t	*ex;
 	caster_t	*c;
 	vec3_t		d;
-	int			i, j, r, faces, k, n, picks[MOVING_EXTRA];
+	int			i, j, r, faces, k, n, picks[MOVING_ACTIVE];
 	static float score[MAX_CHOICE];
 	static int slot[MAX_CHOICE], extra[MAX_CHOICE];
 
@@ -1779,29 +1786,64 @@ static void LiveMoving (int size, float dt)
 			extra[r] = i;
 	}
 
-	// Stopped doors and lifts still block light. Give existing layers
-	// a margin so small changes in distance don't swap two candidates.
+	// A light under a moving floor can be far from the camera and very
+	// close to the floor. Rank it by that gap before the first surface
+	// requests it. Keep the preference through short waypoint waits.
 	for (r=0 ; r<numrows ; r++)
 	{
-		if (!RowInView (r) || (slot[r] >= 0 && slots[slot[r]].wanted))
+		float reach = rowinfo[r].radius;
+		qboolean touched = false, seen = RowInView (r);
+
+		brushweight[r] = max (0, brushweight[r] - dt * 2);
+		if (!rowon[r] || reach <= 0)
 			continue;
 		for (j=0, c=casters ; j<numcasters ; j++, c++)
 		{
-			if (c->unseen || (c->kind == CAST_ENTITY && !c->moving
+			if (c->unseen || (!seen && !c->inview) || (c->kind == CAST_ENTITY && !c->moving
 				&& c->e->model->name[0] != '*'))
 				continue;
 			VectorSubtract (c->center, rowinfo[r].origin, d);
-			if (Length (d) < rowinfo[r].radius + c->radius)
-				break;
+			if (DotProduct (d, d) >= (reach + c->radius) * (reach + c->radius))
+				continue;
+			touched = true;
+			if (c->movingbrush)
+			{
+				float weight;
+				for (k=0 ; k<3 ; k++)
+					d[k] = max (0, fabsf (d[k]) - c->halfsize[k]);
+				weight = 1 - Length (d) / reach;
+				if (weight > brushweight[r])
+					brushweight[r] = weight;
+			}
 		}
-		if (j == numcasters)
+		if (!touched || (!seen && brushweight[r] <= 0) || (slot[r] >= 0 && slots[slot[r]].wanted))
 			continue;
 		VectorSubtract (rowinfo[r].origin, r_origin, d);
-		score[r] = rowinfo[r].radius / max (Length (d), 1);
+		score[r] = reach / max (Length (d), 1);
+		score[r] += MOVING_WEIGHT * brushweight[r] * brushweight[r]
+			* (rowinfo[r].liquid ? LIQUID_WEIGHT : 1);
 		if (extra[r] >= 0 || slot[r] >= 0)
 			score[r] *= 1.35f;
 	}
-	n = PickBest (score, numrows, MOVING_EXTRA, picks, 0);
+	n = PickBest (score, numrows, MOVING_ACTIVE, picks, 0);
+
+	// A layer that no longer lights anything in view needn't finish
+	// fading before a newly visible platform can use it.
+	for (i=0 ; i<MOVING_EXTRA ; i++)
+	{
+		if (extras[i].light < 0)
+			continue;
+		r = liverow[extras[i].light];
+		if (RowInView (r))
+			continue;
+		for (j=0 ; j<n && picks[j] != r ; j++)
+			;
+		if (j == n)
+		{
+			extras[i].light = extra[r] = -1;
+			rowfade[r] = 0;
+		}
+	}
 	for (j=0 ; j<n ; j++)
 	{
 		r = picks[j];
@@ -1821,7 +1863,14 @@ static void LiveMoving (int size, float dt)
 		float *fade = rowfade + r;
 		qboolean wanted = (slot[r] >= 0 && slots[slot[r]].wanted)
 			|| (extra[r] >= 0 && extras[extra[r]].wanted);
-		*fade = bound (0, *fade + (wanted ? dt : -dt) * LIVE_FADE_RATE, 1);
+		// No visible transition to hide on first sight. If already visible,
+		// bring in a mover quickly but keep the gentle release on handoff.
+		if (wanted && rowon[r] && r_framecount - rowseen[r] > 2)
+			*fade = 1;
+		else if (wanted && brushweight[r] > 0)
+			*fade = min (1, *fade + dt * 16);
+		else
+			*fade = bound (0, *fade + (wanted ? dt : -dt) * LIVE_FADE_RATE, 1);
 		if (extra[r] >= 0 && !wanted && *fade <= 0)
 			extras[extra[r]].light = -1;
 	}
