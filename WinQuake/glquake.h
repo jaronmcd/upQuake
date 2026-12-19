@@ -587,7 +587,7 @@ extern qboolean	gl_cubearrays;		// the lights' cubes are in cube-map arrays (gl_
 void GLSL_UseShadowDistance (qboolean along);
 void GLSL_SetShadowCutout (qboolean fence, float alpha);
 void GLSL_BindShadowMask (int texnum);
-qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse);
+qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup);
 void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *viewinverse, glsunshadow_t *sun,
 	float density, float frame, float waterabove, float waterunder, float *water, float *watermurk);
 

@@ -197,7 +197,7 @@ static int			numlightleafs;
 
 // the sun
 #define	SUN_EXTENT		3072		// units across its map
-#define	SUN_CELL		512			// its static map moves in steps this big
+#define	SUN_CELL		513			// its static map moves in steps this big
 static GLuint		sunstatic, sundynamic, sundepth;
 static int			sunsize, sundepthsize;
 static float		sunstrength;			// fades in and out
@@ -214,7 +214,7 @@ static byte			*leafsky;		// leaves with sky: sunlight can reach what's in view
 static GLuint		layertex[2][LIGHTMAP_BLOCKS];
 static float		*layerdata[2][LIGHTMAP_BLOCKS];	// RGBA per texel
 static int			layerlo[LIGHTMAP_BLOCKS], layerhi[LIGHTMAP_BLOCKS];	// rows to send
-static GLuint		layerzero;					// blocks no slot light reaches
+static GLuint		layerzero, sunlayerzero;					// blocks no slot light reaches
 static int			layerlight[SHADOW_SLOTS];	// whose share each channel holds, -1 none
 static int			layerbake;					// the bake they're from
 
@@ -384,6 +384,13 @@ void R_ShadowInit (void)
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_FLOAT, zero);
+		// Match SunLayers even for indoor blocks. Changing sampler format
+		// on first seeing sky can trigger a new world shader variant.
+		sunlayerzero = texture_extension_number++;
+		glBindTexture (GL_TEXTURE_2D, sunlayerzero);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_R16F, 1, 1, 0, GL_RED, GL_FLOAT, zero);
 		glBindTexture (GL_TEXTURE_2D, 0);
 		currenttexture = -1;		// GL_Bind's notion of what's bound
 	}
@@ -1277,7 +1284,7 @@ static void SunLayers (void)
 GLuint R_ShadowSunLayer (int block)
 {
 	if (block < 0 || block >= LIGHTMAP_BLOCKS || !sunlayertex[block])
-		return layerzero;
+		return sunlayerzero;
 	return sunlayertex[block];
 }
 
@@ -2096,8 +2103,15 @@ static void SunFrame (void)
 		hmin = min (hmin, h);
 		hmax = max (hmax, h);
 	}
-	cu = floorf (DotProduct (r_origin, sunu) / SUN_CELL + 0.5f) * SUN_CELL;
-	cv = floorf (DotProduct (r_origin, sunv) / SUN_CELL + 0.5f) * SUN_CELL;
+	// A 513-unit step is exactly 171 or 342 texels. Keep the same
+	// sampling grid across cells and avoid switching back on small
+	// movements around a boundary.
+	cu = DotProduct (r_origin, sunu);
+	cv = DotProduct (r_origin, sunv);
+	cu = sunstaticok && fabsf (cu - suncell[0]) < SUN_CELL * 0.55f
+		? suncell[0] : floorf (cu / SUN_CELL + 0.5f) * SUN_CELL;
+	cv = sunstaticok && fabsf (cv - suncell[1]) < SUN_CELL * 0.55f
+		? suncell[1] : floorf (cv / SUN_CELL + 0.5f) * SUN_CELL;
 	for (i=0 ; i<3 ; i++)
 		suneye[i] = sunu[i] * cu + sunv[i] * cv + sundir[i] * (hmax + 64);
 	sunfar = hmax - hmin + 128;
@@ -2466,14 +2480,17 @@ void R_ShadowView (void)
 R_ShadowSunNow
 
 The sun's maps and where they lie this frame, and the view, for the air
-(gl_atmosphere.c); false when there's no sun drawn
+(gl_atmosphere.c); allow an inactive view for the first offscreen draw
 ================
 */
-qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse)
+qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup)
 {
-	if (!shadow_ok || !sunon || sunstrength <= 0 || !sunstatic)
+	if (!shadow_ok || !sunstatic || !ENHANCED (r_dynshadows) || envmap)
 		return false;
 	memset (sun, 0, sizeof(*sun));
+	memcpy (viewinverse, viewinv, sizeof(viewinv));
+	if (!sunon || sunstrength <= 0)
+		return warmup;
 	VectorCopy (suneye, sun->pos);
 	sun->pos[3] = 1;
 	VectorCopy (sundir, sun->dir);
@@ -2484,7 +2501,6 @@ qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse)
 	VectorScale (suncolor, sunstrength, sun->color);
 	sun->statictex = sunstatic;
 	sun->dynamictex = sundynamic;
-	memcpy (viewinverse, viewinv, sizeof(viewinv));
 	return true;
 }
 

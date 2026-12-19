@@ -289,7 +289,9 @@ static const char *distance_fragment_source =
 	"	c = 0.25 * pow (max (c, 0.0) / 0.25, vec3 (contrast));\n" \
 	"	vec3 o = max (c - 0.7, 0.0);\n" \
 	"	c = min (c, 0.7) + 0.3 * o / (o + 0.3);\n" \
-	"	return pow (c, vec3 (1.0 / 2.2));\n" \
+	"	c = pow (c, vec3 (1.0 / 2.2));\n" \
+	"	float shade = 1.0 - smoothstep (0.0, 0.24, max (c.r, max (c.g, c.b)));\n" \
+	"	return c * (1.0 + 0.14 * shade * clamp ((contrast - 1.0) * 5.0, 0.0, 1.0));\n" \
 	"}\n"
 
 // texture (unit 0) and lightmap (unit 1): Quake's light/2 in alpha,

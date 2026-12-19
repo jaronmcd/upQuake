@@ -434,7 +434,7 @@ qboolean R_AtmosphereBeforeWater (void)
 	float		inv[16];
 	GLint		vp[4];
 
-	if (ENHANCED (r_sunshafts) <= 0 || !fbo_ok || !R_ShadowSunNow (&sun, inv))
+	if (ENHANCED (r_sunshafts) <= 0 || !fbo_ok || !R_ShadowSunNow (&sun, inv, false))
 		return false;
 	if (r_viewleaf && r_viewleaf->contents == CONTENTS_SOLID)
 		return false;		// no shafts are drawn from in a wall (R_DrawAtmosphere)
@@ -452,12 +452,17 @@ void R_DrawAtmosphere (void)
 	glsunshadow_t	sun;
 	float		inv[16], viewport[4], depthrange[4], tanhalf[2], murk[4], water[4], watermurk[4], top, above;
 	GLint		vp[4];
-	qboolean	cull;
+	qboolean	cull, warmup;
+	static qboolean warmed;
 	static int	frame;
 	int			i, in;
 
-	if (ENHANCED (r_sunshafts) <= 0 || !fbo_ok || !R_ShadowSunNow (&sun, inv))
+	if (ENHANCED (r_sunshafts) <= 0 || !fbo_ok || !R_ShadowSunNow (&sun, inv, !warmed && airmade))
 		return;
+	// On maps starting indoors, let the driver compile the shafts pass
+	// on the first frame. Draw only a tiny offscreen region and never
+	// blend it into the view or advance the visible jitter sequence.
+	warmup = !sun.pos[3];
 	if (r_viewleaf && r_viewleaf->contents == CONTENTS_SOLID)
 		return;		// in a wall (noclip, a ghost): its far sides would show the sunlit air beyond
 	memset (water, 0, sizeof(water));
@@ -498,7 +503,8 @@ void R_DrawAtmosphere (void)
 	depthrange[3] = r_farclip;
 	tanhalf[0] = tan (r_refdef.fov_x * M_PI / 360.0);
 	tanhalf[1] = tan (r_refdef.fov_y * M_PI / 360.0);
-	frame = (frame + 1) & 63;
+	if (!warmup)
+		frame = (frame + 1) & 63;
 	GLSL_UseShafts (viewport, depthrange, tanhalf, inv, &sun, SHAFTS_DENSITY * ENHANCED (r_sunshafts), frame * 0.618034f,
 		above * SHAFTS_THROUGH, in ? SHAFTS_WATER * ENHANCED (r_sunshafts) : 0, water, watermurk);
 	{
@@ -516,12 +522,15 @@ void R_DrawAtmosphere (void)
 	// worked out smaller
 	qglBindFramebuffer (GL_FRAMEBUFFER, fbo);
 	qglFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, shafttex, 0);
-	glViewport (0, 0, viewport[2], viewport[3]);
+	glViewport (0, 0, warmup ? 1 : viewport[2], warmup ? 1 : viewport[3]);
 	FullView ();
 	qglBindFramebuffer (GL_FRAMEBUFFER, 0);
-	glViewport (vp[0], vp[1], vp[2], vp[3]);
-
-	// and added over what's drawn
+	// Exercise the same blend state on warmup, wholly outside the
+	// framebuffer so the scratch pixel can never reach the view.
+	if (warmup)
+		glViewport (-1, -1, 1, 1);
+	else
+		glViewport (vp[0], vp[1], vp[2], vp[3]);
 	for (i=0 ; i<4 ; i++)
 		viewport[i] = vp[i];
 	glBindTexture (GL_TEXTURE_2D, shafttex);
@@ -532,6 +541,9 @@ void R_DrawAtmosphere (void)
 	FullView ();
 	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	glDisable (GL_BLEND);
+	if (warmup)
+		glViewport (vp[0], vp[1], vp[2], vp[3]);
+	warmed = true;
 	glDepthMask (GL_TRUE);
 	glEnable (GL_DEPTH_TEST);
 	if (cull)
