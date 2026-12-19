@@ -100,7 +100,7 @@ typedef struct
 	GLint	u_livelist, u_livecount, u_livescale, u_liveatlas;	// every map light drawn live, world only
 	GLint	u_reliefk;
 	GLint	u_classiclit;
-	GLint	u_bakeshape, u_facenormal;
+	GLint	u_bakeshape, u_facenormal, u_pooltop;
 	GLint	u_wornedges;
 
 	// walls wet beside water (gl_liquid.c), world only
@@ -138,7 +138,7 @@ static glprogram_t	particle_program;	// enhanced particles (gl_part.c)
 static qboolean		particle_ready;
 qboolean			gl_cubearrays;	// the lights' cubes are in cube-map arrays
 static GLuint		current_program;
-static float		current_waterline;
+static float		current_waterline, current_pooltop;
 static const float	*current_shore;
 static const float	*current_line;
 static const float	*current_sim;
@@ -682,8 +682,10 @@ static const char *world_fragment_source =
 	"#define AddDirection(dir, color)\n"
 	"#endif\n"
 	"#if COMPUTE\n"
+	"const float pooltop = -100000.0;\n"
 	"vec3 facenormal;\n"					// the texel's surface's, toward the eye
 	"#else\n"
+	"uniform float pooltop;\n"
 	"uniform vec3 facenormal;\n"			// the surface's own, flat
 	"#endif\n"
 	"uniform float classiclit;\n"			// 1: read it, not the lightmap's alpha
@@ -812,7 +814,7 @@ static const char *world_fragment_source =
 	// -x, +y, -y, +z, -z) lie three across and two down.  One read, not
 	// one at each tap round q, each picking its face: those were two
 	// thirds of the time every light live took.
-	"float LiveCube (vec3 q, float edge, float row)\n"
+	"float LiveCube (vec3 q, float edge, float row, float depth)\n"
 	"{\n"
 	"	vec3 a = abs (q), sm;\n"			// the face's s and t, and the major axis
 	"	vec2 face;\n"						// its place among the six
@@ -836,7 +838,29 @@ static const char *world_fragment_source =
 	"	vec2 i = min (floor (uv), size - 2.0), w = uv - i;\n"
 	"	vec2 at = vec2 (across * 3.0 + face.x, (row - across) / liveatlas.y * 2.0 + face.y) * size + i + 1.0;\n"
 	"	vec4 s = step (vec4 (edge), textureGather (livecubes, at * liveatlas.zw));\n"	// (i, i+1), (i+1, i+1), (i+1, i), (i, i)
-	"	return mix (mix (s.w, s.z, w.x), mix (s.x, s.y, w.x), w.y);\n"
+	// Fade in a six-texel tent under water. Each axis sums to nine.
+	// Keep gathers inside this face and bias for the wider footprint.
+	"	float seen = mix (mix (s.w, s.z, w.x), mix (s.x, s.y, w.x), w.y);\n"
+	"#if !COMPUTE\n"
+	"	if (depth > 0.0 && shadowsourceradius > 0.0)\n"
+	"	{\n"
+	"		float sum = 0.0;\n"
+	"		float bias = 6.0 * sm.z / size;\n"
+	"		for (int y = -2; y <= 2; y += 2)\n"
+	"		for (int x = -2; x <= 2; x += 2)\n"
+	"		{\n"
+	"			vec2 off = vec2 (x, y);\n"
+	"			vec2 tap = clamp (i + off, 0.0, size - 2.0);\n"
+	"			vec4 lit = (x == 0 && y == 0) ? s : step (vec4 (edge - bias),\n"
+	"				textureGather (livecubes, (at - i + tap) * liveatlas.zw));\n"
+	"			vec4 wx = 3.0 - abs (off.x + vec4 (0,1,1,0) - w.x);\n"
+	"			vec4 wy = 3.0 - abs (off.y + vec4 (1,1,0,0) - w.y);\n"
+	"			sum += dot (lit, wx * wy);\n"
+	"		}\n"
+	"		seen = mix (seen, sum / 81.0, smoothstep (0.0, 64.0, depth) * min (1.0, shadowsourceradius * 0.25));\n"
+	"	}\n"
+	"#endif\n"
+	"	return seen;\n"
 	"}\n"
 	// every light drawn live, from its row of the table: from its cube
 	// (row of the atlas), and its cube of what moves (layer more.y - 1) if
@@ -849,7 +873,7 @@ static const char *world_fragment_source =
 	"	{\n"
 	"		float texel = 2.0 * dist / liveatlas.x;\n"
 	"		vec3 q = p + n * texel - pos.xyz;\n"
-	"		seen = LiveCube (q, length (q) - 1.0 - texel, row);\n"
+	"		seen = LiveCube (q, length (q) - 1.0 - texel, row, pooltop - p.z);\n"
 	"	}\n"
 	"	if (seen <= 0.0)\n"
 	"		return 0.0;\n"
@@ -1733,6 +1757,7 @@ static void GLSL_Locations (glprogram_t *prog)
 	if (prog->u_markat >= 0)
 		qglUniform4f (prog->u_markat, -1, 0, 0, 0);
 	prog->u_bakeshape = qglGetUniformLocation (prog->program, "bakeshape");
+	prog->u_pooltop = qglGetUniformLocation (prog->program, "pooltop");
 	prog->u_facenormal = qglGetUniformLocation (prog->program, "facenormal");
 	if (prog->u_bakeshape >= 0)
 		qglUniform2f (prog->u_bakeshape, 0, 0);
@@ -2243,6 +2268,9 @@ static void GLSL_Use (glprogram_t *prog)
 		qglUniform4fv (prog->u_markat, 1, current_markat);
 	}
 	current_mask = -1;
+	current_pooltop = NO_WATERLINE;
+	if (prog->u_pooltop >= 0)
+		qglUniform1f (prog->u_pooltop, current_pooltop);
 	facenormal_sent = false;
 	current_layered = -1;		// each of the world's programs keeps its own
 	current_sunplane = -1;
@@ -2483,6 +2511,16 @@ void GLSL_SetSurface (msurface_t *s)
 	if (current_program != world_program->program)
 		return;
 
+	if (world_program->u_pooltop >= 0)
+	{
+		float top = (s->flags & SURF_UNDERWATER) && e && e->model == cl.worldmodel
+			&& ENHANCED (r_liquids) ? s->pooltop : NO_WATERLINE;
+		if (top != current_pooltop)
+		{
+			qglUniform1f (world_program->u_pooltop, top);
+			current_pooltop = top;
+		}
+	}
 	recessed = s->worn && s->worn->recessed;
 	if (sun_on && world_program->u_sunplane >= 0)
 	{

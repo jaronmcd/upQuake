@@ -183,6 +183,7 @@ typedef struct msurface_s
 // light bouncing from what moves (gl_bounce.c)
 	float		*bounce;		// [surfsize*3]: this frame's, NULL for none
 	qboolean	bounced;		// its lightmap holds some
+	float		pooltop;		// water above this world face, or NO_WATERLINE
 } msurface_t;
 
 typedef struct mnode_s

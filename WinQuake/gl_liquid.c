@@ -1632,6 +1632,7 @@ static void FindUnderwater (void)
 
 	for (i=0, s=m->surfaces ; i<n ; i++, s++)
 	{
+		s->pooltop = NO_WATERLINE;
 		if (!(s->flags & SURF_UNDERWATER) || (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY)) || !numwaterlevels)
 			continue;
 
@@ -1679,6 +1680,8 @@ static void FindUnderwater (void)
 				poolbounds[body][2] = fminf (poolbounds[body][2], mins[2]);
 			}
 		}
+		if (over)
+			s->pooltop = over->top;
 	}
 	memmove (underfaces + numopenfaces, underfaces + covered, (n - covered) * sizeof(*underfaces));
 	numunderfaces = numopenfaces + (n - covered);
