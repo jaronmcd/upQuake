@@ -68,6 +68,8 @@ namespace
     {
         bool bActive = false;
         bool bPendingMap = false;	// the next map command is botmatch's own
+        int32 PreviousSlots = 0; // nonzero while a local match owns the server settings
+        FString PreviousDeathmatch, PreviousCoop;
         int32 Bots = 0;
         FString Map;
         TArray<float> Skills;		// carried from level to level
@@ -1985,11 +1987,27 @@ extern "C" void Bot_MapEnding(int transition)
     ReleaseWorld();
 }
 
+// Restore only after the last client is dropped. Shutdown still needs
+// the full slot range, and a changelevel keeps the match running.
+extern "C" void Bot_ServerStopped(void)
+{
+    if (!GMatch.PreviousSlots || GMatch.bPendingMap) return;
+    BotSV_SetMaxClients(GMatch.PreviousSlots);
+    if (BotSV_CvarValue("deathmatch") == 1.f && BotSV_CvarValue("coop") == 0.f)
+    {
+        BotSV_CvarSet("deathmatch", *GMatch.PreviousDeathmatch);
+        BotSV_CvarSet("coop", *GMatch.PreviousCoop);
+    }
+    if (GMatch.PreviousSlots == 1) BotSV_InsertCommands("listen 0\n");
+    GMatch.PreviousSlots = 0;
+}
+
 // Called once the last server is gone: a dedicated server already running a
 // map couldn't take a botmatch's players at _botmatch_setup, and takes them here.
 extern "C" void Bot_MapCommand(void)
 {
     if (GMatch.bPendingMap) { GMatch.bPendingMap = false; BotSV_SetMaxClients(FQuakeLimits::MaxPlayers); return; }
+    Bot_ServerStopped(); // also cover a match whose map failed to start
     GMatch.bActive = false;
     StopTraining();
 }
@@ -2067,6 +2085,12 @@ extern "C" void Bot_Command(int argc, const char** argv)
     else if (Name == TEXT("training_report")) TrainingReport();
     else if (Name == TEXT("_botmatch_setup"))
     {
+        if (!BotSV_Dedicated() && !GMatch.PreviousSlots)
+        {
+            GMatch.PreviousSlots = BotSV_MaxClients();
+            GMatch.PreviousDeathmatch = FString(BotSV_CvarString("deathmatch"));
+            GMatch.PreviousCoop = FString(BotSV_CvarString("coop"));
+        }
         BotSV_SetMaxClients(FQuakeLimits::MaxPlayers);
         BotSV_CvarSet("deathmatch", "1");
         BotSV_CvarSet("coop", "0");

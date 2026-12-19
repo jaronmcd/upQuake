@@ -178,6 +178,7 @@ void		Bot_Shutdown (void);
 void		Bot_Frame (void);					// each server frame, before clients think
 void		Bot_MapSpawned (void);				// a new map is running
 void		Bot_MapEnding (int transition);		// before the world goes; transition keeps the bots for the next
+void		Bot_ServerStopped (void);
 void		Bot_MapCommand (void);				// a map or saved game is starting by command, not by the game, and the last server is gone
 void		Bot_Command (int argc, const char **argv);
 int			Bot_MapHasDeathmatchStart (const char *map, char *title, int titlesize);	// title is optional

@@ -55,6 +55,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 cvar_t	r_relief = {"r_relief", "1", true};			// how strongly brightness stands proud (0 off)
 cvar_t	r_reliefjoints = {"r_reliefjoints", "1", true};	// how deep joints between blocks, plates and planks sit (0 off)
 cvar_t	r_wornedges = {"r_wornedges", "0.5", true};	// how far outside corners are worn round (0 off)
+static cvar_t r_rockrelief = {"r_rockrelief", "1", true};
 cvar_t	r_reliefround = {"r_reliefround", "1", true};	// how round: joints' edges, and bumps smoothed (0 square, rebuilds)
 
 #define	ROW_JOINT	1
@@ -71,12 +72,14 @@ cvar_t	r_reliefround = {"r_reliefround", "1", true};	// how round: joints' edges
 static GLuint	*reliefs;		// the textures made, to free on the next map
 static int		jointed[4];		// textures whose joints were found, by family
 
-// Stone and metal joints, kept for cutting the wall mesh and its worn edges.
+// Rock profiles and stone and metal joints, kept for cutting the wall mesh and its worn edges.
 typedef struct
 {
 	texture_t	*tx;
+	byte		*depth;		// stone profile before SendSlopes builds the mip levels
 	byte		*joints;		// ROW_JOINT | COLUMN_JOINT per texel
 	int			width, height;
+	qboolean	rock;
 	float		*cuts[2];
 	int			numcuts[2];
 } texturejoints_t;
@@ -377,6 +380,115 @@ THE RELIEF TEXTURES
 =============================================================================
 */
 
+// Stable across rebuilds, without changing the game's random stream.
+static float WearNoise (unsigned edge, unsigned step)
+{
+	unsigned value = edge * 0x9e3779b9u + step * 0x85ebca6bu + 1u;
+
+	value ^= value >> 16;
+	value *= 0x7feb352du;
+	value ^= value >> 15;
+	return (value & 65535u) / 65535.0f;
+}
+
+// Continuous along an edge even when the BSP splits it into pieces.
+static float StoneNoise (float x, unsigned seed)
+{
+	int i = (int)floorf (x);
+	float t = x - i;
+	t = t * t * (3 - 2 * t);
+	return (1 - t) * WearNoise (seed, i) + t * WearNoise (seed, i + 1);
+}
+
+// Distance to the mortar in either direction along a row or column.
+// The two ramps multiply at a brick corner, rounding it in both axes.
+static float BrickRamp (const byte *line, int stride, int length, int pos, int ramp)
+{
+	int d;
+	float t;
+
+	for (d=1 ; d<ramp && d<length ; d++)
+		if (line[((pos + d) % length)*stride] || line[((pos + length - d) % length)*stride])
+			break;
+	t = d < length ? (float)d / ramp : 1;
+	return t * sqrtf (3 - 2 * t);
+}
+
+// Count an uninterrupted stretch, including blocks crossing a texture seam.
+static int BrickSpan (const byte *line, int stride, int length, int start, int mask)
+{
+	int n;
+
+	for (n=0 ; n<length && !(line[((start+n) % length)*stride] & mask) ; n++)
+		;
+	return n;
+}
+
+// Give each block its own plane, pivoting about its centre. Keep the
+// mortar level and keep even the highest corner inside the BSP wall.
+// The shader-only fallback takes its slopes from the same tilted plane.
+static void StoneHeights (analysis_t *a, int ramp, float *joint, byte *depth)
+{
+	int w = a->width, h = a->height, row, first, y, x, start, k, i, u;
+	int rows = 0, cols = 0, left = 0, v = 0;
+	const float maxlean = 0.54f, maxpitch = 0.42f, base = 0.74f, variation = 0.54f;
+	// Each tilt spans half its range on either side of the block centre,
+	// and its random coefficient is at most 0.5.
+	const float peak = base + variation + 0.25f * (maxlean + maxpitch);
+	float face = 1, lean = 0, pitch = 0, rim, dark, height;
+
+	// AnalyzeStone only accepts courses separated by horizontal mortar.
+	for (row=0 ; row<h && !(a->joints[row*w] & ROW_JOINT) ; row++)
+		;
+	for (first=row, k=0 ; k<h ; k++)
+	{
+		y = (first + k) % h;
+		if (a->joints[y*w] & ROW_JOINT)
+		{
+			row = y;
+			v = 0;
+			rows = 0;
+		}
+		else if (!rows)
+		{
+			// A column joint can cross the entire course. Count rows
+			// using the horizontal mortar bit alone.
+			rows = BrickSpan (a->joints, w, h, y, ROW_JOINT);
+		}
+		start = BrickSpan (a->joints + y*w, 1, w, 0, COLUMN_JOINT);
+		for (x=0 ; x<w ; x++)
+		{
+			u = (start + x) % w;
+			i = y*w + u;
+			height = 0.12f;
+			if (!a->joints[i])
+			{
+				if (!x || a->joints[y*w + (u+w-1) % w])
+				{
+					left = x;
+					cols = BrickSpan (a->joints + y*w, 1, w, u, COLUMN_JOINT);
+					face = base + variation * WearNoise (row, u);
+					lean = cols == w ? 0 : (WearNoise (row, u + w) - 0.5f) * min (maxlean, 0.032f * cols);
+					pitch = (WearNoise (row, u + 2*w) - 0.5f) * min (maxpitch, 0.038f * rows);
+				}
+				dark = bound (0, 1 - a->bright[i] / a->mean, 1);
+				rim = BrickRamp (a->joints + y*w, 1, w, u, ramp)
+					* BrickRamp (a->joints + u, w, h, y, ramp);
+				height = face + lean * ((x-left+0.5f)/cols - 0.5f)
+					+ pitch * ((v+0.5f)/rows - 0.5f);
+				// One raised brick can invalidate the entire wall in
+				// TriangleFitsSolid. Fit the relief behind the wall plane.
+				height = 0.12f + (height - 0.30f) * (0.88f / (peak - 0.30f)) * rim * (1 - dark * (1 - rim));
+			}
+			joint[i] = height;
+			if (depth)
+				depth[i] = (byte)((1 - height) * 255 + 0.5f);
+		}
+		if (rows)
+			v++;
+	}
+}
+
 /*
 ================
 JointHeights
@@ -507,7 +619,30 @@ static void SendSlopes (float *height, float *joint, int w, int h, byte *data)
 	}
 }
 
-// Place grid lines at texel centers either side of each joint boundary.
+// One valley per mortar run and a shoulder on each adjacent block.
+// Sample far enough onto the face to retain its tilt on the coarse mesh.
+static void BrickCuts (const byte *line, int stride, int length, int bit, byte *used)
+{
+	int i, n, j;
+
+	for (i=0 ; i<length ; i++)
+	{
+		if (!(line[i*stride] & bit) || (line[((i+length-1) % length)*stride] & bit))
+			continue;
+		for (n=1 ; n<length && (line[((i+n) % length)*stride] & bit) ; n++)
+			;
+		used[(i+n/2) % length] = 1;
+		j = (i+n) % length;
+		n = BrickSpan (line, stride, length, j, bit);
+		if (n)
+		{
+			int inset = min (2, (n-1)/2);
+			used[(j+inset) % length] = 1;
+			used[(j+n-1-inset) % length] = 1;
+		}
+	}
+}
+
 static void MakeGrooveCuts (texturejoints_t *joints)
 {
 	int w = joints->width, h = joints->height, x, y, axis, i, n;
@@ -515,17 +650,27 @@ static void MakeGrooveCuts (texturejoints_t *joints)
 
 	if (!used)
 		Sys_Error ("MakeGrooveCuts: out of memory");
-	for (y=0 ; y<h ; y++)
-		for (x=0 ; x<w ; x++)
-		{
-			qboolean low = joints->joints[y*w + x] != 0;
-			int left = (x + w - 1) % w, above = (y + h - 1) % h;
+	if (joints->depth)
+	{
+		// Horizontal mortar crosses every column.
+		BrickCuts (joints->joints, w, h, ROW_JOINT, used + w);
+		for (y=0 ; y<h ; y++)
+			BrickCuts (joints->joints + y*w, 1, w, COLUMN_JOINT, used);
+	}
+	else
+	{
+		for (y=0 ; y<h ; y++)
+			for (x=0 ; x<w ; x++)
+			{
+				qboolean low = joints->joints[y*w + x] != 0;
+				int left = (x + w - 1) % w, above = (y + h - 1) % h;
 
-			if (low != (joints->joints[y*w + left] != 0))
-				used[x] = used[left] = 1;
-			if (low != (joints->joints[above*w + x] != 0))
-				used[w + y] = used[w + above] = 1;
-		}
+				if (low != (joints->joints[y*w + left] != 0))
+					used[x] = used[left] = 1;
+				if (low != (joints->joints[above*w + x] != 0))
+					used[w + y] = used[w + above] = 1;
+			}
+	}
 	for (axis=0 ; axis<2 ; axis++)
 	{
 		byte *marked = axis ? used + w : used;
@@ -544,12 +689,35 @@ static void MakeGrooveCuts (texturejoints_t *joints)
 	free (used);
 }
 
+static qboolean IsRock (texture_t *tx)
+{
+	return !Q_strncasecmp (tx->name, "rock", 4) && COM_TextureFamily (tx->name) == FAMILY_STONE;
+}
+
+// One unevenly spaced cut per cell, repeating with the original artwork.
+static void MakeRockCuts (texturejoints_t *geometry)
+{
+	int axis, i;
+	for (axis=0 ; axis<2 ; axis++)
+	{
+		int period = axis ? geometry->height : geometry->width;
+		int count = max (1, period / 16);
+		geometry->numcuts[axis] = count;
+		geometry->cuts[axis] = malloc (count * sizeof(float));
+		if (!geometry->cuts[axis])
+			Sys_Error ("MakeRockCuts: out of memory");
+		for (i=0 ; i<count ; i++)
+			geometry->cuts[axis][i] = (i + 0.2f + 0.6f * WearNoise (axis + 93, i)) * period / count;
+	}
+}
+
 static void MakeRelief (texture_t *tx)
 {
 	analysis_t	a;
 	family_t	family;
 	byte		*pixels, *data, *pal;
-	float		*joint = NULL, *height, l;
+	float		*joint, *height, l;
+	byte		*depth = NULL;
 	int			i, n, ramp;
 	GLuint		tex;
 
@@ -590,22 +758,12 @@ static void MakeRelief (texture_t *tx)
 		else if (family == FAMILY_WOOD)
 			FindPlanks (&a);
 	}
-	if (a.joints)
-	{
-		jointed[family]++;
-		ramp = family == FAMILY_STONE ? STONE_RAMP : CRISP_RAMP;
-		ramp = bound (1, (int)(ramp * r_reliefround.value + 0.5f), 16);
-		joint = malloc (n * sizeof(float));
-		if (joint)
-			JointHeights (&a, ramp, joint);
-	}
+	joint = malloc (n * sizeof(float));
 
 	// the brightness height (its square root: darks spread wider), rounded
 	// so a rivet is a dome rather than a texel's noise; the joints', 1 where
 	// there are none
 	height = malloc (n * sizeof(float));
-	if (!joint)
-		joint = malloc (n * sizeof(float));
 	if (!height || !joint)
 	{
 		free (a.bright);
@@ -622,6 +780,28 @@ static void MakeRelief (texture_t *tx)
 			joint[i] = 1;
 	}
 	RoundHeights (height, tx->width, tx->height, bound (0, (int)(r_reliefround.value + 0.5f), 4));
+
+	if (a.joints)
+	{
+		jointed[family]++;
+		ramp = family == FAMILY_STONE ? STONE_RAMP : CRISP_RAMP;
+		ramp = bound (1, (int)(ramp * r_reliefround.value + 0.5f), 16);
+		if (family == FAMILY_STONE)
+		{
+			depth = malloc (n);
+			StoneHeights (&a, ramp, joint, depth);
+		}
+		else
+			JointHeights (&a, ramp, joint);
+	}
+	else if (a.mean >= 1 && IsRock (tx))
+	{
+		float mean = sqrtf (a.mean / 255);
+		depth = malloc (n);
+		if (depth)
+			for (i=0 ; i<n ; i++)
+				depth[i] = 255 * bound (0, 0.5f + 1.4f * (mean - height[i]) / mean, 1);
+	}
 
 	tex = texture_extension_number++;		// as GLQuake names all its textures
 	glBindTexture (GL_TEXTURE_2D, tex);
@@ -643,7 +823,7 @@ static void MakeRelief (texture_t *tx)
 	if (reliefs)
 		reliefs[numreliefs++] = tex;
 
-	if (a.joints && (family == FAMILY_STONE || family == FAMILY_METAL))
+	if (depth || (a.joints && (family == FAMILY_STONE || family == FAMILY_METAL)))
 	{
 		texturejoints_t *geometry;
 
@@ -657,9 +837,14 @@ static void MakeRelief (texture_t *tx)
 		geometry = &texturejoints[numtexturejoints++];
 		geometry->tx = tx;
 		geometry->joints = a.joints;
+		geometry->depth = depth;
 		geometry->width = a.width;
 		geometry->height = a.height;
-		MakeGrooveCuts (geometry);
+		geometry->rock = !a.joints;
+		if (geometry->rock)
+			MakeRockCuts (geometry);
+		else
+			MakeGrooveCuts (geometry);
 		a.joints = NULL;
 	}
 
@@ -726,9 +911,11 @@ typedef struct
 	float	len;
 	vec3_t	ina, inb;		// across each face from it, in its plane
 	vec3_t	na, nb;			// each face's normal
-	float	t, phase;		// how far onto each face the rounding reaches, before it wanders
+	float	t;				// how far onto each face the rounding reaches, before it wanders
+	float	phase, along;	// offset and direction along the stone edge
 	float	halfangle;		// tan of half the angle between the faces, inside: radius over width
 	family_t	family;
+	qboolean rock, eroded;
 	chips_t	*chips;			// marks along the edge, NULL if none
 	int		cap[2];			// the cap rounding the end at v0, at v1; -1 none
 	float	capped[2];		// how far along from each end the cap takes over
@@ -759,6 +946,8 @@ typedef struct
 	qboolean	forward[4];	// whether each runs from plane 0, 1, 0 (three), or from its first (four), to the other
 	vec3_t	centre;			// inside all the planes, the radius from each
 	float	radius;
+	vec3_t	chipnormal;		// one fracture plane shared by all sides of a stone tip
+	float	chipdist;		// fraction of radius, 1 leaves the sphere intact
 } cap_t;
 
 // Each face about a point where corners meet takes its place there from
@@ -794,6 +983,7 @@ static wornmesh_t	**meshes;		// per world surface, what it was given
 static int			nummeshes;
 static float		builtworn = -1;		// r_wornedges as built
 static qboolean	builtgrooves;
+static float builtrock;
 
 // edges by their two points, either way round: the BSP gives an edge to two
 // faces at most, and a third along the same two points gets another
@@ -900,7 +1090,15 @@ static float RawWidth (corner_t *c, float s)
 	int		k;
 
 	if (c->family == FAMILY_STONE)
-		w = 1 + 0.22f * sinf (s * 0.19f + c->phase) + 0.11f * sinf (s * 0.61f + 2.3f * c->phase);
+	{
+		float x = c->phase + c->along * s;
+		// Broad missing patches span several courses. Reuse the existing
+		// rows along the edge, including those on unjointed ledges.
+		float loss = StoneNoise (x / 38, 61) - 0.48f;
+		w = 0.50f + 3.2f * max (0, loss) + 0.92f * StoneNoise (x / 31, 11) + 0.38f * StoneNoise (x / 7, 17);
+		if (c->rock)
+			w += builtrock * fabsf (StoneNoise (x / 24, 47) - 0.5f) * 2.4f;
+	}
 	else if (c->family == FAMILY_WOOD)
 		w = 1 + 0.12f * sinf (s * 0.13f + c->phase);
 	else
@@ -911,6 +1109,14 @@ static float RawWidth (corner_t *c, float s)
 		f = 1 - fabsf (distance) / (distance < 0 ? c->chips->before[k] : c->chips->after[k]);
 		if (f > 0)
 			w += c->chips->depth[k] * f * f * (3 - 2 * f);
+	}
+	// Upright stone corners lose whole patches of their exposed edge.
+	// Keep the chips at the mortar crossings and vary the loss between them.
+	if (c->eroded)
+	{
+		float x = c->phase + c->along * s;
+		float loss = StoneNoise (x / 22, 79);
+		w = min (5, 0.75f * w + 4.2f * loss * loss);
 	}
 	return c->t * w;
 }
@@ -989,17 +1195,6 @@ static void AddChip (chips_t *chips, float s, float depth, float before, float a
 	chips->count++;
 }
 
-// Stable across rebuilds, without changing the game's random stream.
-static float WearNoise (unsigned edge, unsigned step)
-{
-	unsigned value = edge * 0x9e3779b9u + step * 0x85ebca6bu + 1u;
-
-	value ^= value >> 16;
-	value *= 0x7feb352du;
-	value ^= value >> 15;
-	return (value & 65535u) / 65535.0f;
-}
-
 /*
 ================
 FindChips
@@ -1021,7 +1216,7 @@ static void FindChips (msurface_t *s, vec3_t v0, vec3_t dir, float len, int edge
 	for (i=0 ; i<numtexturejoints ; i++)
 		if (texturejoints[i].tx == tex->texture)
 			sj = &texturejoints[i];
-	if (!sj)
+	if (!sj || sj->rock)
 		return;
 	for (x=0.5f ; x<=len + 0.5f ; x+=1)
 	{
@@ -1050,10 +1245,9 @@ static void FindChips (msurface_t *s, vec3_t v0, vec3_t dir, float len, int edge
 				if (i == chips->count)
 				{
 					noise = WearNoise (edge, (unsigned)at);
-					half = noise > 0.92f ? 4.5f : 1.8f + noise;
-					AddChip (chips, at, noise > 0.92f ? 1.25f : 0.4f + noise * 0.35f, half, half);
-					AddChip (chips, max (0, at - half), 0.22f, 1, 1.4f);
-					AddChip (chips, min (len, at + half), 0.16f, 1.3f, 0.9f);
+					half = 1.4f + 2.8f * noise + (noise > 0.84f ? 5.0f : 0);
+					AddChip (chips, at, 0.2f + 1.35f * noise * noise,
+						half * (0.5f + WearNoise (edge, (unsigned)at + 37)), half);
 				}
 			}
 			start = -1;
@@ -1123,6 +1317,19 @@ static void AddCorner (model_t *m, int i, int a, int b, family_t family, float s
 	chips.count = 0;
 	if (family == FAMILY_STONE)
 	{
+		// Give the line a stable direction and offset from the origin.
+		// Parallel corners then wear differently at the same height.
+		vec3_t offset;
+		int axis = fabsf (c->dir[0]) > fabsf (c->dir[1]) ? 0 : 1;
+		if (fabsf (c->dir[2]) > fabsf (c->dir[axis]))
+			axis = 2;
+		c->along = c->dir[axis] < 0 ? -1 : 1;
+		d = DotProduct (c->v0, c->dir);
+		VectorMA (c->v0, -d, c->dir, offset);
+		c->rock = IsRock (sa->texinfo->texture) && IsRock (sb->texinfo->texture);
+		c->eroded = !c->rock && fabsf (c->dir[2]) > 0.95f
+			&& Fits (m, sa, c->v0, c->ina, 5 * c->t) && Fits (m, sb, c->v0, c->inb, 5 * c->t);
+		c->phase = d * c->along + offset[0]*0.73f + offset[1]*1.37f + offset[2]*0.47f;
 		FindChips (sa, c->v0, c->dir, c->len, i, &chips);
 		FindChips (sb, c->v0, c->dir, c->len, i, &chips);
 	}
@@ -1307,6 +1514,51 @@ static float Det3 (float m[3][3])
 		+ m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
 }
 
+// Pick a shallow, oblique fracture from the incident stone faces.
+// Keep it above every tangent point so the flat outlines stay joined.
+static void StoneCap (cap_t *cp, const float *vertex)
+{
+	int i;
+	float limit = 0;
+	unsigned seed = (unsigned)(int)floorf (vertex[0]) * 73856093u
+		^ (unsigned)(int)floorf (vertex[1]) * 19349663u
+		^ (unsigned)(int)floorf (vertex[2]) * 83492791u;
+
+	VectorClear (cp->chipnormal);
+	for (i=0 ; i<cp->planes ; i++)
+	{
+		if (corners[cp->corner[i]].family != FAMILY_STONE)
+			return;
+		VectorMA (cp->chipnormal, 0.75f + 0.5f * WearNoise (seed, i), cp->normal[i], cp->chipnormal);
+	}
+	if (!VectorNormalize (cp->chipnormal))
+		return;
+	for (i=0 ; i<cp->planes ; i++)
+		limit = max (limit, DotProduct (cp->normal[i], cp->chipnormal));
+	cp->chipdist = 1 - (1 - limit) * (0.45f + 0.48f * WearNoise (seed, 4));
+}
+
+// Project radially so the shared edge rows and the inside of the cap
+// use the same cut. Ease the normals across its lip.
+static void CapPoint (cap_t *cp, vec3_t n, vec3_t p, float *wear)
+{
+	float reach = cp->radius;
+	if (cp->chipdist < 1)
+	{
+		float d = DotProduct (n, cp->chipnormal);
+		if (d > cp->chipdist)
+		{
+			float f = min (1, (d - cp->chipdist) * 8);
+			reach *= cp->chipdist / d;
+			VectorMA (cp->centre, reach, n, p);
+			ArcNormal (n, cp->chipnormal, f, n);
+			*wear *= 1 - 0.75f * f;
+			return;
+		}
+	}
+	VectorMA (cp->centre, reach, n, p);
+}
+
 /*
 ================
 MakeCap
@@ -1379,13 +1631,39 @@ static qboolean MakeCap (model_t *m, int v, int count, int *cc, int *face, int *
 	}
 	cp->vertex = v;
 	cp->planes = count;
+	for (k=0 ; k<count ; k++)
+	{
+		cp->corner[k] = cc[k];
+		VectorCopy (n[k], cp->normal[k]);
+	}
+	cp->chipdist = 1;
+	StoneCap (cp, m->vertexes[v].position);
+
+	// Let a deep chip reach along the adjoining edges when there is
+	// room. Scaling about the common vertex preserves plane tangency.
+	if (cp->chipdist < 1 && count == 3)
+	{
+		float scale = 1 + 1.8f * (1 - cp->chipdist);
+		float *tip = m->vertexes[v].position;
+		for (k=0 ; k<count ; k++)
+		{
+			c = corners + cc[k];
+			scale = min (scale, 0.45f * c->len / along[k]);
+			if (!Fits (m, m->surfaces+c->a, c->v0, c->ina, radius * scale / c->halfangle)
+				|| !Fits (m, m->surfaces+c->b, c->v0, c->inb, radius * scale / c->halfangle))
+				scale = 1;
+		}
+		VectorSubtract (centre, tip, x);
+		VectorMA (tip, scale, x, centre);
+		radius *= scale;
+		for (k=0 ; k<count ; k++)
+			along[k] *= scale;
+	}
 	VectorCopy (centre, cp->centre);
 	cp->radius = radius;
 	for (k=0 ; k<count ; k++)
 	{
 		cp->face[k] = face[k];
-		VectorCopy (n[k], cp->normal[k]);
-		cp->corner[k] = cc[k];
 		cp->forward[k] = agroup[k] == (count == 4 ? k : k == 1 ? 1 : 0);
 		c = corners + cc[k];
 		e = m->edges[c->edge].v[0] == v ? 0 : 1;
@@ -1893,7 +2171,7 @@ sphere, each face's exactly where the next corner's on that face is too.
 static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, float *n, float *wear)
 {
 	vec3_t	centre;
-	float	w, r, ref, f, bevel = 0, *at;
+	float	w, r, ref, f, bevel = 0, *at, skew = 0, polish = 1;
 	vec3_t	line, arc, normal;
 	int		k;
 	cap_t	*cp;
@@ -1902,6 +2180,19 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 	r = w * c->halfangle;
 	VectorMA (e, w, c->ina, centre);
 	VectorMA (centre, -r, c->na, centre);
+	if (c->family == FAMILY_STONE && capend < 0)
+	{
+		float x = c->phase + c->along * s;
+		float start = c->cap[0] >= 0 ? c->capped[0] : 0;
+		float end = c->len - (c->cap[1] >= 0 ? c->capped[1] : 0);
+		float fade = bound (0, min (s - start, end - s) / 8, 1);
+		skew = fade * (StoneNoise (x / 15, 29) - 0.5f) * 0.85f;
+		// A deep break exposes a flatter facet through the rounded edge.
+		bevel = fade * bound (0, (w / ref - 1.25f) * 0.56f, 0.86f);
+		if (bevel > 0)
+			ArcNormal (c->na, c->nb, 0.5f, normal);
+		polish = 1 - fade * (0.94f - 0.88f * StoneNoise (x / 9, 41));
+	}
 	if (c->family == FAMILY_METAL && capend < 0)
 	{
 		bevel = 1;
@@ -1915,10 +2206,11 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 	{
 		f = (float)k / (WORN_POINTS - 1);
 		ArcNormal (c->na, c->nb, f, n);
+		wear[k] = polish * (1 - fabs (2 * f - 1)) * bound (0, w / ref, 1);
 		if (capend >= 0)
 		{
 			cp = &caps[c->cap[capend]];
-			VectorMA (cp->centre, cp->radius, n, p);	// the cap's edge
+			CapPoint (cp, n, p, &wear[k]);
 			// its ends on the faces, where a sphere not touching them all
 			// falls short of one (the planes through the capped point, for
 			// the corners about it to put their ends in the same place)
@@ -1954,7 +2246,18 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 				VectorNormalize (n);
 			}
 		}
-		wear[k] = (1 - fabs (2 * f - 1)) * bound (0, w / ref, 1);
+		// Compress one side of the arc along its face. Transform the
+		// normal by the inverse transpose. Shared end rows stay circular.
+		if (skew != 0 && w > 0)
+		{
+			float *axis = skew > 0 ? c->ina : c->inb;
+			float *across = skew > 0 ? c->nb : c->na;
+			float dot = DotProduct (axis, across), amount = fabsf (skew);
+			VectorSubtract (p, e, arc);
+			VectorMA (p, -amount * DotProduct (arc, across) / dot, axis, p);
+			VectorMA (n, amount * DotProduct (n, axis) / ((1 - amount) * dot), across, n);
+			VectorNormalize (n);
+		}
 	}
 }
 
@@ -2125,6 +2428,18 @@ typedef struct
 	int		numtris, maxtris;
 } meshbuild_t;
 
+// Check the flat triangles left between the bevels as well as the
+// recessed wall. A valid bevel alone need not leave a supported outline.
+static qboolean FaceFitsSolid (model_t *m, meshbuild_t *mesh)
+{
+	int t;
+	for (t=0 ; t<mesh->numtris ; t++)
+		if (!TriangleFitsSolid (m, mesh->verts, mesh->verts + 8, WORN_VERTEX,
+			mesh->tris[3*t], mesh->tris[3*t + 1], mesh->tris[3*t + 2]))
+			return false;
+	return true;
+}
+
 static int AddVertexAt (meshbuild_t *mb, msurface_t *s, const float *p, const float *n, float wear, float ss, float tt)
 {
 	mtexinfo_t	*tex = s->texinfo;
@@ -2292,37 +2607,78 @@ typedef struct
 typedef struct
 {
 	double origin[3], step[2][3];
+	qboolean floorplate;
 } grooveplane_t;
 
-static texturejoints_t *WallJoints (msurface_t *s)
+typedef enum { RELIEF_CLIFF, RELIEF_FLOOR, RELIEF_WALL } reliefpass_t;
+
+static texturejoints_t *SurfaceJoints (msurface_t *s, reliefpass_t pass)
 {
 	int i;
 	family_t family;
+	float z = s->plane->normal[2];
 
-	if (ENHANCED (r_reliefjoints) <= 0 || fabsf (s->plane->normal[2]) >= 0.5f
-		|| (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER)))
+	if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER))
+		return NULL;
+	if (s->flags & SURF_PLANEBACK)
+		z = -z;
+	if ((pass == RELIEF_FLOOR && z < 0.99f)
+		|| (pass == RELIEF_CLIFF && fabsf (z) >= 0.92f)
+		|| (pass == RELIEF_WALL && fabsf (z) >= 0.5f))
 		return NULL;
 	family = WearFamily (s->texinfo->texture);
-	if (family != FAMILY_STONE && family != FAMILY_METAL)
+	if (family != FAMILY_METAL && (family != FAMILY_STONE || pass == RELIEF_FLOOR))
 		return NULL;
 	for (i=0 ; i<numtexturejoints ; i++)
-		if (texturejoints[i].tx == s->texinfo->texture)
+		if (texturejoints[i].tx == s->texinfo->texture && texturejoints[i].rock == (pass == RELIEF_CLIFF))
 			return &texturejoints[i];
 	return NULL;
 }
 
-static int GrooveCuts (texturejoints_t *joints, int axis, double low, double high, double *cut)
+// Metal seams run the length of the tile. Sample the lip on either
+// side and add a few rows along long strips for the changing depth.
+static int PlateCuts (const texturejoints_t *joints, int axis, float *cuts)
+{
+	int period = axis ? joints->height : joints->width;
+	int stride = axis ? joints->width : 1;
+	int bit = axis ? ROW_JOINT : COLUMN_JOINT;
+	int i, n = 0;
+	for (i=0 ; i<period ; i++)
+	{
+		int left = (i + period - 1) % period, right = (i + 1) % period;
+		if (!(joints->joints[i*stride] & bit))
+		{
+			if (joints->joints[left*stride] & bit)
+				cuts[n++] = i + 1.0f;
+			else if (joints->joints[right*stride] & bit)
+				cuts[n++] = i;
+		}
+		else if (!(joints->joints[left*stride] & joints->joints[right*stride] & bit))
+			cuts[n++] = i + 0.5f;
+	}
+	if (!n)
+		for (i=0 ; i<period ; i+=32)
+			cuts[n++] = i + 0.5f;
+	return n;
+}
+
+static int GrooveCuts (texturejoints_t *joints, int axis, double low, double high, double *cut, qboolean floorplate)
 {
 	int i, period = axis ? joints->height : joints->width;
 	int cycle, first = (int) floor (low / period), last = (int) floor (high / period);
 	int count = 1;
 	double at;
 
+	// AnalyzeMetal bounds both axes to 1024 texels.
+	float plates[1024];
+	int n = floorplate ? PlateCuts (joints, axis, plates) : joints->numcuts[axis];
+	const float *lines = floorplate ? plates : joints->cuts[axis];
+
 	cut[0] = low;
 	for (cycle=first ; cycle<=last ; cycle++)
-		for (i=0 ; i<joints->numcuts[axis] ; i++)
+		for (i=0 ; i<n ; i++)
 		{
-			at = (double) cycle * period + joints->cuts[axis][i];
+			at = (double) cycle * period + lines[i];
 			if (at <= low + 0.00001 || at >= high - 0.00001)
 				continue;
 			if (count == MAX_GROOVE_CUTS - 1)
@@ -2364,9 +2720,9 @@ static int GrooveClip (const groovevert_t *in, int count, groovevert_t *out, int
 // Leave the polygon's perimeter at its original height. Its neighboring
 // walls and worn bevels share that edge.
 static float GroovePosition (const double uv[2], const grooveedge_t *outline, int count,
-	const grooveplane_t *plane, vec3_t xyz)
+	const grooveplane_t *plane, float fade, vec3_t xyz)
 {
-	double u, v, x, y, along, minspan = 0, limit = 2.25, length, distance;
+	double u, v, x, y, along, minspan = 0, limit = fade * fade, length, distance;
 	int i, j, from = 0, to = 0, k;
 	const float *a, *b;
 
@@ -2400,7 +2756,32 @@ static float GroovePosition (const double uv[2], const grooveedge_t *outline, in
 	}
 	for (k=0 ; k<3 ; k++)
 		xyz[k] = plane->origin[k] + uv[0] * plane->step[0][k] + uv[1] * plane->step[1][k];
-	return (float) sqrt (limit * (1.0 / 2.25));
+	return (float) sqrt (limit / (fade * fade));
+}
+
+static float ProfileDepth (const texturejoints_t *joints, int x, int y, float fx, float fy)
+{
+	int w = joints->width, nx = (x+1) % w, ny = (y+1) % joints->height;
+	const byte *z = joints->depth;
+	float a = (1-fx)*z[y*w+x] + fx*z[y*w+nx];
+	float b = (1-fx)*z[ny*w+x] + fx*z[ny*w+nx];
+
+	return ((1-fy)*a + fy*b) / 255.0f;
+}
+
+// Two oblique fracture directions in world space break up the texture repeat.
+// The dark streaks in the rock carry most of the depth.
+static float RockDepth (const texturejoints_t *joints, double u, double v, vec3_t p)
+{
+	int w = joints->width, h = joints->height;
+	int x = (int) floor (u), y = (int) floor (v);
+	float fx = u - x, fy = v - y;
+	float a = (0.61f*p[0] + 0.43f*p[1] + p[2]) / 79;
+	float b = (p[0] - 0.87f*p[1] - 0.35f*p[2]) / 57;
+	float ridge = min (fabsf (a - floorf (a) - 0.5f), fabsf (b - floorf (b) - 0.5f));
+	x = (x % w + w) % w;
+	y = (y % h + h) % h;
+	return builtrock * (3.8f * ProfileDepth (joints, x, y, fx, fy) + 4 * ridge);
 }
 
 static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slope[2])
@@ -2415,13 +2796,80 @@ static float GrooveDepth (texturejoints_t *joints, const double uv[2], float slo
 	y = (y % h + h) % h;
 	nx = (x + 1) % w;
 	ny = (y + 1) % h;
-	a = joints->joints[y*w + x] != 0;
-	b = joints->joints[y*w + nx] != 0;
-	c = joints->joints[ny*w + x] != 0;
-	d = joints->joints[ny*w + nx] != 0;
+	if (joints->depth)
+	{
+		// At a texel centre either adjacent cell could own the vertex.
+		// Blend their slopes so the bottom of a joint stays centred.
+		slope[0] = 0.5f * (ProfileDepth (joints, nx, y, fx, fy) - ProfileDepth (joints, (x+w-1)%w, y, fx, fy));
+		slope[1] = 0.5f * (ProfileDepth (joints, x, ny, fx, fy) - ProfileDepth (joints, x, (y+h-1)%h, fx, fy));
+		return ProfileDepth (joints, x, y, fx, fy);
+	}
+	else
+	{
+		a = joints->joints[y*w + x] != 0;
+		b = joints->joints[y*w + nx] != 0;
+		c = joints->joints[ny*w + x] != 0;
+		d = joints->joints[ny*w + nx] != 0;
+	}
 	slope[0] = (b - a)*(1 - fy) + (d - c)*fy;
 	slope[1] = (c - a)*(1 - fx) + (d - b)*fx;
 	return a + (b - a)*fx + slope[1]*fy;
+}
+
+// A shallow crown rolls down into the painted seam over two texels.
+// Sample both sides of a joint so the normal at its bottom stays level.
+static float PlateDepth (texturejoints_t *joints, const double uv[2], const vec3_t p, float slope[2])
+{
+	float grain = StoneNoise ((p[0] + 0.63f*p[1]) / 31, 103);
+	float wear = StoneNoise ((p[1] - 0.47f*p[0]) / 17, 107);
+	float lip = 0.65f + 0.85f * wear;
+	float seam = 0;
+	int axis;
+
+	for (axis=0 ; axis<2 ; axis++)
+	{
+		int n = axis ? joints->height : joints->width;
+		int stride = axis ? joints->width : 1;
+		int bit = axis ? ROW_JOINT : COLUMN_JOINT;
+		double x = uv[axis] - 0.5;
+		int i = (int)floor (x), k;
+		float left = 2, right = 2;
+		for (k=-1 ; k<=2 ; k++)
+			if (joints->joints[((i+k)%n+n)%n * stride] & bit)
+			{
+				float d = i + k - x;
+				if (d <= 0)
+					left = min (left, -d);
+				if (d >= 0)
+					right = min (right, d);
+			}
+		float t = 1 - 0.5f * min (left, right);
+		float roll = t*t*(3 - 2*t);
+		slope[axis] = (right - left) * (-0.14f * lip) * (1 - seam);
+		if (axis)
+			slope[0] *= 1 - roll;
+		seam += (1 - seam) * roll;
+	}
+	return 0.1f + 0.45f * grain + lip * seam;
+}
+
+// Leave a ragged rim at real walls. A compiler split in an open floor
+// has air on both sides, so it gets no buildup.
+static float PlateRim (model_t *m, vec3_t p)
+{
+	float width = 4 + 6 * StoneNoise ((p[0] - p[1]) / 12, 113);
+	vec3_t probe;
+	int axis, sign;
+	for (axis=0 ; axis<2 ; axis++)
+		for (sign=-1 ; sign<=1 ; sign+=2)
+		{
+			VectorCopy (p, probe);
+			probe[2] += 2;
+			probe[axis] += sign * width;
+			if (Mod_PointInLeaf (probe, m)->contents == CONTENTS_SOLID)
+				return 0.25f;
+		}
+	return 1;
 }
 
 #define GROOVE_BUCKETS 2048
@@ -2460,8 +2908,32 @@ static int AddGrooveVertex (meshbuild_t *mb, model_t *m, msurface_t *s, vec3_t n
 					&& fabs (st[1]*joints->height - uv[1]) <= 0.00024)
 					return next - 1;
 			}
-	margin = GroovePosition (uv, outline, count, plane, base);
-	depth = GrooveDepth (joints, uv, slope) * margin;
+	margin = GroovePosition (uv, outline, count, plane, joints->rock ? 12 : 1.5f, base);
+	if (plane->floorplate)
+	{
+		if (margin > 0)
+			margin *= PlateRim (m, base);
+		depth = PlateDepth (joints, uv, base, slope) * margin;
+	}
+	else if (joints->rock)
+	{
+		// Sample the tilt at the scale of the facets. Fine grain stays in the shader.
+		double x = uv[0] - 0.5, y = uv[1] - 0.5;
+		depth = RockDepth (joints, x, y, base) * margin;
+		for (i=0 ; i<2 ; i++)
+		{
+			vec3_t lo, hi;
+			int dx = i ? 0 : 7, dy = i ? 7 : 0;
+			for (j=0 ; j<3 ; j++)
+			{
+				lo[j] = base[j] - 7 * plane->step[i][j];
+				hi[j] = base[j] + 7 * plane->step[i][j];
+			}
+			slope[i] = (RockDepth (joints, x+dx, y+dy, hi) - RockDepth (joints, x-dx, y-dy, lo)) / 14;
+		}
+	}
+	else
+		depth = GrooveDepth (joints, uv, slope) * margin;
 	VectorCopy (base, xyz);
 	VectorCopy (normal, n);
 	for (k=0 ; depth > 0.0625f && k<4 ; k++)
@@ -2471,13 +2943,16 @@ static int AddGrooveVertex (meshbuild_t *mb, model_t *m, msurface_t *s, vec3_t n
 			break;
 		depth *= 0.5f;
 	}
-	if (k == 4 || depth <= 0.0625f)
+	qboolean displaced = k < 4 && depth > 0.0625f;
+	if (displaced)
+		*recessed = true;
+	else
 	{
 		VectorCopy (base, xyz);
 	}
-	else
+	// Keep the tilt where a block meets the original wall plane.
+	if (displaced || (joints->depth && !k))
 	{
-		*recessed = true;
 		VectorMA (n, margin * slope[0], tangent[0], n);
 		VectorMA (n, margin * slope[1], tangent[1], n);
 		VectorNormalize (n);
@@ -2607,8 +3082,9 @@ static qboolean RecessSurface (meshbuild_t *mb, model_t *m, msurface_t *s, textu
 		plane.step[1][k] = (tangent[1][k]*ss - tangent[0][k]*st) / det;
 		plane.origin[k] = boundary[0].xyz[k] - off[0]*plane.step[0][k] - off[1]*plane.step[1][k];
 	}
+	plane.floorplate = normal[2] >= 0.99f;
 	for (j=0 ; j<2 ; j++)
-		num[j] = GrooveCuts (joints, j, low[j], high[j], cuts[j]);
+		num[j] = GrooveCuts (joints, j, low[j], high[j], cuts[j], plane.floorplate);
 	if (!num[0] || !num[1] || num[0] * num[1] > 8192)
 		return false;
 	hash = calloc (1, sizeof(*hash));
@@ -2649,11 +3125,7 @@ static qboolean RecessSurface (meshbuild_t *mb, model_t *m, msurface_t *s, textu
 			}
 		}
 	}
-	for (t=0 ; t<mesh.numtris ; t++)
-		if (!TriangleFitsSolid (m, mesh.verts, mesh.verts + 8, WORN_VERTEX,
-			mesh.tris[3*t], mesh.tris[3*t + 1], mesh.tris[3*t + 2]))
-			goto done;
-	if (recessed && mesh.numtris && GrooveContourFits (&mesh, boundary, count))
+	if (recessed && mesh.numtris && FaceFitsSolid (m, &mesh) && GrooveContourFits (&mesh, boundary, count))
 	{
 		extra = max (0, mesh.numtris - mb->numtris);
 		budget->remaining -= extra;
@@ -2727,7 +3199,6 @@ static void CapQuad (meshbuild_t *mb, model_t *m, int f, cap_t *cp, float windin
 				for (k=0 ; k<3 ; k++)
 					n[k] = w[0] * cp->normal[0][k] + w[1] * cp->normal[1][k] + w[2] * cp->normal[2][k] + w[3] * cp->normal[3][k];
 				VectorNormalize (n);
-				VectorMA (cp->centre, cp->radius, n, pt);
 				// worn most in its middle, as a rounding is along its own
 				for (g=0, top=next=0 ; g<4 ; g++)
 				{
@@ -2740,6 +3211,7 @@ static void CapQuad (meshbuild_t *mb, model_t *m, int f, cap_t *cp, float windin
 						next = w[g];
 				}
 				wear = 1 - (top - next);
+				CapPoint (cp, n, pt, &wear);
 				p = pt;
 				nrm = n;
 			}
@@ -2823,10 +3295,10 @@ static void CapTriangles (meshbuild_t *mb, model_t *m, int f, cap_t *cp, float w
 				for (k=0 ; k<3 ; k++)
 					n[k] = w[0] * cp->normal[0][k] + w[1] * cp->normal[1][k] + w[2] * cp->normal[2][k];
 				VectorNormalize (n);
-				VectorMA (cp->centre, cp->radius, n, pt);
 				// worn most in its middle, as a rounding is along its own
 				sorted = max (w[0], max (w[1], w[2]));
 				wear = 1 - (sorted - (w[0] + w[1] + w[2] - sorted - min (w[0], min (w[1], w[2]))));
+				CapPoint (cp, n, pt, &wear);
 				p = pt;
 				nrm = n;
 			}
@@ -2963,7 +3435,8 @@ static wornmesh_t *FaceMesh (model_t *m, int f, texturejoints_t *joints, qboolea
 			count++;
 		}
 	}
-	if (count >= MAX_OUTLINE || !Triangulate (&mb, outline, uv, count, n, winding))
+	if (count >= MAX_OUTLINE || !Triangulate (&mb, outline, uv, count, n, winding)
+		|| (allowwearonly && !FaceFitsSolid (m, &mb)))
 	{
 		free (mb.verts);
 		free (mb.tris);
@@ -3565,8 +4038,9 @@ static void BuildWorn (qboolean newmap)
 			m->surfaces[i].worn = NULL;
 	FreeWorn ();
 	builtworn = ENHANCED (r_wornedges);
+	builtrock = bound (0, ENHANCED (r_rockrelief), 2);
 	builtgrooves = ENHANCED (r_reliefjoints) > 0;
-	if (!m || !m->numedges || (builtworn <= 0 && !builtgrooves))
+	if (!m || !m->numedges || (builtworn <= 0 && !builtgrooves && !builtrock))
 		return;
 
 	first = malloc (m->numedges * sizeof(int));
@@ -3752,24 +4226,36 @@ static void BuildWorn (qboolean newmap)
 	}
 
 	// Fit the grooves after the shared outlines have settled.
-	groovebudget.remaining = MAX_GROOVE_MAP_TRIS;
+	// Cap cliffs and plates independently. Walls get all unused space.
 	groovebudget.limited = 0;
-	for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
+	int remaining = MAX_GROOVE_MAP_TRIS;
+	for (pass=RELIEF_CLIFF ; pass<=RELIEF_WALL ; pass++)
 	{
-		grooves = owner[i] ? NULL : WallJoints (s);
-		if (!grooves)
+		if (pass == RELIEF_CLIFF ? !builtrock : !builtgrooves)
 			continue;
-		if (!groovebudget.remaining)
+		int share = pass == RELIEF_WALL ? remaining : MAX_GROOVE_MAP_TRIS / 4;
+		groovebudget.remaining = share;
+		for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
 		{
-			groovebudget.limited++;
-			continue;
+			grooves = owner[i] ? NULL : SurfaceJoints (s, pass);
+			if (!grooves)
+				continue;
+			if (!groovebudget.remaining)
+			{
+				groovebudget.limited++;
+				continue;
+			}
+			recessed = FaceMesh (m, i, grooves, false, &groovebudget);
+			if (recessed)
+			{
+				FreeFaceMesh (meshes[i]);
+				meshes[i] = recessed;
+			}
 		}
-		recessed = FaceMesh (m, i, grooves, false, &groovebudget);
-		if (recessed)
-		{
-			FreeFaceMesh (meshes[i]);
-			meshes[i] = recessed;
-		}
+		remaining -= share - groovebudget.remaining;
+		if (pass != RELIEF_WALL && groovebudget.remaining < share)
+			Con_DPrintf ("%s relief: %i added triangles\n", pass == RELIEF_CLIFF ? "Rock" : "Floor",
+				share - groovebudget.remaining);
 	}
 
 	meshed = 0;
@@ -3791,9 +4277,9 @@ static void BuildWorn (qboolean newmap)
 		k += meshes[i] && meshes[i]->recessed;
 	Con_DPrintf ("Worn edges: %i corners, %i chips or nicks, %i caps, %i points where they run on, %i faces, %i recessed walls\n",
 		numcorners, numchips, numcaps, joints, meshed, k);
-	if (builtgrooves)
+	if (builtgrooves || builtrock)
 		Con_DPrintf ("Wall recesses: %i added triangles, %i candidates skipped at the geometry limit\n",
-			MAX_GROOVE_MAP_TRIS - groovebudget.remaining, groovebudget.limited);
+			MAX_GROOVE_MAP_TRIS - remaining, groovebudget.limited);
 	FreeFacesAbout ();
 	free (refusedjoint);
 
@@ -3814,9 +4300,11 @@ The corners made again when how worn they are changes (or enhancements
 go off or on)
 ================
 */
-static void R_WornFrame (void)
+static void R_WornFrame (qboolean changed)
 {
-	if (cl.worldmodel && (ENHANCED (r_wornedges) != builtworn || (ENHANCED (r_reliefjoints) > 0) != builtgrooves))
+	if (cl.worldmodel && ((changed && (builtgrooves || builtrock))
+		|| bound (0, ENHANCED (r_rockrelief), 2) != builtrock
+		|| ENHANCED (r_wornedges) != builtworn || (ENHANCED (r_reliefjoints) > 0) != builtgrooves))
 	{
 		BuildWorn (false);
 		R_ShadowNewMap ();
@@ -3837,6 +4325,7 @@ static void MakeReliefs (void)
 
 	for (i=0 ; i<numtexturejoints ; i++)
 	{
+		free (texturejoints[i].depth);
 		free (texturejoints[i].joints);
 		free (texturejoints[i].cuts[0]);
 		free (texturejoints[i].cuts[1]);
@@ -3872,9 +4361,10 @@ void R_ReliefNewMap (void)
 // each frame: a change of roundness rebuilds them
 void R_ReliefFrame (void)
 {
-	if (cl.worldmodel && r_reliefround.value != builtround)
+	qboolean changed = cl.worldmodel && r_reliefround.value != builtround;
+	if (changed)
 		MakeReliefs ();
-	R_WornFrame ();
+	R_WornFrame (changed);
 }
 
 void R_ReliefInit (void)
@@ -3889,6 +4379,7 @@ void R_ReliefInit (void)
 	Cvar_RegisterVariable (&r_relief);
 	Cvar_RegisterVariable (&r_reliefjoints);
 	Cvar_RegisterVariable (&r_reliefround);
+	Cvar_RegisterVariable (&r_rockrelief);
 	Cvar_RegisterVariable (&r_wornedges);
 	Cmd_AddCommand ("r_worncheck", R_WornCheck_f);
 }
