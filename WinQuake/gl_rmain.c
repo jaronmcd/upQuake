@@ -1937,6 +1937,7 @@ void R_RenderScene (void)
 
 	GL_DisableMultitexture();
 
+	GLSL_DrawContacts ();
 	R_RenderDlights ();
 
 	R_DrawParticles ();

@@ -175,6 +175,7 @@ static float		slotpos[SHADOW_SLOTS][4];	// where this frame's shadow lights are,
 
 static void GLSL_InitLiquids (void);
 static void GLSL_InitShafts (void);
+static void GLSL_InitContacts (void);
 static void GLSL_InitGamma (void);
 static void GLSL_InitSim (void);
 
@@ -2114,6 +2115,7 @@ void GLSL_Init (void)
 	GLSL_InitLiquids ();
 	GLSL_InitSim ();
 	GLSL_InitShafts ();
+	GLSL_InitContacts ();
 	GLSL_InitGamma ();
 }
 
@@ -4821,6 +4823,110 @@ void GLSL_UseSpread (float *viewport)
 	qglUseProgram (spread_program);
 	current_program = spread_program;
 	qglUniform4f (spread_viewport, viewport[0], viewport[1], viewport[2], viewport[3]);
+}
+
+// Contact shadows from the opaque scene, before flashes, particles and the gun.
+// Opposite samples have equal and opposite slopes on a plane (inverse depth
+// is linear in screen space). Only inward corners contribute. Reject large
+// gaps across silhouettes and use fixed pixel offsets to avoid crawling noise.
+static cvar_t r_contactshadows = {"r_contactshadows", "1", true};
+static glprogram_t contact_program;
+static GLuint contact_depth;
+static GLint contact_viewport, contact_range, contact_settings;
+static int contact_width, contact_height;
+
+static const char *contact_fragment_source =
+	LIQUID_COMMON
+	"uniform vec3 settings; // focal length in pixels, sample spacing, strength\n"
+	"float Pair (vec2 uv, vec2 stepUV, float z, float span)\n"
+	"{\n"
+	"	vec2 edge = min (uv, 1.0 - uv) - abs (stepUV);\n"
+	"	if (min (edge.x, edge.y) <= 0.0) return 0.0;\n"
+	"	float a = EyeDepth (texture2D (scenedepth, uv + stepUV).r);\n"
+	"	float b = EyeDepth (texture2D (scenedepth, uv - stepUV).r);\n"
+	"	vec2 dz = vec2 (z - a, z - b);\n"
+	"	float gap = max (abs (dz.x), abs (dz.y));\n"
+	"	float nearWeight = 1.0 - smoothstep (5.0, 16.0, length (vec2 (gap, span)));\n"
+	"	vec2 slope = dz * (z / span) / vec2 (a, b);\n"
+	"	vec2 horizon = slope * inversesqrt (1.0 + slope * slope);\n"
+	"	return nearWeight * max (0.0, horizon.x + horizon.y - 0.035);\n"
+	"}\n"
+	"float Ring (vec2 uv, float z, float pixels)\n"
+	"{\n"
+	"	vec2 d = pixels / viewport.zw;\n"
+	"	float span = pixels * z / settings.x;\n"
+	"	return Pair (uv, vec2 (d.x, 0.0), z, span) + Pair (uv, vec2 (0.0, d.y), z, span)\n"
+	"		 + Pair (uv, d, z, span * 1.4142) + Pair (uv, vec2 (d.x, -d.y), z, span * 1.4142);\n"
+	"}\n"
+	"void main ()\n"
+	"{\n"
+	"	vec2 uv = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
+	"	float z = EyeDepth (texture2D (scenedepth, uv).r);\n"
+	"	if (z <= 0.0 || z >= min (depthrange.w, 16.0 * settings.x / settings.y)) discard;\n"
+	"	float shade = Ring (uv, z, settings.y) + Ring (uv, z, 3.0 * settings.y)\n"
+	"				+ Ring (uv, z, 6.0 * settings.y);\n"
+	"	gl_FragColor = vec4 (0.0, 0.0, 0.0, min (0.32, shade * 0.024 * settings.z));\n"
+	"}\n";
+
+static void GLSL_InitContacts (void)
+{
+	GLuint p;
+
+	Cvar_RegisterVariable (&r_contactshadows);
+	if (!GLSL_TryProgram (&contact_program, underwater_vertex_source, contact_fragment_source, "contact shadows", false))
+		return;
+	p = contact_program.program;
+	qglUseProgram (p);
+	qglUniform1i (qglGetUniformLocation (p, "scenedepth"), 0);
+	contact_viewport = qglGetUniformLocation (p, "viewport");
+	contact_range = qglGetUniformLocation (p, "depthrange");
+	contact_settings = qglGetUniformLocation (p, "settings");
+	qglUseProgram (0);
+	current_program = 0;
+	contact_depth = texture_extension_number++;
+}
+
+void GLSL_DrawContacts (void)
+{
+	GLint vp[4];
+	float focal, strength = fminf (2, fmaxf (0, r_contactshadows.value));
+
+	if (!contact_program.program || !strength || !E_Active () || r_fullbright.value || mirror || envmap)
+		return;
+	glGetIntegerv (GL_VIEWPORT, vp);
+	if (vp[2] <= 0 || vp[3] <= 0)
+		return;
+	focal = vp[2] * 0.5f / tan (r_refdef.fov_x * M_PI / 360.0);
+	glBindTexture (GL_TEXTURE_2D, contact_depth);
+	currenttexture = -1;
+	if (vp[2] != contact_width || vp[3] != contact_height)
+	{
+		contact_width = vp[2];
+		contact_height = vp[3];
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, vp[2], vp[3], 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	}
+	glCopyTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, vp[0], vp[1], vp[2], vp[3]);
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+	glDisable (GL_ALPHA_TEST);
+	glDisable (GL_CULL_FACE);
+	glDisable (GL_DEPTH_TEST);
+	glEnable (GL_BLEND);
+	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	qglUseProgram (contact_program.program);
+	current_program = contact_program.program;
+	qglUniform4f (contact_viewport, vp[0], vp[1], vp[2], vp[3]);
+	qglUniform4f (contact_range, gldepthmin, gldepthmax, R_NEAR_CLIP, r_farclip);
+	qglUniform3f (contact_settings, focal, fmaxf (1, floorf (vp[2] / 400.0f + 0.5f)), strength);
+	glBegin (GL_QUADS);
+	glVertex2f (-1, -1);
+	glVertex2f (1, -1);
+	glVertex2f (1, 1);
+	glVertex2f (-1, 1);
+	glEnd ();
+	GLSL_Disable ();
+	glPopAttrib ();
 }
 
 /*

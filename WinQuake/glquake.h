@@ -625,6 +625,7 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 // the view's brightness, the classic look's and the enhanced one's apart (gl_shader.c)
 extern cvar_t	r_classicgamma;
 float GL_Gamma (void);
+void GLSL_DrawContacts (void);
 void GLSL_DrawGamma (void);
 
 // set while uploading world textures and model skins: alpha becomes a

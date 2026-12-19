@@ -1646,6 +1646,7 @@ static enhancedrow_t	enhancedrows[] =
 	{"Every light live", "r_livelights"},
 	{"Light once a texel", "r_texellight"},
 #endif
+	{"Contact shadows", "r_contactshadows", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Shadows of flashes", "r_flashshadows"},
 	{"Bounce of flashes", "r_flashbounce", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Bounce off doors", "r_bouncemovers"},
@@ -1709,6 +1710,7 @@ static const struct
 	{"r_dynshadows", 1, 1},
 	{"r_shadowlights", SHADOW_SLOTS / 2, SHADOW_SLOTS},
 	{"r_livelights", 0, 1},
+	{"r_contactshadows", 0, 1},
 	{"r_flashshadows", 0, 1},
 	{"r_sunshafts", 0, 1},
 	{"r_relief", 1, 1},

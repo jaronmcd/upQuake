@@ -105,6 +105,7 @@ live**, **Light once a texel**, and **Glints**.
 | Shadowed lights | `r_shadowlights` | `0`, `2`, `4`, `6`, `8`. On macOS use `0`, `1`, or `2`. |
 | Every light live | `r_livelights` | Toggle |
 | Light once a texel | `r_texellight` | Toggle. Requires OpenGL 4.3 and cube-map arrays. |
+| Contact shadows | `r_contactshadows` | `0` off, `1` default, up to `2` |
 | Shadows of flashes | `r_flashshadows` | Toggle |
 | Bounce of flashes | `r_flashbounce` | `0` to `2` |
 | Bounce off doors | `r_bouncemovers` | Toggle |
@@ -131,6 +132,11 @@ For world lighting, `r_pixellight 1` shades on the texture grid and
 Edges stay sharper near the object casting the shadow. Doors, lifts and
 crushers gradually cover a lamp as they pass through it. Set the radius
 to `0` for sharper shadows and fewer shadow samples.
+
+Contact shadows gently darken visible corners and places where objects
+meet the floor or a wall. They use the current view's depth buffer, so
+objects outside the view have no effect. The Full preset sets them to
+`1` and Balanced turns them off to save GPU time.
 
 With live lighting, highlights and texture relief on moving surfaces follow
 the lights that reach them. With Bounce off doors enabled, reflected light
