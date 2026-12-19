@@ -740,8 +740,6 @@ static qpic_t *M_BotMatchPic (void)
 	static qpic_t *cached;
 	botlabel_t *p = &label;
 	qpic_t *src;
-	int i;
-	static const byte bowl[] = {43, 44, 45, 47, 49, 50, 51, 52};
 
 	if (tried)
 		return cached;
@@ -750,32 +748,38 @@ static qpic_t *M_BotMatchPic (void)
 	if (!src)
 		return NULL;
 	memset (p->data, 255, sizeof(p->data));
+	M_Letter (p, 1, 0, src, 1, 61, 9, 16); // continuous B stem from Help
 	M_Letter (p, 70, 0, src, 1, 21, 22, 17); // M from Multiplayer
-	M_Letter (p, 145, 2, src, 1, 61, 21, 3); // H from Help, in small caps
-	M_Letter (p, 145, 5, src, 1, 66, 21, 6);
-	M_Letter (p, 145, 11, src, 1, 73, 21, 4);
+	M_Letter (p, 143, 2, src, 1, 61, 21, 3); // H from Help, in small caps
+	M_Letter (p, 143, 5, src, 1, 66, 21, 6);
+	M_Letter (p, 143, 11, src, 1, 73, 21, 4);
 
 	src = M_MenuSource ("gfx/mp_menu.lmp", 232, 64);
 	if (!src)
 		return NULL;
 
-	// Stack two shortened bowls from the P in Setup to form the B.
-	for (i = 0; i < 8; i++)
-	{
-		M_Letter (p, 1, i, src, 79, bowl[i], 19, 1);
-		M_Letter (p, 1, i+8, src, 79, bowl[i], 19, 1);
-	}
-	M_Letter (p, 1, 7, src, 79, 47, 8, 2);
-	M_Letter (p, 10, 7, src, 88, 51, 6, 1);
-	M_Letter (p, 1, 14, src, 79, 54, 8, 2);
+	// Shape the B around the stem's crossbar. The upper curve is
+	// shorter and one pixel narrower than the lower curve.
+	M_Letter (p, 10, 0, src, 88, 43, 9, 3);
+	M_Letter (p, 11, 3, src, 90, 47, 8, 2);
+	M_Letter (p, 10, 5, src, 89, 50, 9, 2);
+	M_Letter (p, 9, 7, src, 88, 44, 10, 1);
+	M_Letter (p, 7, 7, src, 42, 44, 5, 1);
+	M_Letter (p, 10, 8, src, 88, 45, 10, 8);
+	M_Letter (p, 7, 0, src, 42, 43, 6, 2);
+	M_Letter (p, 7, 14, src, 89, 51, 6, 2);
+
 	M_Letter (p, 21, 2, src, 14, 2, 21, 13); // O from Join
 	M_Letter (p, 43, 2, src, 40, 43, 18, 16); // T from Setup
 	M_Letter (p, 92, 1, src, 71, 1, 19, 14); // A from Join a Game
 	M_Letter (p, 109, 2, src, 40, 43, 18, 16);
-	// Open the O on the right and finish it with the serifs from E.
-	M_Letter (p, 126, 2, src, 14, 2, 12, 13);
-	M_Letter (p, 138, 2, src, 32, 43, 7, 5);
-	M_Letter (p, 138, 10, src, 32, 51, 7, 5);
+	// Match the O's weight and use the open terminals of the TCP/IP C.
+	M_Letter (p, 126, 2, src, 14, 2, 11, 13);
+	src = M_MenuSource ("gfx/netmen4.lmp", 176, 19);
+	if (!src)
+		return NULL;
+	M_Letter (p, 136, 2, src, 25, 6, 5, 4);
+	M_Letter (p, 136, 11, src, 25, 14, 5, 4);
 	cached = (qpic_t *)p;
 #ifdef GLQUAKE
 	Draw_UploadPic (cached);
