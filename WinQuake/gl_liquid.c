@@ -970,6 +970,19 @@ int R_LiquidEye (float *murk, float *surface)
 	return eyein;
 }
 
+// The side view misses the surface film. Use the same scatter colour
+// for submerged geometry and models, retaining each pool's texture hue.
+static void CutawayMurk (int face, float *murk)
+{
+	msurface_t *water = cl.worldmodel->surfaces + face;
+	liquidtexture_t *lt = LiquidTexture (water->texinfo->texture);
+
+	LiquidMurk (lt, SurfaceLight (water, lt->kind), murk);
+	murk[0] *= 0.78f;
+	murk[1] += 0.065f;
+	murk[2] += 0.10f;
+}
+
 /*
 ===============
 DrawWaterOnSurfaces
@@ -1026,15 +1039,7 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 		{
 			if (lastwater != face->waterface)
 			{
-				msurface_t *water = cl.worldmodel->surfaces + face->waterface;
-				liquidtexture_t *lt = LiquidTexture (water->texinfo->texture);
-
-				LiquidMurk (lt, SurfaceLight (water, lt->kind), murk);
-				// Side views miss the water film and its colour absorption.
-				// Give even a grey pool a cool scattering tint, once per water face.
-				murk[0] *= 0.78f;
-				murk[1] += 0.065f;
-				murk[2] += 0.10f;
+				CutawayMurk (face->waterface, murk);
 				watermurk = murk;
 				box = body >= 0 && poolbounds ? poolbounds[body] : NULL;
 				lastwater = face->waterface;
@@ -1531,7 +1536,7 @@ static void MakeOpenWater (void)
 }
 
 // Fully roofed water still scatters light in a cutaway. Choose a nearby
-// surface for its colour and height at map load, never for caustics.
+// surface for its colour and height, never for caustics.
 static const waterlevel_t *NearbyWater (vec3_t p, const waterlevel_t *levels, int count)
 {
 	const waterlevel_t *best = NULL;
@@ -1557,17 +1562,51 @@ static const waterlevel_t *NearbyWater (vec3_t p, const waterlevel_t *levels, in
 	return best;
 }
 
+static waterlevel_t *waterlevels;
+static int numwaterlevels;
+
+// Test the middle and feet so a partly submerged model can cross the line.
+qboolean R_CutawayModel (vec3_t mins, vec3_t maxs, float *murk, const float **box, float *top)
+{
+	const waterlevel_t *level;
+	vec3_t p;
+	int body;
+
+	if (!numwaterlevels || !ENHANCED (r_liquids) || !r_viewleaf || r_viewleaf->contents != CONTENTS_SOLID)
+		return false;
+	VectorAdd (mins, maxs, p);
+	VectorScale (p, 0.5f, p);
+	if (PointContents (p) != CONTENTS_WATER)
+	{
+		p[2] = mins[2] + 1;
+		if (PointContents (p) != CONTENTS_WATER)
+			return false;
+	}
+	level = NearbyWater (p, waterlevels, numwaterlevels);
+	if (!level || !surfbody || level->face >= numsurfbody || !poolbounds)
+		return false;
+	body = surfbody[level->face];
+	if (body < 0)
+		return false;
+	CutawayMurk (level->face, murk);
+	*box = poolbounds[body];
+	*top = level->top;
+	return true;
+}
+
 static void FindUnderwater (void)
 {
 	model_t			*m;
 	msurface_t		*s;
 	glpoly_t		*poly;
-	waterlevel_t	*liquids;
 	const waterlevel_t *over;
 	float			*v, *normal, sign, mins[3], maxs[3];
 	vec3_t			c, p, q;
-	int				i, j, n, numliquids, corners, covered;
+	int				i, j, n, corners, covered;
 
+	free (waterlevels);
+	waterlevels = NULL;
+	numwaterlevels = 0;
 	free (underfaces);
 	underfaces = NULL;
 	numopenfaces = numunderfaces = 0;
@@ -1577,24 +1616,23 @@ static void FindUnderwater (void)
 	n = m->nummodelsurfaces;
 	covered = n;
 	underfaces = malloc (n * sizeof(*underfaces) + 1);
-	liquids = malloc (n * sizeof(*liquids) + 1);
-	if (!underfaces || !liquids)
+	waterlevels = malloc (n * sizeof(*waterlevels) + 1);
+	if (!underfaces || !waterlevels)
 		Sys_Error ("FindUnderwater: out of memory");
 
 	// the water's level faces
-	numliquids = 0;
 	for (i=0, s=m->surfaces ; i<n ; i++, s++)
 	{
 		if (!(s->flags & SURF_DRAWTURB) || fabs (s->plane->normal[2]) < 0.99
 		|| LiquidTexture (s->texinfo->texture)->kind != LIQUID_WATER)
 			continue;
 		SurfaceBounds (s, mins, maxs);
-		liquids[numliquids++] = (waterlevel_t){{mins[0], mins[1]}, {maxs[0], maxs[1]}, mins[2], i};
+		waterlevels[numwaterlevels++] = (waterlevel_t){{mins[0], mins[1]}, {maxs[0], maxs[1]}, mins[2], i};
 	}
 
 	for (i=0, s=m->surfaces ; i<n ; i++, s++)
 	{
-		if (!(s->flags & SURF_UNDERWATER) || (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY)) || !numliquids)
+		if (!(s->flags & SURF_UNDERWATER) || (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY)) || !numwaterlevels)
 			continue;
 
 		// its middle, a unit out in front of it
@@ -1614,19 +1652,19 @@ static void FindUnderwater (void)
 
 		// straight up from its middle, or from near each corner, a unit
 		// out in front of it, to where the water ends, open to the air
-		over = OpenOver (p, liquids, numliquids);
+		over = OpenOver (p, waterlevels, numwaterlevels);
 		for (poly=s->polys ; poly && !over ; poly=poly->next)
 			for (j=0, v=poly->verts[0] ; j<poly->numverts && !over ; j++, v+=VERTEXSIZE)
 			{
 				VectorSubtract (v, c, q);
 				VectorMA (c, 0.85f, q, q);
 				VectorMA (q, sign, normal, q);
-				over = OpenOver (q, liquids, numliquids);
+				over = OpenOver (q, waterlevels, numwaterlevels);
 			}
 		// Store covered faces at the far end until the open set is complete.
 		if (!over)
 		{
-			over = NearbyWater (p, liquids, numliquids);
+			over = NearbyWater (p, waterlevels, numwaterlevels);
 			if (over)
 				underfaces[--covered] = (underwaterface_t){i, over->face, over->top};
 		}
@@ -1644,7 +1682,10 @@ static void FindUnderwater (void)
 	}
 	memmove (underfaces + numopenfaces, underfaces + covered, (n - covered) * sizeof(*underfaces));
 	numunderfaces = numopenfaces + (n - covered);
-	free (liquids);
+	// Keep only the water levels for model queries, not a slot per world face.
+	waterlevel_t *levels = realloc (waterlevels, numwaterlevels * sizeof(*waterlevels) + 1);
+	if (levels)
+		waterlevels = levels;
 	MakeOpenWater ();
 	Con_DPrintf ("%i surfaces under open water\n", numopenfaces);
 }

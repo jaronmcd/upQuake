@@ -292,7 +292,9 @@ void RagRev_Draw (void);
 // gl_shader.c
 void GLSL_Init (void);
 void GLSL_UseWorld (void);
-void GLSL_UseAlias (void);
+qboolean GLSL_BrushFog (vec3_t mins, vec3_t maxs);
+void GLSL_EndBrushFog (void);
+void GLSL_UseAlias (vec3_t mins, vec3_t maxs);
 void GLSL_SetModelWet (float amount, float line);
 void GLSL_SetModelBurn (float amount, float line, int contents);
 void GLSL_SetModelWounds (GLuint tex);
@@ -539,6 +541,7 @@ void R_DrawLiquids (void);
 void R_DrawWaterExit (void);
 void R_DrawTranslucentBrushLiquids (void);
 void R_DrawCaustics (void);
+qboolean R_CutawayModel (vec3_t mins, vec3_t maxs, float *murk, const float **box, float *top);
 int R_LiquidEye (float *murk, float *surface);	// 0 in the air, 1 in water, 2 in slime or lava
 
 // gl_waterlight.c

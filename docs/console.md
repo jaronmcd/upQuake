@@ -168,8 +168,9 @@ Set `r_bouncemovers 0` to skip the background updates during movement.
 ### Liquids
 
 With enhanced liquids on, cutaway views from inside solid geometry tint
-submerged walls and floors, including areas under walkways. The tint uses
-the pool's color and `r_murk` density. It works with caustics off.
+submerged walls, floors, pickups and characters. The haze builds gradually
+below the waterline, with less red at depth. It uses the pool's color and
+`r_murk` density and works with caustics off.
 
 | Menu label | Setting | Values |
 | --- | --- | --- |

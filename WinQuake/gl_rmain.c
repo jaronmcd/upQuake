@@ -1271,7 +1271,7 @@ void R_DrawAliasModel (entity_t *e)
 	if (gl_affinemodels.value)
 		glHint (GL_PERSPECTIVE_CORRECTION_HINT, GL_FASTEST);
 
-	GLSL_UseAlias ();
+	GLSL_UseAlias (mins, maxs);
 	GLSL_SetModelLight (enhlight, r_modelcubed ? r_modelcube : NULL);
 	// its wounds (gl_wounds.c), if it's one of the game's entities
 	i = e == &cl.viewent ? 0 : currententity - cl_entities;

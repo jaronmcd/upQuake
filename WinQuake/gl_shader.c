@@ -108,7 +108,7 @@ typedef struct
 	GLint	u_simplace;
 	GLint	u_lineglow, u_linestain;		// lava's and slime's band up the wall, and their stain
 	GLint	u_waves, u_wetrim;		// r_waterwaves, r_wetrim
-	GLint	u_wetfilm;
+	GLint	u_wetfilm, u_murk, u_top, u_boxmin, u_boxmax;
 	GLint	u_burn;				// a body lava or slime is eating (gl_ragdoll.c), models only
 	GLint	u_wounded;			// the body drawn has wounds (gl_wounds.c), models only
 
@@ -595,6 +595,42 @@ static const char *distance_fragment_source =
 	"		}\n" \
 	"		f *= 1.0 - max (blocked, " cover ") * " weight ";\n"
 
+// Shared by the cutaway overlay and model skins. Blend the sightline
+// through the pool with depth so adjacent pool bounds and overhangs
+// have less influence. Ease in at the waterline and lose red first.
+#define CUTAWAY_FOG \
+	"vec4 CutawayFog (vec3 wpos, vec3 eye, out vec3 middle)\n" \
+	"{\n" \
+	"	float depth = max (top - wpos.z, 0.0);\n" \
+	"	vec3 ray = wpos - eye;\n" \
+	"	vec3 inv = (2.0 * step (vec3 (0.0), ray) - 1.0) / max (abs (ray), vec3 (0.001));\n" \
+	"	vec3 a = (boxmin - eye) * inv, b = (vec3 (boxmax.xy, min (top, boxmax.z)) - eye) * inv;\n" \
+	"	vec3 lo = min (a, b), hi = max (a, b);\n" \
+	"	float first = max (max (lo.x, lo.y), max (lo.z, 0.0));\n" \
+	"	float last = min (min (hi.x, hi.y), min (hi.z, 1.0));\n" \
+	"	float path = length (ray) * max (last - first, 0.0);\n" \
+	"	middle = mix (wpos, eye + ray * (0.5 * (first + last)), smoothstep (0.0, 48.0, path));\n" \
+	"	float deep = smoothstep (0.0, 192.0, depth);\n" \
+	"	float distance = depth + 0.55 * max (path - depth, 0.0);\n" \
+	"	float opacity = (1.0 - exp (-murk.a * distance * (1.0 + 0.85 * deep))) * smoothstep (0.0, 24.0, depth);\n" \
+	"	vec3 tint = murk.rgb * mix (vec3 (1.0), vec3 (0.52, 0.88, 1.05), deep);\n" \
+	"	return vec4 (tint, opacity);\n" \
+	"}\n"
+
+#define MODEL_FOG \
+	"uniform vec4 murk;\n" \
+	"uniform vec3 boxmin, boxmax;\n" \
+	"uniform float top;\n" \
+	CUTAWAY_FOG
+
+#define APPLY_MODEL_FOG \
+	"	if (murk.a > 0.0 && worldpos.z < top)\n" \
+	"	{\n" \
+	"		vec3 middle;\n" \
+	"		vec4 fog = CutawayFog (worldpos, campos, middle);\n" \
+	"		c = mix (c, fog.rgb, fog.a);\n" \
+	"	}\n"
+
 static const char *world_fragment_source =
 	FRAGMENT_COMMON
 	SHADOW_COMMON
@@ -603,6 +639,9 @@ static const char *world_fragment_source =
 	"uniform sampler2D lightmap;\n"
 	"uniform vec2 texsize;\n"
 	"uniform float pixellight;\n"
+	"#if !COMPUTE\n"
+	MODEL_FOG
+	"#endif\n"
 	"uniform vec3 campos;\n"
 	"uniform sampler2D shlayer, shlayer2;\n"	// each light's share of the bake, beside the lightmap
 	"uniform sampler2D sunlayer;\n"		// the sun's, likewise
@@ -1217,6 +1256,7 @@ static const char *world_fragment_source =
 	"		float bounce = net * (1.0 - smoothstep (8.0, 224.0, h)) * (1.0 - glow);\n"
 	"		c += min (c, vec3 (0.45)) * (0.13 * waterline.z * min (waves, 1.4) * bounce);\n"
 	"	}\n"
+	APPLY_MODEL_FOG
 	"	gl_FragColor = vec4 (mix (gl_Fog.color.rgb, c, " FOG_KEPT "), 1.0);\n"
 	"}\n"
 	"#endif\n";
@@ -1398,6 +1438,7 @@ static const char *alias_fragment_source =
 	"#if !LITTER\n"
 	"uniform vec3 cube[6];\n"		// the enhanced light on a face turned +x, -x, +y, -y, +z, -z; cube[0].x < 0: the floor's, shaded as Quake shades
 	"uniform vec3 campos;\n"
+	MODEL_FOG
 	"uniform vec2 wetfilm;\n"	// remaining water, highest wet point in world space
 	"uniform vec4 burn;\n"		// a body being eaten: how far (0 to 1), the liquid's height, 1 lava or 2 slime, the time
 	"uniform sampler2D wounds;\n"	// its wounds over its skin (gl_wounds.c): colour times cover, cover
@@ -1488,6 +1529,7 @@ static const char *alias_fragment_source =
 	"		else\n"
 	"			c = mix (c, dot (c, vec3 (0.3, 0.59, 0.11)) * vec3 (0.75, 0.95, 0.35) + vec3 (0.01, 0.03, 0.0), k * 0.6);\n"
 	"	}\n"
+	APPLY_MODEL_FOG
 	"#endif\n"
 	"	gl_FragColor = vec4 (mix (gl_Fog.color.rgb, c, " FOG_KEPT "), 1.0);\n"
 	"}\n";
@@ -1741,6 +1783,10 @@ static void GLSL_Locations (glprogram_t *prog)
 	prog->u_linestain = qglGetUniformLocation (prog->program, "linestain");
 	prog->u_waves = qglGetUniformLocation (prog->program, "waves");
 	prog->u_wetrim = qglGetUniformLocation (prog->program, "wetrim");
+	prog->u_murk = qglGetUniformLocation (prog->program, "murk");
+	prog->u_top = qglGetUniformLocation (prog->program, "top");
+	prog->u_boxmin = qglGetUniformLocation (prog->program, "boxmin");
+	prog->u_boxmax = qglGetUniformLocation (prog->program, "boxmax");
 	prog->u_wetfilm = qglGetUniformLocation (prog->program, "wetfilm");
 	prog->u_burn = qglGetUniformLocation (prog->program, "burn");
 	prog->u_wounded = qglGetUniformLocation (prog->program, "wounded");
@@ -2656,9 +2702,46 @@ void GLSL_SetSurface (msurface_t *s)
 	qglUniform4f (world_program->u_fllm, s->texturemins[0], s->texturemins[1], s->light_s, s->light_t);
 }
 
-void GLSL_UseAlias (void)
+// Brush entities share the world program. Clear their tint before
+// drawing any other surfaces with it.
+static qboolean ModelFog (glprogram_t *prog, vec3_t mins, vec3_t maxs)
 {
+	const float *box;
+	float murk[4], top;
+
+	if (!R_CutawayModel (mins, maxs, murk, &box, &top))
+		return false;
+	GLSL_Use (prog);
+	qglUniform4fv (prog->u_murk, 1, murk);
+	qglUniform1f (prog->u_top, top);
+	qglUniform3fv (prog->u_boxmin, 1, box);
+	qglUniform3fv (prog->u_boxmax, 1, box + 3);
+	return true;
+}
+
+qboolean GLSL_BrushFog (vec3_t mins, vec3_t maxs)
+{
+	return ModelFog (world_program, mins, maxs);
+}
+
+void GLSL_EndBrushFog (void)
+{
+	GLSL_Use (world_program);
+	qglUniform4f (world_program->u_murk, 0, 0, 0, 0);
+}
+
+void GLSL_UseAlias (vec3_t mins, vec3_t maxs)
+{
+	static qboolean tinted;
+
 	GLSL_Use (&alias_program);
+	if (ModelFog (&alias_program, mins, maxs))
+		tinted = true;
+	else if (tinted)
+	{
+		qglUniform4f (alias_program.u_murk, 0, 0, 0, 0);
+		tinted = false;
+	}
 }
 
 // the guns' litter (gl_litter.c): the model shader, its enhanced light in
@@ -3849,7 +3932,6 @@ static const char *caustics_fragment_source =
 	LIQUID_SIM
 	LIQUID_SWELL
 	LIQUID_BREEZE
-	LIQUID_TRANSMISSION
 	LIQUID_LIGHT_FIELD
 	LIQUID_GLOW
 	"float CausticLight ()\n"
@@ -3910,22 +3992,7 @@ static const char *caustics_fragment_source =
 	"	float gather = min (1.0 / max (abs (area), 0.25), 4.0);\n"
 	"	return clamp (mix (1.0, gather, fade), 0.0, 2.0);\n"
 	"}\n"
-	// Clip the sightline at the pool's bounds. An overhang can put a
-	// submerged face beyond those bounds, where depth is the fallback.
-	"float CutawayDistance (float depth, out vec3 middle)\n"
-	"{\n"
-	"	vec3 ray = wpos - eye;\n"
-	"	vec3 inv = (2.0 * step (vec3 (0.0), ray) - 1.0) / max (abs (ray), vec3 (0.001));\n"
-	"	vec3 a = (boxmin - eye) * inv, b = (vec3 (boxmax.xy, min (top, boxmax.z)) - eye) * inv;\n"
-	"	vec3 lo = min (a, b), hi = max (a, b);\n"
-	"	float first = max (max (lo.x, lo.y), max (lo.z, 0.0));\n"
-	"	float last = min (min (hi.x, hi.y), min (hi.z, 1.0));\n"
-	"	middle = wpos;\n"
-	"	if (last <= first)\n"
-	"		return depth;\n"
-	"	middle = eye + ray * (0.5 * (first + last));\n"
-	"	return max (depth, length (ray) * (last - first));\n"
-	"}\n"
+	CUTAWAY_FOG
 	"void main ()\n"
 	"{\n"
 	"	if (cutaway)\n"
@@ -3933,17 +4000,16 @@ static const char *caustics_fragment_source =
 	"		float depth = top - wpos.z;\n"
 	"		if (depth <= 0.0)\n"
 	"			discard;\n"
-	"		vec3 middle, color = murk.rgb;\n"
-	"		float distance = CutawayDistance (depth, middle);\n"
-	"		float opacity = 1.0 - LiquidTransmission (distance, murk.a);\n"
+	"		vec3 middle;\n"
+	"		vec4 fog = CutawayFog (wpos, eye, middle);\n"
 	"		if (lightsteps > 0)\n"
 	"		{\n"
 	// One sample of the existing light field accounts for local glow
 	// along the path. Alpha already supplies the integrated transmission.
 	"			vec4 cell = texture3D (waterlight, (middle - lightfrom) * lightper);\n"
-	"			color = Glow (color, cell.rgb * cell.a * scatter / max (murk.a, 0.001));\n"
+	"			fog.rgb = Glow (fog.rgb, cell.rgb * cell.a * scatter / max (murk.a, 0.001));\n"
 	"		}\n"
-	"		gl_FragColor = vec4 (color, opacity * " FOG_KEPT ");\n"
+	"		gl_FragColor = vec4 (fog.rgb, fog.a * " FOG_KEPT ");\n"
 	"		return;\n"
 	"	}\n"
 	"	float light = CausticLight ();\n"
