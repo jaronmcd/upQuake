@@ -163,12 +163,11 @@ typedef struct
 {
 	vec3_t		point;		// where it struck
 	vec3_t		normal;		// the face's, toward where the ray came from
-	vec3_t		color;		// the face's texture's mean, linear
+	vec3_t		color;		// local material colour, linear
 } ehit_t;
 void E_BounceRays (float (**dirs)[3]);	// the bounce rays' ways (ENH_RAYS), in a face's frame: along its tangent, bitangent and normal
 void E_SurfaceFrame (msurface_t *surf, vec3_t normal, vec3_t tangent, vec3_t bitangent);
 int E_SurfaceOwner (msurface_t *surf);	// its submodel, 0 the world's
-void E_MoversNow (void);				// the brush entities where they are now, once a frame, for these:
 qboolean E_MoverAt (int submodel, vec3_t origin);	// one among them, and where it is
 qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit);	// the face struck first, of the world or of them
 int E_AirRay (vec3_t start, vec3_t end, vec3_t point, vec3_t color, float *light, qboolean *liquid);	// for the air (gl_atmosphere.c)

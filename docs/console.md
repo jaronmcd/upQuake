@@ -132,6 +132,12 @@ Edges stay sharper near the object casting the shadow. Doors, lifts and
 crushers gradually cover a lamp as they pass through it. Set the radius
 to `0` for sharper shadows and fewer shadow samples.
 
+With live lighting, highlights and texture relief on moving surfaces follow
+the lights that reach them. With Bounce off doors enabled, reflected light
+on sliding doors, lifts and nearby walls blends as they move. Rotating
+surfaces keep their baked reflected light. Set `r_bouncemovers 0` to skip
+the background updates during movement.
+
 ### Liquids
 
 | Menu label | Setting | Values |

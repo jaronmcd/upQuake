@@ -174,7 +174,7 @@ typedef struct msurface_s
 	float		*enh_dir;		// [surfsize*4]: where its light comes from, summed by how much, and how much in all
 	byte		enh_styles[ENH_MAXSTYLES];
 	float		enh_cached[ENH_MAXSTYLES];	// style scales in the lightmap now
-	vec3_t		bounce_origin, brush_bounce;	// translated face's last sample and reflected light
+	struct brushbounce_s *brushbounce;	// filtered reflection on a moving brush face
 	float		*enh_points;	// [surfsize*3]: where each sample's bounce rays left from, in its model
 	unsigned short	*enh_seen;	// [surfsize*ENH_RAYS]: how far each went before it struck something
 	float		*enh_fade;		// [1+surfsize*3]: how much is still to come in (1 to 0), then the bounce it

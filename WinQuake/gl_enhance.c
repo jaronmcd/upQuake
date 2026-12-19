@@ -396,6 +396,13 @@ static qboolean Blocked (vec3_t start, vec3_t end, int skip)
 	return false;
 }
 
+typedef struct brushbounce_s
+{
+	vec3_t	origin, target, shown;
+	float	mix;
+	double	updated;
+} brushbounce_t;
+
 static void FindMovers (byte *moving, int count);
 
 static void GatherBlockers (void)
@@ -413,10 +420,27 @@ static void GatherBlockers (void)
 		return;
 	surfowner = calloc (w->numsurfaces, sizeof(int));
 	if (surfowner)
+	{
+		brushbounce_t *faces;
+		int count = 0;
+
 		for (j=1 ; j<w->numsubmodels ; j++)
 			for (i=0 ; i<w->submodels[j].numfaces ; i++)
 				if (w->submodels[j].firstface + i < w->numsurfaces)
 					surfowner[w->submodels[j].firstface + i] = j;
+
+		// Only inline models need filter history. Keep it across rebakes.
+		for (i=0 ; i<w->numsurfaces ; i++)
+			if (surfowner[i] && !w->surfaces[i].brushbounce)
+				count++;
+		if (count)
+		{
+			faces = Hunk_AllocName (count * sizeof(*faces), "brushlit");
+			for (i=0 ; i<w->numsurfaces ; i++)
+				if (surfowner[i] && !w->surfaces[i].brushbounce)
+					w->surfaces[i].brushbounce = faces++;
+		}
+	}
 
 	moving = calloc (w->numsubmodels, 1);
 	if (moving && w->entities)
@@ -1805,7 +1829,7 @@ static int			moverofsize;
 static int			nearmovers[MAX_BLOCKERS];	// those E_MoversNear found
 static int			numnearmovers;
 
-void E_MoversNow (void)
+static void E_MoversNow (void)
 {
 	model_t		*w = cl.worldmodel, *m;
 	entity_t	*e;
@@ -2728,8 +2752,8 @@ static void BounceSurface (msurface_t *surf, float *box)
 
 THE BOUNCE FOLLOWING WHAT MOVES
 
-The bake's bounce rays stop at the brush entities where they start.  When
-one comes to rest somewhere else, a door opened or a lift up, the world's
+The bake's bounce rays stop at the brush entities where they start. As
+a door opens or a lift travels through the room, the world's
 rays that pass where it was or where it is now are traced again in the
 background: once with each brush entity where the bounce has it, once
 with them where they are.  What that changes is added to the samples'
@@ -2739,9 +2763,8 @@ bounce and faded in. Translated faces sample the room as they travel
 =============================================================================
 */
 
-#define	MOVED_REST		0.2		// seconds still before it counts as somewhere new
-#define	MOVED_FADE		0.25		// seconds a change fades in over
-#define	MOVED_STEPS		8		// ...in steps, each building the surfaces' lightmaps again
+#define	MOVED_INTERVAL	0.125	// at most eight snapshots a second, one job at a time
+#define	MOVED_FADE		0.16	// overlap the next snapshot for continuous movement
 #define	MAX_FADING		8192
 
 typedef struct
@@ -2756,7 +2779,7 @@ typedef struct
 	SDL_atomic_t	done, cancel;
 	model_t		*model;
 	blocker_t	from[MAX_BLOCKERS], to[MAX_BLOCKERS];	// where the bounce has them, where they are
-	int			count;
+	int			fromcount, count;
 	int			changed[MAX_BLOCKERS];		// those that moved, among them
 	int			numchanged;
 	moved_t		*out;
@@ -2766,9 +2789,7 @@ typedef struct
 } movedjob_t;
 
 static float		(*seenbox)[6];			// per surface: what its bounce rays saw of the world, mins and maxs
-static vec3_t		placed[MAX_BLOCKERS];	// per blocker: where the bounce has it
-static vec3_t		lastseen[MAX_BLOCKERS];
-static double		movedtime[MAX_BLOCKERS];	// when it was last seen to move
+static double		nextsnapshot;
 static movedjob_t	movedjob;
 static msurface_t	*fading[MAX_FADING];	// surfaces whose bounce is fading to a new one
 static float		*fadeblock[MAX_FADING];	// ...their enh_fade, freed here even when the map is gone
@@ -2848,7 +2869,7 @@ static float *MovedSurface (movedjob_t *job, msurface_t *surf, float *box)
 			job->traced++;
 			VectorMA (p, 2048, dir, end);
 			r = TraceToLava (p, end, &tr);
-			RayLight (p, end, r, &tr, job->from, job->count, 0, was);
+			RayLight (p, end, r, &tr, job->from, job->fromcount, 0, was);
 			RayLight (p, end, r, &tr, job->to, job->count, 0, now);
 			if (VectorCompare (was, now))
 				continue;
@@ -2933,14 +2954,9 @@ void E_StopWork (void)
 // as the bake has them: each blocker where it starts
 static void MovedReset (void)
 {
-	int		i;
-
-	for (i=0 ; i<numblockers ; i++)
-	{
-		VectorCopy (blockers[i].origin, placed[i]);
-		VectorCopy (blockers[i].origin, lastseen[i]);
-		movedtime[i] = realtime;
-	}
+	movedjob.count = numblockers;
+	memcpy (movedjob.to, blockers, numblockers * sizeof(blocker_t));
+	nextsnapshot = 0;
 }
 
 // the job's changes added to the samples' bounce, fading in from what
@@ -2991,8 +3007,6 @@ static void MovedApply (void)
 		o->fade = NULL;
 	}
 	movedjob.numout = 0;
-	for (i=0 ; i<movedjob.numchanged ; i++)
-		VectorCopy (movedjob.to[movedjob.changed[i]].origin, placed[movedjob.changed[i]]);
 }
 
 static void MovedFade (void)
@@ -3003,7 +3017,7 @@ static void MovedFade (void)
 
 	for (i=0 ; i<numfading ; )
 	{
-		left = ceilf ((1 - (realtime - fadestart[i]) / MOVED_FADE) * MOVED_STEPS) / MOVED_STEPS;
+		left = 1 - (realtime - fadestart[i]) / MOVED_FADE;
 		if (left > 0)
 		{
 			left = left * left * (3 - 2 * left);
@@ -3027,31 +3041,12 @@ static void MovedFade (void)
 	}
 }
 
-static void MoveBlocker (blocker_t *b, vec3_t origin)
-{
-	vec3_t	d;
-
-	VectorSubtract (origin, b->origin, d);
-	VectorCopy (origin, b->origin);
-	VectorAdd (b->mins, d, b->mins);
-	VectorAdd (b->maxs, d, b->maxs);
-}
-
-/*
-================
-MovedLook
-
-Each frame: a job done is taken in, and if none is running, the blockers
-the client has this frame that rest somewhere new are given to one
-================
-*/
+// Keep the last known positions for entities outside the client's view.
+// Trains omitted from the initial bake join on their first appearance.
 static void MovedLook (void)
 {
-	blocker_t	*b;
-	entity_t	*e;
-	model_t		*m;
-	int			i, n;
-	char		names[64];
+	int i, j, n;
+	char names[64];
 
 	if (movedjob.thread)
 	{
@@ -3066,40 +3061,38 @@ static void MovedLook (void)
 			names, movedjob.looked, movedjob.traced, movedjob.numout, movedjob.ms);
 		MovedApply ();
 	}
-	if (baked_bouncemovers <= 0 || !seenbox)
+	if (baked_bouncemovers <= 0 || !seenbox || realtime < nextsnapshot)
 		return;
+	nextsnapshot = realtime + MOVED_INTERVAL;
 
 	n = 0;
-	for (i=0, b=blockers ; i<numblockers ; i++, b++)
+	movedjob.fromcount = movedjob.count;
+	memcpy (movedjob.from, movedjob.to, movedjob.count * sizeof(blocker_t));
+	for (j=0 ; j<nummovers ; j++)
 	{
-		e = &cl_entities[b->entnum];
-		m = e->model;
-		if (!m || m->name[0] != '*' || atoi (m->name + 1) != b->submodel || e->msgtime != cl.mtime[0]
-			|| e->angles[0] || e->angles[1] || e->angles[2])
-			continue;		// not sent this frame, or not as it was
-		if (!VectorCompare (e->origin, lastseen[i]))
-		{
-			VectorCopy (e->origin, lastseen[i]);
-			movedtime[i] = realtime;
+		blocker_t *b = &movers[j];
+		if (cl_entities[b->entnum].alpha == ENTALPHA_ZERO)
 			continue;
+		for (i=0 ; i<movedjob.fromcount ; i++)
+			if (movedjob.from[i].entnum == b->entnum && movedjob.from[i].submodel == b->submodel)
+				break;
+		if (i == movedjob.fromcount)
+		{
+			if (movedjob.count == MAX_BLOCKERS)
+				continue;
+			i = movedjob.count++;
+			// Same bounds for ray culling, absent from the old lighting.
+			movedjob.from[i] = *b;
 		}
-		if (realtime - movedtime[i] >= MOVED_REST && !VectorCompare (e->origin, placed[i]))
-			movedjob.changed[n++] = i;
+		else if (VectorCompare (b->origin, movedjob.from[i].origin))
+			continue;
+		movedjob.to[i] = *b;
+		movedjob.changed[n++] = i;
 	}
 	if (!n)
 		return;
-
 	movedjob.model = cl.worldmodel;
-	movedjob.count = numblockers;
 	movedjob.numchanged = n;
-	for (i=0 ; i<numblockers ; i++)
-	{
-		movedjob.from[i] = blockers[i];
-		MoveBlocker (&movedjob.from[i], placed[i]);
-		movedjob.to[i] = movedjob.from[i];
-	}
-	for (i=0 ; i<n ; i++)
-		MoveBlocker (&movedjob.to[movedjob.changed[i]], lastseen[movedjob.changed[i]]);
 	movedjob.looked = movedjob.traced = 0;
 	SDL_AtomicSet (&movedjob.done, 0);
 	SDL_AtomicSet (&movedjob.cancel, 0);
@@ -3294,7 +3287,8 @@ static void Bake (void)
 	for (i=0, surf=m->surfaces ; i<m->numsurfaces ; i++, surf++)
 	{
 		surf->enh_samples = NULL;
-		VectorClear (surf->bounce_origin);
+		if (surf->brushbounce)
+			memset (surf->brushbounce, 0, sizeof(brushbounce_t));
 		surf->enh_dir = NULL;
 		surf->enh_points = NULL;
 		surf->enh_seen = NULL;
@@ -3564,6 +3558,9 @@ void E_AnimateLight (void)
 		|| (ENHANCED (r_bouncemovers) != 0) != baked_bouncemovers
 		|| box != sky_uses_box || (box && !VectorCompare (sky, sky_color)))
 		E_Rebake ();
+	// Share the brush positions with the flash bounce pass.
+	if (baked_bouncemovers || ENHANCED (r_flashbounce) > 0)
+		E_MoversNow ();
 	MovedFade ();
 	MovedLook ();
 
@@ -3592,31 +3589,37 @@ qboolean E_Active (void)
 // A translated face can move from a bright shaft into a room lit only
 // by reflection. Sample one hemisphere per visible face, reusing it over
 // short moves. Leave the baked samples intact for the return trip.
+static float BrushBounceMix (vec3_t origin)
+{
+	float t = fminf (1, Length (origin) / 32);
+	return t * t * (3 - 2*t);
+}
+
 static qboolean BrushBounceChanged (msurface_t *surf)
 {
+	brushbounce_t *b = surf->brushbounce;
 	vec3_t delta;
 	entity_t *e = currententity;
 
-	if (baked_bouncemovers <= 0 || !e || e->model == cl.worldmodel
-		|| !e->model || e->model->name[0] != '*' || !VectorCompare (e->angles, vec3_origin))
+	if (!b || baked_bouncemovers <= 0 || !e || !e->model || e->model->name[0] != '*'
+		|| BounceSlot (surf) < 0)
 		return false;
-	if (VectorCompare (e->origin, vec3_origin))
-		return !VectorCompare (surf->bounce_origin, vec3_origin);
-	VectorSubtract (e->origin, surf->bounce_origin, delta);
-	return DotProduct (delta, delta) >= 16 && BounceSlot (surf) >= 0;
+	if (!VectorCompare (e->angles, vec3_origin))
+		return b->mix != 0;
+	VectorSubtract (e->origin, b->origin, delta);
+	return DotProduct (delta, delta) >= 16 || b->mix != BrushBounceMix (e->origin)
+		|| !VectorCompare (b->target, b->shown);
 }
 
-static void BrushBounce (msurface_t *surf)
+static void SampleBrushBounce (msurface_t *surf, brushbounce_t *b)
 {
 	vec3_t normal, tangent, bitangent, p, dir, end, light, sum;
 	etrace_t tr;
 	int i, r, owner = OwnerOf (surf);
 
-	VectorCopy (currententity->origin, surf->bounce_origin);
-	if (VectorCompare (surf->bounce_origin, vec3_origin))
-		return;
+	VectorCopy (currententity->origin, b->origin);
 	SurfaceBasis (surf, normal, tangent, bitangent, p);
-	VectorAdd (p, surf->bounce_origin, p);
+	VectorAdd (p, b->origin, p);
 	VectorMA (p, 1, normal, p);
 	VectorClear (sum);
 	for (i=0 ; i<SKY_RAYS ; i++)
@@ -3624,10 +3627,37 @@ static void BrushBounce (msurface_t *surf)
 		HemisphereRay (i, normal, tangent, bitangent, dir);
 		VectorMA (p, 2048, dir, end);
 		r = TraceToLava (p, end, &tr);
-		RayLight (p, end, r, &tr, blockers, numblockers, owner, light);
+		RayLight (p, end, r, &tr, movers, nummovers, owner, light);
 		VectorAdd (sum, light, sum);
 	}
-	VectorScale (sum, 1.0f / SKY_RAYS, surf->brush_bounce);
+	VectorScale (sum, 1.0f / SKY_RAYS, b->target);
+}
+
+// Retarget from the displayed colour. A new ray sample never resets an
+// unfinished transition. Skip the history for a teleport or first draw.
+static void BrushBounce (msurface_t *surf)
+{
+	brushbounce_t *b = surf->brushbounce;
+	vec3_t delta;
+	float dt = realtime - b->updated;
+
+	if (VectorCompare (currententity->origin, vec3_origin) || !VectorCompare (currententity->angles, vec3_origin))
+	{
+		memset (b, 0, sizeof(*b));
+		return;
+	}
+	VectorSubtract (currententity->origin, b->origin, delta);
+	if (!b->mix || DotProduct (delta, delta) >= 16)
+		SampleBrushBounce (surf, b);
+	if (!b->mix || dt > 0.25f || dt < 0 || DotProduct (delta, delta) > 128*128)
+		VectorCopy (b->target, b->shown);
+	else
+		VectorLerp (b->shown, 1 - expf (-dt / 0.055f), b->target, b->shown);
+	VectorSubtract (b->shown, b->target, delta);
+	if (DotProduct (delta, delta) < 1e-10f)
+		VectorCopy (b->target, b->shown);
+	b->mix = BrushBounceMix (currententity->origin);
+	b->updated = realtime;
 }
 
 qboolean E_StylesChanged (msurface_t *surf)
@@ -3751,12 +3781,12 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 			surf->enh_cached[k] = scale;
 			if (!scale)
 				continue;
-			if (surf->enh_styles[k] == STYLE_BOUNCE && !VectorCompare (surf->bounce_origin, vec3_origin))
+			if (surf->enh_styles[k] == STYLE_BOUNCE && baked_bouncemovers > 0 && surf->brushbounce && surf->brushbounce->mix)
 			{
 				// Blend over two lightmap intervals near the baked pose.
-				float mix = fminf (1, Length (surf->bounce_origin) / 32);
+				brushbounce_t *b = surf->brushbounce;
 				for (i=0 ; i<size*3 ; i++)
-					accum[i] += scale * (src[i] + mix * (surf->brush_bounce[i%3] - src[i]));
+					accum[i] += scale * (src[i] + b->mix * (b->shown[i%3] - src[i]));
 				continue;
 			}
 			for (i=0 ; i<size*3 ; i++)

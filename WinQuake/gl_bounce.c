@@ -631,7 +631,6 @@ void R_BounceFrame (void)
 	if (!n)
 		return;
 
-	E_MoversNow ();
 	numpatches = 0;
 	for (i=0 ; i<n ; i++)
 		CastRays (&cl_dlights[chosen[i]], scale);

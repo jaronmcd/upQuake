@@ -157,7 +157,7 @@ static qboolean		mark_unit;		// and for weapons' marks and blood
 static float		current_markat[4];	// the surface's table of them, as last sent
 static GLuint		current_dir;	// the bake's light's way, bound beside the lightmap
 static qboolean		current_recessed;
-static float		current_bakeshape;
+static float		current_bakeshape, current_brushmix;
 static vec3_t		current_facenormal;
 static qboolean		facenormal_sent;
 static qboolean		dir_unit;		// there's a texture unit for it
@@ -623,7 +623,17 @@ static const char *world_fragment_source =
 	"uniform sampler2D relief;\n"			// brightness's and joints' slopes along s and t (gl_relief.c)
 	"uniform sampler2D litmap;\n"			// Quake's light in colour, from the map's .lit (gl_rsurf.c)
 	"uniform sampler2D bakedir;\n"			// which way the bake's light comes from (rgb), how much of it that way (a) (gl_enhance.c)
-	"uniform float bakeshape;\n"			// 1: the shape shows by it
+	"uniform vec2 bakeshape;\n"			// direction texture enabled, blend to current lighting
+	"#if !COMPUTE && !TEXEL\n"
+	"vec3 incident = vec3 (0.0);\n"
+	"void AddDirection (vec3 dir, vec3 color)\n"
+	"{\n"
+	"	if (bakeshape.y > 0.0)\n"
+	"		incident += dir * dot (color, vec3 (0.3, 0.59, 0.11));\n"
+	"}\n"
+	"#else\n"
+	"#define AddDirection(dir, color)\n"
+	"#endif\n"
 	"#if COMPUTE\n"
 	"vec3 facenormal;\n"					// the texel's surface's, toward the eye
 	"#else\n"
@@ -730,6 +740,7 @@ static const char *world_fragment_source =
 	"	{\n"
 	LIT_MOVING ("1.0", "shmore[c].w")
 	"	}\n"
+	"	AddDirection (d * rinv, shcol[c].rgb * (f * seen));\n"
 	"	return f * seen;\n"
 	"}\n"
 	// every light drawn live: the light's own row of the table, its cube
@@ -801,6 +812,7 @@ static const char *world_fragment_source =
 	LIT_AXES
 	LIT_MOVING ("more.z", "more.w")
 	"	}\n"
+	"	AddDirection (d * rinv, col.rgb * (f * seen));\n"
 	"	return f * seen;\n"
 	"}\n"
 	"#endif\n"
@@ -899,6 +911,43 @@ static const char *world_fragment_source =
 	"	imageStore (texellit, a, vec4 (light, inmap));\n"
 	"}\n"
 	"#else\n"
+	"float SurfaceShape (vec2 lc, vec3 p, vec3 nr, float side, float wet, vec3 light, inout float sheen)\n"
+	"{\n"
+	"	float shape = 1.0;\n"
+	"	if (bakeshape.x > 0.5)\n"
+	"	{\n"
+	"		vec4 bd = texture2D (bakedir, lc);\n"
+	"		vec3 bl = bd.rgb * 2.0 - 1.0;\n"
+	// Translate and rotate away from the bake without snapping. Opposing
+	// lights cancel and diffuse bounce reduces the directional contrast.
+	"#if !TEXEL\n"
+	"		if (bakeshape.y > 0.0)\n"
+	"		{\n"
+	"			float lum = max (dot (light, vec3 (0.3, 0.59, 0.11)), 0.0001);\n"
+	"			vec3 current = incident / max (lum, length (incident));\n"
+	"			float blend = bakeshape.y;\n"
+	"#if !LIVE\n"
+	// With a limited set of shadow lights the bake still supplies the rest.
+	"			blend *= length (current);\n"
+	"#endif\n"
+	"			bl = mix (bl * bd.a, current, blend);\n"
+	"			bd.a = min (length (bl), 1.0);\n"
+	"			bl /= max (length (bl), 0.0001);\n"
+	"		}\n"
+	"#endif\n"
+	// The wet film above the water reflects the dominant light. Use the
+	// relief normal for broken highlights and the final shadowed light below.
+	"		if (wet > 0.0 && lineglow.w == 0.0 && worldpos.z >= waterline.x)\n"
+	"		{\n"
+	"			vec3 v = normalize (campos - p), normal = normalize (nr);\n"
+	"			float spec = clamp (dot (reflect (-v, normal), bl), 0.0, 1.0);\n"
+	"			float grazing = 1.0 - clamp (dot (v, normal), 0.0, 1.0);\n"
+	"			sheen = wet * bd.a * (0.75 * pow (spec, 16.0) + 0.14 * grazing * grazing);\n"
+	"		}\n"
+	"		shape = mix (1.0, clamp (dot (nr, bl) / max (side * dot (facenormal, bl), max (0.2 * length (bl), 0.0001)), 0.0, 2.0), bd.a);\n"
+	"	}\n"
+	"	return shape;\n"
+	"}\n"
 	"void main ()\n"
 	"{\n"
 	"	vec2 st = gl_TexCoord[0].xy * texsize;\n"
@@ -983,29 +1032,11 @@ static const char *world_fragment_source =
 	// loses, so the wall keeps its brightness and only its light moves
 	"			nr = 3.0 * (slope.x * ws + slope.y * wt) + n;\n"
 	"		}\n"
-	// The shape, the relief and the worn corners' rounding: every light here
-	// falls as on the flat face, then the whole is turned by the way the
-	// bake's light comes from, and by how much of it comes that way.  So the
-	// shape is the same wherever it's seen from and whichever lights are
-	// drawn here; the lights drawn here bring only their finer shadows.
-	// Worked out first, so the turned normal needn't be kept through the
-	// lights (kept, Intel's driver draws 8 pixels at a time, not 16).
-	"		float shape = 1.0;\n"
-	"		if (bakeshape > 0.5)\n"
-	"		{\n"
-	"			vec4 bd = texture2D (bakedir, lc);\n"
-	"			vec3 bl = bd.rgb * 2.0 - 1.0;\n"
-	// The wet film above the water reflects the dominant light. Use the
-	// relief normal for broken highlights and the final shadowed light below.
-	"			if (wet > 0.0 && lineglow.w == 0.0 && worldpos.z >= waterline.x)\n"
-	"			{\n"
-	"				vec3 v = normalize (campos - p), normal = normalize (nr);\n"
-	"				float spec = clamp (dot (reflect (-v, normal), bl), 0.0, 1.0);\n"
-	"				float grazing = 1.0 - clamp (dot (v, normal), 0.0, 1.0);\n"
-	"				sheen = wet * bd.a * (0.75 * pow (spec, 16.0) + 0.14 * grazing * grazing);\n"
-	"			}\n"
-	"			shape = mix (1.0, clamp (dot (nr, bl) / max (side * dot (facenormal, bl), 0.2 * length (bl)), 0.0, 2.0), bd.a);\n"
-	"		}\n"
+	// The texel atlas only draws static surfaces. Finish their shape
+	// before the light loop to keep the relief normal out of its registers.
+	"#if TEXEL\n"
+	"		float shape = SurfaceShape (lc, p, nr, side, wet, light, sheen);\n"
+	"#endif\n"
 	// lit once a texel (TEXEL): all but worn corners' roundings, which lie
 	// off the face's plane and are lit here by the pixel as without it
 	"#if TEXEL\n"
@@ -1056,11 +1087,15 @@ static const char *world_fragment_source =
 	"					if ((shmask & (1 << i)) != 0)\n"
 	"						light += shcol[i].rgb * Lit (i, p, side);\n"
 	"#else\n"
-	"			light += " SHADOW_LIT (0) " + " SHADOW_LIT (1) ";\n"
+	"			light += " SHADOW_LIT (0) ";\n"
+	"			light += " SHADOW_LIT (1) ";\n"
 	"#if SHADOW_SLOTS > 2\n"
-	"			light += " SHADOW_LIT (2) " + " SHADOW_LIT (3) "\n"
-	"				+ " SHADOW_LIT (4) " + " SHADOW_LIT (5) "\n"
-	"				+ " SHADOW_LIT (6) " + " SHADOW_LIT (7) ";\n"
+	"			light += " SHADOW_LIT (2) ";\n"
+	"			light += " SHADOW_LIT (3) ";\n"
+	"			light += " SHADOW_LIT (4) ";\n"
+	"			light += " SHADOW_LIT (5) ";\n"
+	"			light += " SHADOW_LIT (6) ";\n"
+	"			light += " SHADOW_LIT (7) ";\n"
 	"#endif\n"
 	"#endif\n"
 	"		}\n"
@@ -1085,8 +1120,12 @@ static const char *world_fragment_source =
 	"		{\n"
 	"			bool plane = sunplane && fence < 0.5 && dot (n, facenormal * side) > 0.9999;\n"
 	"			float inmap, lit = SunLit (p, facenormal * side, plane, inmap);\n"
+	"			AddDirection (sundir, suncol * (inmap * lit));\n"
 	"			light += suncol * inmap * (lit - texture2D (sunlayer, lc).r);\n"
 	"		}\n"
+	"#if !TEXEL\n"
+	"		float shape = SurfaceShape (lc, p, nr, side, wet, light, sheen);\n"
+	"#endif\n"
 	"		light = max (light * shape, vec3 (0.0));\n"
 	"		keep = min ((dot (light, vec3 (0.3, 0.59, 0.11)) + 1e-4) / lmlum, 2.0);\n"
 	"#if FLASHES\n"
@@ -1646,7 +1685,7 @@ static void GLSL_Locations (glprogram_t *prog)
 	prog->u_bakeshape = qglGetUniformLocation (prog->program, "bakeshape");
 	prog->u_facenormal = qglGetUniformLocation (prog->program, "facenormal");
 	if (prog->u_bakeshape >= 0)
-		qglUniform1f (prog->u_bakeshape, 0);
+		qglUniform2f (prog->u_bakeshape, 0, 0);
 	prog->u_wornedges = qglGetUniformLocation (prog->program, "wornedges");
 	prog->u_shlayered = qglGetUniformLocation (prog->program, "shlayered");
 	qglUniform1i (qglGetUniformLocation (prog->program, "sundy"), SUN_UNIT + 1);
@@ -2130,8 +2169,8 @@ static void GLSL_Use (glprogram_t *prog)
 	}
 	if (prog->u_bakeshape >= 0)
 	{
-		qglUniform1f (prog->u_bakeshape, 0);
-		current_bakeshape = 0;
+		qglUniform2f (prog->u_bakeshape, 0, 0);
+		current_bakeshape = current_brushmix = 0;
 		current_dir = 0;
 	}
 	if (prog->u_reliefk >= 0)
@@ -2381,7 +2420,7 @@ void GLSL_SetSurface (msurface_t *s)
 	entity_t	*e = currententity;
 	mtexinfo_t	*tex = s->texinfo;
 	vec3_t		n, sv, tv, forward, right, up;
-	float		d, sw, tw, layered;
+	float		d, sw, tw, layered, brushmix = 0;
 	GLuint		layer, sunlayer;
 	int			k;
 	qboolean	turned, listed, recessed, sunplane;
@@ -2465,12 +2504,21 @@ void GLSL_SetSurface (msurface_t *s)
 			glBindTexture (GL_TEXTURE_2D, layer);
 			qglActiveTexture (GL_TEXTURE0 + 1);
 		}
-		if ((layer != 0) != current_bakeshape)
-		{
-			qglUniform1f (world_program->u_bakeshape, layer != 0);
-			current_bakeshape = layer != 0;
-		}
 		current_dir = layer;
+	}
+	// Consecutive entities can share the same direction texture.
+	if (layer && (shadows_on || sun_on) && e && e->model != cl.worldmodel)
+	{
+		brushmix = fminf (1, Length (e->origin) / 32);
+		for (k=0 ; k<3 ; k++)
+			brushmix = fmaxf (brushmix, fminf (1, fabsf (remainderf (e->angles[k], 360)) / 15));
+		brushmix *= brushmix * (3 - 2 * brushmix);
+	}
+	if ((layer != 0) != current_bakeshape || brushmix != current_brushmix)
+	{
+		qglUniform2f (world_program->u_bakeshape, layer != 0, brushmix);
+		current_bakeshape = layer != 0;
+		current_brushmix = brushmix;
 	}
 
 	if (lit_drawn)
