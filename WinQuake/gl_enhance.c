@@ -116,7 +116,8 @@ typedef struct
 {
 	texkind_t	kind;
 	vec3_t		mean;		// linear mean colour of mip 0
-	vec3_t		fbmean;		// linear mean of its fullbright texels
+	vec3_t		diffuse;	// material without emissive pixels
+	vec3_t		*patches;	// mean diffuse colour per 16x16 texels
 	float		fbshare;	// fraction of texels that are fullbright
 } etexture_t;
 
@@ -156,6 +157,11 @@ static float SRGBToLinear (float c)
 	if (c <= 0.04045f)
 		return c / 12.92f;
 	return powf ((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static float Luminance (vec3_t c)
+{
+	return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2];
 }
 
 static void VectorHue (vec3_t in, vec3_t out)
@@ -240,6 +246,7 @@ typedef struct
 	mnode_t		*node;
 	int			side;		// 1 if the ray came from the plane's back
 	qboolean	stoplava;	// lava ends the ray: what's under it can't be seen
+	qboolean	stoppools;	// lamp colour samples lava and slime at the surface
 } etrace_t;
 
 static int RecursiveTrace (mnode_t *node, vec3_t start, vec3_t end, etrace_t *tr)
@@ -255,6 +262,8 @@ static int RecursiveTrace (mnode_t *node, vec3_t start, vec3_t end, etrace_t *tr
 			return TR_SOLID;
 		if (node->contents == CONTENTS_SKY)
 			return TR_SKY;
+		if (tr->stoppools && (node->contents == CONTENTS_LAVA || node->contents == CONTENTS_SLIME))
+			return TR_SOLID;
 		if (node->contents == CONTENTS_LAVA && tr->stoplava)
 			return TR_LAVA;
 		return TR_EMPTY;
@@ -628,6 +637,37 @@ static qboolean PointInTexturePolygon (float (*st)[2], int n, float s, float t)
 	return true;
 }
 
+// Keep local material colour for reflected light. A panel's glowing
+// pixels already emit light of their own. Fill those and fence holes
+// from the rest of the material instead of reflecting their palette hue.
+static void AnalyzeDiffuse (texture_t *tx, etexture_t *et)
+{
+	int x, y, i, n, count = 0, across = tx->width / 16;
+	byte *pix = TexturePixels (tx);
+	vec3_t sum;
+	float *patch;
+
+	n = tx->width * tx->height;
+	VectorClear (sum);
+	for (i=0 ; i<n ; i++)
+		if (pix[i] < 224)
+		{
+			VectorAdd (sum, palette_linear[pix[i]], sum);
+			count++;
+		}
+	if (!count)
+		return;
+	VectorScale (sum, 1.0f / count, et->diffuse);
+	et->patches = Hunk_AllocName (across * (tx->height / 16) * sizeof(vec3_t), "reflect");
+	for (y=0 ; y<tx->height ; y++)
+		for (x=0 ; x<tx->width ; x++)
+		{
+			byte p = pix[y * tx->width + x];
+			patch = et->patches[(y / 16) * across + x / 16];
+			VectorMA (patch, 1.0f / 256, p < 224 ? palette_linear[p] : et->diffuse, patch);
+		}
+}
+
 static void AnalyzeTextures (void)
 {
 	model_t		*m = cl.worldmodel;
@@ -636,7 +676,7 @@ static void AnalyzeTextures (void)
 	char		name[16];
 	byte		*pix, p;
 	int			i, j, n, nfb;
-	vec3_t		sum, fbsum;
+	vec3_t		sum;
 
 	etextures = Hunk_AllocName (m->numtextures * sizeof(*etextures), "enhtex");
 
@@ -666,21 +706,17 @@ static void AnalyzeTextures (void)
 		n = tx->width * tx->height;
 		pix = TexturePixels (tx);
 		VectorClear (sum);
-		VectorClear (fbsum);
 		nfb = 0;
 		for (j=0 ; j<n ; j++)
 		{
 			p = pix[j];
 			VectorAdd (sum, palette_linear[p], sum);
-			if (p >= 224)
-			{
-				VectorAdd (fbsum, palette_linear[p], fbsum);
+			if (p >= 224 && !(tx->fence && p == 255))
 				nfb++;
-			}
 		}
 		VectorScale (sum, 1.0f / n, et->mean);
-		if (nfb)
-			VectorScale (fbsum, 1.0f / nfb, et->fbmean);
+		if (et->kind == TEX_WALL || et->kind == TEX_LAMP)
+			AnalyzeDiffuse (tx, et);
 		et->fbshare = (et->kind == TEX_WALL || et->kind == TEX_LAMP) ? (float)nfb / n : 0;
 
 		// slime reads as bright green when it is green at all
@@ -703,6 +739,28 @@ static void AnalyzeTextures (void)
 static etexture_t *SurfTexture (msurface_t *surf)
 {
 	return &etextures[surf_etex[surf - cl.worldmodel->surfaces]];
+}
+
+// Blend a local sample with the material mean to limit noise between
+// adjacent bounce rays. The bake and dynamic flashes use the same colours.
+static void ReflectedColour (msurface_t *surf, float s, float t, vec3_t out)
+{
+	etexture_t *et = SurfTexture (surf);
+	texture_t *tx = surf->texinfo->texture;
+	int x, y;
+	float amount;
+
+	if (!et->patches || baked_lamphue <= 0 || tx == r_notexture_mip)
+	{
+		VectorCopy (et->mean, out);
+		return;
+	}
+	x = (int)floorf (s) % (int)tx->width;
+	y = (int)floorf (t) % (int)tx->height;
+	if (x < 0) x += tx->width;
+	if (y < 0) y += tx->height;
+	amount = fminf (0.6f, 0.5f * baked_lamphue);
+	VectorLerp (et->diffuse, amount, et->patches[(y / 16) * (tx->width / 16) + x / 16], out);
 }
 
 /*
@@ -729,7 +787,7 @@ static void MapWallHue (void)
 			continue;
 		n = FacePolygon (surf, verts);
 		area = FaceArea (verts, n, centroid);
-		VectorMA (sum, area, et->mean, sum);
+		VectorMA (sum, area, et->diffuse, sum);
 	}
 	VectorHue (sum, map_wall_hue);
 }
@@ -853,20 +911,21 @@ static qboolean FindTargetOrigin (char *target, vec3_t out)
 FindLampColour
 
 Look around a light for the lamp it belongs to: 128 rays out to 192 units.
-A fixture's fullbright texels or stained glass gives the colour outright;
-otherwise a lava or slime pool, else a hint of the walls.  Returns the
-share of the colour to take, before r_lamphue.
+Start with the room tint, then blend in pools and fixtures according to
+how much of each the light sees. A small, distant glow should not decide
+the colour of the whole room.
 ================
 */
 static char *lamp_source;
 static char lamp_texture[16];
-static float lamp_texture_weight;
 
-static float FindLampColour (vec3_t origin, vec3_t out)
+static void FindLampColour (vec3_t origin, vec3_t color)
 {
 	vec3_t		dir, end, glow, lamp, pool, wall, hue, rel;
 	float		glow_w, lamp_w, pool_w, wall_w;
-	float		z, r, az, d, fixture, near, s, t, share, k;
+	float		z, r, az, d, fixture, near, s, t, share, weight, best = 0;
+	float		amount = bound (0, r_lamphue.value, 1.2f);
+	float		brightness = Luminance (color);
 	etrace_t	tr;
 	msurface_t	*surf;
 	etexture_t	*et;
@@ -876,9 +935,8 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 	byte		p;
 
 	VectorClear (glow); VectorClear (lamp); VectorClear (pool); VectorClear (wall);
-	lamp_texture[0] = 0;
-	lamp_texture[15] = 0;
-	lamp_texture_weight = 0;
+	if (amount <= 0)
+		return;
 	glow_w = lamp_w = pool_w = wall_w = 0;
 
 	for (i=0 ; i<128 ; i++)
@@ -890,8 +948,11 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 		VectorSet (dir, r * cosf (az), r * sinf (az), z);
 		VectorMA (origin, 192, dir, end);
 
-		if (Trace (origin, end, &tr) != TR_SOLID || !tr.hit)
-			continue;		// open air or sky
+		memset (&tr, 0, sizeof(tr));
+		tr.stoppools = true;
+		if (RecursiveTrace (cl.worldmodel->nodes, origin, end, &tr) != TR_SOLID || !tr.hit
+			|| Blocked (origin, tr.point, -1))
+			continue;
 		surf = SurfaceAtHit (&tr, &s, &t);
 		if (!surf)
 			continue;
@@ -912,6 +973,8 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 				for (ds=-3 ; ds<=3 ; ds++)
 				{
 					p = TexelAt (tx, (int)floorf (s) + ds, (int)floorf (t) + dt);
+					if (tx->fence && p == 255)
+						continue;
 					VectorAdd (allsum, palette_linear[p], allsum);
 					if (p >= 224)
 					{
@@ -921,14 +984,17 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 				}
 			if (nfb >= 0.04f * 49)
 			{
-				if (nfb / 49.0f * fixture > lamp_texture_weight)
+				// Named fixtures need fewer hits than decorative trim.
+				weight = fixture * fixture * (nfb / 49.0f);
+				if (et->kind == TEX_LAMP)
+					weight *= 3;
+				if (weight > best)
 				{
-					lamp_texture_weight = nfb / 49.0f * fixture;
+					best = weight;
 					Q_strncpy (lamp_texture, tx->name, 15);
 				}
-				VectorScale (fbsum, (1.0f / nfb) * (nfb / 49.0f) * fixture, fbsum);
-				VectorAdd (glow, fbsum, glow);
-				glow_w += fixture;
+				VectorMA (glow, weight / nfb, fbsum, glow);
+				glow_w += weight;
 				continue;
 			}
 			if (et->kind == TEX_LAMP && et->fbshare == 0)
@@ -948,54 +1014,58 @@ static float FindLampColour (vec3_t origin, vec3_t out)
 		}
 		else if (et->kind == TEX_WALL || et->kind == TEX_LAMP)
 		{
-			VectorMA (wall, near, et->mean, wall);
-			wall_w += near;
+			VectorMA (wall, near * near, et->diffuse, wall);
+			wall_w += near * near;
 		}
 	}
 
-	if (glow_w > 0)
-	{
-		VectorHue (glow, out);
-		share = 1;
-		k = 1.0f / 0.6f;
-		lamp_source = "glowing texels";
-	}
-	else if (lamp_w > 0)
-	{
-		VectorHue (lamp, out);
-		share = 1;
-		k = 1;
-		lamp_source = "lamp texture";
-	}
-	else if (pool_w > 0 && (share = min (pool_w / (128 * 0.25f), 1.0f)) >= 0.05f)
-	{
-		VectorHue (pool, out);
-		k = 1;
-		lamp_source = "pool";
-	}
-	else if (wall_w > 0 && (map_wall_hue[0] > 0 || map_wall_hue[1] > 0 || map_wall_hue[2] > 0)
-		&& (share = min (wall_w / (128 * 0.4f), 1.0f)) >= 0.1f)
+	// Compare local walls with the map's palette. A small neutral
+	// component keeps weak channels in dark materials from dominating.
+	if (wall_w > 0 && Luminance (wall) > 0 && Luminance (map_wall_hue) > 0 && r_walltint.value > 0)
 	{
 		VectorHue (wall, hue);
 		for (i=0 ; i<3 ; i++)
-			rel[i] = map_wall_hue[i] > 0 ? hue[i] / map_wall_hue[i] : hue[i];
-		VectorHue (rel, out);
-		share *= 0.35f;
-		k = r_walltint.value;
+			rel[i] = (hue[i] + 0.12f) / (map_wall_hue[i] + 0.12f);
+		VectorHue (rel, hue);
+		share = fminf (1, wall_w / 32) * amount * r_walltint.value;
+		VectorLerp (color, fminf (0.65f, 0.5f * share), hue, color);
 		lamp_source = "wall tint";
 	}
-	else
-		return 0;
+	if (pool_w > 0 && Luminance (pool) > 0)
+	{
+		VectorHue (pool, hue);
+		share = fminf (1, pool_w / 32) * amount;
+		VectorLerp (color, fminf (0.95f, share), hue, color);
+		if (share > 0.05f)
+			lamp_source = "pool";
+	}
+	if (lamp_w > 0 && Luminance (lamp) > 0)
+	{
+		VectorHue (lamp, hue);
+		share = amount * lamp_w / (lamp_w + 1);
+		VectorLerp (color, fminf (0.95f, share), hue, color);
+		lamp_source = "lamp texture";
+	}
+	if (glow_w > 0 && Luminance (glow) > 0)
+	{
+		VectorHue (glow, hue);
+		share = fminf (0.96f, amount * 1.5f * glow_w / (glow_w + 0.7f));
+		VectorLerp (color, share, hue, color);
+		lamp_source = "glowing texels";
+	}
 
-	return min (r_lamphue.value * share * k, 1.0f);
+	// Recover perceived brightness in linear light, with a ceiling on
+	// gain so saturated reds and blues don't become new hot spots.
+	weight = fminf (1.6f, brightness / fmaxf (0.001f, Luminance (color)));
+	VectorScale (color, weight, color);
 }
 
 static void AddLightEntity (entity_info_t *e)
 {
 	elight_t	*l;
 	char		*classname, *v;
-	float		strength, wait, angle, soft, lerp, yaw, pitch, mx;
-	vec3_t		origin, color, lampcol, target;
+	float		strength, wait, angle, soft, yaw, pitch, mx;
+	vec3_t		origin, color, target;
 	qboolean	fixedcolor;
 
 	classname = ValueForKey (e, "classname");
@@ -1046,12 +1116,9 @@ static void AddLightEntity (entity_info_t *e)
 	}
 
 	lamp_source = fixedcolor ? "fixed" : "default";
+	lamp_texture[0] = 0;
 	if (!fixedcolor)
-	{
-		lerp = FindLampColour (origin, lampcol);
-		if (lerp > 0)
-			VectorLerp (color, lerp, lampcol, color);
-	}
+		FindLampColour (origin, color);
 
 	l = NewLight ();
 	if (!l)
@@ -1201,7 +1268,7 @@ static void AddGlowLights (void)
 					continue;
 				ninside++;
 				p = TexelAt (tx, (int)floorf (s), (int)floorf (t));
-				if (p >= 224)
+				if (p >= 224 && !(tx->fence && p == 255))
 				{
 					nfb++;
 					fbs += s;
@@ -1832,7 +1899,7 @@ qboolean E_BlockedNow (vec3_t start, vec3_t end)
 E_TraceNow
 
 The face a ray strikes first, of the world or of a brush entity where it
-is now: where, its normal toward the ray's start, and its texture's mean
+is now: where, its normal toward the ray's start, and its local material
 colour.  Water and slime let it through; lava, the sky and a face not
 found end it with nothing struck.
 ================
@@ -1890,7 +1957,7 @@ qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit)
 		VectorNegate (best.node->plane->normal, hit->normal);
 	else
 		VectorCopy (best.node->plane->normal, hit->normal);
-	VectorCopy (SurfTexture (surf)->mean, hit->color);
+	ReflectedColour (surf, ss, tt, hit->color);
 	return true;
 }
 
@@ -2189,11 +2256,6 @@ static void KeepShares (msurface_t *surf, bakesurf_t *bs, int numnear)
 	}
 }
 
-static float Luminance (vec3_t c)
-{
-	return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2];
-}
-
 // lava's own light at a sample, added to its pulse's slot; near: the
 // faces that may reach the surface
 static void LavaLight (msurface_t *surf, bakesurf_t *bs, int *near, int numnear, int owner,
@@ -2484,9 +2546,9 @@ RayLight
 
 What a bounce ray brings back: the direct light where it first strikes
 the world or one of the brush entities given (not its own, skip), times
-that face's mean colour.  Nothing if it began in a wall or inside one of
-them, or meets the sky or lava first.  The world's trace from p to end is
-given (r, tr); they are looked for only before where it stopped.
+that face's local material colour. Nothing if it began in a wall or inside
+one of them, or meets the sky or lava first. The world's trace from p to
+end is given (r, tr); they are looked for only before where it stopped.
 ================
 */
 static void RayLight (vec3_t p, vec3_t end, int r, etrace_t *tr, blocker_t *list, int count, int skip, vec3_t out)
@@ -2541,9 +2603,9 @@ static void RayLight (vec3_t p, vec3_t end, int r, etrace_t *tr, blocker_t *list
 	if (!best || !(hit = SurfaceAtHit (best, &ss, &tt)))
 		return;
 	DirectLightAt (hit, ss, tt, out);
-	out[0] *= SurfTexture (hit)->mean[0];
-	out[1] *= SurfTexture (hit)->mean[1];
-	out[2] *= SurfTexture (hit)->mean[2];
+	ReflectedColour (hit, ss, tt, d);
+	for (i=0 ; i<3 ; i++)
+		out[i] *= d[i];
 }
 
 // how far a bounce ray went before it struck something, kept for the light
@@ -3497,7 +3559,8 @@ void E_AnimateLight (void)
 		return;
 
 	box = map_has_sky && Sky_BoxLight (sky);
-	if (r_lamphue.value != baked_lamphue || r_walltint.value != baked_walltint
+	// Apply slider changes together when the player leaves the menu.
+	if ((key_dest != key_menu && r_lamphue.value != baked_lamphue) || r_walltint.value != baked_walltint
 		|| (ENHANCED (r_bouncemovers) != 0) != baked_bouncemovers
 		|| box != sky_uses_box || (box && !VectorCompare (sky, sky_color)))
 		E_Rebake ();

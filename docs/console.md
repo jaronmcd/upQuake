@@ -97,6 +97,7 @@ live**, **Light once a texel**, and **Glints**.
 | Menu label | Setting | Values |
 | --- | --- | --- |
 | Lighting | `r_enhancedlighting` | Toggle |
+| Auto Color | `r_lamphue` | `0` off, `0.6` default, up to `1.2` for stronger color |
 | Sunlight | `r_sun` | `0` to `1.6` |
 | Sky light | `r_skylight` | `0` to `2` |
 | Light on models | `r_modellight` | Toggle |
@@ -112,6 +113,16 @@ live**, **Light once a texel**, and **Glints**.
 | Joint relief | `r_reliefjoints` | `0` to `2` |
 | Worn edges | `r_wornedges` | `0` to `2` |
 | Roundness | `r_reliefround` | `0` square, `1` round, `2` rounder, `3` roundest |
+
+**Auto Color** gives uncolored map lights a tint from nearby fixtures,
+lava, slime and walls. Small patches of glow have less influence than
+a nearby light panel. The slider also controls how much local material
+color appears in reflected light. Explicit light colors and the colors
+of torches, flames and fluorescent lights stay fixed. Leaving the menu
+rebuilds the lighting once, which may briefly pause the game.
+
+Use `r_lightinfo 8` to inspect the eight nearest lights and their color
+sources. Set `r_walltint 0` to ignore wall tint when choosing lamp colors.
 
 For world lighting, `r_pixellight 1` shades on the texture grid and
 `r_pixellight 0` gives smooth shading.
