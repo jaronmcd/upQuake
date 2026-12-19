@@ -2073,12 +2073,15 @@ typedef struct
 	float		*samples;		// size * 3
 } bakeslot_t;
 
+enum { REACH_NONE, REACH_COVERED, REACH_BAKED };
+
 typedef struct
 {
 	bakeslot_t	slots[ENH_MAXSTYLES];
 	int			numslots;
 	float		buffer[ENH_MAXSTYLES][MAX_LIGHTMAP_SAMPLES*3];
 	int			size;
+	byte		reach[MAX_ELIGHTS];	// best visibility across the face, indexed like near
 	int			near[MAX_ELIGHTS];	// the lights that may reach the face
 	float		*share;				// [near][size], when keeping each light's share
 	int			sharesize;
@@ -2287,40 +2290,48 @@ static void KeepShares (msurface_t *surf, bakesurf_t *bs, int numnear)
 {
 	surfreach_t	*sr = &surfreach[surf - cl.worldmodel->surfaces];
 	float		*f, *data;
-	int			c, i, n;
+	static float zero[MAX_LIGHTMAP_SAMPLES];	// shared read-only by covered lights
+	int			c, pass, n = 0, baked = 0;
 
 	sr->count = 0;
-	for (c=0, n=0 ; c<numnear ; c++)
+	for (c=0 ; c<numnear ; c++)
 	{
-		for (i=0, f=bs->share + c*bs->size ; i<bs->size && !f[i] ; i++)
-			;
-		if (i < bs->size)
+		if (bs->reach[c] != REACH_NONE)
 			n++;
+		if (bs->reach[c] == REACH_BAKED)
+			baked++;
 	}
 	if (!n)
 		return;
-	data = malloc (n * (2 * sizeof(int) + sizeof(float *) + bs->size * sizeof(float)));
+	data = malloc (n * (2 * sizeof(int) + sizeof(float *)) + baked * bs->size * sizeof(float));
 	if (!data)
 		return;
 	sr->shares = (float **)data;
 	sr->lights = (int *)(sr->shares + n);
 	sr->styles = sr->lights + n;
 	f = (float *)(sr->styles + n);
-	for (c=0 ; c<numnear ; c++)
-	{
-		for (i=0 ; i<bs->size && !bs->share[c*bs->size + i] ; i++)
-			;
-		if (i == bs->size)
-			continue;
-		if (elights[bs->near[c]].fire)
-			sr->hasfire = true;
-		sr->lights[sr->count] = bs->near[c];
-		sr->styles[sr->count] = StyleIn (bs, elights[bs->near[c]].style);
-		sr->shares[sr->count] = f;
-		memcpy (f, bs->share + c*bs->size, bs->size * sizeof(float));
-		f += bs->size;
-		sr->count++;
-	}
+	// Keep the original lights first when the shader's list fills up.
+	// A fully covered light can reach the face after the brush moves,
+	// but has no baked contribution to subtract.
+	for (pass=REACH_BAKED ; pass>=REACH_COVERED ; pass--)
+		for (c=0 ; c<numnear ; c++)
+		{
+			if (bs->reach[c] != pass)
+				continue;
+			sr->lights[sr->count] = bs->near[c];
+			sr->styles[sr->count] = StyleIn (bs, elights[bs->near[c]].style);
+			if (pass == REACH_COVERED)
+				sr->shares[sr->count] = zero;
+			else
+			{
+				if (elights[bs->near[c]].fire)
+					sr->hasfire = true;
+				sr->shares[sr->count] = f;
+				memcpy (f, bs->share + c*bs->size, bs->size * sizeof(float));
+				f += bs->size;
+			}
+			sr->count++;
+		}
 }
 
 static void KeepSpill (surfreach_t *sr, vec3_t p, int sample, int face, float *weights, float scale, unsigned mask)
@@ -2498,7 +2509,10 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 	if (keep && numnear && !bs->share)
 		keep = false;
 	if (keep)
+	{
+		memset (bs->reach, 0, numnear);
 		memset (bs->share, 0, numnear * size * sizeof(float));
+	}
 
 	for (ti=0 ; ti<tmax ; ti++)
 		for (si=0 ; si<smax ; si++)
@@ -2534,7 +2548,11 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 						spot = x * x * (3 - 2 * x);
 					}
 				}
-				if (!Visible (p, l->origin, owner))
+				if (Trace (p, l->origin, &tr) != TR_EMPTY)
+					continue;
+				if (keep && bs->reach[c] == REACH_NONE)
+					bs->reach[c] = REACH_COVERED;
+				if (Blocked (p, l->origin, owner))
 					continue;
 
 				dst = SlotFor (bs, l->style) + (ti * smax + si) * 3;
@@ -2546,7 +2564,10 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 					dsum[3] += x * Luminance (l->color);
 				}
 				if (keep)
+				{
+					bs->reach[c] = REACH_BAKED;
 					bs->share[c*size + ti*smax + si] = atten * ndotl * spot;
+				}
 			}
 			if (numlava)
 				LavaLight (surf, bs, lavanear, numlava, owner, p, normal, ti * smax + si, dsum);
