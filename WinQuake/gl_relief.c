@@ -903,6 +903,8 @@ typedef struct
 	qboolean	forward[4];	// whether each runs from plane 0, 1, 0 (three), or from its first (four), to the other
 	vec3_t	centre;			// inside all the planes, the radius from each
 	float	radius;
+	vec3_t	chipnormal;		// one fracture plane shared by all sides of a stone tip
+	float	chipdist;		// fraction of radius, 1 leaves the sphere intact
 } cap_t;
 
 // Each face about a point where corners meet takes its place there from
@@ -1455,6 +1457,51 @@ static float Det3 (float m[3][3])
 		+ m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
 }
 
+// Pick a shallow, oblique fracture from the incident stone faces.
+// Keep it above every tangent point so the flat outlines stay joined.
+static void StoneCap (cap_t *cp, const float *vertex)
+{
+	int i;
+	float limit = 0;
+	unsigned seed = (unsigned)(int)floorf (vertex[0]) * 73856093u
+		^ (unsigned)(int)floorf (vertex[1]) * 19349663u
+		^ (unsigned)(int)floorf (vertex[2]) * 83492791u;
+
+	VectorClear (cp->chipnormal);
+	for (i=0 ; i<cp->planes ; i++)
+	{
+		if (corners[cp->corner[i]].family != FAMILY_STONE)
+			return;
+		VectorMA (cp->chipnormal, 0.75f + 0.5f * WearNoise (seed, i), cp->normal[i], cp->chipnormal);
+	}
+	if (!VectorNormalize (cp->chipnormal))
+		return;
+	for (i=0 ; i<cp->planes ; i++)
+		limit = max (limit, DotProduct (cp->normal[i], cp->chipnormal));
+	cp->chipdist = 1 - (1 - limit) * (0.45f + 0.48f * WearNoise (seed, 4));
+}
+
+// Project radially so the shared edge rows and the inside of the cap
+// use the same cut. Ease the normals across its lip.
+static void CapPoint (cap_t *cp, vec3_t n, vec3_t p, float *wear)
+{
+	float reach = cp->radius;
+	if (cp->chipdist < 1)
+	{
+		float d = DotProduct (n, cp->chipnormal);
+		if (d > cp->chipdist)
+		{
+			float f = min (1, (d - cp->chipdist) * 8);
+			reach *= cp->chipdist / d;
+			VectorMA (cp->centre, reach, n, p);
+			ArcNormal (n, cp->chipnormal, f, n);
+			*wear *= 1 - 0.75f * f;
+			return;
+		}
+	}
+	VectorMA (cp->centre, reach, n, p);
+}
+
 /*
 ================
 MakeCap
@@ -1527,13 +1574,39 @@ static qboolean MakeCap (model_t *m, int v, int count, int *cc, int *face, int *
 	}
 	cp->vertex = v;
 	cp->planes = count;
+	for (k=0 ; k<count ; k++)
+	{
+		cp->corner[k] = cc[k];
+		VectorCopy (n[k], cp->normal[k]);
+	}
+	cp->chipdist = 1;
+	StoneCap (cp, m->vertexes[v].position);
+
+	// Let a deep chip reach along the adjoining edges when there is
+	// room. Scaling about the common vertex preserves plane tangency.
+	if (cp->chipdist < 1 && count == 3)
+	{
+		float scale = 1 + 1.8f * (1 - cp->chipdist);
+		float *tip = m->vertexes[v].position;
+		for (k=0 ; k<count ; k++)
+		{
+			c = corners + cc[k];
+			scale = min (scale, 0.45f * c->len / along[k]);
+			if (!Fits (m, m->surfaces+c->a, c->v0, c->ina, radius * scale / c->halfangle)
+				|| !Fits (m, m->surfaces+c->b, c->v0, c->inb, radius * scale / c->halfangle))
+				scale = 1;
+		}
+		VectorSubtract (centre, tip, x);
+		VectorMA (tip, scale, x, centre);
+		radius *= scale;
+		for (k=0 ; k<count ; k++)
+			along[k] *= scale;
+	}
 	VectorCopy (centre, cp->centre);
 	cp->radius = radius;
 	for (k=0 ; k<count ; k++)
 	{
 		cp->face[k] = face[k];
-		VectorCopy (n[k], cp->normal[k]);
-		cp->corner[k] = cc[k];
 		cp->forward[k] = agroup[k] == (count == 4 ? k : k == 1 ? 1 : 0);
 		c = corners + cc[k];
 		e = m->edges[c->edge].v[0] == v ? 0 : 1;
@@ -2076,10 +2149,11 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 	{
 		f = (float)k / (WORN_POINTS - 1);
 		ArcNormal (c->na, c->nb, f, n);
+		wear[k] = polish * (1 - fabs (2 * f - 1)) * bound (0, w / ref, 1);
 		if (capend >= 0)
 		{
 			cp = &caps[c->cap[capend]];
-			VectorMA (cp->centre, cp->radius, n, p);	// the cap's edge
+			CapPoint (cp, n, p, &wear[k]);
 			// its ends on the faces, where a sphere not touching them all
 			// falls short of one (the planes through the capped point, for
 			// the corners about it to put their ends in the same place)
@@ -2127,7 +2201,6 @@ static void CornerRow (corner_t *c, float s, vec3_t e, int capend, float *p, flo
 			VectorMA (n, amount * DotProduct (n, axis) / ((1 - amount) * dot), across, n);
 			VectorNormalize (n);
 		}
-		wear[k] = polish * (1 - fabs (2 * f - 1)) * bound (0, w / ref, 1);
 	}
 }
 
@@ -2924,7 +2997,6 @@ static void CapQuad (meshbuild_t *mb, model_t *m, int f, cap_t *cp, float windin
 				for (k=0 ; k<3 ; k++)
 					n[k] = w[0] * cp->normal[0][k] + w[1] * cp->normal[1][k] + w[2] * cp->normal[2][k] + w[3] * cp->normal[3][k];
 				VectorNormalize (n);
-				VectorMA (cp->centre, cp->radius, n, pt);
 				// worn most in its middle, as a rounding is along its own
 				for (g=0, top=next=0 ; g<4 ; g++)
 				{
@@ -2937,6 +3009,7 @@ static void CapQuad (meshbuild_t *mb, model_t *m, int f, cap_t *cp, float windin
 						next = w[g];
 				}
 				wear = 1 - (top - next);
+				CapPoint (cp, n, pt, &wear);
 				p = pt;
 				nrm = n;
 			}
@@ -3020,10 +3093,10 @@ static void CapTriangles (meshbuild_t *mb, model_t *m, int f, cap_t *cp, float w
 				for (k=0 ; k<3 ; k++)
 					n[k] = w[0] * cp->normal[0][k] + w[1] * cp->normal[1][k] + w[2] * cp->normal[2][k];
 				VectorNormalize (n);
-				VectorMA (cp->centre, cp->radius, n, pt);
 				// worn most in its middle, as a rounding is along its own
 				sorted = max (w[0], max (w[1], w[2]));
 				wear = 1 - (sorted - (w[0] + w[1] + w[2] - sorted - min (w[0], min (w[1], w[2]))));
+				CapPoint (cp, n, pt, &wear);
 				p = pt;
 				nrm = n;
 			}
