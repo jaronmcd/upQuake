@@ -100,7 +100,7 @@ typedef struct
 	GLint	u_livelist, u_livecount, u_livescale, u_liveatlas;	// every map light drawn live, world only
 	GLint	u_reliefk;
 	GLint	u_classiclit;
-	GLint	u_bakeshape, u_facenormal;
+	GLint	u_bakeshape, u_facenormal, u_pooltop;
 	GLint	u_wornedges;
 
 	// walls wet beside water (gl_liquid.c), world only
@@ -108,7 +108,7 @@ typedef struct
 	GLint	u_simplace;
 	GLint	u_lineglow, u_linestain;		// lava's and slime's band up the wall, and their stain
 	GLint	u_waves, u_wetrim;		// r_waterwaves, r_wetrim
-	GLint	u_wetfilm;
+	GLint	u_wetfilm, u_murk, u_top, u_boxmin, u_boxmax;
 	GLint	u_burn;				// a body lava or slime is eating (gl_ragdoll.c), models only
 	GLint	u_wounded;			// the body drawn has wounds (gl_wounds.c), models only
 
@@ -138,7 +138,7 @@ static glprogram_t	particle_program;	// enhanced particles (gl_part.c)
 static qboolean		particle_ready;
 qboolean			gl_cubearrays;	// the lights' cubes are in cube-map arrays
 static GLuint		current_program;
-static float		current_waterline;
+static float		current_waterline, current_pooltop;
 static const float	*current_shore;
 static const float	*current_line;
 static const float	*current_sim;
@@ -411,7 +411,7 @@ static const char *distance_fragment_source =
 // unchanged.
 #define FLASH_LIGHT(i) \
 	"uniform vec4 flpos" #i ";\n" \
-	"uniform vec3 flcol" #i ";\n" \
+	"uniform vec4 flcol" #i ";\n" \
 	"uniform samplerCube flcube" #i ";\n"
 
 // How a still liquid stirs of its own, as a breeze would raise it over a
@@ -552,12 +552,16 @@ static const char *distance_fragment_source =
 // Moving casters are stored as distances from the light (DY). With a finite
 // source, use nearby blockers to estimate how wide the shadow edge is at
 // this receiver. A blocker close to the receiver leaves a sharp edge.
+// Limit the filter footprint to one source radius so a close blocker
+// cannot smear the shadow across narrow gaps between separate solids.
+// This pass adds direct light only. Bounce is already in the lightmap,
+// so a fully covered source should contribute nothing at full weight.
 #define LIT_MOVING(weight,cover) \
 	"		vec4 near = vec4 (qd - 2.0 - 0.02 * qd);\n" \
 	"		float penumbra = 0.0;\n" \
 	"		if (shadowsourceradius > 0.0)\n" \
 	"		{\n" \
-	"			float search = min (4.0 * shadowsourceradius, 0.25 * qd);\n" \
+	"			float search = min (shadowsourceradius, 0.25 * qd);\n" \
 	"			vec3 m = q / max (0.5 * search, k);\n" \
 	"			vec4 depths = vec4 (DY (m + a), DY (m - a), DY (m + b), DY (m - b));\n" \
 	"			float center = DY (q);\n" \
@@ -589,7 +593,43 @@ static const char *distance_fragment_source =
 	"				blocked = 0.5 * blocked + dot (step (vec4 (DY (m + (a + b) * 1.6),\n" \
 	"					DY (m - (a + b) * 1.6), DY (m + (a - b) * 1.6), DY (m - (a - b) * 1.6)), near), vec4 (0.125));\n" \
 	"		}\n" \
-	"		f *= 1.0 - SHADOW_DEPTH * max (blocked, " cover ") * " weight ";\n"
+	"		f *= 1.0 - max (blocked, " cover ") * " weight ";\n"
+
+// Shared by the cutaway overlay and model skins. Blend the sightline
+// through the pool with depth so adjacent pool bounds and overhangs
+// have less influence. Ease in at the waterline and lose red first.
+#define CUTAWAY_FOG \
+	"vec4 CutawayFog (vec3 wpos, vec3 eye, out vec3 middle)\n" \
+	"{\n" \
+	"	float depth = max (top - wpos.z, 0.0);\n" \
+	"	vec3 ray = wpos - eye;\n" \
+	"	vec3 inv = (2.0 * step (vec3 (0.0), ray) - 1.0) / max (abs (ray), vec3 (0.001));\n" \
+	"	vec3 a = (boxmin - eye) * inv, b = (vec3 (boxmax.xy, min (top, boxmax.z)) - eye) * inv;\n" \
+	"	vec3 lo = min (a, b), hi = max (a, b);\n" \
+	"	float first = max (max (lo.x, lo.y), max (lo.z, 0.0));\n" \
+	"	float last = min (min (hi.x, hi.y), min (hi.z, 1.0));\n" \
+	"	float path = length (ray) * max (last - first, 0.0);\n" \
+	"	middle = mix (wpos, eye + ray * (0.5 * (first + last)), smoothstep (0.0, 48.0, path));\n" \
+	"	float deep = smoothstep (0.0, 192.0, depth);\n" \
+	"	float distance = depth + 0.55 * max (path - depth, 0.0);\n" \
+	"	float opacity = (1.0 - exp (-murk.a * distance * (1.0 + 0.85 * deep))) * smoothstep (0.0, 24.0, depth);\n" \
+	"	vec3 tint = murk.rgb * mix (vec3 (1.0), vec3 (0.52, 0.88, 1.05), deep);\n" \
+	"	return vec4 (tint, opacity);\n" \
+	"}\n"
+
+#define MODEL_FOG \
+	"uniform vec4 murk;\n" \
+	"uniform vec3 boxmin, boxmax;\n" \
+	"uniform float top;\n" \
+	CUTAWAY_FOG
+
+#define APPLY_MODEL_FOG \
+	"	if (murk.a > 0.0 && worldpos.z < top)\n" \
+	"	{\n" \
+	"		vec3 middle;\n" \
+	"		vec4 fog = CutawayFog (worldpos, campos, middle);\n" \
+	"		c = mix (c, fog.rgb, fog.a);\n" \
+	"	}\n"
 
 static const char *world_fragment_source =
 	FRAGMENT_COMMON
@@ -599,6 +639,9 @@ static const char *world_fragment_source =
 	"uniform sampler2D lightmap;\n"
 	"uniform vec2 texsize;\n"
 	"uniform float pixellight;\n"
+	"#if !COMPUTE\n"
+	MODEL_FOG
+	"#endif\n"
 	"uniform vec3 campos;\n"
 	"uniform sampler2D shlayer, shlayer2;\n"	// each light's share of the bake, beside the lightmap
 	"uniform sampler2D sunlayer;\n"		// the sun's, likewise
@@ -639,8 +682,10 @@ static const char *world_fragment_source =
 	"#define AddDirection(dir, color)\n"
 	"#endif\n"
 	"#if COMPUTE\n"
+	"const float pooltop = -100000.0;\n"
 	"vec3 facenormal;\n"					// the texel's surface's, toward the eye
 	"#else\n"
+	"uniform float pooltop;\n"
 	"uniform vec3 facenormal;\n"			// the surface's own, flat
 	"#endif\n"
 	"uniform float classiclit;\n"			// 1: read it, not the lightmap's alpha
@@ -698,7 +743,7 @@ static const char *world_fragment_source =
 	// blast against a wall lights the wall almost along it, where a texel of
 	// the cube spans a long way of the wall and its far part shadows itself,
 	// in rings parallel to the edges of the cube's faces.
-	"void Flash (vec4 pos, float minlight, vec3 col, samplerCube c, vec3 p, vec2 g, inout vec4 ql, inout vec3 light)\n"
+	"void Flash (vec4 pos, float minlight, vec4 col, samplerCube c, vec3 p, vec2 g, inout vec4 ql, inout vec3 light)\n"
 	"{\n"
 	"	float pd = dot (pos.xyz, flplane.xyz) - flplane.w;\n"
 	"	float rad = pos.w - abs (pd);\n"
@@ -715,9 +760,9 @@ static const char *world_fragment_source =
 	"		return;\n"
 	"	float texel = 2.0 * distance (pos.xyz, p) / flsize;\n"
 	"	vec3 q = p + flplane.xyz * (pd < 0.0 ? -texel : texel) - pos.xyz;\n"
-	"	float s = Seen (c, q, length (q));\n"
+	"	float s = mix (1.0, Seen (c, q, length (q)), col.a);\n"
 	"	ql += lit * s;\n"
-	"	light += dot (FlashWeights (g), flscale * pow (lit / 128.0, vec4 (2.2)) * s) * col;\n"
+	"	light += dot (FlashWeights (g), flscale * pow (lit / 128.0, vec4 (2.2)) * s) * col.rgb;\n"
 	"}\n"
 	"#endif\n"
 	// how much of light c reaches the point.  The static world's cube is
@@ -769,7 +814,7 @@ static const char *world_fragment_source =
 	// -x, +y, -y, +z, -z) lie three across and two down.  One read, not
 	// one at each tap round q, each picking its face: those were two
 	// thirds of the time every light live took.
-	"float LiveCube (vec3 q, float edge, float row)\n"
+	"float LiveCube (vec3 q, float edge, float row, float depth)\n"
 	"{\n"
 	"	vec3 a = abs (q), sm;\n"			// the face's s and t, and the major axis
 	"	vec2 face;\n"						// its place among the six
@@ -793,7 +838,29 @@ static const char *world_fragment_source =
 	"	vec2 i = min (floor (uv), size - 2.0), w = uv - i;\n"
 	"	vec2 at = vec2 (across * 3.0 + face.x, (row - across) / liveatlas.y * 2.0 + face.y) * size + i + 1.0;\n"
 	"	vec4 s = step (vec4 (edge), textureGather (livecubes, at * liveatlas.zw));\n"	// (i, i+1), (i+1, i+1), (i+1, i), (i, i)
-	"	return mix (mix (s.w, s.z, w.x), mix (s.x, s.y, w.x), w.y);\n"
+	// Fade in a six-texel tent under water. Each axis sums to nine.
+	// Keep gathers inside this face and bias for the wider footprint.
+	"	float seen = mix (mix (s.w, s.z, w.x), mix (s.x, s.y, w.x), w.y);\n"
+	"#if !COMPUTE\n"
+	"	if (depth > 0.0 && shadowsourceradius > 0.0)\n"
+	"	{\n"
+	"		float sum = 0.0;\n"
+	"		float bias = 6.0 * sm.z / size;\n"
+	"		for (int y = -2; y <= 2; y += 2)\n"
+	"		for (int x = -2; x <= 2; x += 2)\n"
+	"		{\n"
+	"			vec2 off = vec2 (x, y);\n"
+	"			vec2 tap = clamp (i + off, 0.0, size - 2.0);\n"
+	"			vec4 lit = (x == 0 && y == 0) ? s : step (vec4 (edge - bias),\n"
+	"				textureGather (livecubes, (at - i + tap) * liveatlas.zw));\n"
+	"			vec4 wx = 3.0 - abs (off.x + vec4 (0,1,1,0) - w.x);\n"
+	"			vec4 wy = 3.0 - abs (off.y + vec4 (1,1,0,0) - w.y);\n"
+	"			sum += dot (lit, wx * wy);\n"
+	"		}\n"
+	"		seen = mix (seen, sum / 81.0, smoothstep (0.0, 64.0, depth) * min (1.0, shadowsourceradius * 0.25));\n"
+	"	}\n"
+	"#endif\n"
+	"	return seen;\n"
 	"}\n"
 	// every light drawn live, from its row of the table: from its cube
 	// (row of the atlas), and its cube of what moves (layer more.y - 1) if
@@ -806,7 +873,7 @@ static const char *world_fragment_source =
 	"	{\n"
 	"		float texel = 2.0 * dist / liveatlas.x;\n"
 	"		vec3 q = p + n * texel - pos.xyz;\n"
-	"		seen = LiveCube (q, length (q) - 1.0 - texel, row);\n"
+	"		seen = LiveCube (q, length (q) - 1.0 - texel, row, pooltop - p.z);\n"
 	"	}\n"
 	"	if (seen <= 0.0)\n"
 	"		return 0.0;\n"
@@ -1213,6 +1280,7 @@ static const char *world_fragment_source =
 	"		float bounce = net * (1.0 - smoothstep (8.0, 224.0, h)) * (1.0 - glow);\n"
 	"		c += min (c, vec3 (0.45)) * (0.13 * waterline.z * min (waves, 1.4) * bounce);\n"
 	"	}\n"
+	APPLY_MODEL_FOG
 	"	gl_FragColor = vec4 (mix (gl_Fog.color.rgb, c, " FOG_KEPT "), 1.0);\n"
 	"}\n"
 	"#endif\n";
@@ -1394,6 +1462,7 @@ static const char *alias_fragment_source =
 	"#if !LITTER\n"
 	"uniform vec3 cube[6];\n"		// the enhanced light on a face turned +x, -x, +y, -y, +z, -z; cube[0].x < 0: the floor's, shaded as Quake shades
 	"uniform vec3 campos;\n"
+	MODEL_FOG
 	"uniform vec2 wetfilm;\n"	// remaining water, highest wet point in world space
 	"uniform vec4 burn;\n"		// a body being eaten: how far (0 to 1), the liquid's height, 1 lava or 2 slime, the time
 	"uniform sampler2D wounds;\n"	// its wounds over its skin (gl_wounds.c): colour times cover, cover
@@ -1484,6 +1553,7 @@ static const char *alias_fragment_source =
 	"		else\n"
 	"			c = mix (c, dot (c, vec3 (0.3, 0.59, 0.11)) * vec3 (0.75, 0.95, 0.35) + vec3 (0.01, 0.03, 0.0), k * 0.6);\n"
 	"	}\n"
+	APPLY_MODEL_FOG
 	"#endif\n"
 	"	gl_FragColor = vec4 (mix (gl_Fog.color.rgb, c, " FOG_KEPT "), 1.0);\n"
 	"}\n";
@@ -1687,6 +1757,7 @@ static void GLSL_Locations (glprogram_t *prog)
 	if (prog->u_markat >= 0)
 		qglUniform4f (prog->u_markat, -1, 0, 0, 0);
 	prog->u_bakeshape = qglGetUniformLocation (prog->program, "bakeshape");
+	prog->u_pooltop = qglGetUniformLocation (prog->program, "pooltop");
 	prog->u_facenormal = qglGetUniformLocation (prog->program, "facenormal");
 	if (prog->u_bakeshape >= 0)
 		qglUniform2f (prog->u_bakeshape, 0, 0);
@@ -1737,6 +1808,10 @@ static void GLSL_Locations (glprogram_t *prog)
 	prog->u_linestain = qglGetUniformLocation (prog->program, "linestain");
 	prog->u_waves = qglGetUniformLocation (prog->program, "waves");
 	prog->u_wetrim = qglGetUniformLocation (prog->program, "wetrim");
+	prog->u_murk = qglGetUniformLocation (prog->program, "murk");
+	prog->u_top = qglGetUniformLocation (prog->program, "top");
+	prog->u_boxmin = qglGetUniformLocation (prog->program, "boxmin");
+	prog->u_boxmax = qglGetUniformLocation (prog->program, "boxmax");
 	prog->u_wetfilm = qglGetUniformLocation (prog->program, "wetfilm");
 	prog->u_burn = qglGetUniformLocation (prog->program, "burn");
 	prog->u_wounded = qglGetUniformLocation (prog->program, "wounded");
@@ -2193,6 +2268,9 @@ static void GLSL_Use (glprogram_t *prog)
 		qglUniform4fv (prog->u_markat, 1, current_markat);
 	}
 	current_mask = -1;
+	current_pooltop = NO_WATERLINE;
+	if (prog->u_pooltop >= 0)
+		qglUniform1f (prog->u_pooltop, current_pooltop);
 	facenormal_sent = false;
 	current_layered = -1;		// each of the world's programs keeps its own
 	current_sunplane = -1;
@@ -2433,6 +2511,16 @@ void GLSL_SetSurface (msurface_t *s)
 	if (current_program != world_program->program)
 		return;
 
+	if (world_program->u_pooltop >= 0)
+	{
+		float top = (s->flags & SURF_UNDERWATER) && e && e->model == cl.worldmodel
+			&& ENHANCED (r_liquids) ? s->pooltop : NO_WATERLINE;
+		if (top != current_pooltop)
+		{
+			qglUniform1f (world_program->u_pooltop, top);
+			current_pooltop = top;
+		}
+	}
 	recessed = s->worn && s->worn->recessed;
 	if (sun_on && world_program->u_sunplane >= 0)
 	{
@@ -2652,9 +2740,46 @@ void GLSL_SetSurface (msurface_t *s)
 	qglUniform4f (world_program->u_fllm, s->texturemins[0], s->texturemins[1], s->light_s, s->light_t);
 }
 
-void GLSL_UseAlias (void)
+// Brush entities share the world program. Clear their tint before
+// drawing any other surfaces with it.
+static qboolean ModelFog (glprogram_t *prog, vec3_t mins, vec3_t maxs)
 {
+	const float *box;
+	float murk[4], top;
+
+	if (!R_CutawayModel (mins, maxs, murk, &box, &top))
+		return false;
+	GLSL_Use (prog);
+	qglUniform4fv (prog->u_murk, 1, murk);
+	qglUniform1f (prog->u_top, top);
+	qglUniform3fv (prog->u_boxmin, 1, box);
+	qglUniform3fv (prog->u_boxmax, 1, box + 3);
+	return true;
+}
+
+qboolean GLSL_BrushFog (vec3_t mins, vec3_t maxs)
+{
+	return ModelFog (world_program, mins, maxs);
+}
+
+void GLSL_EndBrushFog (void)
+{
+	GLSL_Use (world_program);
+	qglUniform4f (world_program->u_murk, 0, 0, 0, 0);
+}
+
+void GLSL_UseAlias (vec3_t mins, vec3_t maxs)
+{
+	static qboolean tinted;
+
 	GLSL_Use (&alias_program);
+	if (ModelFog (&alias_program, mins, maxs))
+		tinted = true;
+	else if (tinted)
+	{
+		qglUniform4f (alias_program.u_murk, 0, 0, 0, 0);
+		tinted = false;
+	}
 }
 
 // the guns' litter (gl_litter.c): the model shader, its enhanced light in
@@ -2915,7 +3040,7 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 			for (i=0 ; i<FLASH_SLOTS ; i++)
 			{
 				qglUniform4f (p->u_flpos[i], flashes[i].pos[0], flashes[i].pos[1], flashes[i].pos[2], flashes[i].pos[3]);
-				qglUniform3f (p->u_flcol[i], flashes[i].color[0], flashes[i].color[1], flashes[i].color[2]);
+				qglUniform4f (p->u_flcol[i], flashes[i].color[0], flashes[i].color[1], flashes[i].color[2], flashes[i].strength);
 				minlight[i] = flashes[i].minlight;
 				if (flashes[i].pos[3] > 0)
 					flashes_on = true;
@@ -3845,7 +3970,6 @@ static const char *caustics_fragment_source =
 	LIQUID_SIM
 	LIQUID_SWELL
 	LIQUID_BREEZE
-	LIQUID_TRANSMISSION
 	LIQUID_LIGHT_FIELD
 	LIQUID_GLOW
 	"float CausticLight ()\n"
@@ -3906,22 +4030,7 @@ static const char *caustics_fragment_source =
 	"	float gather = min (1.0 / max (abs (area), 0.25), 4.0);\n"
 	"	return clamp (mix (1.0, gather, fade), 0.0, 2.0);\n"
 	"}\n"
-	// Clip the sightline at the pool's bounds. An overhang can put a
-	// submerged face beyond those bounds, where depth is the fallback.
-	"float CutawayDistance (float depth, out vec3 middle)\n"
-	"{\n"
-	"	vec3 ray = wpos - eye;\n"
-	"	vec3 inv = (2.0 * step (vec3 (0.0), ray) - 1.0) / max (abs (ray), vec3 (0.001));\n"
-	"	vec3 a = (boxmin - eye) * inv, b = (vec3 (boxmax.xy, min (top, boxmax.z)) - eye) * inv;\n"
-	"	vec3 lo = min (a, b), hi = max (a, b);\n"
-	"	float first = max (max (lo.x, lo.y), max (lo.z, 0.0));\n"
-	"	float last = min (min (hi.x, hi.y), min (hi.z, 1.0));\n"
-	"	middle = wpos;\n"
-	"	if (last <= first)\n"
-	"		return depth;\n"
-	"	middle = eye + ray * (0.5 * (first + last));\n"
-	"	return max (depth, length (ray) * (last - first));\n"
-	"}\n"
+	CUTAWAY_FOG
 	"void main ()\n"
 	"{\n"
 	"	if (cutaway)\n"
@@ -3929,17 +4038,16 @@ static const char *caustics_fragment_source =
 	"		float depth = top - wpos.z;\n"
 	"		if (depth <= 0.0)\n"
 	"			discard;\n"
-	"		vec3 middle, color = murk.rgb;\n"
-	"		float distance = CutawayDistance (depth, middle);\n"
-	"		float opacity = 1.0 - LiquidTransmission (distance, murk.a);\n"
+	"		vec3 middle;\n"
+	"		vec4 fog = CutawayFog (wpos, eye, middle);\n"
 	"		if (lightsteps > 0)\n"
 	"		{\n"
 	// One sample of the existing light field accounts for local glow
 	// along the path. Alpha already supplies the integrated transmission.
 	"			vec4 cell = texture3D (waterlight, (middle - lightfrom) * lightper);\n"
-	"			color = Glow (color, cell.rgb * cell.a * scatter / max (murk.a, 0.001));\n"
+	"			fog.rgb = Glow (fog.rgb, cell.rgb * cell.a * scatter / max (murk.a, 0.001));\n"
 	"		}\n"
-	"		gl_FragColor = vec4 (color, opacity * " FOG_KEPT ");\n"
+	"		gl_FragColor = vec4 (fog.rgb, fog.a * " FOG_KEPT ");\n"
 	"		return;\n"
 	"	}\n"
 	"	float light = CausticLight ();\n"

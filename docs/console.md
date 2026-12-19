@@ -137,9 +137,18 @@ For world lighting, `r_pixellight 1` shades on the texture grid and
 `r_pixellight 0` gives smooth shading.
 
 `r_shadowsourceradius 4` (default) softens moving shadows from map lights.
-Edges stay sharper near the object casting the shadow. Doors, lifts and
-crushers gradually cover a lamp as they pass through it. Set the radius
-to `0` for sharper shadows and fewer shadow samples.
+Edges stay sharper near the object casting the shadow. The filter spans
+at most one source radius on either side of an edge to preserve narrow
+gaps. Doors, lifts and crushers dim the whole lamp only as they cross
+its source radius plus a one-unit allowance for shadow clipping. When a
+moving surface clears the lamp, the light returns over up to 0.2 seconds.
+Set the radius to `0` for sharper shadows and fewer shadow samples.
+
+With `r_flashshadows` enabled, rockets, muzzle flashes and explosions
+share up to four shadow maps (one on macOS). Close calls favor lights
+already selected. When a stronger light takes over, the outgoing shadow
+fades out and the incoming shadow fades in. The light itself stays on
+for the duration of the effect.
 
 Contact shadows gently darken visible corners and places where objects
 meet the floor or a wall. They use the current view's depth buffer, so
@@ -153,10 +162,15 @@ texture relief on moving surfaces follow the lights that reach them.
 With Bounce off doors enabled, reflected light blends as doors and lifts
 move. The warm glow on nearby walls also follows how much lava the moving
 floor exposes. `r_lavalight` controls the strength of the glow and defaults
-to `1`. Rotating surfaces keep their baked reflected light.
+to `1`. Rotating doors and platforms update reflected light on their faces and nearby walls as they turn.
 Set `r_bouncemovers 0` to skip the background updates during movement.
 
 ### Liquids
+
+With enhanced liquids on, cutaway views from inside solid geometry tint
+submerged walls, floors, pickups and characters. The haze builds gradually
+below the waterline, with less red at depth. It uses the pool's color and
+`r_murk` density and works with caustics off.
 
 | Menu label | Setting | Values |
 | --- | --- | --- |

@@ -1637,7 +1637,7 @@ void R_DrawBrushModel (entity_t *e)
 	int			i;
 	msurface_t	*psurf;
 	model_t		*clmodel;
-	qboolean	rotated;
+	qboolean	rotated, tinted;
 
 	currententity = e;
 	currenttexture = -1;
@@ -1709,6 +1709,7 @@ e->angles[0] = -e->angles[0];	// stupid quake bug
 	//
 	// draw texture
 	//
+	tinted = GLSL_BrushFog (mins, maxs);
 	worldpolys = R_WornBegin (true);
 	if (!DrawTranslucentLiquidBrush (psurf, clmodel->nummodelsurfaces))
 		for (i=0 ; i<clmodel->nummodelsurfaces ; i++, psurf++)
@@ -1728,6 +1729,8 @@ e->angles[0] = -e->angles[0];	// stupid quake bug
 
 	R_BlendLightmaps ();
 
+	if (tinted)
+		GLSL_EndBrushFog ();
 	GLSL_Disable ();
 	glPopMatrix ();
 }

@@ -169,7 +169,14 @@ typedef struct
 void E_BounceRays (float (**dirs)[3]);	// the bounce rays' ways (ENH_RAYS), in a face's frame: along its tangent, bitangent and normal
 void E_SurfaceFrame (msurface_t *surf, vec3_t normal, vec3_t tangent, vec3_t bitangent);
 int E_SurfaceOwner (msurface_t *surf);	// its submodel, 0 the world's
-qboolean E_MoverAt (int submodel, vec3_t origin);	// one among them, and where it is
+typedef struct
+{
+	vec3_t origin, angles, axis[3];
+	qboolean rotated;
+} brushpose_t;
+brushpose_t *E_MoverAt (int submodel);	// valid until the next frame
+void E_BrushRotate (brushpose_t *pose, vec3_t v);
+void E_BrushPoint (brushpose_t *pose, vec3_t local, vec3_t world);
 qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit);	// the face struck first, of the world or of them
 int E_AirRay (vec3_t start, vec3_t end, vec3_t point, vec3_t color, float *light, qboolean *liquid);	// for the air (gl_atmosphere.c)
 qboolean E_SkyAndSun (vec3_t sundir, vec3_t skycolor);
@@ -240,7 +247,7 @@ typedef struct
 typedef struct
 {
 	float	pos[4];			// origin, radius (0: none)
-	float	minlight;
+	float	minlight, strength;
 	float	color[3];
 	GLuint	tex;
 } glflash_t;
@@ -285,7 +292,9 @@ void RagRev_Draw (void);
 // gl_shader.c
 void GLSL_Init (void);
 void GLSL_UseWorld (void);
-void GLSL_UseAlias (void);
+qboolean GLSL_BrushFog (vec3_t mins, vec3_t maxs);
+void GLSL_EndBrushFog (void);
+void GLSL_UseAlias (vec3_t mins, vec3_t maxs);
 void GLSL_SetModelWet (float amount, float line);
 void GLSL_SetModelBurn (float amount, float line, int contents);
 void GLSL_SetModelWounds (GLuint tex);
@@ -532,6 +541,7 @@ void R_DrawLiquids (void);
 void R_DrawWaterExit (void);
 void R_DrawTranslucentBrushLiquids (void);
 void R_DrawCaustics (void);
+qboolean R_CutawayModel (vec3_t mins, vec3_t maxs, float *murk, const float **box, float *top);
 int R_LiquidEye (float *murk, float *surface);	// 0 in the air, 1 in water, 2 in slime or lava
 
 // gl_waterlight.c

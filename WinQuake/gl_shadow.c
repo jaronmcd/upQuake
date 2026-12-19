@@ -85,6 +85,7 @@ cvar_t	r_livelights = {"r_livelights", "1", true};		// every map light drawn liv
 
 #define	SHADOW_CACHE	24			// static cubes kept
 #define	SHADOW_CLEAR	60000.0f	// nothing seen (half floats reach 65504)
+#define	MAX_CHOICE		4096		// lights weighed, as many as the bake makes
 #define	MAX_CASTERS		256
 #define	FADE_RATE		1.5f		// of strength a second: a slot's sharper shadows on the world come and go gently
 #define	SHADOW_HOLD		1.5			// seconds a light chosen stays, so the choice doesn't flicker
@@ -186,6 +187,14 @@ typedef struct
 // behind a silhouette nobody can see
 #define	UNSEEN_NEAREST	192
 
+// Key by map light so a change of shadow layer keeps the same transition.
+static struct
+{
+	double time;
+	int frame;
+	float amount;
+} brushcover[MAX_CHOICE];
+
 static caster_t		casters[MAX_CASTERS];
 static int			numcasters;
 static int			reached[MAX_CASTERS];	// of those, the ones one light reaches, in their order (ReachCasters)
@@ -267,6 +276,17 @@ typedef struct
 	int		size;
 } flashslot_t;
 
+// Track the light independently of the cube used to draw it. Rockets
+// renew their entity key each frame. Unkeyed explosions keep a fixed die time.
+typedef struct
+{
+	int key;
+	float die, strength;
+	qboolean active, wanted;
+} flashhistory_t;
+
+static flashhistory_t flashhistory[MAX_DLIGHTS];
+static double flashtime;
 static flashslot_t	flashes[FLASH_SLOTS];
 static int			numflashslots;		// as many as the texture units allow
 int					r_flashshadowmask;
@@ -414,6 +434,11 @@ void R_ShadowNewMap (void)
 	mleaf_t		*leaf;
 	int			i, k;
 
+	memset (brushcover, 0, sizeof(brushcover));
+	// A rebake can occur after flash selection. Leave this frame's
+	// strengths intact and start fresh at the next selection.
+	for (i=0 ; i<MAX_DLIGHTS ; i++)
+		flashhistory[i].active = false;
 	for (i=0 ; i<SHADOW_CACHE ; i++)
 		cache[i].light = -1;
 	for (i=0 ; i<SHADOW_SLOTS ; i++)
@@ -792,26 +817,27 @@ THE FRAME
 =============================================================================
 */
 
-static void AddCaster (castkind_t kind, entity_t *e, vec3_t mins, vec3_t maxs)
+static qboolean CasterMoving (entity_t *e)
 {
-	caster_t	*c;
-	vec3_t		d;
-
-	if (numcasters == MAX_CASTERS)
-		return;
-	c = &casters[numcasters++];
-	c->kind = kind;
-	c->e = e;
-	c->body = -1;
-	c->unseen = false;
-	c->moving = e && (!VectorCompare (e->msg_origins[0], e->msg_origins[1])
+	return e && (!VectorCompare (e->msg_origins[0], e->msg_origins[1])
 		|| !VectorCompare (e->msg_angles[0], e->msg_angles[1]));
+}
+
+static void InitCaster (caster_t *c, entity_t *e, int body, qboolean unseen, vec3_t mins, vec3_t maxs)
+{
+	vec3_t d;
+
+	c->kind = body < 0 ? CAST_ENTITY : CAST_BODY;
+	c->e = e;
+	c->body = body;
+	c->unseen = unseen;
+	c->moving = CasterMoving (e);
 	VectorAdd (mins, maxs, c->center);
 	VectorScale (c->center, 0.5f, c->center);
 	VectorSubtract (maxs, c->center, d);
 	c->radius = Length (d);
 	VectorCopy (d, c->halfsize);
-	c->movingbrush = kind == CAST_ENTITY && c->moving && e->model->name[0] == '*';
+	c->movingbrush = c->kind == CAST_ENTITY && c->moving && e->model->name[0] == '*';
 	c->inview = c->movingbrush && !R_CullBox (mins, maxs);
 }
 
@@ -875,7 +901,8 @@ static void GatherCasters (void)
 	entity_t	*e;
 	model_t		*m;
 	vec3_t		mins, maxs;
-	int			i, n;
+	int			i, n, slot;
+	int			model = MAX_CASTERS, brush = MAX_CASTERS;
 
 	numcasters = 0;
 	for (i=0 ; i<=cl_numvisedicts ; i++)
@@ -916,18 +943,41 @@ static void GatherCasters (void)
 		}
 		else
 			continue;
-		AddCaster (CAST_ENTITY, e, mins, maxs);
-		casters[numcasters-1].unseen = i == cl_numvisedicts;
+		if (numcasters < MAX_CASTERS)
+			slot = numcasters++;
+		else
+		{
+			// Keep doors and lifts even between moves. Replace ordinary
+			// models first, then stationary brushes only for moving ones.
+			// Each search walks the list backwards at most once per frame.
+			if (m->type != mod_brush || m->name[0] != '*')
+				continue;
+			while (model && casters[model-1].e->model->type == mod_brush)
+				model--;
+			if (model)
+				slot = --model;
+			else
+			{
+				if (!CasterMoving (e))
+					continue;
+				while (brush && casters[brush-1].movingbrush)
+					brush--;
+				if (!brush)
+					break;
+				slot = --brush;
+			}
+		}
+		InitCaster (&casters[slot], e, -1, i == cl_numvisedicts, mins, maxs);
 	}
 
 	// the bodies, the living on their rigs among them, each on its own; the
 	// living still move as their entities do
-	for (i=0 ; Rag_CasterBounds (i, mins, maxs, &n) ; i++)
+	for (i=0 ; numcasters < MAX_CASTERS && Rag_CasterBounds (i, mins, maxs, &n) ; i++)
 	{
-		if (mins[0] > maxs[0] || numcasters == MAX_CASTERS)
+		if (mins[0] > maxs[0])
 			continue;
-		AddCaster (CAST_BODY, n > 0 && n < MAX_EDICTS ? &cl_entities[n] : NULL, mins, maxs);
-		casters[numcasters-1].body = i;
+		e = n > 0 && n < MAX_EDICTS ? &cl_entities[n] : NULL;
+		InitCaster (&casters[numcasters++], e, i, false, mins, maxs);
 	}
 }
 
@@ -952,7 +1002,6 @@ flicker this frame; and a light already chosen counts half again more, so
 the choice holds still.
 ================
 */
-#define	MAX_CHOICE		4096		// lights weighed, as many as the bake makes
 #define	MOVER_SLOTS		2			// of the lights chosen, those what moves can claim
 
 static float rowfade[MAX_CHOICE], brushweight[MAX_CHOICE];
@@ -1678,12 +1727,13 @@ static float BrushGap (mnode_t *node, vec3_t p, float limit)
 	return max (d, farGap);
 }
 
-// Ease into the shadow before the source passes through the solid.
-// Combine by maximum in the shader so already shaded pixels stay put.
-static float BrushCover (vec3_t origin)
+// The cube shadows individual rays until a brush reaches the emitter.
+// Fade the entire source only over its radius, reaching full cover at
+// the cube near plane where the closest surfaces start getting clipped.
+static float BrushCover (int light, vec3_t origin)
 {
-	float reach = bound (0, 5 * r_shadowsourceradius.value, 32);
-	float gap = reach, x;
+	float reach = bound (0, r_shadowsourceradius.value, 32);
+	float gap = reach + 1, x;
 	int i, j;
 	vec3_t p, temp, forward, right, up;
 	entity_t *e;
@@ -1718,8 +1768,26 @@ static float BrushCover (vec3_t origin)
 		if (j == m->nummodelsurfaces)
 			gap = BrushGap (m->nodes + m->hulls[0].firstclipnode, p, gap);
 	}
-	x = 1 - gap / reach;
-	return x * x * (3 - 2*x);
+	x = 1 - max (0, gap - 1) / reach;
+	x = x * x * (3 - 2*x);
+	// A lift can clear the source in two frames. Limit only the return
+	// of light. Growing from a 1% floor keeps the first step small and
+	// reaches full brightness in log(101)/24 seconds, independent of FPS.
+	if (light >= 0 && light < MAX_CHOICE)
+	{
+		double dt = cl.time - brushcover[light].time;
+		if (brushcover[light].frame >= r_framecount - 1 && dt >= 0 && dt < 0.2
+			&& x < brushcover[light].amount)
+		{
+			float visible = 1 - brushcover[light].amount;
+			visible = (visible + 0.01f) * expf (dt * 24) - 0.01f;
+			x = fmaxf (x, 1 - visible);
+		}
+		brushcover[light].amount = x;
+		brushcover[light].time = cl.time;
+		brushcover[light].frame = r_framecount;
+	}
+	return x;
 }
 
 // this frame's table: each light's colour now and its cube of what moves
@@ -1748,7 +1816,7 @@ static void LiveTable (void)
 		d[13] = rowmoving[r];
 		// Fade the occlusion alone, keeping it across layer changes.
 		d[14] = rowfade[r] * rowfade[r] * (3 - 2 * rowfade[r]);
-		d[15] = rowmoving[r] ? BrushCover (li->origin) : 0;
+		d[15] = rowmoving[r] ? BrushCover (rowlight[r], li->origin) : 0;
 	}
 }
 
@@ -2147,38 +2215,102 @@ shader with shadows, and the lightmaps leave them out
 void R_ShadowChooseFlashes (void)
 {
 	dlight_t	*dl;
+	flashhistory_t *h;
 	vec3_t		d;
-	float		score[FLASH_SLOTS], s;
-	int			i, k, n = 0;
+	float		score[FLASH_SLOTS], s, step;
+	int			chosen[FLASH_SLOTS], i, k, n = 0;
+	unsigned	continuing = 0;
+	double		dt = cl.time - flashtime;
 
+	flashtime = cl.time;
 	r_flashshadowmask = 0;
-	for (i=0 ; i<FLASH_SLOTS ; i++)
-		flashes[i].index = -1;
 	if (!shadow_ok || !ENHANCED (r_dynshadows) || !ENHANCED (r_flashshadows) || !E_Active () || gl_flashblend.value
 		|| !numflashslots || !cl.worldmodel)
-		return;
-
-	for (i=0, dl=cl_dlights ; i<MAX_DLIGHTS ; i++, dl++)
 	{
+		for (i=0 ; i<FLASH_SLOTS ; i++)
+			flashes[i].index = -1;
+		memset (flashhistory, 0, sizeof(flashhistory));
+		return;
+	}
+
+	for (i=0, dl=cl_dlights, h=flashhistory ; i<MAX_DLIGHTS ; i++, dl++, h++)
+	{
+		qboolean keep = h->wanted;
+		h->wanted = false;
 		if (dl->die < cl.time || dl->radius <= 0)
+		{
+			h->active = false;
 			continue;
+		}
+		if (h->active && dt >= 0 && dt <= 0.1 && h->key == dl->key && (dl->key || h->die == dl->die))
+			continuing |= 1u << i;
+		else
+		{
+			keep = false;
+			h->strength = 0;
+		}
+		h->active = true;
+		h->key = dl->key;
+		h->die = dl->die;
+
 		VectorSubtract (dl->origin, r_refdef.vieworg, d);
 		s = dl->radius / (1 + max (0, Length (d) - dl->radius) / 256);
+		if (keep)
+			s *= 1.15f;	// avoid swapping shadows as similarly bright lights pass
 		if (n < numflashslots || s > score[n-1])
 		{
 			k = n < numflashslots ? n++ : n - 1;
 			while (k > 0 && score[k-1] < s)
 			{
 				score[k] = score[k-1];
-				flashes[k].index = flashes[k-1].index;
+				chosen[k] = chosen[k-1];
 				k--;
 			}
 			score[k] = s;
-			flashes[k].index = i;
+			chosen[k] = i;
 		}
 	}
 	for (i=0 ; i<n ; i++)
-		r_flashshadowmask |= 1 << flashes[i].index;
+		flashhistory[chosen[i]].wanted = true;
+
+	// Fade just the occlusion, keeping each light entirely in the shader
+	// or entirely in the lightmap. Reuse the cube once its shadow is gone.
+	step = bound (0, dt * 25, 1);
+	for (k=0 ; k<numflashslots ; k++)
+	{
+		i = flashes[k].index;
+		if (i < 0)
+			continue;
+		h = &flashhistory[i];
+		if (!(continuing & (1u << i)))
+			flashes[k].index = -1;
+		else
+		{
+			if (!h->wanted)
+				h->strength = max (0, h->strength - step);
+			if (!h->wanted && !h->strength)
+				flashes[k].index = -1;
+			else
+				r_flashshadowmask |= 1u << i;
+		}
+	}
+	for (k=0 ; k<n ; k++)
+	{
+		int slot;
+		i = chosen[k];
+		h = &flashhistory[i];
+		if (!(r_flashshadowmask & (1u << i)))
+		{
+			for (slot=0 ; slot<numflashslots && flashes[slot].index >= 0 ; slot++)
+				;
+			if (slot == numflashslots)
+				continue;
+			flashes[slot].index = i;
+			r_flashshadowmask |= 1u << i;
+		}
+		// A new flash with a free cube starts fully shadowed.
+		h->strength = (continuing & (1u << i)) ? min (1, h->strength + step) : 1;
+	}
 }
 
 static void DrawFlashCube (flashslot_t *fs)
@@ -2415,7 +2547,7 @@ void R_ShadowView (void)
 		scale = enh_stylescale[sl->info.style] * sl->strength;
 		VectorCopy (sl->info.origin, gs[i].pos);
 		gs[i].pos[3] = sl->info.radius;
-		gs[i].cover = BrushCover (sl->info.origin);
+		gs[i].cover = BrushCover (sl->light, sl->info.origin);
 		E_CurrentLightColor (sl->light, gs[i].color);
 		VectorScale (gs[i].color, scale, gs[i].color);
 		gs[i].color[3] = sl->info.exponent;
@@ -2460,6 +2592,7 @@ void R_ShadowView (void)
 			VectorCopy (dl->origin, fl[i].pos);
 			fl[i].pos[3] = dl->radius;
 			fl[i].minlight = dl->minlight;
+			fl[i].strength = flashhistory[flashes[i].index].strength;
 			VectorCopy (dl->color, fl[i].color);
 			fl[i].tex = flashes[i].tex;
 		}

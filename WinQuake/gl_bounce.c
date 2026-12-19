@@ -100,7 +100,7 @@ static model_t	*surfmodel;
 typedef struct
 {
 	msurface_t	*surf;
-	vec3_t		origin;		// its model's, now
+	brushpose_t	*pose;		// NULL for world surfaces
 	int			first, count;	// in candidates
 	qboolean	movers;		// a brush entity may stand between: those in this box
 	vec3_t		mins, maxs;
@@ -338,7 +338,8 @@ static qboolean FindReceivers (void)
 	msurface_t	*surf;
 	receiver_t	*rc;
 	patch_t		*pa;
-	vec3_t		origin, mid, normal, d, mins, maxs;
+	brushpose_t	*pose;
+	vec3_t		mid, normal, d, mins, maxs;
 	float		rad, dist;
 	int			i, j, k, c, owner, size, total = 0, *grown;
 	void		*grownr;
@@ -363,11 +364,13 @@ static qboolean FindReceivers (void)
 		if (rad < 0)
 			continue;
 		owner = E_SurfaceOwner (surf);
-		if (!owner)
-			VectorClear (origin);
-		else if (!E_MoverAt (owner, origin))
-			continue;		// not there now, or turned
-		VectorAdd (surfmid[i], origin, mid);
+		pose = owner ? E_MoverAt (owner) : NULL;
+		if (owner && !pose)
+			continue;
+		if (pose)
+			E_BrushPoint (pose, surfmid[i], mid);
+		else
+			VectorCopy (surfmid[i], mid);
 		if (mid[0] + rad < mins[0] || mid[0] - rad > maxs[0] || mid[1] + rad < mins[1] || mid[1] - rad > maxs[1]
 			|| mid[2] + rad < mins[2] || mid[2] - rad > maxs[2])
 			continue;
@@ -375,6 +378,8 @@ static qboolean FindReceivers (void)
 		if (surf->flags & SURF_PLANEBACK)
 			VectorScale (normal, -1, normal);
 
+		if (pose)
+			E_BrushRotate (pose, normal);
 		k = numcandidates;
 		for (j=0, pa=patches ; j<numpatches ; j++, pa++)
 		{
@@ -410,7 +415,7 @@ static qboolean FindReceivers (void)
 		}
 		rc = &receivers[numreceivers++];
 		rc->surf = surf;
-		VectorCopy (origin, rc->origin);
+		rc->pose = pose;
 		rc->first = k;
 		rc->count = numcandidates - k;
 
@@ -513,7 +518,10 @@ static void LightSample (surfwork_t *sw, int i, float *out)
 	unsigned short	*seen = rc->surf->enh_seen + i * ENH_RAYS;
 	int			j;
 
-	VectorAdd (pt, rc->origin, p);
+	if (rc->pose)
+		E_BrushPoint (rc->pose, pt, p);
+	else
+		VectorCopy (pt, p);
 	VectorClear (out);
 	for (j=0 ; j<rc->count ; j++)
 	{
@@ -565,12 +573,18 @@ static void LightReceiver (receiver_t *rc, float *out)
 
 	sw.rc = rc;
 	E_SurfaceFrame (rc->surf, sw.normal, sw.tangent, sw.bitangent);
+	if (rc->pose)
+	{
+		E_BrushRotate (rc->pose, sw.normal);
+		E_BrushRotate (rc->pose, sw.tangent);
+		E_BrushRotate (rc->pose, sw.bitangent);
+	}
 	E_BounceRays (&dirs);
 	for (k=0 ; k<ENH_RAYS ; k++)
 		for (j=0 ; j<3 ; j++)
 			sw.wd[k][j] = sw.tangent[j] * dirs[k][0] + sw.bitangent[j] * dirs[k][1] + sw.normal[j] * dirs[k][2];
 	// a brush entity's samples saw from where it started, not from where it's gone
-	sw.useseen = VectorCompare (rc->origin, vec3_origin);
+	sw.useseen = !rc->pose || (!rc->pose->rotated && VectorCompare (rc->pose->origin, vec3_origin));
 
 	smax = (rc->surf->extents[0] >> 4) + 1;
 	tmax = (rc->surf->extents[1] >> 4) + 1;

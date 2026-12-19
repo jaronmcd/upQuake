@@ -1292,6 +1292,21 @@ static int SV_CompareEntityUpdates (const void *a, const void *b)
 	return ea->entnum - eb->entnum;
 }
 
+// A solid leaf has no visibility set. Keep nearby entities in the
+// snapshot for cameras that can leave the map without sending the
+// entire level. Brush origins can be far from their linked bounds.
+#define SV_OUTSIDE_RADIUS 1024
+
+static float SV_EntityDistanceSquared (edict_t *ent, vec3_t org)
+{
+	vec3_t delta;
+	int i;
+
+	for (i=0 ; i<3 ; i++)
+		delta[i] = fmaxf (0, fmaxf (ent->v.absmin[i] - org[i], org[i] - ent->v.absmax[i]));
+	return DotProduct (delta, delta);
+}
+
 /*
 =============
 SV_WriteEntitiesToClient
@@ -1305,15 +1320,18 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg, int limit)
 	static sv_visible_entity_t visible[MAX_EDICTS];
 	edict_t	*ent, *clent = client->edict;
 	byte	*pvs;
-	vec3_t	org, delta;
+	vec3_t	org;
 	int		e, count = 0;
 	qboolean limited = msg->maxsize == NET_DATAGRAM;
 	qboolean nearest = sv.protocol != PROTOCOL_VERSION && limited;
 	qboolean freecam = client->spectate == SPECTATE_FREE;
 	qboolean ownfirst = limited || freecam;
+	qboolean outside;
 
 	VectorAdd (clent->v.origin, clent->v.view_ofs, org);
 	pvs = SV_FatPVS (org);
+	outside = (freecam || (!client->spectate && clent->v.movetype == MOVETYPE_NOCLIP))
+		&& Mod_PointInLeaf (org, sv.worldmodel)->contents == CONTENTS_SOLID;
 
 	if (ownfirst && !SV_WriteEntityUpdate (clent, NUM_FOR_EDICT(clent), true, msg))
 		return;
@@ -1322,13 +1340,21 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg, int limit)
 	for (e=1, ent=NEXT_EDICT(sv.edicts) ; e<limit ; e++, ent=NEXT_EDICT(ent))
 	{
 		qboolean player = false;
+		float distance = 0;
 
 		if (freecam && e <= svs.maxclients)
 		{
 			client_t *other = &svs.clients[e-1];
 			player = other->active && other->spawned && !other->spectate;
 		}
-		if ((ownfirst && ent == clent) || !SV_EntityVisibleToClient (ent, clent, player ? NULL : pvs))
+		if (ownfirst && ent == clent)
+			continue;
+		// Keep the regular PVS where it overlaps the wall, and the
+		// spectator's player updates regardless of distance.
+		if (outside)
+			distance = SV_EntityDistanceSquared (ent, org);
+		if (!SV_EntityVisibleToClient (ent, clent,
+			player || (outside && distance <= SV_OUTSIDE_RADIUS * SV_OUTSIDE_RADIUS) ? NULL : pvs))
 			continue;
 		if (!limited || player)
 		{
@@ -1344,20 +1370,15 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg, int limit)
 			|| ent->v.movetype == MOVETYPE_BOUNCE)
 			visible[count].priority = 2;
 		else if (ent->v.movetype == MOVETYPE_PUSH && ent->v.solid == SOLID_BSP
-			&& (ent->v.nextthink > 0 || !VectorCompare (ent->v.velocity, vec3_origin)))
+			&& (outside || ent->v.nextthink > 0 || !VectorCompare (ent->v.velocity, vec3_origin)))
 			visible[count].priority = 1;
 		else
 			visible[count].priority = 0;
 
-		// Keep protocol 15's entity order within each priority. For other
-		// protocols measure from the box, since a brush origin can be remote.
-		visible[count].distance = 0;
-		if (nearest)
-		{
-			for (int i=0 ; i<3 ; i++)
-				delta[i] = fmaxf (0, fmaxf (ent->v.absmin[i] - org[i], org[i] - ent->v.absmax[i]));
-			visible[count].distance = DotProduct (delta, delta);
-		}
+		// Preserve protocol 15's normal entity order inside the map.
+		if (nearest && !outside)
+			distance = SV_EntityDistanceSquared (ent, org);
+		visible[count].distance = distance;
 		visible[count++].entnum = e;
 	}
 
