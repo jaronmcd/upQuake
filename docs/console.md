@@ -116,6 +116,11 @@ live**, **Light once a texel**, and **Glints**.
 For world lighting, `r_pixellight 1` shades on the texture grid and
 `r_pixellight 0` gives smooth shading.
 
+`r_shadowsourceradius 4` (default) softens moving shadows from map lights.
+Edges stay sharper near the object casting the shadow. Doors, lifts and
+crushers gradually cover a lamp as they pass through it. Set the radius
+to `0` for sharper shadows and fewer shadow samples.
+
 ### Liquids
 
 | Menu label | Setting | Values |

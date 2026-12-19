@@ -921,6 +921,8 @@ the choice holds still.
 #define	MAX_CHOICE		4096		// lights weighed, as many as the bake makes
 #define	MOVER_SLOTS		2			// of the lights chosen, those what moves can claim
 
+static float rowfade[MAX_CHOICE];
+
 // the best by score not chosen already, until there are upto
 static int PickBest (float *score, int nl, int upto, int *chosen, int n)
 {
@@ -1426,6 +1428,7 @@ static void LiveSetup (void)
 			r++;
 		}
 	numrows = rows;
+	memset (rowfade, 0, sizeof(rowfade));
 
 	// each world surface's lights, a run of rows, as many as the shader
 	// takes, in as many styles as their light in the bake is kept apart in
@@ -1605,6 +1608,70 @@ int R_ShadowLiveDirect (msurface_t *surf, int **reach, byte **layer)
 	return listrun[i*2+1];
 }
 
+// A cube drawn from a point inside a closing door changes on every
+// face at once. Estimate the gap to solid using the brush BSP, pruning
+// branches outside the source. A hollow frame must leave its opening lit.
+static float BrushGap (mnode_t *node, vec3_t p, float limit)
+{
+	float d, nearGap, farGap;
+	int side;
+
+	if (node->contents < 0)
+		return node->contents == CONTENTS_SOLID ? 0 : limit;
+	d = DotProduct (node->plane->normal, p) - node->plane->dist;
+	side = d < 0;
+	d = fabsf (d);
+	nearGap = BrushGap (node->children[side], p, limit);
+	if (d >= nearGap)
+		return nearGap;
+	farGap = BrushGap (node->children[!side], p, nearGap);
+	return max (d, farGap);
+}
+
+// Ease into the shadow before the source passes through the solid.
+// Combine by maximum in the shader so already shaded pixels stay put.
+static float BrushCover (vec3_t origin)
+{
+	float reach = bound (0, 5 * r_shadowsourceradius.value, 32);
+	float gap = reach, x;
+	int i, j;
+	vec3_t p, temp, forward, right, up;
+	entity_t *e;
+	model_t *m;
+
+	if (reach <= 0)
+		return 0;
+	for (i=0 ; i<numcasters && gap > 0 ; i++)
+	{
+		e = casters[i].e;
+		if (!e || e->model->type != mod_brush || e->model->name[0] != '*'
+			|| ENTALPHA_DECODE (e->alpha) < 1)
+			continue;
+		m = e->model;
+		VectorSubtract (origin, e->origin, p);
+		if (!VectorCompare (e->angles, vec3_origin))
+		{
+			AngleVectors (e->angles, forward, right, up);
+			VectorCopy (p, temp);
+			p[0] = DotProduct (temp, forward);
+			p[1] = -DotProduct (temp, right);
+			p[2] = DotProduct (temp, up);
+		}
+		for (j=0 ; j<3 ; j++)
+			if (p[j] < m->mins[j] - gap || p[j] > m->maxs[j] + gap)
+				break;
+		if (j < 3 || m->hulls[0].firstclipnode < 0)
+			continue;
+		for (j=0 ; j<m->nummodelsurfaces ; j++)
+			if (m->surfaces[m->firstmodelsurface+j].texinfo->texture->fence)
+				break;
+		if (j == m->nummodelsurfaces)
+			gap = BrushGap (m->nodes + m->hulls[0].firstclipnode, p, gap);
+	}
+	x = 1 - gap / reach;
+	return x * x * (3 - 2*x);
+}
+
 // this frame's table: each light's colour now and its cube of what moves
 // (its cube of the static world is its row of the atlas)
 static void LiveTable (void)
@@ -1627,9 +1694,9 @@ static void LiveTable (void)
 		d[11] = li->spot ? li->cosouter : -2;
 		d[12] = li->cosinner;
 		d[13] = rowmoving[r];
-		// Fade the occlusion alone. d[15] belongs to the light, even
-		// while its cube moves between a slot and an extra layer.
-		d[14] = d[15] * d[15] * (3 - 2 * d[15]);
+		// Fade the occlusion alone, keeping it across layer changes.
+		d[14] = rowfade[r] * rowfade[r] * (3 - 2 * rowfade[r]);
+		d[15] = rowmoving[r] ? BrushCover (li->origin) : 0;
 	}
 }
 
@@ -1751,7 +1818,7 @@ static void LiveMoving (int size, float dt)
 	}
 	for (r=0 ; r<numrows ; r++)
 	{
-		float *fade = rowdata + 16*r + 15;
+		float *fade = rowfade + r;
 		qboolean wanted = (slot[r] >= 0 && slots[slot[r]].wanted)
 			|| (extra[r] >= 0 && extras[extra[r]].wanted);
 		*fade = bound (0, *fade + (wanted ? dt : -dt) * LIVE_FADE_RATE, 1);
@@ -2158,7 +2225,7 @@ void R_ShadowFrame (void)
 			for (j=0 ; j<MOVING_EXTRA && extras[j].light != sl->light ; j++)
 				;
 			if (!r_livedirect || !R_ShadowLive (sl->light) || j < MOVING_EXTRA
-				|| rowdata[16*liverow[sl->light]+15] <= 0)
+				|| rowfade[liverow[sl->light]] <= 0)
 			{
 				sl->light = -1;
 				continue;
@@ -2239,6 +2306,7 @@ void R_ShadowView (void)
 		scale = enh_stylescale[sl->info.style] * sl->strength;
 		VectorCopy (sl->info.origin, gs[i].pos);
 		gs[i].pos[3] = sl->info.radius;
+		gs[i].cover = BrushCover (sl->info.origin);
 		VectorScale (sl->info.color, scale, gs[i].color);
 		gs[i].color[3] = sl->info.exponent;
 		if (sl->info.spot)

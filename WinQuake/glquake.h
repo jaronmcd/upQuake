@@ -188,7 +188,7 @@ void R_ShadowNewMap (void);
 void R_ShadowFrame (void);
 void R_ShadowView (void);
 void R_ShadowShares (vec3_t point, vec3_t light, float *share);
-extern cvar_t	r_livelights;
+extern cvar_t	r_livelights, r_shadowsourceradius;
 extern qboolean	r_livedirect;		// every map light drawn live this frame
 qboolean R_ShadowLive (int light);	// one of them: one the bake keeps isn't
 int R_ShadowLiveList (msurface_t *surf, int **list, byte **styles);	// a world surface's, as rows of their table: how many
@@ -579,6 +579,7 @@ typedef struct
 	float	spot[4];		// direction, cos outer (-2: not a spot)
 	float	inner;			// cos inner
 	float	moving;			// 1: something's in its cube of moving things
+	float	cover;			// shadow as an opaque brush reaches the source
 	GLuint	statictex, dynamictex;	// in cube-map arrays, the arrays, the same for every slot
 	float	layer;			// ...and where in the static one its cube is (the moving things' is the slot's)
 } glshadowslot_t;

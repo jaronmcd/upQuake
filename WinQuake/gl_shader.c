@@ -38,7 +38,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 cvar_t	gl_overbright = {"gl_overbright", "1", true};	// 0: clamp light at 1x, as GLQuake did
 cvar_t	gl_fullbrights = {"gl_fullbrights", "1", true};	// 0: light glowing texels like the rest
 cvar_t	r_lit = {"r_lit", "1", true};		// Quake's light in the colour of the map's .lit, when it has one
-static cvar_t r_shadowsourceradius = {"r_shadowsourceradius", "0"};	// experimental emitter radius for moving shadows on brush surfaces
+cvar_t r_shadowsourceradius = {"r_shadowsourceradius", "4", true};	// emitter radius for moving shadows
 
 static PFNGLCREATESHADERPROC		qglCreateShader;
 static PFNGLSHADERSOURCEPROC		qglShaderSource;
@@ -368,7 +368,7 @@ static const char *distance_fragment_source =
 	"	vec4 d1 = vec4 (DY (dir + a * k), DY (dir - a * k), DY (dir + b * k), DY (dir - b * k));\n" \
 	"	vec4 d2 = vec4 (DY (dir + (a + b) * (1.6 * k)), DY (dir - (a + b) * (1.6 * k)),\n" \
 	"		DY (dir + (a - b) * (1.6 * k)), DY (dir - (a - b) * (1.6 * k)));\n" \
-	"	return SHADOW_DEPTH * dot (step (d1, edge) + step (d2, edge), vec4 (0.125));\n" \
+	"	return SHADOW_DEPTH * max (shmore[c].w, dot (step (d1, edge) + step (d2, edge), vec4 (0.125)));\n" \
 	"}\n" \
 	"uniform vec4 sunpos;\n" \
 	"uniform vec3 sundir;\n" \
@@ -548,7 +548,7 @@ static const char *distance_fragment_source =
 // Moving casters are stored as distances from the light (DY). With a finite
 // source, use nearby blockers to estimate how wide the shadow edge is at
 // this receiver. A blocker close to the receiver leaves a sharp edge.
-#define LIT_MOVING(weight) \
+#define LIT_MOVING(weight,cover) \
 	"		vec4 near = vec4 (qd - 2.0 - 0.02 * qd);\n" \
 	"		float penumbra = 0.0;\n" \
 	"		if (shadowsourceradius > 0.0)\n" \
@@ -585,7 +585,7 @@ static const char *distance_fragment_source =
 	"				blocked = 0.5 * blocked + dot (step (vec4 (DY (m + (a + b) * 1.6),\n" \
 	"					DY (m - (a + b) * 1.6), DY (m + (a - b) * 1.6), DY (m - (a - b) * 1.6)), near), vec4 (0.125));\n" \
 	"		}\n" \
-	"		f *= 1.0 - SHADOW_DEPTH * blocked * " weight ";\n"
+	"		f *= 1.0 - SHADOW_DEPTH * max (blocked, " cover ") * " weight ";\n"
 
 static const char *world_fragment_source =
 	FRAGMENT_COMMON
@@ -728,7 +728,7 @@ static const char *world_fragment_source =
 	"		return 0.0;\n"
 	"	if (MOVING)\n"
 	"	{\n"
-	LIT_MOVING ("1.0")
+	LIT_MOVING ("1.0", "shmore[c].w")
 	"	}\n"
 	"	return f * seen;\n"
 	"}\n"
@@ -799,7 +799,7 @@ static const char *world_fragment_source =
 	"	{\n"
 	LIT_OFFSET
 	LIT_AXES
-	LIT_MOVING ("more.z")
+	LIT_MOVING ("more.z", "more.w")
 	"	}\n"
 	"	return f * seen;\n"
 	"}\n"
@@ -2815,7 +2815,7 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 		more[4*i] = slots[i].inner;
 		more[4*i+1] = slots[i].moving;
 		more[4*i+2] = slots[i].layer;
-		more[4*i+3] = 0;
+		more[4*i+3] = slots[i].cover;
 		if (slots[i].pos[3] > 0)
 			count = i + 1;
 		memcpy (slotpos[i], slots[i].pos, sizeof(slotpos[i]));
