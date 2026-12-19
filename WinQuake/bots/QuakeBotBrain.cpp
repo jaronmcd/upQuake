@@ -73,6 +73,30 @@ namespace
         return Best;
     }
 
+    // Prefer runs that began nearby and actually left the region. A failed
+    // attempt is rotated out so a closed door cannot monopolize the search.
+    const FTraffic* RecordedExit(const FString& Map,const FVector& Origin,const FVector& Center,
+        double Radius,int32& Last)
+    {
+        static const FTraffic Exits[]={
+#include "QuakeBotExits.inl"
+        };
+        int32 Best=INDEX_NONE;
+        double High=0.;
+        for (int32 I=0; I<UE_ARRAY_COUNT(Exits); ++I)
+        {
+            const auto& Leg=Exits[I];
+            if (Leg.Map!=Map || FMath::Abs(Origin.Z-Leg.Start.Z)>72. ||
+                FVector::DistSquared2D(Leg.End,Center)<FMath::Square(Radius+160.)) continue;
+            const double Distance=FVector::Dist2D(Origin,Leg.Start);
+            if (Distance>320.) continue;
+            const double Score=Leg.Recordings*(I==Last ? .1 : 1.)/(Distance+64.);
+            if (Score>High) { High=Score; Best=I; }
+        }
+        Last=Best;
+        return Best==INDEX_NONE ? nullptr : &Exits[Best];
+    }
+
     bool AvoidClippedWaterJump(const FQuakeCHullTrace& Trace,int32 Entity,const FVector& Origin,
         FQuakeCPlayerCommand& Command,FString& Error)
     {
@@ -471,7 +495,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         if (!Number(Entity,ScoreField,Score)) return false;
         if (LastThinkTime<0.f || Time<LastThinkTime)
         {
-            Momentum=0.f; NextPatrol=NextFeint=0.f; FeintStart=-100.f;
+            Momentum=0.f; NextEscape=NextShelfProbe=NextPatrol=NextFeint=WanderUntil=0.f;
+            LastMiss=FeintStart=-100.f; LastExit=INDEX_NONE;
         }
         else
         {
@@ -1698,7 +1723,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         // A nearby pickup borrows the route; it never becomes the main goal.
         // Quote both legs before changing movement so a rejected detour has
         // no effect on the current route or its traversal progress.
-        if (bAllowPlanning && !bNearbyGoal && bHasRoute && bHasLongTermGoal && Time<LongTermUntil &&
+        if ((!bConfined || Health<=40.f) && bAllowPlanning && !bNearbyGoal && bHasRoute && bHasLongTermGoal && Time<LongTermUntil &&
             Time>=NextNearbyTime && Time>=SoundFocusUntil && !bCampRoute && !bCamping && !bPursuitRoute &&
             PendingControlRide==INDEX_NONE && !Buttons.IsActive() && !TriggerAction.IsActive() &&
             !bAirborne && AirWater==0.f && !bMovementLocked && !HasPreciseRouteInput())
@@ -1772,6 +1797,36 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             PendingControlRide==INDEX_NONE && !bCamping && !Buttons.IsActive() && !TriggerAction.IsActive() &&
             !bAirborne && AirWater==0.f && !bMovementLocked)
             if (!ResumeMechanismDestination(*Server,*Trace,Origin,Time,Error)) return false;
+        // A narrow shelf can have no walking link out. Before repeating a
+        // short route, probe a drop into a different part of the level.
+        // Recheck it at every grounded step and leave the ledge guard on.
+        if (bConfined && bAllowPlanning && Time>=NextEscape && Time>=NextShelfProbe && Health>40.f && !bAirborne &&
+            AirWater==0.f && !bMovementLocked && !bCamping && !bCampRoute && !bPursuitRoute &&
+            !bNearbyGoal && !MechanismDestination && PendingControlRide==INDEX_NONE && !PendingDoor &&
+            !Buttons.IsActive() && !TriggerAction.IsActive() && !RocketJump.IsActive() &&
+            AwaitedItem==INDEX_NONE && !HasPreciseRouteInput())
+        {
+            FVector Goal;
+            if (!bHasRoute || (Navigator.GetDebugGoal(Goal) &&
+                FVector::DistSquared2D(Goal,ConfinedCenter)<FMath::Square(ConfinedRadius+128.)))
+            {
+                NextShelfProbe=Time+.5f;
+                FQuakeBotCombatMovement::FProbeBatch Batch;
+                for (int32 Pick=0; Pick<8; ++Pick)
+                {
+                    const double Angle=PI*.25*(Pick+Entity);
+                    const FVector Direction(FMath::Cos(Angle),FMath::Sin(Angle),0);
+                    FVector Landing; bool bClear=false;
+                    if (!FQuakeBotCombatMovement::CanDrop(*Server,*Trace,Entity,Origin,Direction,128.f,bClear,Error,&Batch,&Landing)) return false;
+                    if (!bClear || Landing.Z>Origin.Z-48.) continue;
+                    WanderHeading=Direction; WanderWay=3;
+                    bHasRoute=bHasLongTermGoal=false; RouteDropLine=__LINE__; CurrentItem=INDEX_NONE;
+                    NextPlanTime=Time+.65f; NextEscape=Time+2.f;
+                    GoalSource=TEXT("shelf-exit");
+                    break;
+                }
+            }
+        }
         if (PendingControlRide==INDEX_NONE && !MechanismDestination && !bCamping && AwaitedItem==INDEX_NONE && !Buttons.IsActive() && !TriggerAction.IsActive() && bAllowPlanning && !bHasRoute && Server->GetTime()>=NextPlanTime && !(AirWater>0.f && Time<SwimRefusedUntil) && !Graph.GetNodes().IsEmpty())
         {
             Navigator.BeginPlanningBatch(); ON_SCOPE_EXIT { Navigator.EndPlanningBatch(); };
@@ -1788,10 +1843,31 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             // the level with a purpose rather than restarting after every
             // skirmish. A collected or stale goal falls through to a rescore.
             if (Time>=LongTermUntil) bHasLongTermGoal=false;
-            if (bConfined && LongTermItem==INDEX_NONE && !bCampRoute && !bPursuitRoute &&
-                FVector::DistSquared2D(LongTermGoal,ConfinedCenter)<FMath::Square(ConfinedRadius+128.0))
-                bHasLongTermGoal=false;
-            if (bHasLongTermGoal && Time<LongTermUntil)
+            // A reachable local item can keep beating exploration forever.
+            // Seek an exit before repeating the same errand. Keep urgent
+            // healing, active interactions and combat in control.
+            if (bConfined && Health>40.f && Time>=NextEscape && !bAirborne && AirWater==0.f &&
+                !bMovementLocked && !bCampRoute && !RocketJump.IsActive() && !PendingDoor)
+            {
+                NextEscape=Time+2.f;
+                const double Radius=ConfinedRadius+128.;
+                if (bHasLongTermGoal && FVector::DistSquared2D(LongTermGoal,ConfinedCenter)<Radius*Radius)
+                    bHasLongTermGoal=false;
+                if (!bHasLongTermGoal)
+                {
+                    if (const FTraffic* Exit=RecordedExit(TacticalMap,Origin,ConfinedCenter,ConfinedRadius,LastExit))
+                    {
+                        bHasRoute=Navigator.SetGoalNear(Origin,Exit->End-FVector(0,0,24),*Trace,Ignored);
+                        if (bHasRoute) GoalSource=TEXT("recorded-exit");
+                    }
+                    if (!bHasRoute)
+                    {
+                        bHasRoute=Navigator.SetRandomGoal(Origin,*Trace,Random,Ignored,nullptr,&ConfinedCenter,Radius,true);
+                        if (bHasRoute) GoalSource=TEXT("leave-loop");
+                    }
+                }
+            }
+            if (!bHasRoute && bHasLongTermGoal && Time<LongTermUntil)
             {
                 bool bStillThere=true;
                 if (LongTermItem!=INDEX_NONE)
@@ -1865,7 +1941,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 bLastPlanPursuit=bHasRoute;
 #endif
             };
-            if (!Style.HoldsVantage() || Time<SoundFocusUntil) Pursue();
+            if (!bHasRoute && (!Style.HoldsVantage() || Time<SoundFocusUntil)) Pursue();
             if (!bHasRoute && Style.Camps() && Health>=60.f && AirWater==0.f && Time>=NextCampAttempt)
             {
                 NextCampAttempt=Time+8.f+(Entity%5);
@@ -2121,7 +2197,21 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 }
             }
             if (!bHasRoute && !Buttons.IsActive() && !TriggerAction.IsActive() && !RocketJump.IsActive())
-            { ++FailedPlans; if (AirWater>0.f) bSwimPlanFailed=true; }
+            {
+                ++FailedPlans;
+                if (AirWater>0.f) bSwimPlanFailed=true;
+                // A planner retry from the same few steps is likely to
+                // find the same disconnected graph. Try a different way
+                // out and give the scout a chance to check a connection.
+                if (AirWater==0.f && Time>=LastMiss && Time-LastMiss<1.5f &&
+                    FVector::DistSquared(Origin,MissOrigin)<128.*128.)
+                {
+                    WanderHeading=FVector::ZeroVector;
+                    if (SharedKnowledge) SharedKnowledge->RequestScout(Origin-FVector(0,0,24),Time);
+                    WanderUntil=Time+.65f;
+                }
+                MissOrigin=Origin; LastMiss=Time;
+            }
             if (bHasRoute) { ProgressOrigin=Origin; ProgressTime=Server->GetTime(); }
             if (RocketJump.IsActive()) LastPlanError=FString::Printf(TEXT("rocket jump to item %d"),CurrentItem);
         }
@@ -2282,6 +2372,12 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                         // And for half as far, as the retreat's swimmer does.
                         return Way==1 || FQuakeBotCombatMovement::CanSwim(*Server,*Trace,Entity,Origin,Direction,Way==2 ? 48.f : 96.f,bSafe,Error,&Batch);
                     }
+                    if (Way==3)
+                    {
+                        bSafe=false;
+                        return AirWater>0.f || Time>=NextEscape ||
+                            FQuakeBotCombatMovement::CanDrop(*Server,*Trace,Entity,Origin,Direction,128.f,bSafe,Error,&Batch);
+                    }
                     return Way==1 ? FQuakeBotCombatMovement::CanWalkStairs(*Server,*Trace,Entity,Origin,Direction,96.f,bSafe,Error,&Batch,AirWater>0.f)
                         : FQuakeBotCombatMovement::CanWalk(*Server,*Trace,Entity,Origin,Direction,Way==2 ? 48.f : 96.f,bSafe,Error,&Batch,AirWater>0.f);
                 };
@@ -2297,6 +2393,11 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     // carries on where it can and turns only where it must.
                     FVector Facing=bOnlyTeleportHeld ? ViewForward : LastWishMove.GetSafeNormal2D();
                     if (Facing.IsNearlyZero()) Facing=ViewForward;
+                    if (Time<WanderUntil && !bOnlyTeleportHeld && AirWater==0.f)
+                    {
+                        const double Side=(FailedPlans&1) ? 1. : -1.;
+                        Facing=FVector(-Facing.Y*Side,Facing.X*Side,0);
+                    }
                     // The flat ways first; where none is clear, up or down
                     // stairs; then the flat ways for half as far (as the
                     // retreat's, FQuakeBotRecovery).
@@ -2316,7 +2417,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             }
             // Moving changes what the planner can reach, so retry sooner than
             // the ordinary once-a-second cadence instead of coasting blind.
-            NextPlanTime=FMath::Min(NextPlanTime,Time+.25f);
+            NextPlanTime=FMath::Min(NextPlanTime,Time+((Time<WanderUntil || WanderWay==3) && !WanderHeading.IsNearlyZero() ? .65f : .25f));
         }
         if (bHasRoute || bCamping || Buttons.IsActive() || TriggerAction.IsActive()) WanderHeading=FVector::ZeroVector;
         if (bHasRoute || AirWater==0.f) { SwimOut.Reset(); bSwimPlanFailed=false; }

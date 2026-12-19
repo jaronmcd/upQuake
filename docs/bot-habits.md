@@ -95,3 +95,68 @@ Each metric includes its sample counts and the human 10th and 90th
 percentiles. A shot angle measures how far the view points from the
 nearest visible enemy. It includes intentional lead and splash shots.
 Treat small samples as clues and repeat matches before drawing conclusions.
+
+## Getting out of loops
+
+The bot checks its own recent ground movement on every level. If it keeps
+travelling inside a small area, it gives leaving that area priority over
+nearby detours. A bot at 40 health or less can still look for emergency
+supplies. The bot can ask the navigator for an outward destination even
+on maps with no demos. After repeated failed plans from nearly the same
+position, it asks the shared scout for a connection and changes its walking
+direction if the floor is clear.
+On a shelf the bot can also try a simulated drop to a dry landing. It
+checks the drop again as it approaches the edge.
+
+On maps with human data, the bot can also try the end of a recorded run.
+These longer runs cover 400 to 960 horizontal units in about 2.5 seconds.
+Two distinct recordings must support the same start and end cells.
+The bot still checks reachability during play. Only DM2, DM3, DM4 and DM6
+have these hints in the shipped table. To generate hints for another map,
+include its name in the list below and provide multiplayer recorder demos.
+
+```sh
+python3 WinQuake/bots/tools/demo_routes.py "/path/to/demos" --exits \
+  --maps dm2 dm3 dm4 dm6 > /tmp/exits.inl
+diff -u WinQuake/bots/QuakeBotExits.inl /tmp/exits.inl
+```
+
+## Accelerated self-play
+
+Run from the repository root with the reference JSON from the automated
+comparison above. Give each run a new output directory.
+
+```sh
+python3 WinQuake/bots/tools/demo_train.py --data "/path/to/id1" \
+  --reference /tmp/people.json --output WinQuake/build/selfplay \
+  --maps dm2 dm4 dm6 dm1 --seconds 210 --rounds 50
+```
+
+Four groups of four characters play 50 matches each. Use `--jobs 1` to run
+the groups one at a time. Each group carries its careers from one match to
+the next. The engine tests small changes to aggression, patience, spacing
+and weapon preference against each character's own previous performance.
+It scores frags minus deaths per minute relative to the lobby. A trial
+lasts four three-minute periods. It must beat the baseline by a margin
+that accounts for ordinary variation. Short matches still need a complete
+period for learning, so the runner requires at least 190 game seconds.
+
+The human comparisons are diagnostics. They do not determine which trials
+the engine accepts. Every match has its own demos, profiles, server log
+and report. The top-level `summary.json` combines the navigation counters
+and human comparisons by map. A map without matching human data still
+produces navigation counts. The runner uses temporary game directories
+and does not carry navigation memory between games.
+
+To play using the combined output without changing your normal careers,
+use an absolute profile directory and read-only mode. The settled option
+leaves unfinished trials out of play.
+
+```sh
+WinQuake/build/glquake -basedir "/path/to/Quake" \
+  -QuakeBotProfileDir="$PWD/WinQuake/build/selfplay/profiles" \
+  -QuakeBotProfiles=1 -QuakeBotSettled +botmatch 4 dm2 spectate
+```
+
+The build directory is disposable. Copy the `profiles` folder somewhere
+permanent before cleaning the build if you want to keep the trained careers.

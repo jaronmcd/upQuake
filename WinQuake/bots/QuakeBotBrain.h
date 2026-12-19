@@ -157,7 +157,10 @@ private:
     FVector LastWishMove = FVector::ZeroVector;
     float SkillOverride=-1.f;
     FString TacticalMap;
-    float NextPatrol=0.f;
+    float NextPatrol=0.f,NextEscape=0.f,NextShelfProbe=0.f;
+    int32 LastExit=INDEX_NONE;
+    float LastMiss=-100.f,WanderUntil=0.f;
+    FVector MissOrigin=FVector::ZeroVector;
     float TurnRate=0.f;
     float Momentum=0.f,PreviousScore=0.f;
     float NextFeint=0.f,FeintStart=-100.f;

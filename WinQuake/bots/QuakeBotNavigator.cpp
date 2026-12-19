@@ -1399,7 +1399,7 @@ bool FQuakeBotNavigator::ReachableFrom(int32 Start,const FQuakeCHullTrace& Trace
 }
 
 bool FQuakeBotNavigator::SetRandomGoal(const FVector& Origin,const FQuakeCHullTrace& Trace,FRandomStream& Random,FString& Error,
-    const FVector* Heading,const FVector* AvoidCenter,double AvoidRadius)
+    const FVector* Heading,const FVector* AvoidCenter,double AvoidRadius,bool bRequireExit)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotPlanWalk);
     int32 Start=INDEX_NONE;
@@ -1439,12 +1439,13 @@ bool FQuakeBotNavigator::SetRandomGoal(const FVector& Origin,const FQuakeCHullTr
         TArray<int32> Outward; Outward.Add(Reachable[0]);
         const auto& Nodes=Graph.GetNodes();
         for (int32 I=1; I<Reachable.Num(); ++I)
-            if (FVector::DistSquared(Nodes[Reachable[I]].Origin+FVector(0,0,24),*AvoidCenter)>AvoidRadius*AvoidRadius)
+            if (FVector::DistSquared2D(Nodes[Reachable[I]].Origin,*AvoidCenter)>AvoidRadius*AvoidRadius)
                 Outward.Add(Reachable[I]);
         // Preserve the chooser's start-at-index-zero contract, even with only
         // one verified exit. When none exists, ordinary exploration remains
         // possible instead of inventing a walk through an unknown connection.
         if (Outward.Num()>1) Reachable=MoveTemp(Outward);
+        else if (bRequireExit) { Error=TEXT("No verified exit from confined region"); return false; }
     }
     int32 Goal=SharedNavigation ? SharedNavigation->ChooseExplorationGoal(Graph,Reachable,Random,Heading) : INDEX_NONE;
     if (Goal==INDEX_NONE) Goal=Reachable[Random.RandRange(1,Reachable.Num()-1)];

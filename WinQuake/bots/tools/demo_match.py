@@ -3,6 +3,7 @@
 """Record an offline botmatch and compare each POV against same-map human NetQuake demos."""
 import argparse
 import json
+import re
 from pathlib import Path
 import shutil
 import statistics
@@ -45,7 +46,7 @@ def clock(path, offset, last):
             offset = stream.tell()
 
 
-def record(args, output):
+def record(args, output, *, pool=None, previous=None, fast=False):
     with tempfile.TemporaryDirectory(prefix="botmatch-") as tmp:
         demos = Path(tmp) / "demos"
         demos.mkdir()
@@ -57,10 +58,16 @@ def record(args, output):
             if not pak:
                 raise FileNotFoundError(name)
             shutil.copyfile(pak, data / name)
+        profiles = data / "bots" / "BotProfiles"
+        if previous is not None:
+            shutil.copytree(previous, profiles)
+        training = pool is not None
         cmd = [str(args.engine.resolve()), "-basedir", tmp, "-dedicated", str(args.bots + 1),
-               "-noudp", "-nocdaudio", "-QuakeBotDemos=" + str(demos), "+sys_ticrate", ".004", "+host_maxfps", "0",
-               "+host_framerate", ".05", "+sv_botmemory", "0", "+sv_botprofiles", "0",
+               "-noudp", "-nocdaudio", "-QuakeBotDemos=" + str(demos), "+sys_ticrate", ".0001" if fast else ".004", "+host_maxfps", "0",
+               "+host_framerate", ".05", "+sv_botmemory", "0", "+sv_botprofiles", "2" if training else "0",
                "+skill", str(args.skill), "+botmatch", str(args.bots), args.map]
+        if training:
+            cmd.insert(1, f"-QuakeBotCharacterPool={pool}-{pool + args.bots - 1}")
         with (output / "server.log").open("w") as log, subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, cwd=tmp) as proc:
             try:
@@ -70,7 +77,7 @@ def record(args, output):
                 while elapsed < args.seconds:
                     if proc.poll() is not None or time.monotonic() > deadline:
                         raise RuntimeError("Match stopped or timed out. Check server.log")
-                    time.sleep(.25)
+                    time.sleep(.02 if fast else .25)
                     path = path or next(demos.glob("*.dem"), None)
                     if path:
                         offset, elapsed = clock(path, offset, elapsed)
@@ -82,6 +89,10 @@ def record(args, output):
                     proc.kill()
         if len(list(demos.glob("*.dem"))) != args.bots:
             raise RuntimeError("Missing bot recordings. Check server.log")
+        if training:
+            if len(list(profiles.glob("*.json"))) != args.bots or list(profiles.glob("*.bad")):
+                raise RuntimeError("Profile save or load failed. Check server.log")
+            shutil.move(str(profiles), output / "profiles")
         shutil.move(str(demos), output / "demos")
     return output / "demos"
 
@@ -107,11 +118,13 @@ def main():
     parser.add_argument("--reference", type=Path, required=True, help="demo_input.py --only nq --json output")
     parser.add_argument("--output", type=Path, required=True, help="new directory")
     parser.add_argument("--recorded", type=Path, help="reuse existing bot POV demos")
-    parser.add_argument("--map", choices=["dm2", "dm3", "dm4", "dm6"], default="dm4")
+    parser.add_argument("--map", default="dm4")
     parser.add_argument("--seconds", type=int, default=240)
     parser.add_argument("--bots", type=int, choices=range(2, 16), default=4)
     parser.add_argument("--skill", type=int, choices=range(4), default=3)
     args = parser.parse_args()
+    if not re.fullmatch("[a-z0-9_]+", args.map):
+        parser.error("Use a simple lowercase map name")
     humans = [r for r in json.loads(args.reference.read_text()) if r["kind"] == "nq"
               and r["map"] == args.map and r.get("team") is False and r["contact_s"] >= 20]
     if not humans:

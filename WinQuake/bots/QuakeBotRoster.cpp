@@ -69,7 +69,10 @@ namespace
     {
         // The character's style now: evolved over its career, or its seed.
         FQuakeBotCharacters& Characters=FQuakeBotCharacters::Instance();
-        FQuakeBotStyle Style=Characters.StyleOf(Character);
+        // Replaying a training checkpoint can exclude unfinished trials
+        // without rewriting the career or losing progress on its next run.
+        const bool bSettled=FParse::Param(FCommandLine::Get(),TEXT("QuakeBotSettled"));
+        FQuakeBotStyle Style=Characters.StyleOf(Character,!bSettled);
         // -QuakeBotStyleHalf=a|b: that half plays the style each character has
         // settled on and the other half its seed, so an evolved character can
         // be set against its own seed in the same matches.

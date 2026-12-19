@@ -70,3 +70,41 @@ DM2 also produced repeated navigation failures. The baseline logged 43
 failed plans across the four bots and the updated build logged 45.
 Reload spent 3,518 frames flagged as confined in the updated match.
 Those frames can affect both movement and combat rates.
+
+## Loop recovery and self-play
+
+A separate navigation check used eight five-minute matches per map per
+build with all 16 characters across four groups. The baseline was
+`d547dc8`. Each group started with fresh careers and alternated between
+DM1 and DM2. Both builds used the same 50 ms game tick and the existing
+confinement detector. Totals below cover all bots in each set of matches.
+
+| Map | Build | Confined frames | Failed plans | Stuck routes abandoned |
+| --- | --- | ---: | ---: | ---: |
+| DM1 | Baseline | 641 | 7 | 2 |
+| DM1 | Updated | 516 | 5 | 3 |
+| DM2 | Baseline | 21,457 | 397 | 3 |
+| DM2 | Updated | 16,107 | 275 | 10 |
+
+DM1 had no map-specific demo hints. Both maps showed less confinement
+and fewer failed plans. The updated bots also abandoned more stuck routes,
+particularly on DM2. A failed plan means the planner found no destination.
+An abandoned route means a selected path stopped making progress.
+A longer retry delay after a failed plan can reduce the number of attempts,
+so confinement time is the more direct measure of movement.
+
+The separate training run covered 200 matches of 210 game seconds each,
+50 per map. It used the loop recovery changes before the final shelf-drop
+probe was added. All 16 careers completed 50 learning periods each.
+Honus accepted three adjustments and sCary accepted one. Eleven careers
+had an unfinished trial. The following figures compare the median share
+of turns followed by a correction during visible contact.
+
+| Map | Human segments | Human median | Median of match medians | Matches in human 10th–90th percentile |
+| --- | ---: | ---: | ---: | ---: |
+| DM2 | 4 | 49.9% | 49.2% | 45/50 |
+| DM4 | 7 | 51.3% | 49.4% | 50/50 |
+| DM6 | 10 | 50.3% | 50.5% | 50/50 |
+
+DM1 had no qualifying human reference. Similarity on one measure does
+not establish an overall human likeness or a competitive improvement.
