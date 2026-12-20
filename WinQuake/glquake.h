@@ -520,6 +520,7 @@ void R_LitterInit (void);
 void R_LitterNewMap (void);
 void R_LitterFrame (void);
 void R_DrawLitter (void);
+void R_LitterBlast (vec3_t pos, qboolean quad);
 void R_LitterNail (vec3_t pos, qboolean super);
 
 // each body of liquid moving as a whole (gl_liquidsim.c)
