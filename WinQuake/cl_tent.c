@@ -245,7 +245,7 @@ void CL_ParseTEnt (void)
 #ifdef GLQUAKE
 		quad = R_QuadBlast (pos);
 		R_LiquidExplosion (pos, quad, submerged);
-		R_LitterBlast (pos, quad);
+		R_LitterBlast (submerged ? blast : pos, quad);
 		if (submerged)
 			R_WaterBlastParticles (blast, quad);
 		R_BloodBlastAt (pos, quad);		// bodies near it bleed, in a game only watched

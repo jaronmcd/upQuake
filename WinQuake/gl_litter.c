@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 cvar_t	r_nails = {"r_nails", "1", true};			// nails stay where they strike
 cvar_t	r_shells = {"r_shells", "1", true};			// the shotguns throw out their shells
+cvar_t	r_litterland = {"r_litterland", "1", true};
 cvar_t	r_litterblast = {"r_litterblast", "1", true};
 cvar_t	r_nailmetal = {"r_nailmetal", "0.25", true};	// how often a nail striking square on goes into metal
 cvar_t	r_nailstone = {"r_nailstone", "0.4", true};		// into stone
@@ -1423,21 +1424,52 @@ EACH FRAME
 =============================================================================
 */
 
-// Only inspect piles on explosion frames. Give new shots first use of
-// the flyers and leave eight slots available for subsequent ejections.
+// Blasts and hard landings share the same trace and flight budgets.
 #define MAX_BLASTS 4
 #define MAX_CHECKS 16
-static struct { vec3_t org; float reach; } blasts[MAX_BLASTS];
+typedef struct
+{
+	vec3_t org;
+	float reach;
+	qboolean water, landing;
+} litterevent_t;
+static litterevent_t blasts[MAX_BLASTS];
 static int numblasts, lastchecks, lastmoved, lastredirected;
 
 void R_LitterBlast (vec3_t pos, qboolean quad)
 {
-	if (!ready || !ENHANCED (r_litterblast) || numblasts == MAX_BLASTS)
+	int contents;
+	litterevent_t *ev;
+
+	if (!ready || !ENHANCED (r_litterblast) || numblasts == MAX_BLASTS || !cl.worldmodel)
 		return;
-	if (!cl.worldmodel || SV_HullPointContents (cl.worldmodel->hulls, 0, pos) != CONTENTS_EMPTY)
+	contents = SV_HullPointContents (cl.worldmodel->hulls, 0, pos);
+	if (contents != CONTENTS_EMPTY && contents != CONTENTS_WATER)
 		return;
-	VectorCopy (pos, blasts[numblasts].org);
-	blasts[numblasts++].reach = quad ? 128 : 96;
+	ev = &blasts[numblasts++];
+	VectorCopy (pos, ev->org);
+	ev->water = contents == CONTENTS_WATER;
+	ev->landing = false;
+	ev->reach = quad ? 128 : 96;
+}
+
+void R_LitterLanding (vec3_t pos, float bottom)
+{
+	vec3_t end;
+	trace_t tr;
+	litterevent_t *ev;
+
+	if (!ready || !ENHANCED (r_litterland) || numblasts == MAX_BLASTS || !cl.worldmodel)
+		return;
+	VectorCopy (pos, end);
+	end[2] = bottom - 3;
+	if (!R_TraceSolid (pos, end, &tr) || tr.fraction >= 1 || tr.plane.normal[2] < 0.7f || tr.inwater)
+		return;
+	ev = &blasts[numblasts++];
+	VectorMA (tr.endpos, 1, tr.plane.normal, ev->org);
+	ev->reach = 24;
+	ev->water = false;
+	ev->landing = true;
 }
 
 // Bend a flight sideways without adding lift or restarting its lifetime.
@@ -1461,6 +1493,8 @@ static void RedirectFlyers (int *moved)
 		weight = 0;
 		for (b=0 ; b<numblasts ; b++)
 		{
+			if (blasts[b].water || blasts[b].landing)
+				continue;
 			reach = blasts[b].reach;
 			VectorSubtract (f->org, blasts[b].org, delta);
 			strength = 1 - DotProduct (delta, delta) / (reach * reach);
@@ -1542,11 +1576,12 @@ static void Scatter (void)
 		i = best[k].id;
 		it = Item (i);
 		b = best[k].blast;
-		if (!it->used || moved[b] >= 6)
+		if (!it->used || moved[b] >= (blasts[b].landing ? 2 : 6))
 			continue;
 		lastchecks++;
-		if (SV_HullPointContents (cl.worldmodel->hulls, 0, it->center) != CONTENTS_EMPTY
-			|| !R_TraceSolid (it->center, blasts[b].org, &tr) || tr.fraction < 1 || tr.inwater)
+		if (SV_HullPointContents (cl.worldmodel->hulls, 0, it->center) != (blasts[b].water ? CONTENTS_WATER : CONTENTS_EMPTY)
+			|| !R_TraceSolid (it->center, blasts[b].org, &tr) || tr.fraction < 1
+			|| (blasts[b].water ? tr.inopen : tr.inwater))
 			continue;
 
 		VectorSubtract (it->center, blasts[b].org, delta);
@@ -1559,6 +1594,14 @@ static void Scatter (void)
 		strength = best[k].strength;
 		VectorScale (delta, (it->kind == LIT_SHELL ? 145 : 95) * strength, vel);
 		vel[2] = (it->kind == LIT_SHELL ? 108 : 76) * strength;
+		if (blasts[b].water)
+		{
+			// Short kick along the bed. LiquidHold supplies the drag.
+			VectorScale (vel, 0.75f, vel);
+			vel[2] *= 0.4f;
+		}
+		else if (blasts[b].landing)
+			VectorScale (vel, 0.45f, vel);
 		c = &cells[it->cell];
 		ForgetInPile (it->cell, i);
 		c->layers = 0;
@@ -1607,7 +1650,7 @@ void R_LitterFrame (void)
 	}
 	else
 		memset (ejects, 0, sizeof(ejects));
-	if (numblasts && ready && ENHANCED (r_litterblast))
+	if (numblasts && ready && r_enhanced.value)
 		Scatter ();
 	numblasts = 0;
 	if (ready && dt > 0)
@@ -1783,7 +1826,7 @@ static void R_LitterInfo_f (void)
 		s += shells[i].used;
 	for (i=0 ; i<MAX_FLYERS ; i++)
 		flying += flyers[i].active;
-	Con_Printf ("last blast frame: %i checked, %i moved (%i redirected)\n", lastchecks, lastmoved, lastredirected);
+	Con_Printf ("last litter reaction: %i checked, %i moved (%i redirected)\n", lastchecks, lastmoved, lastredirected);
 	Con_Printf ("litter: %i nails (%i stuck in walls), %i shells, %i in the air; %i places of %i\n",
 		n, stuck, s, flying, numcells, MAX_CELLS);
 }
@@ -1798,6 +1841,7 @@ void R_LitterInit (void)
 	Cvar_RegisterVariable (&r_nails);
 	Cvar_RegisterVariable (&r_shells);
 	Cvar_RegisterVariable (&r_litterblast);
+	Cvar_RegisterVariable (&r_litterland);
 	Cvar_RegisterVariable (&r_nailmetal);
 	Cvar_RegisterVariable (&r_nailstone);
 	Cvar_RegisterVariable (&r_nailground);

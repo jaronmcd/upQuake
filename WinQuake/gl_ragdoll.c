@@ -264,6 +264,8 @@ typedef struct
 	int			playerslot;		// translated player skin, or -1
 	int			wounds;			// its skin's wounds (gl_wounds.c), 0 none
 	double		starttime;
+	float		litterfall;
+	double		nextlitter;
 	double		quiettime;		// when every part was last seen asleep, or 0
 	double		wettime;		// when a part of it was last in water or slime
 	double		bleedtime;		// when it began to bleed there: going in, or shot there (gl_waterblood.c)
@@ -6162,6 +6164,17 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 		// how far into a liquid it's gone: its middle, or its underside
 		contents = Mod_PointInLeaf (pos, cl.worldmodel)->contents;
 		low = pos[2] - reach[2] * scale;
+		// One hard stop of the trunk, never a flurry of limb contacts.
+		if (i == core)
+		{
+			if (r->litterfall < -150 && lin[2] > -45 && contents == CONTENTS_EMPTY
+				&& cl.time >= r->nextlitter)
+			{
+				R_LitterLanding (pos, low);
+				r->nextlitter = cl.time + 0.6;
+			}
+			r->litterfall = lin[2];
+		}
 		in = contents;
 		if (!IsLiquid (contents))
 		{
