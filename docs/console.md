@@ -14,7 +14,11 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `save mysave` / `load mysave` | Save or load a single-player game. |
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
+| `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
+| `spectate 0` | Rejoin the match with the normal spawn loadout. |
 | `cd info` / `cd play 2` | Check which music tracks are available or play track 2. Use `cd stop` to stop playback. |
+
+In free camera, press **F8** to arm or disarm. Armed shots can kill bots and change the score. Fire shoots, the wheel cycles weapons, and the usual weapon keys select them directly. F7 flies to another player. F6 or Jump changes camera and disarms. Once disarmed, release Fire and press it again to rejoin. During training, F8 still marks issues and the armed camera is unavailable.
 
 After a local bot match, `map` restores the previous game mode and player
 limit. Use `changelevel` to take the bots to another map instead.

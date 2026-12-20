@@ -177,21 +177,22 @@ Spectating with that camera.  Flying free from a camera that watched
 someone starts where it was, looking the same way.
 ==================
 */
-static void CL_SpectateWith (int camera)
+static void CL_SpectateWith (int camera, qboolean armed)
 {
 	int		now = cl.stats[STAT_SPECTATE] ? CL_CameraInUse () : -1;
+	const char *mode = armed ? "armed" : CL_ServerCamera (camera);
 
 	if ((now == CAM_FOLLOW || now == CAM_CINEMATIC) && (camera == CAM_FOLLOW || camera == CAM_CINEMATIC))
 		return;		// following and filming are both this side's
 	if (camera == CAM_FREE && cl.stats[STAT_SPECTATE] > 0 && !cl.intermission)
 	{
-		CL_SpectateAsk (va ("spectate free %.1f %.1f %.1f", r_refdef.vieworg[0], r_refdef.vieworg[1], r_refdef.vieworg[2]));
+		CL_SpectateAsk (va ("spectate %s %.1f %.1f %.1f", mode, r_refdef.vieworg[0], r_refdef.vieworg[1], r_refdef.vieworg[2]));
 		cl.viewangles[PITCH] = bound (-70, anglemod (r_refdef.viewangles[PITCH] + 180) - 180, 80);
 		cl.viewangles[YAW] = r_refdef.viewangles[YAW];
 		cl.viewangles[ROLL] = 0;
 	}
 	else
-		CL_SpectateAsk (va ("spectate %s", CL_ServerCamera (camera)));
+		CL_SpectateAsk (va ("spectate %s", mode));
 }
 
 // the camera chosen: kept, said, and put in use when spectating, or in a
@@ -207,7 +208,7 @@ static void CL_SpectateChoose (int camera)
 	}
 	Con_Printf ("Spectator camera: %s\n", cameranames[camera]);
 	if (cls.state == ca_connected && cls.signon == SIGNONS && !cls.demoplayback && !cl.intermission)
-		CL_SpectateWith (camera);	// the server says no outside a botmatch
+		CL_SpectateWith (camera, false);	// the server says no outside a botmatch
 }
 
 // a camera by name or number, or -1
@@ -244,12 +245,23 @@ void CL_SpectateTyped (void)
 		Cmd_ForwardToServer ();		// which says why not
 		return;
 	}
+	if (!Q_strcasecmp (arg, "armed"))
+	{
+		if (CL_Training ())
+		{
+			Con_Printf ("Armed camera unavailable during training.\n");
+			return;
+		}
+		Cvar_Set ("cl_spectatecamera", va ("%i", CAM_FREE));
+		CL_SpectateWith (CAM_FREE, true);
+		return;
+	}
 	if (CL_Training ())
 		Bot_TrainingStop ();		// spectating by hand ends training
 	if (Cmd_Argc () == 1 && cl.stats[STAT_SPECTATE])
 		CL_SpectateAsk ("spectate 0");
 	else if (Cmd_Argc () == 1 || !strcmp (arg, "1") || !Q_strcasecmp (arg, "auto"))
-		CL_SpectateWith (CL_CameraWanted ());
+		CL_SpectateWith (CL_CameraWanted (), false);
 	else if ((arg[0] < '0' || arg[0] > '9') && CL_CameraNamed (arg) >= 0)
 		CL_SpectateChoose (CL_CameraNamed (arg));
 	else
@@ -276,12 +288,17 @@ static void CL_SpectateCamera_f (void)
 		CL_SpectateChoose (i);
 }
 
+qboolean CL_ArmedSpectating (void)
+{
+	return CL_FreeSpectating () && sv.active && svs.clients && svs.clients[0].specarmed && !cls.demoplayback;
+}
+
 /*
 ==================
 CL_SpectateKey
 
 A key pressed while spectating: F6 the next camera, F7 and the mouse wheel
-another player, whatever they're bound to, as they'd do nothing else here.
+another player. F8 arms free flight and hands the wheel to weapon selection.
 The bindings stay as they are for playing.
 ==================
 */
@@ -296,6 +313,16 @@ qboolean CL_SpectateKey (int key)
 	if (key_dest != key_game || cls.state != ca_connected || cls.signon != SIGNONS || cls.demoplayback
 		|| !cl.stats[STAT_SPECTATE] || cl.intermission)
 		return false;
+	if (key == K_F8 && CL_FreeSpectating () && sv.active)
+	{
+		CL_SpectateAsk (CL_ArmedSpectating () ? "spectate free" : "spectate armed");
+		return true;
+	}
+	if (CL_ArmedSpectating () && (key == K_MWHEELUP || key == K_MWHEELDOWN))
+	{
+		Cbuf_AddText (key == K_MWHEELUP ? "impulse 10\n" : "impulse 12\n");
+		return true;
+	}
 	if (key == K_F6 || key == K_F7 || key == K_MWHEELUP || key == K_MWHEELDOWN)
 		bannersince = realtime;
 	switch (key)
@@ -701,7 +728,7 @@ void CL_SpectateFrame (void)
 	{
 		cl_spectatejoin = false;
 		if (!cl.stats[STAT_SPECTATE])
-			CL_SpectateWith (CL_CameraWanted ());
+			CL_SpectateWith (CL_CameraWanted (), false);
 	}
 
 	// training: fire the next camera, jump the next player (flying free,

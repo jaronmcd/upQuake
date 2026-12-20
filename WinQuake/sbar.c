@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-19.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1024,6 +1024,12 @@ static void Sbar_DrawSpectating (void)
 	char	*name = e > 0 && e <= cl.maxclients && cl.scores[e-1].name[0] ? cl.scores[e-1].name : NULL;
 	char	*keys = "Fire: play  Jump: camera  Wheel: player";
 
+	if (CL_ArmedSpectating ())
+	{
+		Sbar_DrawString (8, 4, "Armed camera  F8: disarm  F7: player");
+		Sbar_DrawString (8, 12, "Fire: shoot  Wheel/1-8: weapon");
+		return;
+	}
 	if (cl.stats[STAT_SPECTATEEYES])
 	{
 		snprintf (line, sizeof(line), "%.15s's eyes  %s", name ? name : "", keys);
@@ -1035,7 +1041,7 @@ static void Sbar_DrawSpectating (void)
 	if (name)
 		snprintf (line, sizeof(line), "%s %.28s", (int)cl_spectatecamera.value == 2 ? "Filming" : "Following", name);
 	else
-		snprintf (line, sizeof(line), "Flying free");
+		snprintf (line, sizeof(line), sv.active && !Bot_TrainingActive () ? "Flying free  F8: arm camera" : "Flying free");
 	Sbar_DrawString (8, 4, line);
 	Sbar_DrawString (8, 12, keys);
 }
