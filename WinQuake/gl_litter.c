@@ -1427,15 +1427,64 @@ EACH FRAME
 // the flyers and leave eight slots available for subsequent ejections.
 #define MAX_BLASTS 4
 #define MAX_CHECKS 16
-static struct { vec3_t org; qboolean quad; } blasts[MAX_BLASTS];
-static int numblasts, lastchecks, lastmoved;
+static struct { vec3_t org; float reach; } blasts[MAX_BLASTS];
+static int numblasts, lastchecks, lastmoved, lastredirected;
 
 void R_LitterBlast (vec3_t pos, qboolean quad)
 {
 	if (!ready || !ENHANCED (r_litterblast) || numblasts == MAX_BLASTS)
 		return;
+	if (!cl.worldmodel || SV_HullPointContents (cl.worldmodel->hulls, 0, pos) != CONTENTS_EMPTY)
+		return;
 	VectorCopy (pos, blasts[numblasts].org);
-	blasts[numblasts++].quad = quad;
+	blasts[numblasts++].reach = quad ? 128 : 96;
+}
+
+// Bend a flight sideways without adding lift or restarting its lifetime.
+// Blend toward a bounded speed so repeated explosions cannot build up speed.
+static void RedirectFlyers (int *moved)
+{
+	flyer_t *f;
+	vec3_t delta, away;
+	trace_t tr;
+	int i, b, best;
+	float reach, strength, weight, speed;
+
+	for (i=0 ; i<MAX_FLYERS && lastredirected<2 && lastchecks<4 ; i++)
+	{
+		f = &flyers[i];
+		if (!f->active || !f->age || f->contents != CONTENTS_EMPTY)
+			continue;
+		if (f->kind == LIT_SHELL ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
+			continue;
+		best = -1;
+		weight = 0;
+		for (b=0 ; b<numblasts ; b++)
+		{
+			reach = blasts[b].reach;
+			VectorSubtract (f->org, blasts[b].org, delta);
+			strength = 1 - DotProduct (delta, delta) / (reach * reach);
+			if (strength <= weight)
+				continue;
+			delta[2] = 0;
+			if (VectorNormalize (delta) < 1)
+				continue;
+			VectorCopy (delta, away);
+			weight = strength;
+			best = b;
+		}
+		if (best < 0)
+			continue;
+		lastchecks++;
+		if (!R_TraceSolid (f->org, blasts[best].org, &tr) || tr.fraction < 1 || tr.inwater)
+			continue;
+		speed = f->kind == LIT_SHELL ? 145 : 95;
+		f->vel[0] += weight * (speed * away[0] - f->vel[0]);
+		f->vel[1] += weight * (speed * away[1] - f->vel[1]);
+		moved[best]++;
+		lastredirected++;
+		lastmoved++;
+	}
 }
 
 static void Scatter (void)
@@ -1449,7 +1498,8 @@ static void Scatter (void)
 	cell_t *c;
 	trace_t tr;
 
-	lastchecks = lastmoved = 0;
+	lastchecks = lastmoved = lastredirected = 0;
+	RedirectFlyers (moved);
 	for (i=0 ; i<MAX_FLYERS ; i++)
 		if (!flyers[i].active)
 			budget++;
@@ -1458,9 +1508,7 @@ static void Scatter (void)
 
 	for (b=0 ; b<numblasts ; b++)
 	{
-		if (SV_HullPointContents (cl.worldmodel->hulls, 0, blasts[b].org) != CONTENTS_EMPTY)
-			continue;
-		reach = blasts[b].quad ? 128 : 96;
+		reach = blasts[b].reach;
 		for (i=0 ; i<MAX_NAILS + MAX_SHELLS ; i++)
 		{
 			it = Item (i);
@@ -1489,7 +1537,7 @@ static void Scatter (void)
 		}
 	}
 
-	for (k=0 ; k<count && lastmoved<budget && lastmoved<8 ; k++)
+	for (k=0 ; k<count && budget>0 && lastmoved<8 && lastchecks<MAX_CHECKS ; k++)
 	{
 		i = best[k].id;
 		it = Item (i);
@@ -1519,6 +1567,7 @@ static void Scatter (void)
 				c->layers = c->itemlayer[j] + 1;
 		RemoveItem (i);
 		Launch (it->kind, it->center, vel, true);
+		budget--;
 		moved[b]++;
 		lastmoved++;
 	}
@@ -1696,7 +1745,7 @@ void R_LitterNewMap (void)
 	int		i;
 
 	memset (cells, 0, sizeof(cells));
-	numblasts = lastchecks = lastmoved = 0;
+	numblasts = lastchecks = lastmoved = lastredirected = 0;
 	numcells = 0;
 	memset (flyers, 0, sizeof(flyers));
 	memset (ejects, 0, sizeof(ejects));
@@ -1734,7 +1783,7 @@ static void R_LitterInfo_f (void)
 		s += shells[i].used;
 	for (i=0 ; i<MAX_FLYERS ; i++)
 		flying += flyers[i].active;
-	Con_Printf ("last blast frame: %i checked, %i moved\n", lastchecks, lastmoved);
+	Con_Printf ("last blast frame: %i checked, %i moved (%i redirected)\n", lastchecks, lastmoved, lastredirected);
 	Con_Printf ("litter: %i nails (%i stuck in walls), %i shells, %i in the air; %i places of %i\n",
 		n, stuck, s, flying, numcells, MAX_CELLS);
 }

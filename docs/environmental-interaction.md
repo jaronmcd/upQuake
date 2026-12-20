@@ -32,7 +32,7 @@ Ship this first as one small PR. Use the existing litter simulation. Start with 
 | New launches | At most 6 per blast and 8 across a frame |
 | Obstruction tests | At most 16 across a frame |
 | Capacity | Leave 8 of the existing 32 flyer slots free for ordinary ejections |
-| Repeated explosions | No stacked impulses on flyers in the first pass |
+| Repeated explosions | Redirect up to two airborne pieces per frame within the same limits, preserving vertical speed and lifetime |
 
 These are proposed starting values. Tune against gameplay footage. Under load, skip excess reactions immediately so they never play late. If frame rate changes the result substantially, budget over client event time and retain a hard frame ceiling.
 

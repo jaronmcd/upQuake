@@ -216,7 +216,7 @@ below the waterline, with less red at depth. It uses the pool's color and
 | Wounds | `r_wounds` | Toggle |
 | Nails left | `r_nails` | Toggle |
 | Spent shells | `r_shells` | Toggle |
-| Blast moves litter | `r_litterblast` | Rocket and grenade blasts scatter nearby loose shells and nails on dry ground. Embedded nails stay put. Default on. |
+| Blast moves litter | `r_litterblast` | Rocket and grenade blasts scatter nearby loose shells and nails on dry ground. A second blast can redirect up to two airborne pieces without adding lift. Embedded nails stay put. Default on. |
 | Ragdolls | `cl_ragdolls` | Toggle |
 | Hit reactions | `cl_hitreactions` | Toggle |
 | Living bodies | `cl_liverigs` | `0` only when hit, or up to `4`, `8`, `12`, or `16` living rigs |
