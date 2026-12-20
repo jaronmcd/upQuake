@@ -2045,7 +2045,7 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 	// another fraction of a second.
 	WaterFlash (org, 24 * reach, 0.12f, 1);
 	WaterFlash (org, 58 * reach, 0.29f, 0.65f);
-	for (i=0 ; i<192 ; i++)
+	for (i=0 ; i<(quad && R_PartEnhanced () ? 240 : 192) ; i++)
 	{
 		qboolean grit = (i % 4 == 0);
 		p = R_PartNew ();

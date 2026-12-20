@@ -12,13 +12,13 @@ Ship this first as one small PR. Use the existing litter simulation. Start with 
 
 - Loose shotgun shells skitter and tumble. Loose nails slide a shorter distance. Start with the exposed piece on each pile. Never pull embedded nails out of walls.
 - Favor sideways travel along the floor with a short hop. Reduce impulse with distance. Directly above the blast, pick a stable sideways direction. Cap lift even with Quad. Leave distant pieces still.
-- Walls, closed doors and intervening floors block the impulse. Test near-wall impacts where the reported origin can sit inside stone. Start with dry blasts and dry litter. A piece entering water or slime uses its existing ripple and sinking behavior.
+- Walls, closed doors and intervening floors block the impulse. Test near-wall impacts where the reported origin can sit inside stone. Underwater blasts move litter along the bed with reduced lift. A piece entering water or slime uses its existing ripple and sinking behavior.
 - Keep the first pass silent. Preserve normal weapon ejection even when many explosions overlap.
 
 ### Implementation order
 
 1. In [gl_litter.c](../WinQuake/gl_litter.c), retain the resting center passed through `Land` and an explicit loose or embedded state. The GPU buffer holds the geometry. Avoid reading it back. A negative cell alone cannot distinguish an embedded nail from a landing that ran out of pile cells.
-2. Add a proposed archived `r_litterblast` toggle alongside `r_shells` and `r_nails`. Respect each kind's visibility. Hook [cl_tent.c](../WinQuake/cl_tent.c) once beside `R_LiquidExplosion`, using the existing Quad result. Use the client event so demos and spectators can see the effect without also applying a server impulse.
+2. Use the archived `r_litterblast` toggle alongside `r_shells` and `r_nails`. Respect each kind's visibility. Hook [cl_tent.c](../WinQuake/cl_tent.c) once beside `R_LiquidExplosion`, using the existing Quad result. Use the client event so demos and spectators can see the effect without also applying a server impulse.
 3. Queue a bounded number of blast origins for `R_LitterFrame`. Clear pending events on map changes or disable. Process after normal ejections and before `MoveFlyers`. Do no extra searches on idle frames. Use squared distance and pile membership before tracing a short list against the world and moving brushes with `R_TraceSolid`. Resolve overlapping hits once per piece using the strongest reachable impulse.
 4. Reserve a free flyer before changing a resting item. The current `Launch` calls `Drop` on overflow, which could move a piece even when there is no capacity. Leave unselected items untouched. Detach a selected item from both its pile and GPU slot, update the remaining top layer, and reuse the normal flight, bounce, liquid, lighting and landing paths. Check ring-buffer reuse so a relanding piece cannot unnecessarily evict unrelated litter.
 5. Use stable cosmetic variation independent of gameplay randomness. Extend `r_litterinfo` with recent candidate, trace, moved and skipped counts. Keep diagnostics out of normal play.
@@ -29,7 +29,7 @@ Ship this first as one small PR. Use the existing litter simulation. Start with 
 | --- | --- |
 | Ordinary reach | 96 Quake units, fading smoothly to zero |
 | Peak hop on flat ground | 8 units for shells, 4 for nails |
-| New launches | At most 6 per blast and 8 across a frame |
+| New launches | Ordinary blasts move up to 6 pieces each and 8 per frame. Quad raises both limits to 12 and reaches 160 units. |
 | Obstruction tests | At most 16 across a frame |
 | Capacity | Leave 8 of the existing 32 flyer slots free for ordinary ejections |
 | Repeated explosions | Redirect up to two airborne pieces per frame within the same limits, preserving vertical speed and lifetime |

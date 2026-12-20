@@ -1758,6 +1758,8 @@ static enhancedrow_t	enhancedrows[] =
 	{"Spent shells", "r_shells"},
 	{"Blast moves litter", "r_litterblast"},
 	{"Bodies move litter", "r_litterland"},
+	{"Steps move litter", "r_littersteps"},
+	{"Doors and lifts", "r_litterbrush"},
 	{"Ragdolls", "cl_ragdolls"},
 	{"Hit reactions", "cl_hitreactions"},
 	{"Living bodies", "cl_liverigs", 5, {0, 4, 8, 12, 16}, {"when hit", "4", "8", "12", "16"}},

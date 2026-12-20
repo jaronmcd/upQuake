@@ -127,6 +127,36 @@ void CL_ParseBeam (model_t *m)
 	Con_Printf ("beam list overflow!\n");	
 }
 
+#ifdef GLQUAKE
+// A short outward fan using the existing bouncing spark style and pool.
+// Local variation keeps extra particles out of the gameplay random stream.
+static void QuadSparks (vec3_t org)
+{
+	int i;
+	unsigned seed = 137;
+	particle_t *p;
+	float angle, speed;
+
+	for (i=0 ; i<96 ; i++)
+	{
+		p = R_PartNew ();
+		if (!p)
+			break;
+		seed = seed * 1664525u + 1013904223u;
+		angle = i * 2.399963f;
+		speed = 160 + (seed & 255);
+		VectorCopy (org, p->org);
+		p->vel[0] = cosf (angle) * speed;
+		p->vel[1] = sinf (angle) * speed;
+		p->vel[2] = (int)((seed >> 8) & 255) - 70;
+		p->color = 224 + ((seed >> 16) & 7);
+		p->type = pt_slowgrav;
+		p->style = ps_spark;
+		p->die = cl.time + 0.18f + (seed >> 24) * 0.0006f;
+	}
+}
+#endif
+
 /*
 =================
 CL_ParseTEnt
@@ -248,6 +278,8 @@ void CL_ParseTEnt (void)
 		R_LitterBlast (submerged ? blast : pos, quad);
 		if (submerged)
 			R_WaterBlastParticles (blast, quad);
+		else if (quad && R_PartEnhanced ())
+			QuadSparks (pos);
 		R_BloodBlastAt (pos, quad);		// bodies near it bleed, in a game only watched
 		R_MarkBlast (pos, MARK_SCORCH);
 #endif

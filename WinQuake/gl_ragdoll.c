@@ -264,6 +264,7 @@ typedef struct
 	int			playerslot;		// translated player skin, or -1
 	int			wounds;			// its skin's wounds (gl_wounds.c), 0 none
 	double		starttime;
+	unsigned	litterfeet;
 	float		litterfall;
 	double		nextlitter;
 	double		quiettime;		// when every part was last seen asleep, or 0
@@ -4657,6 +4658,23 @@ static void MonsterInit (ragdoll_t *r, aliashdr_t *hdr)
 		m->kind = MM_NONE;
 }
 
+// Trigger once as an animated sole lowers. Hysteresis keeps a planted
+// foot from repeatedly kicking a piece while the pose settles.
+static void LitterFoot (ragdoll_t *r, int foot, vec3_t center, float height,
+	float base, float speed, qboolean heavy)
+{
+	unsigned bit = 1u << foot;
+
+	if (height > 1.5f)
+		r->litterfeet &= ~bit;
+	else if (height < 0.8f && !(r->litterfeet & bit))
+	{
+		r->litterfeet |= bit;
+		if (speed > 24)
+			R_LitterStep (center, base, heavy);
+	}
+}
+
 // Keep the original order of the footfalls. Measure each sole separately
 // so a diagonal pair of paws can land while the other two are swinging.
 static void MonsterFeet (ragdoll_t *r, entity_t *ent, edict_t *e, float dt)
@@ -4683,6 +4701,7 @@ static void MonsterFeet (ragdoll_t *r, entity_t *ent, edict_t *e, float dt)
 		else
 			memset (&m->contact[i], 0, sizeof(m->contact[i]));
 		VectorAdd (center[i], offset[i], center[i]);
+		LitterFoot (r, i, center[i], height, base, fabsf (m->speed), e->v.maxs[0] >= 24);
 		m->floor[i] = FootFloor (m->floor[i], center[i], base, dt);
 		// Close small gaps only. Preserve the lift of the authored stride.
 		offset[i][2] = m->floor[i] - Clamp (height, -2, 1) * Clamp ((3 - height) / 2, 0, 1);
@@ -4780,6 +4799,7 @@ static void MonsterMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t 
 	grounded = (flags & FL_ONGROUND) != 0;
 	if (!grounded)
 	{
+		r->litterfeet = 0;
 		memset (m->contact, 0, sizeof(m->contact));
 		memset (m->floor, 0, sizeof(m->floor));
 		m->fall = max (m->fall, -e->v.velocity[2]);
@@ -4863,6 +4883,21 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 		b->reversing = false;
 		memset (b->contact, 0, sizeof(b->contact));
 	}
+	for (v=0 ; v<r->numverts ; v++)
+		for (i=0 ; i<2 ; i++)
+			if (r->influence[v].part[0] == b->foot[i])
+			{
+				sole[i] = min (sole[i], r->animverts[v][2]);
+				VectorAdd (center[i], r->animverts[v], center[i]);
+				count[i]++;
+			}
+	if (!count[0] || !count[1])
+		return;
+	for (i=0 ; i<2 ; i++)
+		VectorScale (center[i], 1.0f / count[i], center[i]);
+	if (!b->swim.weight)
+		for (i=0 ; i<2 ; i++)
+			LitterFoot (r, i, center[i], sole[i] - base, base, speed, false);
 	if (!scale)
 	{
 		b->floor[0] = b->floor[1] = b->lateral = b->shorten = 0;
@@ -4885,18 +4920,6 @@ static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, 
 	b->lateral += k * (across - b->lateral);
 	// Shorter rearward steps, especially while changing direction.
 	b->shorten += k * (max (across * across + 0.32f * backward * backward, reverse) - b->shorten);
-	for (v=0 ; v<r->numverts ; v++)
-		for (i=0 ; i<2 ; i++)
-			if (r->influence[v].part[0] == b->foot[i])
-			{
-				sole[i] = min (sole[i], r->animverts[v][2]);
-				VectorAdd (center[i], r->animverts[v], center[i]);
-				count[i]++;
-			}
-	if (!count[0] || !count[1])
-		return;
-	for (i=0 ; i<2 ; i++)
-		VectorScale (center[i], 1.0f / count[i], center[i]);
 	// A reversal can start a new support interval without a visible
 	// swing. Re-arm only the lower boot, once per change of direction.
 	if (contacts && reverse > 0.25f && !b->reversing)
@@ -5103,6 +5126,7 @@ static void PlayerMotion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float dt
 		goto reset;
 	if (!((int)e->v.flags & FL_ONGROUND))
 	{
+		r->litterfeet = 0;
 		memset (b->contact, 0, sizeof(b->contact));
 		b->carried = 0;
 		b->exchange = 0;

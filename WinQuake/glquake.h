@@ -520,6 +520,7 @@ void R_LitterInit (void);
 void R_LitterNewMap (void);
 void R_LitterFrame (void);
 void R_DrawLitter (void);
+void R_LitterStep (vec3_t foot, float base, qboolean heavy);
 void R_LitterLanding (vec3_t pos, float bottom);
 void R_LitterBlast (vec3_t pos, qboolean quad);
 void R_LitterNail (vec3_t pos, qboolean super);

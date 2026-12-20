@@ -218,12 +218,16 @@ below the waterline, with less red at depth. It uses the pool's color and
 | Spent shells | `r_shells` | Toggle |
 | Blast moves litter | `r_litterblast` | Rocket and grenade blasts scatter nearby loose shells and nails on dry ground and along submerged floors. A second blast can redirect up to two airborne pieces without adding lift. Embedded nails stay put. Default on. |
 | Bodies move litter | `r_litterland` | A hard ragdoll landing nudges up to two loose pieces within 24 units on dry ground. Default on. |
+| Steps move litter | `r_littersteps` | A moving player or monster with animated foot contacts nudges one loose piece as the foot comes down. Default on. |
+| Doors and lifts | `r_litterbrush` | Sliding doors push loose pieces and translating platforms carry them. Rotating brushes are excluded. Default on. |
 | Ragdolls | `cl_ragdolls` | Toggle |
 | Hit reactions | `cl_hitreactions` | Toggle |
 | Living bodies | `cl_liverigs` | `0` only when hit, or up to `4`, `8`, `12`, or `16` living rigs |
 | Kill cam | `cl_killcam` | Toggle |
 | Smooth animation | `r_lerpmodels` | Toggle |
 | Smooth movement | `r_lerpmove` | Toggle |
+
+Quad explosions can move up to 12 pieces within 160 units, compared with six within 96 units for ordinary blasts. They give litter 50% more sideways speed with the same lift. With enhanced particles on, Quad adds up to 96 brief sparks in air or 48 extra particles underwater, subject to the available particle pool. Use `r_litterinfo` to inspect the most recent reaction.
 
 In locally hosted OpenGL games, `cl_monstermotion 1` (default) adds terrain contact, turning and landing motion to supported monsters. Dogs place four paws independently and Vores place three feet. Spawns stretch in flight and compress on landing. Scrags bank and Rotfish trail their tails through turns. Use `cl_monstermotion 0` to compare the original live rigs. Smooth animation, ragdolls, hit reactions and a positive `cl_liverigs` budget are needed for continuous motion.
 
