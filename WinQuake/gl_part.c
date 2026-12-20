@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-17 for underwater particle lighting.
+Modified 2026-12-17 and 2026-12-19 for particle lighting.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -236,6 +236,37 @@ static float Shown (particle_t *p, float *t)
 	return f <= from ? 1 : (1 - f) / (1 - from);
 }
 
+// R_BeamLights reserves keys above the entity range. Reuse its pulse
+// and Quad tint on shaded particles without creating any new lights.
+static dlight_t *boltlights[MAX_DLIGHTS];
+static int numbolts;
+
+static void BoltTint (vec3_t pos, byte *rgb, byte *out)
+{
+	int i;
+	vec3_t d;
+	float radius, weight, best = 0;
+	dlight_t *nearest = NULL;
+	trace_t trace;
+
+	for (i=0 ; i<numbolts ; i++)
+	{
+		dlight_t *l = boltlights[i];
+		VectorSubtract (pos, l->origin, d);
+		radius = fminf (96, l->radius * 0.4f);
+		weight = 1 - DotProduct (d, d) / (radius * radius);
+		if (weight > best)
+		{
+			nearest = l;
+			best = weight;
+		}
+	}
+	if (!nearest || !R_TraceSolid (pos, nearest->origin, &trace) || trace.fraction < 1 || trace.inwater)
+		return;
+	for (i=0 ; i<3 ; i++)
+		out[i] = fminf (255, rgb[i] + fminf (1, nearest->color[i]) * 60 * best * best);
+}
+
 /*
 ===============
 R_PartBegin
@@ -246,9 +277,18 @@ Before they're drawn: false to draw them as GLQuake did
 qboolean R_PartBegin (void)
 {
 	float	scale;
+	int i;
 
 	if (!R_PartEnhanced () || !GLSL_UseParticles ())
 		return false;
+	numbolts = 0;
+	if (ENHANCED (r_beamlight) > 0 && E_Active ())
+		for (i=0 ; i<MAX_DLIGHTS ; i++)
+		{
+			dlight_t *l = &cl_dlights[i];
+			if (l->key > MAX_EDICTS && l->die >= cl.time && l->radius > 0)
+				boltlights[numbolts++] = l;
+		}
 	scale = fminf (2.0f, fmaxf (0.25f, r_particlescale.value));
 	pixel = (2 * tan (r_refdef.fov_x * M_PI / 360) / 320) * scale;
 	glDisable (GL_BLEND);
@@ -304,6 +344,12 @@ void R_PartDraw (particle_t *p)
 			c = host_colormap[(row > 63 ? 63 : row) * 256 + c];
 		}
 		rgb = (byte *)&d_8to24table[c];
+		if (numbolts && p->shade && c < 224)
+		{
+			memcpy (water, rgb, 3);
+			BoltTint (p->org, rgb, water);
+			rgb = water;
+		}
 	}
 	glColor4ub (rgb[0], rgb[1], rgb[2], shown >= 1 ? 255 : (byte)(shown * 255));
 	seed = (p - particles) * 0.6180339887f;

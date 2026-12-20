@@ -853,6 +853,7 @@ enum
 {
 	MARK_WELD = MARK_PUBLIC,	// a stroke of lightning's, hot
 	MARK_SPLAT,					// a drop of blood, or a gib's splash
+	MARK_WASH,
 	MARK_POOL,					// blood pooled under something at rest
 	MARK_DRIP,					// blood running down a wall
 	MARK_SPRAY,					// a fine spray of blood round a player hit hard
@@ -868,8 +869,9 @@ typedef struct
 	float	reach;		// how far from its centre it goes
 	float	size;		// a spray or spatter: how much of its shape shows, 0 to 1
 	vec3_t	other;		// a weld: the other end of its stroke (org is the end on the face it's on)
+	float	previous;	// pool radius already painted
 	float	burn;		// a weld: how far from its line it burns
-	float	depth;		// a weld: how deep, 1 at most
+	float	depth;		// weld depth, or final pool radius
 	int		seed;
 } mark_t;
 
@@ -1348,6 +1350,27 @@ static void WeldTexel (candidate_t *c, mark_t *m, vec3_t q, int surf, int i, int
 	}
 }
 
+// A wash can only thin existing blood. Never allocate a tile for water
+// or refresh the age of a stain, scorch or weld.
+static void ThinBlood (int surf, int i, int j, float amount)
+{
+	int t, x;
+	byte *alpha;
+
+	if (surftable[surf] < 0)
+		return;
+	t = GetEntry (surftable[surf], i / MARK_TILE, j / MARK_TILE);
+	if (t < 0)
+		return;
+	x = (j % MARK_TILE) * MARK_TILE + i % MARK_TILE;
+	alpha = &tiles[t].texels[LAYER_BLOOD][4*x + 3];
+	if (*alpha && amount > 0)
+	{
+		*alpha = *alpha * (1 - amount);
+		SetDirty (t);
+	}
+}
+
 static void MarkTexel (candidate_t *c, mark_t *m, vec3_t q, vec3_t e1, vec3_t e2, int i, int j, vec3_t w)
 {
 	int		surf = c->s - cl.worldmodel->surfaces;
@@ -1402,6 +1425,8 @@ static void MarkTexel (candidate_t *c, mark_t *m, vec3_t q, vec3_t e1, vec3_t e2
 		facing = 0.55f + 0.45f * (facing < 0 ? 0 : facing);
 		f *= 0.75f + 0.5f * Noise (u * 0.3f, v * 0.3f, m->seed + 1);
 		cover = (f * 2 > 1 ? 1 : f * 2) * facing * 0.95f;
+		if (m->kind == MARK_SCORCH && ENHANCED (r_blood) > 0)
+			ThinBlood (surf, i, j, cover * 0.8f);
 		if (m->kind == MARK_TAR)
 			index = 154 + (int)(h * 3);
 		else if (f > 0.55f)
@@ -1433,10 +1458,16 @@ static void MarkTexel (candidate_t *c, mark_t *m, vec3_t q, vec3_t e1, vec3_t e2
 			PaintTexel (surf, i, j, LAYER_BLOOD, 69 + (int)(h * 6), 0.88f, 0, PAINT_OVER);
 		break;
 
+	case MARK_WASH:
+		if (d < m->size)
+			ThinBlood (surf, i, j, 0.35f * (1 - d / m->size));
+		break;
+
 	case MARK_POOL:		// blood spread under something at rest, darker deep in
-		edge = m->size * (0.78f + 0.3f * Noise (u * 0.15f, v * 0.15f, m->seed));
-		if (d < edge)
-			PaintTexel (surf, i, j, LAYER_BLOOD, d < edge * 0.6f ? 69 + (int)(h * 3) : 71 + (int)(h * 4), 0.93f, 0, PAINT_OVER);
+		// Advance the rim without filling washed or scorched texels back in.
+		f = 0.78f + 0.3f * Noise (u * 0.15f, v * 0.15f, m->seed);
+		if (d >= m->previous * f && d < m->size * f)
+			PaintTexel (surf, i, j, LAYER_BLOOD, d < m->depth * f * 0.6f ? 69 + (int)(h * 3) : 71 + (int)(h * 4), 0.93f, 0, PAINT_OVER);
 		break;
 
 	case MARK_DRIP:		// a thread of blood running down
@@ -2069,6 +2100,7 @@ typedef struct
 	vec3_t	n;
 	double	born;
 	double	painted;
+	float	radius;
 	float	size;			// how far it spreads in the end
 	int		seed;
 } pool_t;
@@ -2104,6 +2136,18 @@ static qboolean Hit (vec3_t a, vec3_t b, vec3_t at, vec3_t n)
 	VectorCopy (trace.endpos, at);
 	VectorCopy (trace.plane.normal, n);
 	return true;
+}
+
+void R_WashBlood (vec3_t from, vec3_t to)
+{
+	mark_t m;
+	vec3_t at, n;
+	if (!numused || BloodScale () <= 0 || !Hit (from, to, at, n))
+		return;
+	NewMark (&m, MARK_WASH, at, 5, 4);
+	VectorCopy (n, m.hint);
+	VectorMA (at, 0.25f, n, m.org);
+	PaintMark (&m, FIND_ON);
 }
 
 static void StartDrip (vec3_t org, vec3_t n, float amount)
@@ -2243,6 +2287,7 @@ void R_MarkPool (vec3_t org, float size, float depth)
 	VectorCopy (n, p->n);
 	p->born = cl.time;
 	p->painted = 0;
+	p->radius = 0;
 	p->size = size * sqrt (BloodScale ()) * (r_bloodpool.value < 0 ? 0 : r_bloodpool.value > 3 ? 3 : r_bloodpool.value);
 	if (p->size < 1)
 	{	// none to speak of
@@ -2366,10 +2411,13 @@ static void SpreadPools (void)
 		{
 			NewMark (&m, MARK_POOL, p->org, 0, p->size * (1 - exp (-age / 2.5f)));
 			m.seed = p->seed;
+			m.previous = p->radius;
+			m.depth = p->size;
 			m.reach = m.size * 1.1f + 1;
 			VectorCopy (p->n, m.hint);
 			VectorMA (p->org, 0.25f, p->n, m.org);
-			PaintMark (&m, FIND_ON);
+			if (PaintMark (&m, FIND_ON))
+				p->radius = m.size;
 			p->painted = cl.time;
 		}
 		if (age > 10)

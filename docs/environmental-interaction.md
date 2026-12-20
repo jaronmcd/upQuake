@@ -53,8 +53,9 @@ Use the same litter movement code for each trigger. Keep only the parts that vis
 
 ## 3. Leave brief traces of contact
 
-- **Wet steps.** Reuse the immersion history behind body drips in [gl_liquidfx.c](../WinQuake/gl_liquidfx.c). Try two or three faint, broken sole marks on dry stone after leaving water. Fade within a few seconds. Skip marks on walls, liquids and unsupported edges. Start with moving platforms excluded.
-- **Water washing blood.** First check existing [water blood](../WinQuake/gl_waterblood.c) and [surface marks](../WinQuake/gl_marks.c). Where the systems meet, fade a wetted stain locally. Avoid new spray or persistent trails.
+- **Rocket flybys.** A passing rocket can move one loose piece near its path. Embedded nails remain fixed. No dust or additional trail.
+- **Water and blood.** Water drops thin existing stains. Blast scorch thins the blood it covers. Underwater blasts redistribute blood between connected cells.
+- **Lightning.** Reuse beam lighting on existing shaded particles and water. No new flash or emitter.
 - **Quiet settling.** Only after a silent playtest, audition one low-volume landing tick for a nearby cluster on hard material. Reuse an appropriate existing sample if available. Suppress it during weapon fire and keep it outside gameplay hearing logic. Drop this feature if it resembles an incoming shot or pickup.
 
 Water already responds to explosions and falling litter. Bodies and ledges already drip. [Ragdolls](../WinQuake/gl_ragdoll.c) already receive blast impulses. Verify these interactions together before adding any new emitters.

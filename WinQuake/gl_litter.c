@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 cvar_t	r_nails = {"r_nails", "1", true};			// nails stay where they strike
 cvar_t	r_shells = {"r_shells", "1", true};			// the shotguns throw out their shells
+cvar_t	r_litterrockets = {"r_litterrockets", "1", true};
 cvar_t	r_littersteps = {"r_littersteps", "1", true};
 cvar_t	r_litterbrush = {"r_litterbrush", "1", true};
 cvar_t	r_litterland = {"r_litterland", "1", true};
@@ -1595,7 +1596,9 @@ typedef struct
 {
 	vec3_t org;
 	float reach;
-	qboolean water, landing, step, quad;
+	qboolean water, landing, step, quad, rocket;
+	vec3_t travel;
+	float length;
 } litterevent_t;
 static litterevent_t blasts[MAX_BLASTS];
 static int numblasts, lastchecks, lastmoved, lastredirected;
@@ -1611,6 +1614,7 @@ void R_LitterBlast (vec3_t pos, qboolean quad)
 	if (contents != CONTENTS_EMPTY && contents != CONTENTS_WATER)
 		return;
 	ev = &blasts[numblasts++];
+	ev->rocket = false;
 	VectorCopy (pos, ev->org);
 	ev->water = contents == CONTENTS_WATER;
 	ev->landing = ev->step = false;
@@ -1631,6 +1635,7 @@ void R_LitterLanding (vec3_t pos, float bottom)
 	if (!R_TraceSolid (pos, end, &tr) || tr.fraction >= 1 || tr.plane.normal[2] < 0.7f || tr.inwater)
 		return;
 	ev = &blasts[numblasts++];
+	ev->rocket = false;
 	VectorMA (tr.endpos, 1, tr.plane.normal, ev->org);
 	ev->reach = 24;
 	ev->water = ev->quad = false;
@@ -1654,10 +1659,32 @@ void R_LitterStep (vec3_t foot, float base, qboolean heavy)
 	if (!R_TraceSolid (a, b, &tr) || tr.fraction >= 1 || tr.plane.normal[2] < 0.7f || tr.inwater)
 		return;
 	ev = &blasts[numblasts++];
+	ev->rocket = false;
 	VectorMA (tr.endpos, 1, tr.plane.normal, ev->org);
 	ev->reach = heavy ? 14 : 10;
 	ev->water = ev->quad = false;
 	ev->landing = ev->step = true;
+}
+
+// Keep flybys separate until shots and landings have claimed their slots.
+// Use the whole segment so a fast rocket cannot skip a small pile.
+static litterevent_t wakes[2];
+static int numwakes;
+
+void R_LitterRocket (vec3_t from, vec3_t to)
+{
+	litterevent_t *ev;
+	if (!ready || !ENHANCED (r_litterrockets) || numwakes >= 2 || (!nailsdrawn && !shellsdrawn))
+		return;
+	ev = &wakes[numwakes];
+	VectorSubtract (to, from, ev->travel);
+	ev->length = VectorNormalize (ev->travel);
+	if (ev->length < 0.01f || ev->length > 128)
+		return;
+	VectorCopy (from, ev->org);
+	ev->rocket = ev->landing = ev->step = true;
+	ev->reach = 20;
+	numwakes++;
 }
 
 // Bend a flight sideways without adding lift or restarting its lifetime.
@@ -1713,11 +1740,11 @@ static void RedirectFlyers (int *moved)
 
 static void Scatter (void)
 {
-	struct { int id, blast; float strength; } best[MAX_CHECKS];
+	struct { int id, blast; float strength; vec3_t source; } best[MAX_CHECKS];
 	int i, j, k, b, count = 0, budget = -8, moved[MAX_BLASTS] = {0};
 	int top, framecap = 8;
 	float strength, reach;
-	vec3_t delta, vel;
+	vec3_t delta, vel, source;
 	item_t *it;
 	cell_t *c;
 	trace_t tr;
@@ -1735,14 +1762,23 @@ static void Scatter (void)
 		reach = blasts[b].reach;
 		if (blasts[b].quad)
 			framecap = 12;
-		for (i=0 ; i<MAX_NAILS + MAX_SHELLS ; i++)
+		for (int slot=0 ; slot<nailsdrawn+shellsdrawn ; slot++)
 		{
+			i = slot < nailsdrawn ? slot : slot - nailsdrawn + MAX_NAILS;
 			it = Item (i);
 			if (!it->used || (it->cell < 0 && !it->support))
 				continue;	// embedded or untracked
 			if (it->kind == LIT_SHELL ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
 				continue;
-			VectorSubtract (it->center, blasts[b].org, delta);
+			VectorCopy (blasts[b].org, source);
+			VectorSubtract (it->center, source, delta);
+			if (blasts[b].rocket)
+			{
+				float along = DotProduct (delta, blasts[b].travel);
+				along = fminf (blasts[b].length, fmaxf (0, along));
+				VectorMA (source, along, blasts[b].travel, source);
+				VectorSubtract (it->center, source, delta);
+			}
 			strength = 1 - DotProduct (delta, delta) / (reach * reach);
 			if (strength <= 0 || (count == MAX_CHECKS && strength <= best[count-1].strength))
 				continue;
@@ -1763,6 +1799,7 @@ static void Scatter (void)
 			best[k].id = i;
 			best[k].blast = b;
 			best[k].strength = strength;
+			VectorCopy (source, best[k].source);
 		}
 	}
 
@@ -1775,11 +1812,11 @@ static void Scatter (void)
 			continue;
 		lastchecks++;
 		if (SV_HullPointContents (cl.worldmodel->hulls, 0, it->center) != (blasts[b].water ? CONTENTS_WATER : CONTENTS_EMPTY)
-			|| !R_TraceSolid (it->center, blasts[b].org, &tr) || tr.fraction < 1
+			|| !R_TraceSolid (it->center, best[k].source, &tr) || tr.fraction < 1
 			|| (blasts[b].water ? tr.inopen : tr.inwater))
 			continue;
 
-		VectorSubtract (it->center, blasts[b].org, delta);
+		VectorSubtract (it->center, best[k].source, delta);
 		delta[2] = 0;
 		if (VectorNormalize (delta) < 0.1f)
 		{
@@ -1800,6 +1837,8 @@ static void Scatter (void)
 			VectorScale (vel, 0.75f, vel);
 			vel[2] *= 0.4f;
 		}
+		else if (blasts[b].rocket)
+			VectorScale (vel, 0.48f, vel);
 		else if (blasts[b].step)
 			VectorScale (vel, blasts[b].reach > 10 ? 0.4f : 0.32f, vel);
 		else if (blasts[b].landing)
@@ -1849,6 +1888,9 @@ void R_LitterFrame (void)
 		memset (ejects, 0, sizeof(ejects));
 	if (ready && dt > 0)
 		MoveBrushes ();
+	for (i=0 ; i<numwakes && numblasts<MAX_BLASTS ; i++)
+		blasts[numblasts++] = wakes[i];
+	numwakes = 0;
 	if (numblasts && ready && r_enhanced.value)
 		Scatter ();
 	numblasts = 0;
@@ -1989,7 +2031,7 @@ void R_LitterNewMap (void)
 	memset (movers, 0, sizeof(movers));
 	lastentities = 0;
 	memset (cells, 0, sizeof(cells));
-	numblasts = lastchecks = lastmoved = lastredirected = 0;
+	numwakes = numblasts = lastchecks = lastmoved = lastredirected = 0;
 	numcells = 0;
 	memset (flyers, 0, sizeof(flyers));
 	memset (ejects, 0, sizeof(ejects));
@@ -2043,6 +2085,7 @@ void R_LitterInit (void)
 	Cvar_RegisterVariable (&r_shells);
 	Cvar_RegisterVariable (&r_litterblast);
 	Cvar_RegisterVariable (&r_litterland);
+	Cvar_RegisterVariable (&r_litterrockets);
 	Cvar_RegisterVariable (&r_littersteps);
 	Cvar_RegisterVariable (&r_litterbrush);
 	Cvar_RegisterVariable (&r_nailmetal);

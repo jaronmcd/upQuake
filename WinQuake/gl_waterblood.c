@@ -555,6 +555,61 @@ static int CellFor (vec3_t p, int contents)
 	return best;
 }
 
+// Move existing blood outward one connected cell. Accumulate transfers
+// before applying them so a pulse cannot move the same blood twice.
+void R_WaterBloodBlast (vec3_t org, qboolean quad)
+{
+	int i, c, o, side, axis, source, before = wb_numactive;
+	float reach = quad ? 144 : 96;
+	vec3_t d;
+
+	if (!before || !Shown () || !cl.worldmodel)
+		return;
+	source = CellFor (org, CONTENTS_WATER);
+	if (source < 0)
+		return;
+	for (i=0 ; i<before ; i++)
+	{
+		float distance, amount, sum = 0;
+		c = wb_active[i];
+		if (wb_body[c] != wb_body[source])
+			continue;
+		VectorSubtract (wb_pos[c], org, d);
+		distance = Length (d);
+		if (distance >= reach || !LineIn (org, wb_pos[c], CONTENTS_WATER))
+			continue;
+		for (axis=0 ; axis<3 ; axis++)
+			if (wb_links[c] & (1 << (axis*2 + (d[axis] > 0))))
+				sum += fabsf (d[axis]);
+		amount = wb_amount[c] * (1 - distance / reach) * (quad ? 0.65f : 0.45f);
+		for (side=0 ; side<6 ; side++)
+		{
+			float flow;
+			axis = side / 2;
+			if (!(wb_links[c] & (1 << side)))
+				continue;
+			if (sum > 0 && (side & 1) != (d[axis] > 0))
+				continue;
+			flow = sum > 0 ? amount * fabsf (d[axis]) / sum : amount / 6;
+			if (flow <= 0)
+				continue;
+			o = wb_cellat[Beside (wb_grid[c], side)];
+			wb_change[c] -= flow;
+			wb_change[o] += flow;
+			Activate (o);
+		}
+	}
+	for (i=0 ; i<wb_numactive ; i++)
+	{
+		c = wb_active[i];
+		if (!wb_change[c])
+			continue;
+		wb_amount[c] += wb_change[c];
+		wb_change[c] = 0;
+		Dirty (c);
+	}
+}
+
 // How strongly the blood colors a particle at this point, from zero to one.
 float R_WaterBloodDensity (vec3_t p)
 {

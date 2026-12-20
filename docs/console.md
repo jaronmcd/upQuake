@@ -217,6 +217,7 @@ below the waterline, with less red at depth. It uses the pool's color and
 | Nails left | `r_nails` | Toggle |
 | Spent shells | `r_shells` | Toggle |
 | Blast moves litter | `r_litterblast` | Rocket and grenade blasts scatter nearby loose shells and nails on dry ground and along submerged floors. A second blast can redirect up to two airborne pieces without adding lift. Embedded nails stay put. Default on. |
+| Rocket wake | `r_litterrockets` | Passing rockets nudge loose litter within 20 units. Default on. |
 | Bodies move litter | `r_litterland` | A hard ragdoll landing nudges up to two loose pieces within 24 units on dry ground. Default on. |
 | Steps move litter | `r_littersteps` | A moving player or monster with animated foot contacts nudges one loose piece as the foot comes down. Default on. |
 | Doors and lifts | `r_litterbrush` | Sliding doors push loose pieces and translating platforms carry them. Rotating brushes are excluded. Default on. |
@@ -226,6 +227,8 @@ below the waterline, with less red at depth. It uses the pool's color and
 | Kill cam | `cl_killcam` | Toggle |
 | Smooth animation | `r_lerpmodels` | Toggle |
 | Smooth movement | `r_lerpmove` | Toggle |
+
+Water drops thin blood where they hit a stained surface. Scorch marks clear some blood beneath them. Underwater explosions push existing blood into neighboring water cells. With enhanced particles enabled, shaded particles catch nearby lightning using the beam’s current color and brightness.
 
 Quad explosions can move up to 12 pieces within 160 units, compared with six within 96 units for ordinary blasts. They give litter 50% more sideways speed with the same lift. With enhanced particles on, Quad adds up to 96 brief sparks in air or 48 extra particles underwater, subject to the available particle pool. Use `r_litterinfo` to inspect the most recent reaction.
 
