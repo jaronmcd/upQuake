@@ -1,0 +1,72 @@
+# Environmental interaction roadmap
+
+Start with a simple scene. Fire a shotgun beside a pool, let the shells settle, then land a rocket nearby. A few shells skip along the stone. One goes over the edge, makes a small ripple and sinks. A nail buried in the wall stays put. During the fight the player can still follow the next rocket.
+
+Keep the world still until something acts on it. No airborne dust, ambient debris, screen effects, additional flashes or camera movement. Preserve Quake's palette, silhouettes, timing and sounds. All new reactions are cosmetic, local to enhanced GL rendering and independently switchable. Leave game physics, QuakeC, bot perception, saves, network messages and demo formats alone.
+
+## 1. Scatter loose litter with explosions
+
+Ship this first as one small PR. Use the existing litter simulation. Start with ordinary rocket and grenade explosions (`TE_EXPLOSION`). Review tar and colored mod explosions separately since their appearance alone doesn't establish their force.
+
+### What moves
+
+- Loose shotgun shells skitter and tumble. Loose nails slide a shorter distance. Start with the exposed piece on each pile. Never pull embedded nails out of walls.
+- Favor sideways travel along the floor with a short hop. Reduce impulse with distance. Directly above the blast, pick a stable sideways direction. Cap lift even with Quad. Leave distant pieces still.
+- Walls, closed doors and intervening floors block the impulse. Test near-wall impacts where the reported origin can sit inside stone. Start with dry blasts and dry litter. A piece entering water or slime uses its existing ripple and sinking behavior.
+- Keep the first pass silent. Preserve normal weapon ejection even when many explosions overlap.
+
+### Implementation order
+
+1. In [gl_litter.c](../WinQuake/gl_litter.c), retain the resting center passed through `Land` and an explicit loose or embedded state. The GPU buffer holds the geometry. Avoid reading it back. A negative cell alone cannot distinguish an embedded nail from a landing that ran out of pile cells.
+2. Add a proposed archived `r_litterblast` toggle alongside `r_shells` and `r_nails`. Respect each kind's visibility. Hook [cl_tent.c](../WinQuake/cl_tent.c) once beside `R_LiquidExplosion`, using the existing Quad result. Use the client event so demos and spectators can see the effect without also applying a server impulse.
+3. Queue a bounded number of blast origins for `R_LitterFrame`. Clear pending events on map changes or disable. Process after normal ejections and before `MoveFlyers`. Do no extra searches on idle frames. Use squared distance and pile membership before tracing a short list against the world and moving brushes with `R_TraceSolid`. Resolve overlapping hits once per piece using the strongest reachable impulse.
+4. Reserve a free flyer before changing a resting item. The current `Launch` calls `Drop` on overflow, which could move a piece even when there is no capacity. Leave unselected items untouched. Detach a selected item from both its pile and GPU slot, update the remaining top layer, and reuse the normal flight, bounce, liquid, lighting and landing paths. Check ring-buffer reuse so a relanding piece cannot unnecessarily evict unrelated litter.
+5. Use stable cosmetic variation independent of gameplay randomness. Extend `r_litterinfo` with recent candidate, trace, moved and skipped counts. Keep diagnostics out of normal play.
+
+### Initial tuning for playtests
+
+| Control | Starting point |
+| --- | --- |
+| Ordinary reach | 96 Quake units, fading smoothly to zero |
+| Peak hop on flat ground | 8 units for shells, 4 for nails |
+| New launches | At most 6 per blast and 8 across a frame |
+| Obstruction tests | At most 16 across a frame |
+| Capacity | Leave 8 of the existing 32 flyer slots free for ordinary ejections |
+| Repeated explosions | No stacked impulses on flyers in the first pass |
+
+These are proposed starting values. Tune against gameplay footage. Under load, skip excess reactions immediately so they never play late. If frame rate changes the result substantially, budget over client event time and retain a hard frame ceiling.
+
+## 2. Connect existing physical effects
+
+Add one interaction at a time, in this order. Each should pass the same readability and performance checks before the next begins.
+
+| Trigger | Response | Limit |
+| --- | --- | --- |
+| Another blast near a falling shell | Redirect its existing flight | Clamp total speed and lift. Never multiply pieces. |
+| Submerged explosion | Roll loose litter along the pool bed with strong drag | Require a connected liquid path. Avoid duplicate splashes. |
+| Falling body strikes a pile | Nudge the nearest pieces away from the contact | One impulse on a hard landing. Ignore resting joints. |
+| Player or monster steps through shells | Roll one shell aside at foot contact | Start with grounded actors and confirmed contacts. No continuous pushing or added footstep sound. |
+| A door sweeps through debris | Push loose pieces to the accessible side | Bound work to the moving brush. Never affect door travel or damage. |
+| A lift carries debris | Keep settled litter on its support, then drop it when support is lost | Track support in brush-local coordinates. Test reversals, stops and disappearing brushes. |
+
+Use the same litter movement code for each trigger. Keep only the parts that visibly improve a scene at normal speed. Avoid adding a general physics body for every piece.
+
+## 3. Leave brief traces of contact
+
+- **Wet steps.** Reuse the immersion history behind body drips in [gl_liquidfx.c](../WinQuake/gl_liquidfx.c). Try two or three faint, broken sole marks on dry stone after leaving water. Fade within a few seconds. Skip marks on walls, liquids and unsupported edges. Start with moving platforms excluded.
+- **Water washing blood.** First check existing [water blood](../WinQuake/gl_waterblood.c) and [surface marks](../WinQuake/gl_marks.c). Where the systems meet, fade a wetted stain locally. Avoid new spray or persistent trails.
+- **Quiet settling.** Only after a silent playtest, audition one low-volume landing tick for a nearby cluster on hard material. Reuse an appropriate existing sample if available. Suppress it during weapon fire and keep it outside gameplay hearing logic. Drop this feature if it resembles an incoming shot or pickup.
+
+Water already responds to explosions and falling litter. Bodies and ledges already drip. [Ragdolls](../WinQuake/gl_ragdoll.c) already receive blast impulses. Verify these interactions together before adding any new emitters.
+
+## Review before enabling by default
+
+1. **Repeatable scene.** Record a short local demo with a pile, an embedded nail, a closed door, steps and a pool edge. Replay with the feature off and on at 30, 72 and 144 FPS. Check the reaction at normal speed first. Inspect slow motion for clipping, double launches and hovering.
+2. **Combat readability.** Repeat with rapid rockets, Quad and several bots. Track a target through the blast. Reject effects that compete with projectiles, enemy silhouettes, pickups or hit feedback. Reduce count and lift first.
+3. **State integrity.** Test empty piles, a partly depleted tall pile, a full flyer pool, repeated ring wrap, toggles, pause, map restart and demo playback. Account for every moved piece across resting and airborne counts, allowing for normal disposal. Check that shell ejection still works.
+4. **Cost.** Compare repeated runs of [benchmark.py](../WinQuake/benchmark.py) with the same settings and its burst case. Also measure the recorded pile scene because a generic explosion may hit no litter. Compare median and worst 1% frame times, trace counts and buffer updates. Record hardware and baseline variation before setting a release budget.
+5. **Compatibility.** Build both executables. Verify enhanced mode with each litter kind disabled separately, classic GL and software rendering. Run the existing smoke suite. Confirm the same demo events and gameplay outcomes with reactions on and off.
+
+The first milestone is complete when a nearby explosion visibly redistributes a small pile, leaves protected pieces alone, and lets the room settle back to stillness without drawing attention away from combat.
+
+See the [broader modernization roadmap](modernization.md) for audio, rendering, first-person controls, interface improvements and further world reactions.
