@@ -146,6 +146,7 @@ typedef struct fx_s
 	float		die;			// cl.time
 	float		seed;
 	int			type;
+	qboolean	washes;
 	qboolean	inliquid;		// this frame
 	int			fizz;			// breaking out at the top it fizzes, throwing fizz - 1 drops
 	unsigned	burst;			// the bubbles released together
@@ -804,6 +805,7 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 		f = NewFx (contents == CONTENTS_LAVA ? FX_EMBER : FX_DROP, org, 1.5 * grow);
 		if (!f)
 			break;
+		f->washes = contents == CONTENTS_WATER;
 		f->org[2] += way;
 		f->vel[0] = Crandom () * 40 * (0.4 + strength) * (0.4 + 0.6 * thin) * grow;
 		f->vel[1] = Crandom () * 40 * (0.4 + strength) * (0.4 + 0.6 * thin) * grow;
@@ -2036,6 +2038,7 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 	particle_t *p;
 	int i, j, slot = nextshock++ % WATER_SHOCKS;
 
+	R_WaterBloodBlast (org, quad);
 	VectorCopy (org, shocks[slot].org);
 	shocks[slot].start = cl.time;
 	shocks[slot].reach = BLAST_REACH * reach;
@@ -2045,7 +2048,7 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 	// another fraction of a second.
 	WaterFlash (org, 24 * reach, 0.12f, 1);
 	WaterFlash (org, 58 * reach, 0.29f, 0.65f);
-	for (i=0 ; i<192 ; i++)
+	for (i=0 ; i<(quad && R_PartEnhanced () ? 240 : 192) ; i++)
 	{
 		qboolean grit = (i % 4 == 0);
 		p = R_PartNew ();
@@ -2474,6 +2477,7 @@ static void LedgeDrip (void)
 		f = NewFx (FX_DRIP, p, 1.5f);
 		if (!f)
 			return;
+		f->washes = true;
 		LiquidColor (CONTENTS_WATER, color);
 		VectorScale (color, R_AirLight (p), f->color);
 		f->size = 0.85f;
@@ -2636,6 +2640,7 @@ static void Drips (int i, entity_t *ent, vec3_t vel, float frametime)
 		f = NewFx (FX_DRIP, p, 1.5);
 		if (!f)
 			break;
+		f->washes = wetliquid[i] == CONTENTS_WATER;
 		f->vel[0] = vel[0] * 0.6 + Crandom () * 8;
 		f->vel[1] = vel[1] * 0.6 + Crandom () * 8;
 		f->vel[2] = vel[2] * 0.3 - Random () * 10;
@@ -3290,6 +3295,7 @@ static void Fizz (fx_t *b, vec3_t from)
 		f = NewFx (lava ? FX_EMBER : FX_DROP, at, 1.5);
 		if (!f)
 			break;
+		f->washes = liquid == CONTENTS_WATER;
 		f->org[2] += way;
 		f->vel[0] = Crandom () * 12;
 		f->vel[1] = Crandom () * 12;
@@ -3342,7 +3348,7 @@ static void MoveFx (float frametime, double previousTime)
 	fx_t		*f, **prev;
 	float		grav, fall;
 	vec3_t		previous;
-	int			contents;
+	int			contents, washes = 0;
 
 	grav = sv_gravity.value * 0.8 * frametime;
 	for (prev=&activefx, f=activefx ; f ; f=*prev)
@@ -3455,6 +3461,12 @@ static void MoveFx (float frametime, double previousTime)
 			}
 			else
 				R_LiquidDisturb (f->org, -0.15 * fall, 2 * sqrtf (fall), 0.02);
+		}
+		if (contents == CONTENTS_SOLID && f->washes && washes < 8)
+		{
+			VectorMA (f->org, -frametime, f->vel, previous);
+			R_WashBlood (previous, f->org);
+			washes++;
 		}
 		f->inliquid = IsLiquid (contents);
 		if (contents == CONTENTS_SOLID

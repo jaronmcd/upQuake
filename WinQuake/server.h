@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-19.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -157,6 +157,7 @@ typedef struct client_s
 	float			speclost;			// how long since they were last alive
 	qboolean		specmanual;			// chosen by spectate_next or jump, so kept
 	int				specstep;			// players to step on by, from spectate_next or jump
+	qboolean		specarmed;			// local botmatch free camera with weapons
 	qboolean		specfirereleased;	// fire let go since spectating began: the next press rejoins
 	qboolean		specrejoin;			// fire pressed: back in before the world moves
 	int				specsent;			// the STAT_SPECTATE last sent

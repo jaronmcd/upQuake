@@ -37,6 +37,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 cvar_t	r_nails = {"r_nails", "1", true};			// nails stay where they strike
 cvar_t	r_shells = {"r_shells", "1", true};			// the shotguns throw out their shells
+cvar_t	r_litterrockets = {"r_litterrockets", "1", true};
+cvar_t	r_littersteps = {"r_littersteps", "1", true};
+cvar_t	r_litterbrush = {"r_litterbrush", "1", true};
+cvar_t	r_litterland = {"r_litterland", "1", true};
+cvar_t	r_litterblast = {"r_litterblast", "1", true};
 cvar_t	r_nailmetal = {"r_nailmetal", "0.25", true};	// how often a nail striking square on goes into metal
 cvar_t	r_nailstone = {"r_nailstone", "0.4", true};		// into stone
 cvar_t	r_nailground = {"r_nailground", "0.7", true};	// into earth, grass and vines
@@ -407,7 +412,7 @@ static float ShadeDot (vec3_t n)
 
 // a piece's vertices in the world: origin, then its axes (x along it, y
 // to its left, z up from it)
-static void PlacePiece (int kind, vec3_t origin, vec3_t axes[3], litlight_t *l, litvert_t *out, int slot)
+static void PlacePiece (int kind, vec3_t origin, vec3_t *axes, litlight_t *l, litvert_t *out, int slot)
 {
 	piece_t		*p = &pieces[kind];
 	piecevert_t	*pv;
@@ -454,6 +459,9 @@ typedef struct
 	qboolean	used;
 	int			kind;
 	int			cell;			// the place in a pile it lies in, -1 none (stuck in a wall)
+	vec3_t		center;		// resting center for loose pieces
+	int			support;	// translating inline brush, or zero
+	vec3_t		local, axes[3];
 } item_t;
 
 static item_t	nails[MAX_NAILS], shells[MAX_SHELLS];
@@ -520,6 +528,8 @@ static int AddItem (int kind, vec3_t origin, vec3_t axes[3], litlight_t *l, int 
 	it->used = true;
 	it->kind = kind;
 	it->cell = cell;
+	it->support = 0;
+	memcpy (it->axes, axes, sizeof(it->axes));
 	PlacePiece (kind, origin, axes, l, verts, slot);
 	qglBindBuffer (GL_ARRAY_BUFFER, litterbuffer);
 	qglBufferSubData (GL_ARRAY_BUFFER, BufferVert (id) * sizeof(litvert_t), slot * sizeof(litvert_t), verts);
@@ -775,6 +785,7 @@ typedef struct
 	vec3_t		org, vel, axis;
 	float		angle, rate, age;
 	int			bounces;
+	qboolean	scattered;
 	litlight_t	light;			// the light it set out in
 	float		heat;			// lying in lava: how hot it's grown, to 1, when it's gone
 	int			contents;		// what it's in
@@ -809,7 +820,7 @@ static void Axes (vec3_t forward, vec3_t up, float roll, vec3_t axes[3])
 	}
 }
 
-static void Land (int kind, vec3_t at, vec3_t normal);
+static void Land (int kind, vec3_t at, vec3_t normal, int support);
 
 // what's let go here falls straight down, when there's no flyer for it
 static void Drop (int kind, vec3_t at)
@@ -819,10 +830,10 @@ static void Drop (int kind, vec3_t at)
 	VectorCopy (at, below);
 	below[2] -= DROP_REACH;
 	if (HitWorld (at, below, hit, n) && n[2] > 0.7f)
-		Land (kind, hit, n);
+		Land (kind, hit, n, 0);
 }
 
-static void Launch (int kind, vec3_t org, vec3_t vel)
+static void Launch (int kind, vec3_t org, vec3_t vel, qboolean scattered)
 {
 	flyer_t	*f;
 	int		i;
@@ -836,6 +847,7 @@ static void Launch (int kind, vec3_t org, vec3_t vel)
 	}
 	memset (f, 0, sizeof(*f));
 	f->active = true;
+	f->scattered = scattered;
 	f->kind = kind;
 	VectorCopy (org, f->org);
 	VectorCopy (vel, f->vel);
@@ -864,7 +876,7 @@ there, lying any way round and tipped a little by what it lies on.  Lava
 and slime take it.
 ================
 */
-static void Land (int kind, vec3_t at, vec3_t normal)
+static void Land (int kind, vec3_t at, vec3_t normal, int support)
 {
 	vec3_t	p, n, heading, axes[3], origin, tipped, up, lit;
 	litlight_t	l;
@@ -875,7 +887,7 @@ static void Land (int kind, vec3_t at, vec3_t normal)
 	if (Eats (p))
 		return;
 	VectorCopy (normal, n);
-	cell = Settle (at, n, &layer, p);
+	cell = support ? -1 : Settle (at, n, &layer, p);
 	if (cell < 0)
 	{
 		VectorMA (at, PILE_LAYER, normal, p);
@@ -900,6 +912,12 @@ static void Land (int kind, vec3_t at, vec3_t normal)
 	VectorMA (p, 8, n, lit);
 	LightAt (lit, &l);
 	id = AddItem (kind, origin, axes, &l, cell);
+	VectorCopy (p, Item (id)->center);
+	if (support)
+	{
+		Item (id)->support = support;
+		VectorSubtract (p, cl_entities[support].origin, Item (id)->local);
+	}
 	if (cell >= 0)
 		AddToPile (cell, layer, id);
 }
@@ -912,7 +930,7 @@ What a piece in the air strikes between a and b: the world, or a brush
 entity (a door, a lift: brush says so), those turned left out
 ================
 */
-static qboolean TraceLitter (vec3_t a, vec3_t b, trace_t *out, qboolean *brush)
+static qboolean TraceLitter (vec3_t a, vec3_t b, trace_t *out, int *brush)
 {
 	entity_t	*e;
 	model_t		*mod;
@@ -927,7 +945,7 @@ static qboolean TraceLitter (vec3_t a, vec3_t b, trace_t *out, qboolean *brush)
 	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, out);
 	if (out->startsolid || out->allsolid)
 		return false;
-	*brush = false;
+	*brush = 0;
 	for (i=1, e=cl_entities+1 ; i<cl.num_entities ; i++, e++)
 	{
 		mod = e->model;
@@ -949,7 +967,7 @@ static qboolean TraceLitter (vec3_t a, vec3_t b, trace_t *out, qboolean *brush)
 			continue;
 		*out = t;
 		VectorAdd (t.endpos, e->origin, out->endpos);
-		*brush = true;
+		*brush = i;
 	}
 	return true;
 }
@@ -957,7 +975,7 @@ static qboolean TraceLitter (vec3_t a, vec3_t b, trace_t *out, qboolean *brush)
 // the same, for anything else that wants what's solid along a line
 qboolean R_TraceSolid (vec3_t a, vec3_t b, trace_t *out)
 {
-	qboolean	brush;
+	int	brush;
 
 	return TraceLitter (a, b, out, &brush);
 }
@@ -969,7 +987,8 @@ static void MoveFlyers (float dt)
 	vec3_t		next, from;
 	float		into, drag, size, speed;
 	int			i, c, shown;
-	qboolean	brush, done;
+	int		brush;
+	qboolean	done;
 	liquidhold_t	hold;
 
 	for (i=0, f=flyers ; i<MAX_FLYERS ; i++, f++)
@@ -1013,12 +1032,12 @@ static void MoveFlyers (float dt)
 		if (!done && trace.fraction < 1)
 		{
 			VectorMA (trace.endpos, 0.25f, trace.plane.normal, f->org);
-			if (f->kind == LIT_SHELL && !f->bounces)	// Quake has no sound of a shell landing
+			if (f->kind == LIT_SHELL && !f->bounces && !f->scattered)	// Quake has no sound of a shell landing
 				S_StartSound (-1, 0, cl_sfx_tink1, f->org, 0.25f, 1);
 			if (trace.plane.normal[2] > 0.7f && (DotProduct (f->vel, f->vel) < REST_SPEED * REST_SPEED || f->bounces >= MOST_BOUNCES))
 			{
-				if (!brush)		// a door or lift can't keep what lands on it
-					Land (f->kind, trace.endpos, trace.plane.normal);
+				if (!brush || ENHANCED (r_litterbrush))
+					Land (f->kind, trace.endpos, trace.plane.normal, brush);
 				done = true;
 			}
 			else
@@ -1202,7 +1221,7 @@ static void Fall (int kind, vec3_t at, vec3_t along, vec3_t normal)
 	VectorNormalize (off);
 	VectorScale (off, (320 - 210 * facing) * (0.7f + 0.5f * Rand ()), off);
 	VectorAdd (at, normal, from);
-	Launch (kind, from, off);
+	Launch (kind, from, off, false);
 }
 
 /*
@@ -1406,7 +1425,7 @@ static void Eject (eject_t *e)
 		VectorMA (thrown, 110 + 50 * Rand (), up, thrown);
 		VectorMA (thrown, 15 * Crand (), fwd, thrown);
 		VectorAdd (thrown, vel, thrown);
-		Launch (LIT_SHELL, start, thrown);
+		Launch (LIT_SHELL, start, thrown, false);
 	}
 }
 
@@ -1417,6 +1436,421 @@ EACH FRAME
 
 =============================================================================
 */
+
+// Resting pieces on a translating brush keep a fixed local center.
+// Only rewrite their buffer slots when the brush actually moves.
+typedef struct { model_t *model; vec3_t origin; } mover_t;
+static mover_t movers[MAX_EDICTS];
+static int lastentities;
+
+static void Carry (int id, vec3_t center)
+{
+	static litvert_t verts[MAX_PIECEVERTS];
+	item_t *it = Item (id);
+	int slot = id < MAX_NAILS ? nailslot : MAX_PIECEVERTS;
+	vec3_t origin;
+	litlight_t light;
+
+	VectorCopy (center, it->center);
+	VectorMA (center, -pieces[it->kind].length * 0.5f, it->axes[0], origin);
+	LightAt (center, &light);
+	PlacePiece (it->kind, origin, it->axes, &light, verts, slot);
+	qglBindBuffer (GL_ARRAY_BUFFER, litterbuffer);
+	qglBufferSubData (GL_ARRAY_BUFFER, BufferVert (id) * sizeof(litvert_t), slot * sizeof(litvert_t), verts);
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+}
+
+static void Detach (int id)
+{
+	item_t *it = Item (id);
+	if (it->cell >= 0)
+	{
+		cell_t *c = &cells[it->cell];
+		int j;
+		ForgetInPile (it->cell, id);
+		c->layers = 0;
+		for (j=0 ; j<c->numitems ; j++)
+			if (c->layers <= c->itemlayer[j])
+				c->layers = c->itemlayer[j] + 1;
+		it->cell = -1;
+	}
+	it->support = 0;
+}
+
+static void MoveBrush (int index, model_t *model, vec3_t origin)
+{
+	mover_t *old = &movers[index];
+	vec3_t a, b, end, delta, push;
+	trace_t tr;
+	int id, k;
+	qboolean sweep = model && old->model == model;
+
+	VectorSubtract (origin, old->origin, delta);
+	if (DotProduct (delta, delta) > 128 * 128)
+		sweep = false;	// don't sweep a teleport across the room
+	for (id=0 ; id<MAX_NAILS+shellsdrawn ; id++)
+	{
+		item_t *it;
+		if (id == nailsdrawn)
+		{
+			id = MAX_NAILS;
+			if (!shellsdrawn)
+				break;
+		}
+		it = Item (id);
+		if (!it->used || (it->cell < 0 && !it->support))
+			continue;
+		VectorClear (push);
+		if (it->support == index)
+		{
+			if (!sweep)
+			{
+				VectorCopy (it->center, end);
+			}
+			else
+			{
+				VectorAdd (it->local, origin, end);
+				if (SV_HullPointContents (cl.worldmodel->hulls, 0, end) != CONTENTS_SOLID)
+					Carry (id, end);
+				else
+					RemoveItem (id);
+				continue;
+			}
+		}
+		else
+		{
+			if (!sweep)
+				continue;
+			// Sweep the piece backwards in the moving door's coordinates.
+			VectorSubtract (it->center, old->origin, a);
+			VectorSubtract (it->center, origin, b);
+			for (k=0 ; k<3 ; k++)
+				if ((a[k] < model->mins[k] && b[k] < model->mins[k])
+					|| (a[k] > model->maxs[k] && b[k] > model->maxs[k]))
+					break;
+			if (k < 3)
+				continue;
+			memset (&tr, 0, sizeof(tr));
+			tr.fraction = 1;
+			tr.allsolid = true;
+			VectorCopy (b, tr.endpos);
+			SV_RecursiveHullCheck (model->hulls, model->hulls[0].firstclipnode, 0, 1, a, b, &tr);
+			if (tr.startsolid || tr.fraction >= 1)
+				continue;
+			VectorMA (tr.endpos, PILE_LAYER, tr.plane.normal, a);
+			VectorAdd (a, origin, end);
+			Detach (id);
+			if (SV_HullPointContents (cl.worldmodel->hulls, 0, end) == CONTENTS_SOLID)
+			{
+				RemoveItem (id);	// pinched against stone
+				continue;
+			}
+			if (tr.plane.normal[2] > 0.7f)
+			{
+				it->support = index;
+				VectorCopy (a, it->local);
+				Carry (id, end);
+				continue;
+			}
+			VectorScale (tr.plane.normal, 80, push);
+			if (fabsf (tr.plane.normal[2]) < 0.1f)
+				push[2] = 32;	// clear the advancing face before settling
+		}
+		RemoveItem (id);
+		Launch (it->kind, end, push, true);
+	}
+}
+
+static void MoveBrushes (void)
+{
+	int i;
+	if (!nailsdrawn && !shellsdrawn && !lastentities)
+	{
+		// A first-ever piece may still be in flight toward a lift.
+		for (i=0 ; i<MAX_FLYERS && !flyers[i].active ; i++)
+			;
+		if (i == MAX_FLYERS)
+			return;
+	}
+	for (i=1 ; i<cl.num_entities || i<lastentities ; i++)
+	{
+		entity_t *e = &cl_entities[i];
+		mover_t *old = &movers[i];
+		model_t *model = i < cl.num_entities ? e->model : NULL;
+		if (!ENHANCED (r_litterbrush) || !model || model->type != mod_brush || model->name[0] != '*'
+			|| e->angles[0] || e->angles[1] || e->angles[2] || e->msgtime != cl.mtime[0])
+			model = NULL;
+		if (old->model && (model != old->model || !VectorCompare (old->origin, e->origin)))
+			MoveBrush (i, model, e->origin);
+		old->model = model;
+		if (model)
+			VectorCopy (e->origin, old->origin);
+	}
+	lastentities = cl.num_entities;
+}
+
+// Blasts and hard landings share the same trace and flight budgets.
+#define MAX_BLASTS 4
+#define MAX_CHECKS 16
+typedef struct
+{
+	vec3_t org;
+	float reach;
+	qboolean water, landing, step, quad, rocket;
+	vec3_t travel;
+	float length;
+} litterevent_t;
+static litterevent_t blasts[MAX_BLASTS];
+static int numblasts, lastchecks, lastmoved, lastredirected;
+
+void R_LitterBlast (vec3_t pos, qboolean quad)
+{
+	int contents;
+	litterevent_t *ev;
+
+	if (!ready || !ENHANCED (r_litterblast) || numblasts == MAX_BLASTS || !cl.worldmodel)
+		return;
+	contents = SV_HullPointContents (cl.worldmodel->hulls, 0, pos);
+	if (contents != CONTENTS_EMPTY && contents != CONTENTS_WATER)
+		return;
+	ev = &blasts[numblasts++];
+	ev->rocket = false;
+	VectorCopy (pos, ev->org);
+	ev->water = contents == CONTENTS_WATER;
+	ev->landing = ev->step = false;
+	ev->quad = quad;
+	ev->reach = quad ? 160 : 96;
+}
+
+void R_LitterLanding (vec3_t pos, float bottom)
+{
+	vec3_t end;
+	trace_t tr;
+	litterevent_t *ev;
+
+	if (!ready || !ENHANCED (r_litterland) || numblasts == MAX_BLASTS || !cl.worldmodel)
+		return;
+	VectorCopy (pos, end);
+	end[2] = bottom - 3;
+	if (!R_TraceSolid (pos, end, &tr) || tr.fraction >= 1 || tr.plane.normal[2] < 0.7f || tr.inwater)
+		return;
+	ev = &blasts[numblasts++];
+	ev->rocket = false;
+	VectorMA (tr.endpos, 1, tr.plane.normal, ev->org);
+	ev->reach = 24;
+	ev->water = ev->quad = false;
+	ev->landing = true;
+	ev->step = false;
+}
+
+void R_LitterStep (vec3_t foot, float base, qboolean heavy)
+{
+	vec3_t a, b;
+	trace_t tr;
+	litterevent_t *ev;
+
+	if (!ready || !ENHANCED (r_littersteps) || numblasts >= MAX_BLASTS - 2
+		|| (!nailsdrawn && !shellsdrawn) || !cl.worldmodel)
+		return;
+	VectorCopy (foot, a);
+	VectorCopy (foot, b);
+	a[2] = base + 6;
+	b[2] = base - 6;
+	if (!R_TraceSolid (a, b, &tr) || tr.fraction >= 1 || tr.plane.normal[2] < 0.7f || tr.inwater)
+		return;
+	ev = &blasts[numblasts++];
+	ev->rocket = false;
+	VectorMA (tr.endpos, 1, tr.plane.normal, ev->org);
+	ev->reach = heavy ? 14 : 10;
+	ev->water = ev->quad = false;
+	ev->landing = ev->step = true;
+}
+
+// Keep flybys separate until shots and landings have claimed their slots.
+// Use the whole segment so a fast rocket cannot skip a small pile.
+static litterevent_t wakes[2];
+static int numwakes;
+
+void R_LitterRocket (vec3_t from, vec3_t to)
+{
+	litterevent_t *ev;
+	if (!ready || !ENHANCED (r_litterrockets) || numwakes >= 2 || (!nailsdrawn && !shellsdrawn))
+		return;
+	ev = &wakes[numwakes];
+	VectorSubtract (to, from, ev->travel);
+	ev->length = VectorNormalize (ev->travel);
+	if (ev->length < 0.01f || ev->length > 128)
+		return;
+	VectorCopy (from, ev->org);
+	ev->rocket = ev->landing = ev->step = true;
+	ev->reach = 20;
+	numwakes++;
+}
+
+// Bend a flight sideways without adding lift or restarting its lifetime.
+// Blend toward a bounded speed so repeated explosions cannot build up speed.
+static void RedirectFlyers (int *moved)
+{
+	flyer_t *f;
+	vec3_t delta, away;
+	trace_t tr;
+	int i, b, best;
+	float reach, strength, weight, speed;
+
+	for (i=0 ; i<MAX_FLYERS && lastredirected<2 && lastchecks<4 ; i++)
+	{
+		f = &flyers[i];
+		if (!f->active || !f->age || f->contents != CONTENTS_EMPTY)
+			continue;
+		if (f->kind == LIT_SHELL ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
+			continue;
+		best = -1;
+		weight = 0;
+		for (b=0 ; b<numblasts ; b++)
+		{
+			if (blasts[b].water || blasts[b].landing)
+				continue;
+			reach = blasts[b].reach;
+			VectorSubtract (f->org, blasts[b].org, delta);
+			strength = 1 - DotProduct (delta, delta) / (reach * reach);
+			if (strength <= weight)
+				continue;
+			delta[2] = 0;
+			if (VectorNormalize (delta) < 1)
+				continue;
+			VectorCopy (delta, away);
+			weight = strength;
+			best = b;
+		}
+		if (best < 0)
+			continue;
+		lastchecks++;
+		if (!R_TraceSolid (f->org, blasts[best].org, &tr) || tr.fraction < 1 || tr.inwater)
+			continue;
+		speed = f->kind == LIT_SHELL ? 145 : 95;
+		if (blasts[best].quad)
+			speed *= 1.5f;
+		f->vel[0] += weight * (speed * away[0] - f->vel[0]);
+		f->vel[1] += weight * (speed * away[1] - f->vel[1]);
+		moved[best]++;
+		lastredirected++;
+		lastmoved++;
+	}
+}
+
+static void Scatter (void)
+{
+	struct { int id, blast; float strength; vec3_t source; } best[MAX_CHECKS];
+	int i, j, k, b, count = 0, budget = -8, moved[MAX_BLASTS] = {0};
+	int top, framecap = 8;
+	float strength, reach;
+	vec3_t delta, vel, source;
+	item_t *it;
+	cell_t *c;
+	trace_t tr;
+
+	lastchecks = lastmoved = lastredirected = 0;
+	RedirectFlyers (moved);
+	for (i=0 ; i<MAX_FLYERS ; i++)
+		if (!flyers[i].active)
+			budget++;
+	if (budget <= 0)
+		return;
+
+	for (b=0 ; b<numblasts ; b++)
+	{
+		reach = blasts[b].reach;
+		if (blasts[b].quad)
+			framecap = 12;
+		for (int slot=0 ; slot<nailsdrawn+shellsdrawn ; slot++)
+		{
+			i = slot < nailsdrawn ? slot : slot - nailsdrawn + MAX_NAILS;
+			it = Item (i);
+			if (!it->used || (it->cell < 0 && !it->support))
+				continue;	// embedded or untracked
+			if (it->kind == LIT_SHELL ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
+				continue;
+			VectorCopy (blasts[b].org, source);
+			VectorSubtract (it->center, source, delta);
+			if (blasts[b].rocket)
+			{
+				float along = DotProduct (delta, blasts[b].travel);
+				along = fminf (blasts[b].length, fmaxf (0, along));
+				VectorMA (source, along, blasts[b].travel, source);
+				VectorSubtract (it->center, source, delta);
+			}
+			strength = 1 - DotProduct (delta, delta) / (reach * reach);
+			if (strength <= 0 || (count == MAX_CHECKS && strength <= best[count-1].strength))
+				continue;
+			if (!it->support)
+			{
+				c = &cells[it->cell];
+				top = 0;
+				for (j=1 ; j<c->numitems ; j++)
+					if (c->itemlayer[j] > c->itemlayer[top])
+						top = j;
+				if (!c->numitems || c->items[top] != i)
+					continue;
+			}
+			if (count < MAX_CHECKS)
+				count++;
+			for (k=count-1 ; k>0 && strength > best[k-1].strength ; k--)
+				best[k] = best[k-1];
+			best[k].id = i;
+			best[k].blast = b;
+			best[k].strength = strength;
+			VectorCopy (source, best[k].source);
+		}
+	}
+
+	for (k=0 ; k<count && budget>0 && lastmoved<framecap && lastchecks<MAX_CHECKS ; k++)
+	{
+		i = best[k].id;
+		it = Item (i);
+		b = best[k].blast;
+		if (!it->used || moved[b] >= (blasts[b].step ? 1 : blasts[b].landing ? 2 : blasts[b].quad ? 12 : 6))
+			continue;
+		lastchecks++;
+		if (SV_HullPointContents (cl.worldmodel->hulls, 0, it->center) != (blasts[b].water ? CONTENTS_WATER : CONTENTS_EMPTY)
+			|| !R_TraceSolid (it->center, best[k].source, &tr) || tr.fraction < 1
+			|| (blasts[b].water ? tr.inopen : tr.inwater))
+			continue;
+
+		VectorSubtract (it->center, best[k].source, delta);
+		delta[2] = 0;
+		if (VectorNormalize (delta) < 0.1f)
+		{
+			delta[0] = cos (i * 2.4f);
+			delta[1] = sin (i * 2.4f);
+		}
+		strength = best[k].strength;
+		VectorScale (delta, (it->kind == LIT_SHELL ? 145 : 95) * strength, vel);
+		vel[2] = (it->kind == LIT_SHELL ? 108 : 76) * strength;
+		if (blasts[b].quad)
+		{
+			vel[0] *= 1.5f;
+			vel[1] *= 1.5f;
+		}
+		if (blasts[b].water)
+		{
+			// Short kick along the bed. LiquidHold supplies the drag.
+			VectorScale (vel, 0.75f, vel);
+			vel[2] *= 0.4f;
+		}
+		else if (blasts[b].rocket)
+			VectorScale (vel, 0.48f, vel);
+		else if (blasts[b].step)
+			VectorScale (vel, blasts[b].reach > 10 ? 0.4f : 0.32f, vel);
+		else if (blasts[b].landing)
+			VectorScale (vel, 0.45f, vel);
+		Detach (i);
+		RemoveItem (i);
+		Launch (it->kind, it->center, vel, true);
+		budget--;
+		moved[b]++;
+		lastmoved++;
+	}
+}
 
 /*
 ===============
@@ -1452,6 +1886,14 @@ void R_LitterFrame (void)
 	}
 	else
 		memset (ejects, 0, sizeof(ejects));
+	if (ready && dt > 0)
+		MoveBrushes ();
+	for (i=0 ; i<numwakes && numblasts<MAX_BLASTS ; i++)
+		blasts[numblasts++] = wakes[i];
+	numwakes = 0;
+	if (numblasts && ready && r_enhanced.value)
+		Scatter ();
+	numblasts = 0;
 	if (ready && dt > 0)
 		MoveFlyers (dt);
 }
@@ -1586,7 +2028,10 @@ void R_LitterNewMap (void)
 	static litvert_t	zero[MAX_PIECEVERTS];
 	int		i;
 
+	memset (movers, 0, sizeof(movers));
+	lastentities = 0;
 	memset (cells, 0, sizeof(cells));
+	numwakes = numblasts = lastchecks = lastmoved = lastredirected = 0;
 	numcells = 0;
 	memset (flyers, 0, sizeof(flyers));
 	memset (ejects, 0, sizeof(ejects));
@@ -1618,12 +2063,13 @@ static void R_LitterInfo_f (void)
 	for (i=0 ; i<MAX_NAILS ; i++)
 	{
 		n += nails[i].used;
-		stuck += nails[i].used && nails[i].cell < 0;
+		stuck += nails[i].used && nails[i].cell < 0 && !nails[i].support;
 	}
 	for (i=0 ; i<MAX_SHELLS ; i++)
 		s += shells[i].used;
 	for (i=0 ; i<MAX_FLYERS ; i++)
 		flying += flyers[i].active;
+	Con_Printf ("last litter reaction: %i checked, %i moved (%i redirected)\n", lastchecks, lastmoved, lastredirected);
 	Con_Printf ("litter: %i nails (%i stuck in walls), %i shells, %i in the air; %i places of %i\n",
 		n, stuck, s, flying, numcells, MAX_CELLS);
 }
@@ -1637,6 +2083,11 @@ void R_LitterInit (void)
 {
 	Cvar_RegisterVariable (&r_nails);
 	Cvar_RegisterVariable (&r_shells);
+	Cvar_RegisterVariable (&r_litterblast);
+	Cvar_RegisterVariable (&r_litterland);
+	Cvar_RegisterVariable (&r_litterrockets);
+	Cvar_RegisterVariable (&r_littersteps);
+	Cvar_RegisterVariable (&r_litterbrush);
 	Cvar_RegisterVariable (&r_nailmetal);
 	Cvar_RegisterVariable (&r_nailstone);
 	Cvar_RegisterVariable (&r_nailground);

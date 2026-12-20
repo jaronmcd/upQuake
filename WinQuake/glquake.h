@@ -512,6 +512,7 @@ void R_MarkBlood (vec3_t org, vec3_t dir, int count);
 void R_MarkBloodTrail (vec3_t start, vec3_t end, qboolean slight);
 void R_MarkGib (int entnum, entity_t *ent);
 void R_MarkKnock (vec3_t org, vec3_t vel, float reach);
+void R_WashBlood (vec3_t from, vec3_t to);
 void R_MarkPool (vec3_t org, float size, float depth);
 void R_MarkSpatter (vec3_t surface, int contents, float size, float *color);
 
@@ -520,6 +521,10 @@ void R_LitterInit (void);
 void R_LitterNewMap (void);
 void R_LitterFrame (void);
 void R_DrawLitter (void);
+void R_LitterRocket (vec3_t from, vec3_t to);
+void R_LitterStep (vec3_t foot, float base, qboolean heavy);
+void R_LitterLanding (vec3_t pos, float bottom);
+void R_LitterBlast (vec3_t pos, qboolean quad);
 void R_LitterNail (vec3_t pos, qboolean super);
 
 // each body of liquid moving as a whole (gl_liquidsim.c)
@@ -557,6 +562,7 @@ GLuint R_WaterLightField (float *from, float *per, float *scatter);
 extern cvar_t	r_waterblood;
 void R_WaterBloodInit (void);
 void R_WaterBloodNewMap (void);
+void R_WaterBloodBlast (vec3_t org, qboolean quad);
 void R_WaterBloodFrame (void);
 GLuint R_WaterBloodField (float *from, float *per, float *thick);
 void R_WaterBloodColor (float light, float *color);

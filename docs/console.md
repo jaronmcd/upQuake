@@ -14,7 +14,11 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `save mysave` / `load mysave` | Save or load a single-player game. |
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
+| `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
+| `spectate 0` | Rejoin the match with the normal spawn loadout. |
 | `cd info` / `cd play 2` | Check which music tracks are available or play track 2. Use `cd stop` to stop playback. |
+
+In free camera, press **F8** to arm or disarm. Armed shots can kill bots and change the score. Fire shoots, the wheel cycles weapons, and the usual weapon keys select them directly. F7 flies to another player. F6 or Jump changes camera and disarms. Once disarmed, release Fire and press it again to rejoin. During training, F8 still marks issues and the armed camera is unavailable.
 
 After a local bot match, `map` restores the previous game mode and player
 limit. Use `changelevel` to take the bots to another map instead.
@@ -216,12 +220,21 @@ below the waterline, with less red at depth. It uses the pool's color and
 | Wounds | `r_wounds` | Toggle |
 | Nails left | `r_nails` | Toggle |
 | Spent shells | `r_shells` | Toggle |
+| Blast moves litter | `r_litterblast` | Rocket and grenade blasts scatter nearby loose shells and nails on dry ground and along submerged floors. A second blast can redirect up to two airborne pieces without adding lift. Embedded nails stay put. Default on. |
+| Rocket wake | `r_litterrockets` | Passing rockets nudge loose litter within 20 units. Default on. |
+| Bodies move litter | `r_litterland` | A hard ragdoll landing nudges up to two loose pieces within 24 units on dry ground. Default on. |
+| Steps move litter | `r_littersteps` | A moving player or monster with animated foot contacts nudges one loose piece as the foot comes down. Default on. |
+| Doors and lifts | `r_litterbrush` | Sliding doors push loose pieces and translating platforms carry them. Rotating brushes are excluded. Default on. |
 | Ragdolls | `cl_ragdolls` | Toggle |
 | Hit reactions | `cl_hitreactions` | Toggle |
 | Living bodies | `cl_liverigs` | `0` only when hit, or up to `4`, `8`, `12`, or `16` living rigs |
 | Kill cam | `cl_killcam` | Toggle |
 | Smooth animation | `r_lerpmodels` | Toggle |
 | Smooth movement | `r_lerpmove` | Toggle |
+
+Water drops thin blood where they hit a stained surface. Scorch marks clear some blood beneath them. Underwater explosions push existing blood into neighboring water cells. With enhanced particles enabled, shaded particles catch nearby lightning using the beam’s current color and brightness.
+
+Quad explosions can move up to 12 pieces within 160 units, compared with six within 96 units for ordinary blasts. They give litter 50% more sideways speed with the same lift. With enhanced particles on, Quad adds up to 96 brief sparks in air or 48 extra particles underwater, subject to the available particle pool. Use `r_litterinfo` to inspect the most recent reaction.
 
 In locally hosted OpenGL games, `cl_monstermotion 1` (default) adds terrain contact, turning and landing motion to supported monsters. Dogs place four paws independently and Vores place three feet. Spawns stretch in flight and compress on landing. Scrags bank and Rotfish trail their tails through turns. Use `cl_monstermotion 0` to compare the original live rigs. Smooth animation, ragdolls, hit reactions and a positive `cl_liverigs` budget are needed for continuous motion.
 
