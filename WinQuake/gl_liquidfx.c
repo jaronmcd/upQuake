@@ -1972,7 +1972,7 @@ qboolean R_WaterBlastAt (vec3_t at, vec3_t origin)
 	return Contents (origin) == CONTENTS_WATER;
 }
 
-// Track recent blasts until their pressure has reached nearby bubbles.
+// Track recent blasts until their pressure has reached nearby objects.
 #define WATER_SHOCKS 3
 #define WATER_SHOCK_SPEED 500.0
 #define WATER_SHOCK_RADIUS 10.0
@@ -1992,9 +1992,9 @@ static qboolean WaterPath (vec3_t from, vec3_t to)
 	return !trace.inopen && !trace.startsolid && trace.fraction == 1;
 }
 
-// Test both ends of the step so a moving bubble gets one kick as the
+// Test both ends of the step so a moving object gets one kick as the
 // front overtakes it. Only trace through the world on an actual crossing.
-static void PushBubble (vec3_t from, vec3_t to, double previousTime, vec3_t velocity)
+static void PushInWater (vec3_t from, vec3_t to, double previousTime, vec3_t velocity)
 {
 	unsigned i;
 
@@ -2027,6 +2027,53 @@ static void PushBubble (vec3_t from, vec3_t to, double previousTime, vec3_t velo
 			continue;
 		k = 1 - distance / shocks[i].reach;
 		VectorMA (velocity, shocks[i].strength * k * k / distance, delta, velocity);
+	}
+}
+
+// Entrained water carries a fraction of the bubble impulse into solids.
+qboolean R_WaterPressure (vec3_t pos, vec3_t velocity, float dt, float response)
+{
+	vec3_t previous, kick = {0, 0, 0};
+
+	if (!nextshock || dt <= 0 || response <= 0 || !ENHANCED (r_splashes)
+		|| !ENHANCED (r_liquids) || cl.time <= cl.oldtime)
+		return false;
+	VectorMA (pos, -dt, velocity, previous);
+	PushInWater (previous, pos, cl.oldtime, kick);
+	if (DotProduct (kick, kick) < 0.01f)
+		return false;
+	VectorMA (velocity, response, kick, velocity);
+	return true;
+}
+
+// The trunk drives one wake per body. Deep motion still sheds bubbles.
+void R_SubmergedWake (vec3_t pos, vec3_t velocity, float top, float size, float dt)
+{
+	vec3_t surface;
+	float speed = Length (velocity);
+	float depth = top - pos[2] - size * 0.5f;
+	fx_t *f;
+
+	if (dt <= 0 || speed < 45 || depth <= 0 || !ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+		return;
+	if (depth < 64)
+	{
+		float width = Within (6, size, 32);
+		VectorCopy (pos, surface);
+		surface[2] = top;
+		R_LiquidPush (surface, velocity, width, depth, dt);
+		if (fabsf (velocity[2]) > 30)
+		{
+			// A sinking trunk draws down the surface, a rising one lifts it.
+			float lift = Within (-180, velocity[2], 180) * (1 - depth / 64);
+			R_LiquidDisturb (surface, lift * 0.08f * fminf (dt, 0.05f), width, dt);
+		}
+	}
+	if (WaterRandom () < fminf (12, (speed - 45) / 10) * dt)
+	{
+		f = Bubble (pos, 0.8f, LightAt (pos));
+		if (f)
+			VectorScale (velocity, 0.18f, f->impulse);
 	}
 }
 
@@ -2099,7 +2146,7 @@ void R_MoveWaterParticle (particle_t *p, float dt)
 	if (contents == CONTENTS_WATER)
 	{
 		if (p->type == pt_waterbubble)
-			PushBubble (from, p->org, cl.oldtime, p->vel);
+			PushInWater (from, p->org, cl.oldtime, p->vel);
 		return;
 	}
 	// Sample the cluster of pops so it cannot crowd out larger rings.
@@ -3442,7 +3489,7 @@ static void MoveFx (float frametime, double previousTime)
 		if (f->type == FX_BUBBLE)
 		{
 			if (contents == CONTENTS_WATER)
-				PushBubble (previous, f->org, previousTime, f->impulse);
+				PushInWater (previous, f->org, previousTime, f->impulse);
 			if (IsLiquid (contents) && cl.time >= f->relight)
 				BubbleShade (f, contents, contents == CONTENTS_LAVA ? 1 : LightAt (f->org));
 			else if (f->inliquid && contents == CONTENTS_EMPTY)

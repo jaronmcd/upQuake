@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for underwater blast pressure.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1005,6 +1006,9 @@ static void MoveFlyers (float dt)
 		// far thicker, keeps either at its surface, a shell lighter than
 		// it floating, until it's glowing hot and gone
 		c = f->contents;
+		if (R_LiquidMedium (c) == CONTENTS_WATER && ENHANCED (r_litterblast)
+			&& !f->scattered)
+			R_WaterPressure (f->org, f->vel, dt, f->kind == LIT_SHELL ? 0.85f : 0.35f);
 		size = pieces[f->kind].length * (f->kind == LIT_SHELL ? 0.62f : 0.31f);
 		if (LiquidHold (c, size, f->kind == LIT_SHELL ? 1500 : 7800, Length (f->vel), fabs (f->rate), &hold))
 		{
@@ -1610,7 +1614,7 @@ void R_LitterBlast (vec3_t pos, qboolean quad)
 
 	if (!ready || !ENHANCED (r_litterblast) || numblasts == MAX_BLASTS || !cl.worldmodel)
 		return;
-	contents = SV_HullPointContents (cl.worldmodel->hulls, 0, pos);
+	contents = R_LiquidMedium (SV_HullPointContents (cl.worldmodel->hulls, 0, pos));
 	if (contents != CONTENTS_EMPTY && contents != CONTENTS_WATER)
 		return;
 	ev = &blasts[numblasts++];
@@ -1811,7 +1815,7 @@ static void Scatter (void)
 		if (!it->used || moved[b] >= (blasts[b].step ? 1 : blasts[b].landing ? 2 : blasts[b].quad ? 12 : 6))
 			continue;
 		lastchecks++;
-		if (SV_HullPointContents (cl.worldmodel->hulls, 0, it->center) != (blasts[b].water ? CONTENTS_WATER : CONTENTS_EMPTY)
+		if (R_LiquidMedium (SV_HullPointContents (cl.worldmodel->hulls, 0, it->center)) != (blasts[b].water ? CONTENTS_WATER : CONTENTS_EMPTY)
 			|| !R_TraceSolid (it->center, best[k].source, &tr) || tr.fraction < 1
 			|| (blasts[b].water ? tr.inopen : tr.inwater))
 			continue;

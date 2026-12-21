@@ -71,3 +71,9 @@ Water already responds to explosions and falling litter. Bodies and ledges alrea
 The first milestone is complete when a nearby explosion visibly redistributes a small pile, leaves protected pieces alone, and lets the room settle back to stillness without drawing attention away from combat.
 
 See the [broader modernization roadmap](modernization.md) for audio, rendering, first-person controls, interface improvements and further world reactions.
+
+## Underwater pressure and body wakes
+
+With enhanced liquids and splashes enabled, detonate a grenade near a submerged ragdoll and sinking brass. Watch for a delayed outward kick after the initial explosion. Shells respond more strongly than steel nails. Debris already scattered from the bottom keeps its existing launch impulse. A solid wall or air gap in the world blocks the extra pressure kick. Compare with `cl_corpsedamage 0` or `r_litterblast 0`.
+
+A fast submerged torso sheds bubbles. Within 64 units of the surface it drives a wake when moving sideways, pulls the surface down when sinking and lifts it when rising. The wake fades with depth. These effects run on the enhanced client and leave server damage and projectile motion unchanged.

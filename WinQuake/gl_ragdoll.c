@@ -6310,6 +6310,14 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 					}
 				}
 			}
+			if (R_LiquidMedium (contents) == CONTENTS_WATER)
+			{
+				if (cl_corpsedamage.value && R_WaterPressure (pos, lin, dt,
+					0.55f * cl_corpseblastpush.value * under))
+					WakeBody (r);
+				if (i == core)
+					R_SubmergedWake (pos, lin, top, size, dt);
+			}
 			LiquidHold (in, size, density, Length (lin), Length (ang), &h);
 			g = 1 + (h.gravity - 1) * under;
 			// eaten from the inside, it's ever less for the liquid to hold:
