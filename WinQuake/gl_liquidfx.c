@@ -729,7 +729,7 @@ reach as much higher again, as much more spray, and air carried as
 much deeper
 ===============
 */
-typedef enum {SPLASH_STRUCK, SPLASH_IN, SPLASH_BODY, SPLASH_OUT} splash_t;
+typedef enum {SPLASH_STRUCK, SPLASH_IN, SPLASH_BODY, SPLASH_OUT, SPLASH_SURFACE} splash_t;
 
 // how much a liquid breaks up, struck by a thing size units across going
 // speed units a second: by how far it goes its own way against its
@@ -768,11 +768,11 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 	// lava, which only gives a few gobs
 	thin = BreaksUp (contents, 12, 150 + 450 * strength);
 
-	// pressed down where it went in (or broke out), the harder the deeper
+	// A rising swimmer draws a crest up. Other impacts press down, deeper
 	// and wider, and the thicker the liquid the slower; what falls out of
 	// liquid hanging over air draws its underside down after it, as what
 	// falls in at its top presses that down, so the two go together
-	R_LiquidDisturb (org, -(0.4 + 1.2 * strength) * fall * displacement * (way < 0 && how == SPLASH_OUT ? -1 : 1),
+	R_LiquidDisturb (org, -(0.4 + 1.2 * strength) * fall * displacement * (how == SPLASH_SURFACE || (way < 0 && how == SPLASH_OUT) ? -1 : 1),
 		(4 + 6 * strength) * grow * displacement, 0.06 + 0.25 * (1 - thin));
 	LiquidFoam (org, contents, (5 + 10 * strength) * grow, 0.3f + 0.55f * strength);
 	// what's carried in, and what's thrown out: water's in the air round
@@ -2593,6 +2593,15 @@ static void BodyBox (entity_t *ent, vec3_t mins, vec3_t maxs)
 	}
 }
 
+// Taper the contact at both ends of the player hull. The moving body
+// presses down on entry and unloads the surface as it rises out.
+static float PlayerPressDepth (float feet, float head, float vz)
+{
+	float t = Within (0, fminf (feet, head) / 12, 1);
+	float stroke = Within (-1, vz / 240, 1);
+	return 8 * t * t * (3 - 2 * t) * (1 - 0.8f * stroke);
+}
+
 // An animated body, a gib or a pickup still displaces the surface at rest.
 static void PressEntity (entity_t *ent, int index)
 {
@@ -2607,7 +2616,16 @@ static void PressEntity (entity_t *ent, int index)
 	{
 		if (!IsBody (ent) && !(m->flags & (EF_GIB | EF_ZOMGIB | EF_ROTATE)) && strcmp (m->name, "progs/backpack.mdl"))
 			return;
-		BodyBox (ent, mins, maxs);
+		if (index <= cl.maxclients)
+		{
+			// The player hull stays fixed as breathing and weapon poses change.
+			mins[0] = mins[1] = -16;
+			maxs[0] = maxs[1] = 16;
+			mins[2] = -24;
+			maxs[2] = 32;
+		}
+		else
+			BodyBox (ent, mins, maxs);
 	}
 	else if (m->type == mod_brush && !strncmp (m->name, "maps/b_", 7))
 	{
@@ -2638,6 +2656,18 @@ static void PressEntity (entity_t *ent, int index)
 	Crossing (lo, hi, surface);
 	width = fminf (48, sqrtf (fmaxf (1, (maxs[0] - mins[0]) * (maxs[1] - mins[1]))));
 	depth = fminf (0.25f * width, fabsf (surface[2] - (IsLiquid (bottom) ? lo[2] : hi[2])));
+	if (index <= cl.maxclients && bottom == CONTENTS_WATER)
+	{
+		float vz = 0;
+		if (lastvalid[index] && fxframetime > 0)
+		{
+			vec3_t delta;
+			VectorSubtract (ent->origin, lastorg[index], delta);
+			if (DotProduct (delta, delta) <= 128 * 128)
+				vz = delta[2] / fxframetime;
+		}
+		depth = PlayerPressDepth (surface[2] - lo[2], hi[2] - surface[2], vz);
+	}
 	R_LiquidPress (surface, 0.16f * width * width * depth, width, -index);
 	if (index <= cl.maxclients && bottom == CONTENTS_WATER)
 	{
@@ -2880,6 +2910,9 @@ static void EntityCrossings (float frametime)
 					VectorScale (move, 1 / dist, p);
 					SplashAlong (cross, c0, strength, fall, SPLASH_OUT, p, 1);
 				}
+				else if (i <= cl.maxclients && c0 == CONTENTS_WATER && c1 == CONTENTS_EMPTY
+					&& into < -10 && !Rag_DeadStandsIn (i))
+					Splash (cross, c0, strength, fall, SPLASH_SURFACE);
 				else if (c1 == CONTENTS_WATER && into > 0 && IsBody (ent) && !Rag_DeadStandsIn (i))
 				{
 					// Widen the displaced patch on hard entries without
