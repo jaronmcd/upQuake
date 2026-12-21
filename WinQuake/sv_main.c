@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-18.
+2026-12-09, 2026-12-13, 2026-12-18, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -49,6 +49,8 @@ void SV_Init (void)
 	extern	cvar_t	sv_nostep;
 	extern	cvar_t	sv_friction;
 	extern	cvar_t	sv_edgefriction;
+	extern cvar_t sv_swimsteer;
+	extern cvar_t sv_swimfloat;
 	extern	cvar_t	sv_stopspeed;
 	extern	cvar_t	sv_maxspeed;
 	extern	cvar_t	sv_accelerate;
@@ -60,6 +62,8 @@ void SV_Init (void)
 	Cvar_RegisterVariable (&sv_gravity);
 	Cvar_RegisterVariable (&sv_friction);
 	Cvar_RegisterVariable (&sv_edgefriction);
+	Cvar_RegisterVariable (&sv_swimsteer);
+	Cvar_RegisterVariable (&sv_swimfloat);
 	Cvar_RegisterVariable (&sv_stopspeed);
 	Cvar_RegisterVariable (&sv_maxspeed);
 	Cvar_RegisterVariable (&sv_accelerate);
