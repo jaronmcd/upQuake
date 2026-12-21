@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-19.
+Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-19, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -48,10 +48,20 @@ typedef struct
 	sizebuf_t	*parts[MAX_SIGNON_BUFFERS];
 } sv_signon_t;
 
+#define SV_WATER_BLASTS 4
+typedef struct
+{
+	vec3_t origin;
+	float reach, speed, radius;
+	byte hit[(MAX_EDICTS + 7) / 8];
+} waterblast_t;
+
 typedef struct
 {
 	qboolean	active;				// false if only a net client
 
+	waterblast_t waterblasts[SV_WATER_BLASTS];
+	unsigned nextwaterblast;
 	qboolean	paused;
 	qboolean	loadgame;			// handle connections specially
 
@@ -318,6 +328,7 @@ void SV_ClientPrintf (char *fmt, ...);
 void SV_BroadcastPrintf (char *fmt, ...);
 
 void SV_Physics (void);
+void SV_WaterBlast (edict_t *source, float damage);
 
 qboolean SV_CheckBottom (edict_t *ent);
 qboolean SV_movestep (edict_t *ent, vec3_t move, qboolean relink);
