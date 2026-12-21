@@ -1470,7 +1470,7 @@ static qboolean SV_LiquidHold (edict_t *ent)
 	liquidhold_t	h;
 	eval_t			*val;
 	char			*name;
-	float			share, drag, weight, gravity, k, density;
+	float			share, drag, weight, gravity, k;
 	int				contents;
 
 	if (!ENHANCED (sv_liquiddrag))
@@ -1481,9 +1481,7 @@ static qboolean SV_LiquidHold (edict_t *ent)
 	share = LiquidShare (ent->v.origin, t->size, &contents);
 	if (contents == CONTENTS_LAVA && strstr (name, "progs/lavaball"))
 		return false;		// a gob of the lava itself, thrown up out of it and falling back
-	// Trapped air keeps dropped packs just afloat in water.
-	density = contents == CONTENTS_WATER && !strcmp (name, "progs/backpack.mdl") ? 940 : t->density;
-	if (share <= 0 || !LiquidHold (contents, t->size, density, Length (ent->v.velocity),
+	if (share <= 0 || !LiquidHold (contents, t->size, t->density, Length (ent->v.velocity),
 		Length (ent->v.avelocity) * M_PI / 180, &h))
 		return false;
 
@@ -1586,20 +1584,6 @@ void SV_Physics_Toss (edict_t *ent)
 		backoff = 1;
 
 	ClipVelocity (ent->v.velocity, trace.plane.normal, ent->v.velocity, backoff);
-
-	// A pack driven against the bed must still be able to rise next tick.
-	if (trace.plane.normal[2] > 0.7f && ENHANCED (sv_liquiddrag)
-		&& !strcmp (PR_GetString (ent->v.model), "progs/backpack.mdl"))
-	{
-		vec3_t top;
-		VectorCopy (ent->v.origin, top);
-		top[2] += 8;
-		if (SV_PointContents (top) == CONTENTS_WATER && SV_PointContents (ent->v.origin) == CONTENTS_WATER)
-		{
-			SV_CheckWaterTransition (ent);
-			return;
-		}
-	}
 
 // stop if on ground
 	if (trace.plane.normal[2] > 0.7)

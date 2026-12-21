@@ -90,6 +90,6 @@ In enhanced mode, a tagged water current pulls ragdolls, fragments, sinking shel
 
 ## Loose objects in water
 
-With enhanced mode and `sv_liquiddrag 1`, a dropped backpack rises until most of the pack is submerged. Weapons released from ragdolls are denser and sink, slowing as more of the weapon enters the water. Placed weapon pickups keep their map positions.
+With enhanced mode and `sv_liquiddrag 1`, dropped backpacks sink and settle on the bottom. Weapons released from ragdolls also sink, slowing as more of the weapon enters the water. Placed weapon pickups keep their map positions.
 
 Underwater radius damage sends a pressure front through water at 500 units per second. A standard 120-damage blast reaches 160 units. It can dislodge dropped packs, grenades and loose body parts. Solid walls and air gaps block the kick. Server motion uses the existing QuakeC radius damage event and adds no damage. Released ragdoll weapons use the client pressure effect with enhanced liquids, splashes and corpse damage enabled.

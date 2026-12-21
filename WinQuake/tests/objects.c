@@ -51,11 +51,12 @@ int main (void)
 		AdvanceWaterBlasts ();
 	assert (pack->v.velocity[0] == kick);
 	VectorCopy (vec3_origin, pack->v.velocity);
-	for (i = 0; i < 600; i++)
+	pack->v.origin[2] = -7;
+	for (i = 0; i < 50; i++)
 	{
 		assert (SV_LiquidHold (pack));
 		pack->v.origin[2] += host_frametime * pack->v.velocity[2];
 	}
-	assert (pack->v.origin[2] > -8 && pack->v.origin[2] < -6);
+	assert (pack->v.origin[2] < -16 && pack->v.velocity[2] < 0);
 	return 0;
 }
