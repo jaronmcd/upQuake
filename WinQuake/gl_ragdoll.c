@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-20 for wave buoyancy, underwater gibbing and contact friction.
+Modified 2026-12-20 for wave buoyancy, underwater gibbing, contact friction and directional drag.
 Modified 2026-12-17 and 2026-12-18 for water on animated models.
 
 This program is free software; you can redistribute it and/or
@@ -6199,6 +6199,29 @@ static void LooseFrom (ragdoll_t *r, int part)
 			LooseFrom (r, r->profile->joints[j].distal);
 }
 
+// LiquidHold's water drag has a constant term and a term proportional
+// to speed. Weight only the latter by the box's projected area relative
+// to its mean over all orientations (one quarter of its surface area).
+static float WaterDragSpeed (const vec3_t velocity, const vec3_t half, float m[3][3])
+{
+	float area[3], mean, projected = 0;
+	float speed = sqrtf (DotProduct (velocity, velocity));
+	int i;
+
+	if (speed < 0.001f)
+		return speed;
+	area[0] = half[1] * half[2];
+	area[1] = half[0] * half[2];
+	area[2] = half[0] * half[1];
+	mean = 0.5f * (area[0] + area[1] + area[2]);
+	if (mean <= 0)
+		return speed;
+	for (i = 0; i < 3; i++)
+		projected += area[i] * fabsf (velocity[0] * m[0][i]
+			+ velocity[1] * m[1][i] + velocity[2] * m[2][i]);
+	return Clamp (projected / mean, 0.55f * speed, 1.55f * speed);
+}
+
 static void Rag_Liquids (ragdoll_t *r, float dt)
 {
 	liquidhold_t	h;
@@ -6368,7 +6391,8 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			VectorSubtract (lin, flow, lin);
 			if (i == core && R_LiquidMedium (contents) == CONTENTS_WATER)
 				R_SubmergedWake (pos, lin, top, size, dt);
-			LiquidHold (in, size, density, Length (lin), Length (ang), &h);
+			LiquidHold (in, size, density, R_LiquidMedium (in) == CONTENTS_WATER
+				? WaterDragSpeed (lin, r->half[i], m) : Length (lin), Length (ang), &h);
 			g = 1 + (h.gravity - 1) * under;
 			// eaten from the inside, it's ever less for the liquid to hold:
 			// it rides the surface until it's mostly gone, then goes under
@@ -6604,7 +6628,7 @@ static void WeaponWater (ragweapon_t *w, float dt)
 	size = 2 * cbrtf (w->half[0] * w->half[1] * w->half[2]);
 	R_MapCurrent (contents, flow);
 	VectorSubtract (lin, flow, lin);
-	LiquidHold (contents, size, 1800, Length (lin), Length (ang), &h);
+	LiquidHold (contents, size, 1800, WaterDragSpeed (lin, w->half, m), Length (ang), &h);
 	drag = expf (-h.drag * share * dt);
 	VectorMA (flow, drag, lin, lin);
 	VectorScale (ang, expf (-h.spin * share * dt), ang);

@@ -97,3 +97,5 @@ Underwater radius damage sends a pressure front through water at 500 units per s
 ## Submerged ragdoll contact
 
 After a blast, watch a submerged body slide along the bed and settle. Each part switches to lower contact friction above 16 horizontal units per second and regains normal grip below 6 or on leaving water. Jolt applies this to all contacts of that part, including walls and other bodies.
+
+A torso, limb or released weapon moving broadside through water slows faster than one moving end first. The drag calculation uses the area facing the relative flow, so rotating a stationary object in still water adds no linear drag. Orientation does not change density.
