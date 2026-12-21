@@ -3,6 +3,7 @@ Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
 Modified 2026-12-18 for enhanced lighting.
+Modified 2026-12-20 for depth-dependent underwater visibility.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -3853,8 +3854,15 @@ static const char *underwater_fragment_source =
 	"	vec2 at = (w * 2.0 - 1.0) * tanhalf;\n"
 	"	float d = EyeDepth (texture2D (scenedepth, w).r) * length (vec3 (at, 1.0));\n"
 	"	vec3 dir = normalize (viewforward + viewright * at.x + viewup * at.y);\n"
-	"	c = WaterTint (c, murk.rgb, waterDepth + max (-dir.z, 0.0) * d, d);\n"
-	"	c = mix (murk.rgb, c, LiquidTransmission (d, murk.a));\n"
+	// The average submerged depth along the ray controls haze. Use the
+	// far end for light loss so looking up still reveals the surface.
+	"	float target = max (0.0, waterDepth - dir.z * d);\n"
+	"	float meanDepth = 0.5 * (max (0.0, waterDepth) + target);\n"
+	"	float deep = waterDepth < 0.0 ? 0.0 : 1.0 - exp (-meanDepth / 192.0);\n"
+	"	float dim = waterDepth < 0.0 ? 0.0 : 1.0 - exp (-target / 192.0);\n"
+	"	c = WaterTint (c, murk.rgb, target, d);\n"
+	"	c *= 1.0 - 0.32 * dim * smoothstep (0.0, 48.0, d);\n"
+	"	c = mix (murk.rgb * (1.0 - 0.35 * deep), c, LiquidTransmission (d, murk.a * (1.0 + 0.45 * deep)));\n"
 	"	if (lightsteps > 0)\n"
 	"	{\n"
 	"		vec3 hue = murk.rgb / max (max (murk.r, murk.g), max (murk.b, 0.001));\n"

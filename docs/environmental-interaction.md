@@ -103,3 +103,7 @@ A torso, limb or released weapon moving broadside through water slows faster tha
 ## Crossing the waterline
 
 Compare a slow wade, a fast plunge and swimming back up. The player presses down harder on entry and lifts a crest on exit. Contact tapers near the feet and head and uses the player hull so animation poses alone do not pump the surface.
+
+## Underwater visibility
+
+From below the waterline, compare the light toward the surface and toward the bottom. Deeper sightlines lose contrast faster and distant geometry dims with depth. Nearby objects retain their detail. The existing `r_murk` setting controls the base haze. Slime, lava and classic rendering keep their existing appearance.
