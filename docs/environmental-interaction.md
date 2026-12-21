@@ -77,3 +77,9 @@ See the [broader modernization roadmap](modernization.md) for audio, rendering, 
 With enhanced liquids and splashes enabled, detonate a grenade near a submerged ragdoll and sinking brass. Watch for a delayed outward kick after the initial explosion. Shells respond more strongly than steel nails. Debris already scattered from the bottom keeps its existing launch impulse. A solid wall or air gap in the world blocks the extra pressure kick. Compare with `cl_corpsedamage 0` or `r_litterblast 0`.
 
 A fast submerged torso sheds bubbles. Within 64 units of the surface it drives a wake when moving sideways, pulls the surface down when sinking and lifts it when rising. The wake fades with depth. These effects run on the enhanced client and leave server damage and projectile motion unchanged.
+
+## Underwater gibbing
+
+In a local enhanced game with `cl_ragdolls 1` and `cl_corpsedamage 1`, a rocket crossing a submerged corpse breaks it apart even if the rocket continues to a wall. Nearby blasts accumulate 90 points of damage after distance falloff while the body's center is underwater. Dry blasts still need 90 points in one hit. Fragments sink immediately and ignore extra water pressure for half a second after breakup.
+
+To reproduce on the original E1M1, enable `developer 1` and god mode, then use `sv_setpos 592 928 -320 0 0` and `sv_testkill near 0 672 928 -326`. Fire the rocket launcher ahead. For a separate test, repeat with a fresh body and use `cl_ragtest blast 70` twice instead. Check for one underwater breakup message and a small release of bubbles.

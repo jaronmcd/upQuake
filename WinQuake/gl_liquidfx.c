@@ -1126,6 +1126,12 @@ static void Burst (vec3_t start, int contents, float share, float spread, float 
 	}
 }
 
+void R_WaterGibBubbles (vec3_t pos)
+{
+	if (ENHANCED (r_liquids) && ENHANCED (r_splashes))
+		Burst (pos, CONTENTS_WATER, 0.25f, 0.6f, 0);
+}
+
 static void Boil (vec3_t top, float share)
 {
 	vec3_t	start;

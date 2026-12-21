@@ -425,6 +425,7 @@ void R_WaterBolt (vec3_t p);
 void R_LiquidExplosion (vec3_t org, qboolean quad, qboolean shock);
 qboolean R_WaterBlastAt (vec3_t at, vec3_t origin);
 qboolean R_WaterPressure (vec3_t pos, vec3_t velocity, float dt, float response);
+void R_WaterGibBubbles (vec3_t pos);
 void R_SubmergedWake (vec3_t pos, vec3_t velocity, float top, float size, float dt);
 void R_WaterBlastParticles (vec3_t org, qboolean quad);
 qboolean R_LiquidSound (int entnum, int channel, sfx_t *sfx);	// the server's splash, made here instead
