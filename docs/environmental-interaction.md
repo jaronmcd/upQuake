@@ -71,3 +71,41 @@ Water already responds to explosions and falling litter. Bodies and ledges alrea
 The first milestone is complete when a nearby explosion visibly redistributes a small pile, leaves protected pieces alone, and lets the room settle back to stillness without drawing attention away from combat.
 
 See the [broader modernization roadmap](modernization.md) for audio, rendering, first-person controls, interface improvements and further world reactions.
+
+## Underwater pressure and body wakes
+
+With enhanced liquids and splashes enabled, detonate a grenade near a submerged ragdoll and sinking brass. Watch for a delayed outward kick after the initial explosion. Shells respond more strongly than steel nails. Debris already scattered from the bottom keeps its existing launch impulse. A solid wall or air gap in the world blocks the extra pressure kick. Compare with `cl_corpsedamage 0` or `r_litterblast 0`.
+
+A fast submerged torso sheds bubbles. Within 64 units of the surface it drives a wake when moving sideways, pulls the surface down when sinking and lifts it when rising. The wake fades with depth. These effects run on the enhanced client and leave server damage and projectile motion unchanged.
+
+## Underwater gibbing
+
+In a local enhanced game with `cl_ragdolls 1` and `cl_corpsedamage 1`, a rocket crossing a submerged corpse breaks it apart even if the rocket continues to a wall. Nearby blasts accumulate 90 points of damage after distance falloff while the body's center is underwater. Dry blasts still need 90 points in one hit. Fragments sink immediately and ignore extra water pressure for half a second after breakup.
+
+To reproduce on the original E1M1, enable `developer 1` and god mode, then use `sv_setpos 592 928 -320 0 0` and `sv_testkill near 0 672 928 -326`. Fire the rocket launcher ahead. For a separate test, repeat with a fresh body and use `cl_ragtest blast 70` twice instead. Check for one underwater breakup message and a small release of bubbles.
+
+## Map currents
+
+In open water, a tagged current pulls ragdolls, released weapons, fragments, sinking shells and loose nails toward the same 24 units per second flow that carries bubbles. Compare a shell falling in still water with one falling in a horizontal current. The shell should drift downstream as it sinks. The slow background drift of particles in ordinary water leaves solid objects alone. This change does not affect player movement or server projectiles.
+
+Horizontal flow uses the existing water grid to check up to four cells ahead and behind. At a wall, watch for flow turning toward an opening, slower drift behind the wall and a small return current near a free edge. The effect follows static map geometry. Vertical currents keep their original direction. If the grid is unavailable, the original uniform flow applies.
+
+## Loose objects in water
+
+With enhanced mode and `sv_liquiddrag 1`, dropped backpacks sink and settle on the bottom. Weapons released from ragdolls also sink, slowing as more of the weapon enters the water. Placed weapon pickups keep their map positions.
+
+Underwater radius damage sends a pressure front through water at 500 units per second. A standard 120-damage blast reaches 160 units. It can dislodge dropped packs, grenades and loose body parts. Solid walls and air gaps block the kick. Server motion uses the existing QuakeC radius damage event and adds no damage. Released ragdoll weapons use the client pressure effect with enhanced liquids, splashes and corpse damage enabled.
+
+## Submerged ragdoll contact
+
+After a blast, watch a submerged body slide along the bed and settle. Each part switches to lower contact friction above 16 horizontal units per second and regains normal grip below 6 or on leaving water. Jolt applies this to all contacts of that part, including walls and other bodies.
+
+A torso, limb or released weapon moving broadside through water slows faster than one moving end first. The drag calculation uses the area facing the relative flow, so rotating a stationary object in still water adds no linear drag. Orientation does not change density.
+
+## Crossing the waterline
+
+Compare a slow wade, a fast plunge and swimming back up. The player presses down harder on entry and lifts a crest on exit. Contact tapers near the feet and head and uses the player hull so animation poses alone do not pump the surface.
+
+## Underwater visibility
+
+From below the waterline, compare the light toward the surface and toward the bottom. Deeper sightlines lose contrast faster and distant geometry dims with depth. Nearby objects retain their detail. The existing `r_murk` setting controls the base haze. Slime, lava and classic rendering keep their existing appearance.

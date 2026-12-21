@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13.
+2026-12-09, 2026-12-13, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -314,6 +314,14 @@ int		pr_hookfunctions[NUM_PRHOOKS];
 int PR_EnterFunction (dfunction_t *f)
 {
 	int		i, j, c, o;
+
+	// Server motion must also work without a renderer's event hook.
+	if (sv.active && pr_hookfunctions[PRHOOK_T_RADIUSDAMAGE]
+		&& f == pr_functions + pr_hookfunctions[PRHOOK_T_RADIUSDAMAGE]
+		&& f->numparms >= 3 && G_INT (OFS_PARM0) > 0
+		&& G_INT (OFS_PARM0) < sv.num_edicts * pr_edict_size
+		&& G_INT (OFS_PARM0) % pr_edict_size == 0)
+		SV_WaterBlast (G_EDICT (OFS_PARM0), G_FLOAT (OFS_PARM2));
 
 	if (pr_functionhook)
 	{

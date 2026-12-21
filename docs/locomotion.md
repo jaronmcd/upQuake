@@ -1,5 +1,13 @@
 # Locomotion references
 
+## Swimming
+
+With `sv_swimsteer 1` (default), each stroke redirects your momentum toward the requested swim velocity. To compare, swim straight at full speed underwater, then release forward and hold strafe. Repeat with `sv_swimsteer 0` for classic steering. Both steering modes use the same top speed. With steering enabled, releasing the controls underwater also gives a longer horizontal glide.
+
+With `sv_swimfloat 1` (default), release movement controls with your eyes above water and your torso immersed to tread water. Dive fully under and you still sink. Fast plunges carry through the surface. Set both `sv_swimfloat 0` and `sv_swimsteer 0` on the server for classic swimming. Neither setting affects slime or lava.
+
+With enhanced liquids, splashes and shore foam enabled, watch a player swim across a pool for a trailing foam wake. Compare a short drop with a high dive for a wider entry wave. A running dive carries spray forward. Floating ragdolls respond to outgoing impact waves and their first reflections from nearby banks. The CPU estimates these waves for two seconds, caps displacement at four units and checks paths against the water grid. It approximates banks along the grid axes and omits repeated reflections.
+
 ## Player rig
 
 Walking has two useful moments of knee flexion. The first cushions the transfer of weight after foot contact. The second helps the swinging foot clear the ground. The leg straightens between them. See [knee motion during the gait cycle](https://pmc.ncbi.nlm.nih.gov/articles/PMC2953341/) and [muscle function during gait](https://pmc.ncbi.nlm.nih.gov/articles/PMC3838524/).

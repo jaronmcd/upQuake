@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-16 and 2026-12-17 for sediment lighting and currents.
+Modified 2026-12-16, 2026-12-17 and 2026-12-20 for water lighting and currents.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -738,7 +738,7 @@ qboolean R_WaterLightBake (void)
 {
 	int		i;
 
-	if (!wl_numcells || !ENHANCED (r_waterlight) || !E_Active ())
+	if (R_WaterQuality () == WATER_LOW || !wl_numcells || !ENHANCED (r_waterlight) || !E_Active ())
 		return false;
 	if (wl_bakecount == E_BakeCount () && wl_murk == (ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk)))
 		return false;
@@ -795,7 +795,7 @@ qboolean R_WaterLightFrame (void)
 	int			i, j, c, x, y, z, w, h, g;
 	qboolean	all;
 
-	if (!wl_numcells || !ENHANCED (r_waterlight) || !E_Active ())
+	if (R_WaterQuality () == WATER_LOW || !wl_numcells || !ENHANCED (r_waterlight) || !E_Active ())
 		return false;
 
 	R_WaterLightBake ();
@@ -951,7 +951,7 @@ const float *R_WaterLightAt (const vec3_t p)
 {
 	int cell;
 
-	if (!ENHANCED (r_waterlight) || !E_Active () || (cell = WaterCellAt (p)) < 0)
+	if (R_WaterQuality () == WATER_LOW || !ENHANCED (r_waterlight) || !E_Active () || (cell = WaterCellAt (p)) < 0)
 		return NULL;
 	return wl_light + 3 * cell;
 }

@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -27,6 +27,8 @@ edict_t	*sv_player;
 
 extern	cvar_t	sv_friction;
 cvar_t	sv_edgefriction = {"edgefriction", "2"};
+cvar_t	sv_swimsteer = {"sv_swimsteer", "1"};
+cvar_t	sv_swimfloat = {"sv_swimfloat", "1"};
 extern	cvar_t	sv_stopspeed;
 
 static	vec3_t		forward, right, up;
@@ -248,6 +250,7 @@ SV_WaterMove
 */
 void SV_WaterMove (void)
 {
+	qboolean treading = false, gliding = false;
 	int		i;
 	vec3_t	wishvel;
 	float	speed, newspeed, wishspeed, addspeed, accelspeed;
@@ -261,7 +264,15 @@ void SV_WaterMove (void)
 		wishvel[i] = forward[i]*cmd.forwardmove + right[i]*cmd.sidemove;
 
 	if (!cmd.forwardmove && !cmd.sidemove && !cmd.upmove)
-		wishvel[2] -= 60;		// drift towards bottom
+	{
+		// Let fast entries carry through the surface.
+		treading = sv_swimfloat.value && sv_player->v.watertype == CONTENTS_WATER
+			&& sv_player->v.waterlevel == 2 && fabs (velocity[2]) < 80;
+		gliding = sv_swimsteer.value && sv_player->v.watertype == CONTENTS_WATER
+			&& sv_player->v.waterlevel == 3;
+		if (!treading)
+			wishvel[2] -= 60;		// drift towards bottom
+	}
 	else
 		wishvel[2] += cmd.upmove;
 
@@ -282,7 +293,17 @@ void SV_WaterMove (void)
 		newspeed = speed - host_frametime * speed * sv_friction.value;
 		if (newspeed < 0)
 			newspeed = 0;	
-		VectorScale (velocity, newspeed/speed, velocity);
+		if (gliding)
+		{
+			// Carry the last stroke forward without prolonging a dive.
+			float coast = expf (-0.75f * sv_friction.value * host_frametime);
+			velocity[0] *= coast;
+			velocity[1] *= coast;
+			velocity[2] *= newspeed / speed;
+			newspeed = Length (velocity);
+		}
+		else
+			VectorScale (velocity, newspeed/speed, velocity);
 	}
 	else
 		newspeed = 0;
@@ -290,14 +311,41 @@ void SV_WaterMove (void)
 //
 // water acceleration
 //
+	if (treading)
+	{
+		vec3_t chin;
+		float rise;
+
+		// Ease toward a gentle rise while the chin is submerged.
+		// Exponential blending keeps the stroke consistent across ticks.
+		VectorCopy (sv_player->v.origin, chin);
+		chin[2] += sv_player->v.view_ofs[2] - 8;
+		rise = SV_PointContents (chin) == CONTENTS_WATER ? 20 : 0;
+		velocity[2] += (rise - velocity[2]) * (1 - expf (-8 * host_frametime));
+		return;
+	}
+
 	if (!wishspeed)
 		return;
 
-	addspeed = wishspeed - newspeed;
+	// Steer toward the requested velocity with a limited stroke. Keep
+	// passive sinking and high-speed plunges on the classic drag path.
+	if (sv_swimsteer.value && sv_player->v.watertype == CONTENTS_WATER
+		&& (cmd.forwardmove || cmd.sidemove || cmd.upmove)
+		&& newspeed <= 0.7f * sv_maxspeed.value)
+	{
+		VectorScale (wishvel, 0.7f, wishvel);
+		VectorSubtract (wishvel, velocity, wishvel);
+		addspeed = VectorNormalize (wishvel);
+	}
+	else
+	{
+		addspeed = wishspeed - newspeed;
+		VectorNormalize (wishvel);
+	}
 	if (addspeed <= 0)
 		return;
 
-	VectorNormalize (wishvel);
 	accelspeed = sv_accelerate.value * wishspeed * host_frametime;
 	if (accelspeed > addspeed)
 		accelspeed = addspeed;

@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for buoyancy on impact waves and selectable update rates.
 Modified 2026-12-16 for water current support.
 
 This program is free software; you can redistribute it and/or
@@ -78,8 +79,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define	max(a,b)	((a) > (b) ? (a) : (b))
 
 #define	SIM_BANDS		3
-#define	SIM_STEP		(1.0 / 120)	// seconds
-#define	SIM_MOST_STEPS	8			// a frame; a slower one falls behind
 #define	SIM_GRAVITY		800			// Quake's, units a second squared
 #define	SIM_METRES		LIQUID_METRES
 #define	SIM_DEEPEST		256			// as deep as a column's taken to be
@@ -149,6 +148,18 @@ typedef struct
 	float	way[2];			// a push's way; 0, 0: a hat
 	double	start, end;		// cl.time
 } simsource_t;
+
+// Keep the strongest nearby effects cheap to sample on the CPU. Body
+// pressure is excluded so a floating limb cannot amplify its own wave.
+#define MAX_IMPACTS 32
+typedef struct {
+	int body;
+	float x, y, height, width, speed;
+	float wall[4];	// distance to each bank, zero if out of reach
+	double start;
+} impact_t;
+static impact_t impacts[MAX_IMPACTS];
+static int nextimpact;
 
 static simsource_t	pending[MAX_SIM_PENDING];
 static int			numpending;
@@ -1205,6 +1216,8 @@ void R_LiquidSimNewMap (int numbodies, const int *surfbody, int numsurf, const i
 	}
 	numsimbodies = 0;
 	numpending = 0;
+	nextimpact = 0;
+	memset (impacts, 0, sizeof (impacts));
 	numlying[0] = numlying[1] = 0;
 	simtime = 0;
 	free (bodysim);
@@ -1409,6 +1422,126 @@ static int BodyAt (vec3_t p, qboolean *under)
 	return found;
 }
 
+static qboolean WetCell (simbody_t *b, int x, int y)
+{
+	return x >= 0 && x < b->size[0] && y >= 0 && y < b->size[1]
+		&& b->open[y * b->size[0] + x] != 0;
+}
+
+// Find the nearest bank in each grid direction once, at impact time.
+// Columns under a bridge are continuous water, not reflecting banks.
+static void ImpactBanks (impact_t *w)
+{
+	simbody_t *b = &simbodies[w->body];
+	float xy[2] = {w->x - b->origin[0], w->y - b->origin[1]};
+	int i, axis, step, cell[2];
+
+	for (i = 0; i < 4; i++)
+	{
+		axis = i / 2;
+		step = (i & 1) ? 1 : -1;
+		cell[0] = floorf (xy[0] / SIM_CELL);
+		cell[1] = floorf (xy[1] / SIM_CELL);
+		w->wall[i] = 0;
+		while (WetCell (b, cell[0], cell[1]))
+		{
+			float edge = (cell[axis] + (step > 0)) * SIM_CELL;
+			float distance = (edge - xy[axis]) * step;
+			if (distance > 2 * w->speed + 3 * w->width)
+				break;
+			cell[axis] += step;
+			if (!WetCell (b, cell[0], cell[1]))
+				w->wall[i] = distance;
+		}
+	}
+}
+
+// Mirror the sample across a bank, then fold the path back at the bounce.
+// Reject paths crossing dry columns or hitting a gap in the bank.
+static float ImpactPulse (impact_t *w, float x, float y, float radius, int bank)
+{
+	simbody_t *b = &simbodies[w->body];
+	float d[2] = {x - w->x, y - w->y};
+	float distance, phase, wall = 0;
+	int axis = 0, step = 0, i, n;
+
+	if (bank >= 0)
+	{
+		step = (bank & 1) ? 1 : -1;
+		axis = bank / 2;
+		wall = step * w->wall[bank];
+		if (!wall || step * (wall - d[axis]) <= 0)
+			return 0;
+		d[axis] = 2 * wall - d[axis];
+	}
+	distance = sqrtf (d[0]*d[0] + d[1]*d[1]);
+	phase = (distance - radius) / w->width;
+	if (fabsf (phase) >= 3)
+		return 0;
+	if (bank >= 0)
+	{
+		float t = wall / d[axis];
+		int cx = floorf ((w->x + t*d[0] - b->origin[0]) / SIM_CELL);
+		int cy = floorf ((w->y + t*d[1] - b->origin[1]) / SIM_CELL);
+		int edge = (int)roundf (((axis ? w->y : w->x) + wall - b->origin[axis]) / SIM_CELL);
+		if (axis)
+			cy = edge - (step < 0);
+		else
+			cx = edge - (step < 0);
+		if (WetCell (b, cx, cy))
+			return 0;
+	}
+	n = (int)ceilf (2 * distance / SIM_CELL);
+	for (i = 0; i < n; i++)
+	{
+		float t = (i + 0.5f) / n;
+		float p[2] = {t*d[0], t*d[1]};
+		// A midpoint exactly on the bank belongs to its wet side.
+		if (bank >= 0)
+			p[axis] = wall - step * fmaxf (0.01f, fabsf (p[axis] - wall));
+		if (!WetCell (b, floorf ((w->x + p[0] - b->origin[0]) / SIM_CELL),
+			floorf ((w->y + p[1] - b->origin[1]) / SIM_CELL)))
+			return 0;
+	}
+	return (bank < 0 ? 1 : 0.45f) * (1 - 2 * phase * phase) * expf (-phase * phase);
+}
+
+float R_LiquidWaveOffset (vec3_t surface)
+{
+	int i, bank, body = -1;
+	float offset = 0;
+	qboolean under;
+
+	if (!ENHANCED (r_liquids))
+		return 0;
+	for (i = 0; i < MAX_IMPACTS; i++)
+	{
+		impact_t *w = &impacts[i];
+		float age = cl.time - w->start;
+		float radius, pulse, reach;
+		if (!w->height || age < 0 || age >= 2)
+			continue;
+		radius = age * w->speed;
+		reach = radius + 3 * w->width;
+		if (fabsf (surface[0] - w->x) > reach || fabsf (surface[1] - w->y) > reach)
+			continue;
+		if (body < 0)
+		{
+			body = BodyAt (surface, &under);
+			if (body < 0 || under)
+				return 0;
+		}
+		if (w->body != body)
+			continue;
+		pulse = ImpactPulse (w, surface[0], surface[1], radius, -1);
+		for (bank = 0; bank < 4; bank++)
+			if (w->wall[bank] > 0 && w->wall[bank] <= reach)
+				pulse += ImpactPulse (w, surface[0], surface[1], radius, bank);
+		offset += w->height * (1 - age * 0.5f) * pulse / sqrtf (1 + radius / w->width);
+	}
+	return fmaxf (-4, fminf (4, offset));
+}
+
 // how a disturbance size units wide is shared out between the bands:
 // most to the band whose waves it would raise most, those about 4.4 times
 // as long as it is wide
@@ -1513,6 +1646,20 @@ void R_LiquidDisturb (vec3_t org, float height, float size, float time)
 	if (under)
 		height = -height;		// out of it is down
 	Shares (size, share);
+	if (!under && fabsf (height) >= 1 && size >= 6)
+	{
+		impact_t *w = &impacts[nextimpact];
+		nextimpact = (nextimpact + 1) % MAX_IMPACTS;
+		w->body = n;
+		w->x = org[0];
+		w->y = org[1];
+		w->start = cl.time;
+		w->height = fmaxf (-8, fminf (8, height));
+		w->width = fmaxf (4, fminf (24, size * 0.5f));
+		w->speed = sqrtf (SIM_GRAVITY * (share[0] * bandlength[0]
+			+ share[1] * bandlength[1] + share[2] * bandlength[2]) / (2 * M_PI));
+		ImpactBanks (w);
+	}
 	AddSource (n, org, height, share, NULL, cl.time, cl.time + fmaxf (time, 0));
 	Wake (&simbodies[n], height, share);
 }
@@ -1766,7 +1913,7 @@ One step of a body from cl.time t: what disturbs it now, the strongest
 of it, shared into each band, and each band a step on
 ===============
 */
-static void Step (simbody_t *b, int n, double t)
+static void Step (simbody_t *b, int n, double t, double dt)
 {
 	float		got[SIM_SOURCES][5], source[SIM_SOURCES*4], way[SIM_SOURCES*4], rates[4];
 	float		amount, cell, spread;
@@ -1776,16 +1923,16 @@ static void Step (simbody_t *b, int n, double t)
 	count = 0;
 	for (i=0, src=pending ; i<numpending ; i++, src++)
 	{
-		if (src->body != n || src->end < t || src->start >= t + SIM_STEP)
+		if (src->body != n || src->end < t || src->start >= t + dt)
 			continue;
-		if (src->end - src->start < SIM_STEP)
+		if (src->end - src->start < dt)
 		{	// all at once, in the step it starts in
 			if (src->start < t)
 				continue;
 			amount = src->height;
 		}
 		else
-			amount = src->height * (fmin (src->end, t + SIM_STEP) - fmax (src->start, t)) / (src->end - src->start);
+			amount = src->height * (fmin (src->end, t + dt) - fmax (src->start, t)) / (src->end - src->start);
 		// kept strongest first
 		for (j=count ; j>0 && fabs (got[j-1][2]) < fabs (amount) ; j--)
 			if (j < SIM_SOURCES)
@@ -1819,8 +1966,8 @@ static void Step (simbody_t *b, int n, double t)
 		}
 		sx = b->size[0] / bandscale[band];
 		sy = b->size[1] / bandscale[band];
-		rates[0] = SIM_STEP;
-		rates[1] = SIM_STEP / cell;
+		rates[0] = dt;
+		rates[1] = dt / cell;
 		rates[2] = BandSlows (b, band);
 		rates[3] = SIM_LEVEL + (b->settle ? 1.5 : 0);
 		GLSL_UseSimStep (1.0 / sx, 1.0 / sy, rates, 2 * M_PI / bandlength[band], count, source, way);
@@ -1857,6 +2004,10 @@ to cl.time, a step at a time
 */
 void R_LiquidSimFrame (void)
 {
+	// Keep the same maximum catch-up time (1/15 second) at every rate.
+	static const int rates[] = {60, 90, 120, 180};
+	int hz = rates[R_WaterQuality ()];
+	double dt = 1.0 / hz;
 	static double	lastframe;
 	simbody_t		*b;
 	double			frametime;
@@ -1906,7 +2057,7 @@ void R_LiquidSimFrame (void)
 			any = true;
 	}
 
-	for (steps=0 ; simtime + (steps + 1) * SIM_STEP <= cl.time && steps < SIM_MOST_STEPS ; steps++)
+	for (steps=0 ; simtime + (steps + 1) * dt <= cl.time && steps < hz / 15 ; steps++)
 		;
 	if (!sleeping && (!any || !steps))
 		return;
@@ -1933,13 +2084,13 @@ void R_LiquidSimFrame (void)
 		if (steps)
 			Lying (b, i);
 		for (j=0 ; j<steps ; j++)
-			Step (b, i, simtime + j * SIM_STEP);
+			Step (b, i, simtime + j * dt, dt);
 		if (steps)
-			Show (b, steps * SIM_STEP);
+			Show (b, steps * dt);
 	}
 
-	simtime += steps * SIM_STEP;
-	if (cl.time - simtime > SIM_STEP)
+	simtime += steps * dt;
+	if (cl.time - simtime > dt)
 		simtime = cl.time;		// too far behind: on from here
 	for (i=0 ; i<numpending ; )
 		if (pending[i].end < simtime)

@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for submerged contact friction.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -485,6 +486,11 @@ extern "C" void PHYS_AddForce (int handle, const float force[3])
 extern "C" void PHYS_SetGravityFactor (int handle, float factor)
 {
 	physics->GetBodyInterface ().SetGravityFactor (ToBody (handle), factor);
+}
+
+extern "C" void PHYS_SetWetSliding (int handle, int sliding)
+{
+	physics->GetBodyInterface ().SetFriction (ToBody (handle), sliding ? 0.32f : 0.6f);
 }
 
 extern "C" void PHYS_SetRestitution (int handle, float restitution)

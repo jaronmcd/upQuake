@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1387,6 +1387,83 @@ static float LiquidShare (vec3_t org, float size, int *contents)
 	return IsLiquid (clo) ? mid[2] / size : 1 - mid[2] / size;
 }
 
+// Keep the pressure front in server time. Damage remains QuakeC's job.
+void SV_WaterBlast (edict_t *source, float damage)
+{
+	waterblast_t *wave;
+	float scale;
+
+	if (!ENHANCED (sv_liquiddrag) || source->free || !(damage > 0)
+		|| SV_PointContents (source->v.origin) != CONTENTS_WATER)
+		return;
+	scale = fminf (damage / 120, 4);
+	wave = &sv.waterblasts[sv.nextwaterblast++ % SV_WATER_BLASTS];
+	memset (wave, 0, sizeof (*wave));
+	VectorCopy (source->v.origin, wave->origin);
+	wave->reach = 160 * cbrtf (scale);
+	wave->speed = 200 * sqrtf (scale);
+}
+
+static float WaterKick (waterblast_t *wave, float distance)
+{
+	float k = 1 - distance / wave->reach;
+	return distance > wave->radius || k <= 0 ? 0 : wave->speed * k * k;
+}
+
+static void AdvanceWaterBlasts (void)
+{
+	int i, j;
+
+	for (j = 0; j < SV_WATER_BLASTS; j++)
+	{
+		waterblast_t *wave = &sv.waterblasts[j];
+		if (wave->reach <= 0)
+			continue;
+		if (!ENHANCED (sv_liquiddrag))
+		{
+			wave->reach = 0;
+			continue;
+		}
+		wave->radius += 500 * host_frametime;
+		for (i = svs.maxclients + 1; i < sv.num_edicts && i < MAX_EDICTS; i++)
+		{
+			edict_t *ent = EDICT_NUM (i);
+			vec3_t dir;
+			float distance, kick;
+			const char *name;
+			trace_t tr;
+			if (ent->free || (ent->v.movetype != MOVETYPE_TOSS && ent->v.movetype != MOVETYPE_BOUNCE)
+				|| (wave->hit[i >> 3] & (1 << (i & 7))))
+				continue;
+			name = PR_GetString (ent->v.model);
+			// Exclude map pickups, active missiles and scripted movers.
+			if (strcmp (name, "progs/backpack.mdl") && strcmp (name, "progs/grenade.mdl")
+				&& strncmp (name, "progs/gib", 9) && strncmp (name, "progs/h_", 8)
+				&& strncmp (name, "progs/zom_gib", 13))
+				continue;
+			VectorSubtract (ent->v.origin, wave->origin, dir);
+			distance = VectorNormalize (dir);
+			kick = WaterKick (wave, distance);
+			if (kick < 1)
+				continue;
+			wave->hit[i >> 3] |= 1 << (i & 7);
+			if (SV_PointContents (ent->v.origin) != CONTENTS_WATER)
+				continue;
+			tr = SV_Move (wave->origin, vec3_origin, vec3_origin, ent->v.origin, MOVE_NOMONSTERS, ent);
+			if (tr.startsolid || tr.inopen || tr.fraction < 1)
+				continue;
+			if (distance < 1)
+				dir[2] = 1;
+			if ((int)ent->v.flags & FL_ONGROUND)
+				dir[2] = fmaxf (dir[2], 0.35f);
+			VectorMA (ent->v.velocity, kick, dir, ent->v.velocity);
+			ent->v.flags = (int)ent->v.flags & ~FL_ONGROUND;
+		}
+		if (wave->radius >= wave->reach)
+			wave->reach = 0;
+	}
+}
+
 static qboolean SV_LiquidHold (edict_t *ent)
 {
 	const thrown_t	*t;
@@ -1398,7 +1475,7 @@ static qboolean SV_LiquidHold (edict_t *ent)
 
 	if (!ENHANCED (sv_liquiddrag))
 		return false;
-	name = pr_strings + ent->v.model;
+	name = PR_GetString (ent->v.model);
 	for (t=throwns ; t->name[0] && !strstr (name, t->name) ; t++)
 		;
 	share = LiquidShare (ent->v.origin, t->size, &contents);
@@ -1702,6 +1779,8 @@ void SV_Physics (void)
 	pr_global_struct->other = EDICT_TO_PROG(sv.edicts);
 	pr_global_struct->time = sv.time;
 	PR_ExecuteProgram (pr_global_struct->StartFrame);
+
+	AdvanceWaterBlasts ();
 
 //SV_CheckAllEnts ();
 

@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for wave buoyancy, underwater gibbing, contact friction and directional drag.
 Modified 2026-12-17 and 2026-12-18 for water on animated models.
 
 This program is free software; you can redistribute it and/or
@@ -183,7 +184,7 @@ typedef struct
 	vec3_t		startpos;		// its box in the captured pose
 	float		startrot[3][3];
 	vec3_t		half;
-	qboolean	gone;
+	qboolean	gone, wet;
 } ragweapon_t;
 
 typedef struct
@@ -218,12 +219,15 @@ typedef struct
 	float		heldplace[3][4];	// from its pickup model to the captured pose
 
 	// liquids
+	float		waterdamage;	// cumulative submerged blast damage
+	double		gibtime;
 	double		waterentry;		// when it first touched water, 0 if not yet
 	float		burn;			// how much slime or lava has eaten, 0 to 1
 	float		burnline;		// the height of the liquid eating it
 	int			burnin;			// which liquid, by its contents; 0 none yet
 	float		looseat[RAG_MAXPARTS];	// burn when each part came away, 0 if attached
 	float		lastgravity[RAG_MAXPARTS];
+	byte		wetslide[RAG_MAXPARTS];
 	signed char	partin[RAG_MAXPARTS];	// the liquid each part was in last frame, 0 none
 	float		partwet[RAG_MAXPARTS];	// time each part has been seeping into water
 	float		pushed[RAG_MAXPARTS];	// how much of the liquid it keeps out has flowed aside
@@ -328,7 +332,7 @@ typedef struct
 static ragdoll_t	ragdolls[MAX_RAGDOLLS];
 
 static void Rag_UpdateBrushes (float dt);
-static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind);
+static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind, qboolean rocket);
 static void Rag_Blast (vec3_t origin, float damage);
 static void WoundBody (ragdoll_t *r, vec3_t start, vec3_t end, vec3_t hint, woundkind_t kind, float damage);
 static ragdoll_t *Rag_StartLive (int entnum);
@@ -1761,6 +1765,11 @@ static void BuildCaps (ragdoll_t *r)
 	}
 }
 
+static qboolean InWater (vec3_t pos)
+{
+	return R_LiquidMedium (Mod_PointInLeaf (pos, cl.worldmodel)->contents) == CONTENTS_WATER;
+}
+
 /*
 ================
 Rag_Gib
@@ -1914,6 +1923,11 @@ static void Rag_Gib (ragdoll_t *r, raghit_t *hit, qboolean deathgib, char *headm
 	}
 	VectorScale (bodycentre, 1.0f / r->numparts, bodycentre);
 
+	Con_DPrintf ("ragdoll: gibbed into %i fragments%s\n", r->numfrags,
+		InWater (bodycentre) ? " underwater" : "");
+	r->gibtime = cl.time;
+	if (InWater (bodycentre))
+		R_WaterGibBubbles (bodycentre);
 	for (frag=0 ; frag<r->numfrags ; frag++)
 	{
 		VectorClear (fragcentre[frag]);
@@ -1957,6 +1971,12 @@ static void Rag_Gib (ragdoll_t *r, raghit_t *hit, qboolean deathgib, char *headm
 			VectorMA (v, 30, away, v);
 
 		VectorSet (spin, RandomRange (-8, 8), RandomRange (-8, 8), RandomRange (-8, 8));
+		if (InWater (fragcentre[frag]))
+		{
+			VectorScale (v, 0.6f, v);
+			v[2] *= 0.5f;
+			VectorScale (spin, 0.5f, spin);
+		}
 		for (i=0 ; i<r->numparts ; i++)
 			if (r->partfrag[i] == frag)
 			{
@@ -2412,7 +2432,7 @@ static void Rag_Events (void)
 			break;
 
 		case REV_SHOT:
-			Rag_Shot (ev->start, ev->end, ev->damage, ev->wound);
+			Rag_Shot (ev->start, ev->end, ev->damage, ev->wound, false);
 			break;
 
 		case REV_HIT:
@@ -2500,7 +2520,8 @@ CORPSE DAMAGE
 
 Shots shove the part they hit; a blast pushes a body away, and one strong
 enough where the body lies (damage less half the distance, 90 or more)
-bursts it.  Shots alone never do.
+bursts it. Underwater, blast damage accumulates and a rocket crossing
+the body can burst it even if the rocket explodes further away.
 
 =============================================================================
 */
@@ -2577,7 +2598,34 @@ static void WakeBody (ragdoll_t *r)
 	r->gentle = false;
 }
 
-static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind)
+static qboolean BreaksCorpse (ragdoll_t *r, qboolean underwater, qboolean rocket, float points)
+{
+	if (r->gibbed)
+		return false;
+	if (underwater)
+	{
+		r->waterdamage += points;
+		return rocket || r->waterdamage >= 90;
+	}
+	return !rocket && points >= 90;
+}
+
+static void BurstCorpse (ragdoll_t *r, vec3_t origin, vec3_t point, vec3_t dir, float damage)
+{
+	raghit_t hit = {0};
+
+	hit.known = true;
+	hit.damage = damage;
+	VectorCopy (origin, hit.point);
+	VectorCopy (dir, hit.dir);
+	WakeBody (r);
+	Rag_Gib (r, &hit, false, NULL);
+	S_StartSound (-1, 0, S_PrecacheSound ("player/udeath.wav"), point, 1, 1);
+	R_RunParticleEffect (point, dir, 73, 64);
+	R_WaterBloodBurst (point, 120);
+}
+
+static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind, qboolean rocket)
 {
 	ragdoll_t	*r, *hitbody = NULL;
 	float		f, best = 2, dv;
@@ -2604,6 +2652,12 @@ static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind)
 	VectorNormalize (dir);
 	VectorSubtract (end, start, point);
 	VectorMA (start, best, point, point);
+	if (rocket && BreaksCorpse (hitbody, InWater (point), true, damage))
+	{
+		WoundBody (hitbody, start, end, point, WOUND_SCORCH, damage);
+		BurstCorpse (hitbody, start, point, dir, damage);
+		return;
+	}
 	dv = min (damage * 8, 1200);
 	VectorScale (dir, PART_MASS * dv, impulse);
 	WakeBody (hitbody);
@@ -2632,7 +2686,6 @@ static void Rag_Blast (vec3_t origin, float damage)
 	vec3_t		centre, pos, d, impulse;
 	float		q[4], points, dist;
 	int			i, k, n;
-	raghit_t	hit;
 
 	for (i=0 ; i<MAX_RAGDOLLS ; i++)
 	{
@@ -2662,20 +2715,11 @@ static void Rag_Blast (vec3_t origin, float damage)
 		if (!ClearLine (origin, centre))
 			continue;
 
-		if (points >= 90 && !r->gibbed)
+		if (BreaksCorpse (r, InWater (centre), false, points))
 		{
 			VectorMA (centre, 48, d, pos);
 			WoundBody (r, origin, pos, centre, WOUND_SCORCH, points);
-			hit.known = true;
-			hit.damage = damage;
-			VectorCopy (origin, hit.point);
-			VectorCopy (d, hit.dir);
-			WakeBody (r);
-			Con_DPrintf ("ragdoll: burst by %.0f at %.0f units\n", damage, dist);
-			Rag_Gib (r, &hit, false, NULL);
-			S_StartSound (-1, 0, S_PrecacheSound ("player/udeath.wav"), centre, 1, 1);
-			R_RunParticleEffect (centre, d, 73, 64);
-			R_WaterBloodBurst (centre, 120);		// a body's blood at once, in water or slime
+			BurstCorpse (r, origin, centre, d, damage);
 			continue;
 		}
 
@@ -2746,7 +2790,8 @@ static void Rag_Projectiles (void)
 		if (m && m->type == mod_alias && projectiles[i].model == m && ProjectileDamage (m) > 0
 			&& !VectorCompare (projectiles[i].origin, e->v.origin))
 			Rag_Shot (projectiles[i].origin, e->v.origin, ProjectileDamage (m),
-				!strcmp (m->name, "progs/spike.mdl") || !strcmp (m->name, "progs/s_spike.mdl") ? WOUND_NAIL : WOUND_BURN);
+				!strcmp (m->name, "progs/spike.mdl") || !strcmp (m->name, "progs/s_spike.mdl") ? WOUND_NAIL : WOUND_BURN,
+				!strcmp (m->name, "progs/missile.mdl"));
 		projectiles[i].model = m;
 		if (m)
 			VectorCopy (e->v.origin, projectiles[i].origin);
@@ -6154,6 +6199,29 @@ static void LooseFrom (ragdoll_t *r, int part)
 			LooseFrom (r, r->profile->joints[j].distal);
 }
 
+// LiquidHold's water drag has a constant term and a term proportional
+// to speed. Weight only the latter by the box's projected area relative
+// to its mean over all orientations (one quarter of its surface area).
+static float WaterDragSpeed (const vec3_t velocity, const vec3_t half, float m[3][3])
+{
+	float area[3], mean, projected = 0;
+	float speed = sqrtf (DotProduct (velocity, velocity));
+	int i;
+
+	if (speed < 0.001f)
+		return speed;
+	area[0] = half[1] * half[2];
+	area[1] = half[0] * half[2];
+	area[2] = half[0] * half[1];
+	mean = 0.5f * (area[0] + area[1] + area[2]);
+	if (mean <= 0)
+		return speed;
+	for (i = 0; i < 3; i++)
+		projected += area[i] * fabsf (velocity[0] * m[0][i]
+			+ velocity[1] * m[1][i] + velocity[2] * m[2][i]);
+	return Clamp (projected / mean, 0.55f * speed, 1.55f * speed);
+}
+
 static void Rag_Liquids (ragdoll_t *r, float dt)
 {
 	liquidhold_t	h;
@@ -6276,7 +6344,16 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			// the liquid holds it as far as it's in it: as much of its
 			// weight as of the liquid it keeps out, and its thickness on as
 			// much of it
-			under = (top - low) / (2 * reach[2] * scale);
+			// Sample only for buoyancy. Keep crossings and displaced
+			// volume tied to the map surface to avoid feedback.
+			vec3_t flow;
+			float level = top;
+			if (R_LiquidMedium (in) == CONTENTS_WATER && top - low < 2 * reach[2] * scale + 4)
+			{
+				VectorSet (p, pos[0], pos[1], top);
+				level += R_LiquidWaveOffset (p);
+			}
+			under = fmaxf (0, level - low) / (2 * reach[2] * scale);
 			if (under > 1)
 				under = 1;
 
@@ -6284,7 +6361,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			if (in != CONTENTS_SLIME && in != CONTENTS_LAVA)
 			{
 				density = BODY_DROWNED;
-				if (!r->swims)
+				if (!r->swims && !r->gibbed)
 				{	// air caught in the body, then lost, bubbling out of it
 					if (!r->waterentry)
 						r->waterentry = cl.time;
@@ -6301,7 +6378,21 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 					}
 				}
 			}
-			LiquidHold (in, size, density, Length (lin), Length (ang), &h);
+			R_LocalCurrent (pos, in, false, flow);
+			if (R_LiquidMedium (contents) == CONTENTS_WATER)
+			{
+				// The launch already accounts for the blast that broke it.
+				if (cl_corpsedamage.value && (!r->gibbed || cl.time - r->gibtime > 0.5)
+					&& R_WaterPressure (pos, lin, dt,
+					0.55f * cl_corpseblastpush.value * under))
+					WakeBody (r);
+			}
+			// Drag and wake strength depend on motion through the water.
+			VectorSubtract (lin, flow, lin);
+			if (i == core && R_LiquidMedium (contents) == CONTENTS_WATER)
+				R_SubmergedWake (pos, lin, top, size, dt);
+			LiquidHold (in, size, density, R_LiquidMedium (in) == CONTENTS_WATER
+				? WaterDragSpeed (lin, r->half[i], m) : Length (lin), Length (ang), &h);
 			g = 1 + (h.gravity - 1) * under;
 			// eaten from the inside, it's ever less for the liquid to hold:
 			// it rides the surface until it's mostly gone, then goes under
@@ -6311,7 +6402,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 				g += (1 - g) * min (1.0f, (r->burn - 0.7f) / 0.2f);
 			x = h.drag * under * dt;
 			e = expf (-x);
-			VectorScale (lin, e, lin);
+			VectorMA (flow, e, lin, lin);
 			VectorScale (ang, expf (-h.spin * under * dt), ang);
 			PHYS_SetVelocity (r->body[i], lin, ang);
 			// the drag takes the motion each frame after the step, which
@@ -6335,6 +6426,18 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			}
 			if (i == core && EatsAt (in))
 				coreeaten = true;
+		}
+		// Let contacts carry a fast slide, then regain grip near rest.
+		// Separate thresholds avoid switching back and forth on a slope.
+		{
+			float slideSpeed = r->wetslide[i] ? 6 : 16;
+			int sliding = R_LiquidMedium (in) == CONTENTS_WATER
+				&& lin[0]*lin[0] + lin[1]*lin[1] > slideSpeed * slideSpeed;
+			if (sliding != r->wetslide[i])
+			{
+				PHYS_SetWetSliding (r->body[i], sliding);
+				r->wetslide[i] = sliding;
+			}
 		}
 		if (fabs (g - r->lastgravity[i]) > 0.02f)
 		{
@@ -6485,6 +6588,55 @@ static void FlankRoll (ragdoll_t *r, float dt)
 	}
 }
 
+// A released weapon displaces water but is denser than it. Sample its
+// oriented box so a long gun entering muzzle first slows progressively.
+static void WeaponWater (ragweapon_t *w, float dt)
+{
+	vec3_t pos, bottom, lin, ang, flow;
+	float q[4], m[3][3], radius, share, size, drag;
+	int contents;
+	liquidhold_t h;
+
+	PHYS_GetTransform (w->body, pos, q);
+	QuatToMat (q, m);
+	radius = fabsf (m[2][0]) * w->half[0] + fabsf (m[2][1]) * w->half[1]
+		+ fabsf (m[2][2]) * w->half[2];
+	radius = fmaxf (radius, 0.25f);
+	VectorCopy (pos, bottom);
+	bottom[2] -= radius;
+	contents = Mod_PointInLeaf (bottom, cl.worldmodel)->contents;
+	if (R_LiquidMedium (contents) != CONTENTS_WATER)
+	{
+		// The bottom can be just inside the bed on a contact.
+		contents = Mod_PointInLeaf (pos, cl.worldmodel)->contents;
+		if (R_LiquidMedium (contents) != CONTENTS_WATER)
+		{
+			if (w->wet)
+				PHYS_SetGravityFactor (w->body, 1);
+			w->wet = false;
+			return;
+		}
+		VectorCopy (pos, bottom);
+	}
+	PHYS_GetVelocity (w->body, lin, ang);
+	if (cl_corpsedamage.value && R_WaterPressure (pos, lin, dt, 0.55f))
+		PHYS_Wake (w->body);
+	else if (w->wet && !PHYS_IsActive (w->body))
+		return;
+
+	share = Clamp ((R_LiquidTop (bottom) - pos[2] + radius) / (2 * radius), 0, 1);
+	size = 2 * cbrtf (w->half[0] * w->half[1] * w->half[2]);
+	R_LocalCurrent (bottom, contents, false, flow);
+	VectorSubtract (lin, flow, lin);
+	LiquidHold (contents, size, 1800, WaterDragSpeed (lin, w->half, m), Length (ang), &h);
+	drag = expf (-h.drag * share * dt);
+	VectorMA (flow, drag, lin, lin);
+	VectorScale (ang, expf (-h.spin * share * dt), ang);
+	PHYS_SetGravityFactor (w->body, 1 + (h.gravity - 1) * share);
+	PHYS_SetVelocity (w->body, lin, ang);
+	w->wet = true;
+}
+
 /*
 ================
 Rag_Pieces
@@ -6493,7 +6645,7 @@ Weapons leave their hands when due; weapons and fragments that have had
 their time go
 ================
 */
-static void Rag_Pieces (ragdoll_t *r)
+static void Rag_Pieces (ragdoll_t *r, float dt)
 {
 	ragweapon_t	*w;
 	int			i, j, frag;
@@ -6513,6 +6665,8 @@ static void Rag_Pieces (ragdoll_t *r)
 			w->body = -1;
 			w->gone = true;
 		}
+		if (w->body >= 0)
+			WeaponWater (w, dt);
 	}
 
 	if (!r->gibbed)
@@ -6786,7 +6940,7 @@ void Rag_Update (float dt)
 			continue;
 		}
 
-		Rag_Pieces (r);
+		Rag_Pieces (r, dt);
 		Rag_Bleed (r, dt);
 		Rag_Liquids (r, dt);
 		if (r->swims && !r->resting)
@@ -8271,7 +8425,7 @@ static void Rag_Test_f (void)
 	{
 		AngleVectors (r_refdef.viewangles, forward, right, up);
 		VectorMA (r_refdef.vieworg, 2048, forward, end);
-		Rag_Shot (r_refdef.vieworg, end, Cmd_Argc () > 2 ? Q_atof (Cmd_Argv (2)) : 4, WOUND_PELLET);
+		Rag_Shot (r_refdef.vieworg, end, Cmd_Argc () > 2 ? Q_atof (Cmd_Argv (2)) : 4, WOUND_PELLET, false);
 		return;
 	}
 	damage = Cmd_Argc () > 2 ? Q_atof (Cmd_Argv (2)) : 120;

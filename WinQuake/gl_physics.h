@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for submerged contact friction.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -67,6 +68,7 @@ void	PHYS_GetVelocity (int body, float linear[3], float angular[3]);
 void	PHYS_AddImpulse (int body, const float impulse[3], const float point[3]);
 void	PHYS_AddForce (int body, const float force[3]);
 void	PHYS_SetGravityFactor (int body, float factor);
+void	PHYS_SetWetSliding (int body, int sliding);
 void	PHYS_SetRestitution (int body, float restitution);
 int		PHYS_IsActive (int body);
 void	PHYS_Wake (int body);

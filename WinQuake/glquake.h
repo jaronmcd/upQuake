@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -409,7 +409,9 @@ static inline int R_LiquidMedium (int c)
 {
 	return c <= CONTENTS_CURRENT_0 && c >= CONTENTS_CURRENT_DOWN ? CONTENTS_WATER : c;
 }
+qboolean R_MapCurrent (int contents, vec3_t flow);
 void R_WaterCurrent (int contents, vec3_t flow);
+void R_LocalCurrent (vec3_t pos, int contents, qboolean ambient, vec3_t flow);
 #define WATER_CASTERS 4
 int R_WaterCasters (float spheres[WATER_CASTERS][4]);
 void R_LiquidFxDraw (qboolean inliquid, float *fog);
@@ -424,6 +426,9 @@ void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning);
 void R_WaterBolt (vec3_t p);
 void R_LiquidExplosion (vec3_t org, qboolean quad, qboolean shock);
 qboolean R_WaterBlastAt (vec3_t at, vec3_t origin);
+qboolean R_WaterPressure (vec3_t pos, vec3_t velocity, float dt, float response);
+void R_WaterGibBubbles (vec3_t pos);
+void R_SubmergedWake (vec3_t pos, vec3_t velocity, float top, float size, float dt);
 void R_WaterBlastParticles (vec3_t org, qboolean quad);
 qboolean R_LiquidSound (int entnum, int channel, sfx_t *sfx);	// the server's splash, made here instead
 qboolean R_LiquidBlood (vec3_t org, vec3_t dir, int color, int count);
@@ -535,6 +540,7 @@ const float *R_LiquidSimPlace (int body, GLuint *tex);
 int R_LiquidSimMesh (int surf, float **verts);
 void R_LiquidDisturb (vec3_t org, float height, float size, float time);
 void R_LiquidPush (vec3_t org, vec3_t vel, float size, float depth, float frametime);
+float R_LiquidWaveOffset (vec3_t surface);
 void R_LiquidPress (vec3_t org, float volume, float size, int key);
 
 // liquids seen through, with waves, and the view from inside them (gl_liquid.c)
@@ -556,7 +562,21 @@ qboolean R_WaterLightBake (void);
 qboolean R_WaterLightFrame (void);
 const float *R_WaterLightAt (const vec3_t p);
 GLuint R_WaterLightField (float *from, float *per, float *scatter);
-#define	WATERLIGHT_STEPS	12		// along each view ray through the water
+// Rendering budgets only. Gameplay and CPU wave queries use the same
+// inputs at every quality level.
+enum {WATER_LOW, WATER_MEDIUM, WATER_HIGH, WATER_ULTRA};
+extern cvar_t r_waterquality;
+static inline int R_WaterQuality (void)
+{
+	float v = r_waterquality.value;
+	return v <= 0.5f ? WATER_LOW : v <= 1.5f ? WATER_MEDIUM : v <= 2.5f ? WATER_HIGH : WATER_ULTRA;
+}
+
+static inline int R_WaterLightSteps (void)
+{
+	static const int samples[] = {0, 6, 12, 20};
+	return samples[R_WaterQuality ()];
+}
 
 // gl_waterblood.c
 extern cvar_t	r_waterblood;

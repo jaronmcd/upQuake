@@ -3,6 +3,7 @@ Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
 Modified 2026-12-18 for enhanced lighting.
+Modified 2026-12-20 for underwater visibility and water quality.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -2311,7 +2312,7 @@ void GLSL_SetWaterline (float z, const float *shore, const float *sim, GLuint si
 		&& sim == current_sim && (!sim || simtex == current_simtex)))
 		return;
 	qglUniform3f (world_program->u_waterline, z, shore ? shore[4] : 0,
-		!line && shore ? fminf (2, fmaxf (0, ENHANCED (r_caustics))) : 0);
+		!line && shore && R_WaterQuality () >= WATER_HIGH ? fminf (2, fmaxf (0, ENHANCED (r_caustics))) : 0);
 	if (line != current_line)
 	{
 		if (line)
@@ -3140,7 +3141,7 @@ viewport (x, y, width, height).
 // The light in the water (gl_waterlight.c): each cell's light in RGB and
 // how much of it is water in alpha, over a field from lightfrom, lightper
 // one over its size.  WaterLight steps along a view ray from p, len units
-// through the water, as far as 576, in steps of about 48 (so a short way
+// through the water, as far as 576, in quality-dependent steps (a short way
 // takes few), at most lightsteps of them (0: there's no light in it),
 // adding up the light the water scatters toward the eye at each, as much of
 // it as gets back through the murk (extinct, per unit) in front of it;
@@ -3171,7 +3172,7 @@ viewport (x, y, width, height).
 	"	float through = 1.0;\n" \
 	"	len = min (len, 576.0);\n" \
 	"	extinct = max (extinct, 0.00001);\n" /* clear water still holds its light */ \
-	"	float n = ceil (len / 48.0), step = len / max (n, 1.0);\n" \
+	"	float n = ceil (len * float (lightsteps) / 576.0), step = len / max (n, 1.0);\n" \
 	"	bool entered = false;\n" \
 	"	for (int i = 0 ; i < lightsteps ; i++)\n" \
 	"	{\n" \
@@ -3417,7 +3418,7 @@ static const char *liquid_fragment_source =
 	"uniform vec4 motion;\n"		// Quake's warp, always going; how much its waves show; how much it stirs of its own; how much it breaks white
 	"uniform float shorefoam;\n"	// how much foam where it meets the shore (r_shorefoam)
 	// The eight nearest impact rings, matching LIQUID_DRAW_RINGS.
-	"uniform int foamCount, liquidContents;\n"
+	"uniform int foamCount, liquidContents, waterQuality;\n"
 	"uniform vec4 foamPos[8], foamShape[8];\n"
 	"uniform vec4 body;\n"			// the long way across its body (the world's x and y), how far along that and across
 	"uniform vec4 texaxes;\n"		// its texture's s and t along the world's x and y
@@ -3707,15 +3708,19 @@ static const char *liquid_fragment_source =
 	"		vec3 rdir = reflect (-v, nw);\n"
 	// Fade fine ripples before their wavelength falls below a few pixels.
 	"		vec3 reflected = rdir;\n"
-	"		if (waterDepth >= 0.0)\n"
+	"		if (waterDepth >= 0.0 && waterQuality >= 2)\n"
 	"		{\n"
 	"			float detail = 1.0 - smoothstep (1.0, 4.0, max (length (dpx), length (dpy)));\n"
 	"			vec2 grad = LiquidNoise ((wpos.xy + carry) * 0.12 + time * vec2 (0.26, -0.19)).yz;\n"
+	"			if (waterQuality == 3)\n"
+	"				grad += 0.38 * LiquidNoise ((wpos.xy + carry) * 0.24 + time * vec2 (-0.31, 0.23)).yz\n"
+	"					* (1.0 - smoothstep (0.5, 2.0, max (length (dpx), length (dpy))));\n"
 	"			vec3 micro = normalize (nw - vec3 (grad, 0.0) * ((0.017 * waves + 0.22 * wake) * detail));\n"
 	"			reflected = reflect (-v, micro);\n"
 	"		}\n"
 	"		float roughness = 1.0 + 1.5 * min (1.0, stir * motion.y + wake);\n"
-	"		vec4 m = Mirror (wpos, reflected, roughness);\n"
+	"		vec4 m = vec4 (0.0);\n"
+	"		if (waterQuality >= 2 || waterDepth < 0.0) m = Mirror (wpos, reflected, roughness);\n"
 	"		c += mix (surf, m.rgb, m.a) * (mirror * fres);\n"
 	// The march holds the way it mirrors, and from that and the view the
 	// surface's slope is had again here, rather than held through the
@@ -3853,8 +3858,15 @@ static const char *underwater_fragment_source =
 	"	vec2 at = (w * 2.0 - 1.0) * tanhalf;\n"
 	"	float d = EyeDepth (texture2D (scenedepth, w).r) * length (vec3 (at, 1.0));\n"
 	"	vec3 dir = normalize (viewforward + viewright * at.x + viewup * at.y);\n"
-	"	c = WaterTint (c, murk.rgb, waterDepth + max (-dir.z, 0.0) * d, d);\n"
-	"	c = mix (murk.rgb, c, LiquidTransmission (d, murk.a));\n"
+	// The average submerged depth along the ray controls haze. Use the
+	// far end for light loss so looking up still reveals the surface.
+	"	float target = max (0.0, waterDepth - dir.z * d);\n"
+	"	float meanDepth = 0.5 * (max (0.0, waterDepth) + target);\n"
+	"	float deep = waterDepth < 0.0 ? 0.0 : 1.0 - exp (-meanDepth / 192.0);\n"
+	"	float dim = waterDepth < 0.0 ? 0.0 : 1.0 - exp (-target / 192.0);\n"
+	"	c = WaterTint (c, murk.rgb, target, d);\n"
+	"	c *= 1.0 - 0.32 * dim * smoothstep (0.0, 48.0, d);\n"
+	"	c = mix (murk.rgb * (1.0 - 0.35 * deep), c, LiquidTransmission (d, murk.a * (1.0 + 0.45 * deep)));\n"
 	"	if (lightsteps > 0)\n"
 	"	{\n"
 	"		vec3 hue = murk.rgb / max (max (murk.r, murk.g), max (murk.b, 0.001));\n"
@@ -4063,7 +4075,7 @@ typedef struct
 	GLint	u_paint;
 	GLint	u_boxmin, u_boxmax;
 	GLint	u_waves, u_shorefoam, u_waterpixels, u_waterdepth;
-	GLint	u_foamcount, u_foampos, u_foamshape, u_contents;
+	GLint	u_waterquality, u_foamcount, u_foampos, u_foamshape, u_contents;
 	GLint	u_casters, u_castercount;
 	GLint	u_top, u_stir, u_strength, u_simplace, u_pixellight, u_openplace, u_cutaway;
 	GLint	u_lightfrom, u_lightper, u_lightsteps, u_scatter, u_viewforward, u_viewright, u_viewup;
@@ -4177,6 +4189,7 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_portal = qglGetUniformLocation (prog->program, "portal");
 	prog->u_waves = qglGetUniformLocation (prog->program, "waves");
 	prog->u_shorefoam = qglGetUniformLocation (prog->program, "shorefoam");
+	prog->u_waterquality = qglGetUniformLocation (prog->program, "waterQuality");
 	prog->u_waterdepth = qglGetUniformLocation (prog->program, "waterDepth");
 	prog->u_waterpixels = qglGetUniformLocation (prog->program, "waterpixels");
 	prog->u_foamcount = qglGetUniformLocation (prog->program, "foamCount");
@@ -4243,8 +4256,10 @@ void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye,
 	qglUniform1f (p->u_under, under ? 1.0 : 0.0);
 	qglUniform3f (p->u_fog, fog[0], fog[1], fog[2]);
 	qglUniform1f (p->u_waves, LiquidWaves ());
-	qglUniform1f (p->u_shorefoam, ENHANCED (r_shorefoam) < 0 ? 0 : ENHANCED (r_shorefoam) > 2 ? 2 : ENHANCED (r_shorefoam));
-	foamcount = under ? 0 : R_LiquidFoamRings (eye, foampos, foamshape);
+	qglUniform1i (p->u_waterquality, R_WaterQuality ());
+	qglUniform1f (p->u_shorefoam, R_WaterQuality () == WATER_LOW ? 0 :
+		fminf (2, fmaxf (0, ENHANCED (r_shorefoam))));
+	foamcount = under || R_WaterQuality () == WATER_LOW ? 0 : R_LiquidFoamRings (eye, foampos, foamshape);
 	qglUniform1i (p->u_foamcount, foamcount);
 	if (foamcount)
 	{

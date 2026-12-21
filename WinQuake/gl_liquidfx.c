@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for player wakes and entry waves.
 Modified 2026-12-16 and 2026-12-17 for wakes, currents, sediment and wet models.
 
 This program is free software; you can redistribute it and/or
@@ -93,21 +94,30 @@ WHERE
 =============================================================================
 */
 
-// A tagged current takes precedence over the slow background drift.
-// Blood and particles share the same velocity, in world units per second.
+// Only explicit map currents carry solid objects. The background drift
+// used by particles must not keep resting bodies in motion.
+qboolean R_MapCurrent (int contents, vec3_t flow)
+{
+	static const vec3_t currents[] = {
+		{24, 0, 0}, {0, 24, 0}, {-24, 0, 0}, {0, -24, 0}, {0, 0, 24}, {0, 0, -24}
+	};
+
+	if (contents > CONTENTS_CURRENT_0 || contents < CONTENTS_CURRENT_DOWN)
+	{
+		flow[0] = flow[1] = flow[2] = 0;
+		return false;
+	}
+	VectorCopy (currents[CONTENTS_CURRENT_0 - contents], flow);
+	return true;
+}
+
 void R_WaterCurrent (int contents, vec3_t flow)
 {
 	static int frame = -1;
 	static vec3_t drift;
-	static const int sides[] = {1, 3, 0, 2, 5, 4};
 
-	if (contents <= CONTENTS_CURRENT_0 && contents >= CONTENTS_CURRENT_DOWN)
-	{
-		int side = sides[CONTENTS_CURRENT_0 - contents];
-		VectorCopy (vec3_origin, flow);
-		flow[side >> 1] = (side & 1) ? 24 : -24;
+	if (R_MapCurrent (contents, flow))
 		return;
-	}
 	if (frame != r_framecount)
 	{
 		frame = r_framecount;
@@ -719,7 +729,7 @@ reach as much higher again, as much more spray, and air carried as
 much deeper
 ===============
 */
-typedef enum {SPLASH_STRUCK, SPLASH_IN, SPLASH_BODY, SPLASH_OUT} splash_t;
+typedef enum {SPLASH_STRUCK, SPLASH_IN, SPLASH_BODY, SPLASH_OUT, SPLASH_SURFACE} splash_t;
 
 // how much a liquid breaks up, struck by a thing size units across going
 // speed units a second: by how far it goes its own way against its
@@ -758,11 +768,11 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 	// lava, which only gives a few gobs
 	thin = BreaksUp (contents, 12, 150 + 450 * strength);
 
-	// pressed down where it went in (or broke out), the harder the deeper
+	// A rising swimmer draws a crest up. Other impacts press down, deeper
 	// and wider, and the thicker the liquid the slower; what falls out of
 	// liquid hanging over air draws its underside down after it, as what
 	// falls in at its top presses that down, so the two go together
-	R_LiquidDisturb (org, -(0.4 + 1.2 * strength) * fall * displacement * (way < 0 && how == SPLASH_OUT ? -1 : 1),
+	R_LiquidDisturb (org, -(0.4 + 1.2 * strength) * fall * displacement * (how == SPLASH_SURFACE || (way < 0 && how == SPLASH_OUT) ? -1 : 1),
 		(4 + 6 * strength) * grow * displacement, 0.06 + 0.25 * (1 - thin));
 	LiquidFoam (org, contents, (5 + 10 * strength) * grow, 0.3f + 0.55f * strength);
 	// what's carried in, and what's thrown out: water's in the air round
@@ -811,7 +821,9 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 		f->vel[1] = Crandom () * 40 * (0.4 + strength) * (0.4 + 0.6 * thin) * grow;
 		rise = (60 + Random () * 140) * (0.5 + 0.5 * (strength > 1 ? 1 : strength)) * (0.4 + 0.6 * thin) * grow;
 		f->vel[2] = rise * way;
-		if (dir)
+		if (dir && how == SPLASH_BODY)
+			VectorMA (f->vel, rise * 0.55f, dir, f->vel);
+		else if (dir)
 		{
 			f->vel[2] *= 0.2f;
 			VectorMA (f->vel, rise, dir, f->vel);
@@ -837,7 +849,9 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 		f->vel[1] = Crandom () * 20 * grow;
 		rise = (20 + Random () * 30 * strength) * grow;
 		f->vel[2] = rise * way;
-		if (dir)
+		if (dir && how == SPLASH_BODY)
+			VectorMA (f->vel, rise * 0.55f, dir, f->vel);
+		else if (dir)
 		{
 			f->vel[2] *= 0.2f;
 			VectorMA (f->vel, rise * 1.5f, dir, f->vel);
@@ -1119,6 +1133,12 @@ static void Burst (vec3_t start, int contents, float share, float spread, float 
 		f->burst = burst;
 		lead = false;
 	}
+}
+
+void R_WaterGibBubbles (vec3_t pos)
+{
+	if (ENHANCED (r_liquids) && ENHANCED (r_splashes))
+		Burst (pos, CONTENTS_WATER, 0.25f, 0.6f, 0);
 }
 
 static void Boil (vec3_t top, float share)
@@ -1967,7 +1987,7 @@ qboolean R_WaterBlastAt (vec3_t at, vec3_t origin)
 	return Contents (origin) == CONTENTS_WATER;
 }
 
-// Track recent blasts until their pressure has reached nearby bubbles.
+// Track recent blasts until their pressure has reached nearby objects.
 #define WATER_SHOCKS 3
 #define WATER_SHOCK_SPEED 500.0
 #define WATER_SHOCK_RADIUS 10.0
@@ -1987,9 +2007,9 @@ static qboolean WaterPath (vec3_t from, vec3_t to)
 	return !trace.inopen && !trace.startsolid && trace.fraction == 1;
 }
 
-// Test both ends of the step so a moving bubble gets one kick as the
+// Test both ends of the step so a moving object gets one kick as the
 // front overtakes it. Only trace through the world on an actual crossing.
-static void PushBubble (vec3_t from, vec3_t to, double previousTime, vec3_t velocity)
+static void PushInWater (vec3_t from, vec3_t to, double previousTime, vec3_t velocity)
 {
 	unsigned i;
 
@@ -2022,6 +2042,53 @@ static void PushBubble (vec3_t from, vec3_t to, double previousTime, vec3_t velo
 			continue;
 		k = 1 - distance / shocks[i].reach;
 		VectorMA (velocity, shocks[i].strength * k * k / distance, delta, velocity);
+	}
+}
+
+// Entrained water carries a fraction of the bubble impulse into solids.
+qboolean R_WaterPressure (vec3_t pos, vec3_t velocity, float dt, float response)
+{
+	vec3_t previous, kick = {0, 0, 0};
+
+	if (!nextshock || dt <= 0 || response <= 0 || !ENHANCED (r_splashes)
+		|| !ENHANCED (r_liquids) || cl.time <= cl.oldtime)
+		return false;
+	VectorMA (pos, -dt, velocity, previous);
+	PushInWater (previous, pos, cl.oldtime, kick);
+	if (DotProduct (kick, kick) < 0.01f)
+		return false;
+	VectorMA (velocity, response, kick, velocity);
+	return true;
+}
+
+// The trunk drives one wake per body. Deep motion still sheds bubbles.
+void R_SubmergedWake (vec3_t pos, vec3_t velocity, float top, float size, float dt)
+{
+	vec3_t surface;
+	float speed = Length (velocity);
+	float depth = top - pos[2] - size * 0.5f;
+	fx_t *f;
+
+	if (dt <= 0 || speed < 45 || depth <= 0 || !ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+		return;
+	if (depth < 64)
+	{
+		float width = Within (6, size, 32);
+		VectorCopy (pos, surface);
+		surface[2] = top;
+		R_LiquidPush (surface, velocity, width, depth, dt);
+		if (fabsf (velocity[2]) > 30)
+		{
+			// A sinking trunk draws down the surface, a rising one lifts it.
+			float lift = Within (-180, velocity[2], 180) * (1 - depth / 64);
+			R_LiquidDisturb (surface, lift * 0.08f * fminf (dt, 0.05f), width, dt);
+		}
+	}
+	if (WaterRandom () < fminf (12, (speed - 45) / 10) * dt)
+	{
+		f = Bubble (pos, 0.8f, LightAt (pos));
+		if (f)
+			VectorScale (velocity, 0.18f, f->impulse);
 	}
 }
 
@@ -2082,7 +2149,7 @@ void R_MoveWaterParticle (particle_t *p, float dt)
 	int j;
 
 	VectorCopy (p->org, from);
-	R_WaterCurrent (contents, flow);
+	R_LocalCurrent (p->org, contents, true, flow);
 	flow[2] += p->ramp;
 	for (j=0 ; j<3 ; j++)
 	{
@@ -2094,7 +2161,7 @@ void R_MoveWaterParticle (particle_t *p, float dt)
 	if (contents == CONTENTS_WATER)
 	{
 		if (p->type == pt_waterbubble)
-			PushBubble (from, p->org, cl.oldtime, p->vel);
+			PushInWater (from, p->org, cl.oldtime, p->vel);
 		return;
 	}
 	// Sample the cluster of pops so it cannot crowd out larger rings.
@@ -2526,6 +2593,15 @@ static void BodyBox (entity_t *ent, vec3_t mins, vec3_t maxs)
 	}
 }
 
+// Taper the contact at both ends of the player hull. The moving body
+// presses down on entry and unloads the surface as it rises out.
+static float PlayerPressDepth (float feet, float head, float vz)
+{
+	float t = Within (0, fminf (feet, head) / 12, 1);
+	float stroke = Within (-1, vz / 240, 1);
+	return 8 * t * t * (3 - 2 * t) * (1 - 0.8f * stroke);
+}
+
 // An animated body, a gib or a pickup still displaces the surface at rest.
 static void PressEntity (entity_t *ent, int index)
 {
@@ -2540,7 +2616,16 @@ static void PressEntity (entity_t *ent, int index)
 	{
 		if (!IsBody (ent) && !(m->flags & (EF_GIB | EF_ZOMGIB | EF_ROTATE)) && strcmp (m->name, "progs/backpack.mdl"))
 			return;
-		BodyBox (ent, mins, maxs);
+		if (index <= cl.maxclients)
+		{
+			// The player hull stays fixed as breathing and weapon poses change.
+			mins[0] = mins[1] = -16;
+			maxs[0] = maxs[1] = 16;
+			mins[2] = -24;
+			maxs[2] = 32;
+		}
+		else
+			BodyBox (ent, mins, maxs);
 	}
 	else if (m->type == mod_brush && !strncmp (m->name, "maps/b_", 7))
 	{
@@ -2571,6 +2656,18 @@ static void PressEntity (entity_t *ent, int index)
 	Crossing (lo, hi, surface);
 	width = fminf (48, sqrtf (fmaxf (1, (maxs[0] - mins[0]) * (maxs[1] - mins[1]))));
 	depth = fminf (0.25f * width, fabsf (surface[2] - (IsLiquid (bottom) ? lo[2] : hi[2])));
+	if (index <= cl.maxclients && bottom == CONTENTS_WATER)
+	{
+		float vz = 0;
+		if (lastvalid[index] && fxframetime > 0)
+		{
+			vec3_t delta;
+			VectorSubtract (ent->origin, lastorg[index], delta);
+			if (DotProduct (delta, delta) <= 128 * 128)
+				vz = delta[2] / fxframetime;
+		}
+		depth = PlayerPressDepth (surface[2] - lo[2], hi[2] - surface[2], vz);
+	}
 	R_LiquidPress (surface, 0.16f * width * width * depth, width, -index);
 	if (index <= cl.maxclients && bottom == CONTENTS_WATER)
 	{
@@ -2701,7 +2798,7 @@ static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, qboolean pla
 	R_LiquidPush (surface, vel, 16 * scale, depth, frametime);
 	if (depth >= 16 || cl.time - *laststride < 0.35 - (speed > 200 ? 0.15 : 0))
 		return;
-	if (body && !player && Contents (feet) == CONTENTS_WATER)
+	if (body && Contents (feet) == CONTENTS_WATER)
 		SwimWake (surface, vel, speed, depth, scale);
 	*laststride = cl.time;
 	if (depth > 0)
@@ -2813,9 +2910,21 @@ static void EntityCrossings (float frametime)
 					VectorScale (move, 1 / dist, p);
 					SplashAlong (cross, c0, strength, fall, SPLASH_OUT, p, 1);
 				}
+				else if (i <= cl.maxclients && c0 == CONTENTS_WATER && c1 == CONTENTS_EMPTY
+					&& into < -10 && !Rag_DeadStandsIn (i))
+					Splash (cross, c0, strength, fall, SPLASH_SURFACE);
 				else if (c1 == CONTENTS_WATER && into > 0 && IsBody (ent) && !Rag_DeadStandsIn (i))
-					// Scale the wave without increasing the number of drops.
-					SplashAlong (cross, c1, strength, fall, SPLASH_BODY, NULL, fminf (1.8f, fmaxf (1, ent->model->radius / 48)));
+				{
+					// Widen the displaced patch on hard entries without
+					// increasing the number of drops or the maximum wave.
+					float size = fmaxf (1, ent->model->radius / 48);
+					float impact = Within (0, (into - FALL_HARD) / (float)(FALL_HURTS - FALL_HARD), 1);
+					// Carry horizontal momentum into the spray, preserving lift.
+					VectorScale (move, 1 / dist, p);
+					p[2] = 0;
+					SplashAlong (cross, c1, strength, fall, SPLASH_BODY, p,
+						fminf (1.8f, size + 0.25f * impact));
+				}
 				else
 					Splash (cross, IsLiquid (c1) ? c1 : c0, strength, fall, IsLiquid (c1) ? SPLASH_IN : SPLASH_OUT);
 				lastsplash[i] = cl.time;
@@ -3414,7 +3523,7 @@ static void MoveFx (float frametime, double previousTime)
 		if ((f->type == FX_SEDIMENT || f->type == FX_BUBBLE) && R_LiquidMedium (f->medium) == CONTENTS_WATER)
 		{
 			vec3_t flow;
-			R_WaterCurrent (f->medium, flow);
+			R_LocalCurrent (f->org, f->medium, true, flow);
 			VectorAdd (flow, f->impulse, flow);
 			VectorMA (f->org, frametime, flow, f->org);
 			VectorScale (f->impulse, 1 / (1 + 6 * frametime), f->impulse);
@@ -3428,7 +3537,7 @@ static void MoveFx (float frametime, double previousTime)
 		if (f->type == FX_BUBBLE)
 		{
 			if (contents == CONTENTS_WATER)
-				PushBubble (previous, f->org, previousTime, f->impulse);
+				PushInWater (previous, f->org, previousTime, f->impulse);
 			if (IsLiquid (contents) && cl.time >= f->relight)
 				BubbleShade (f, contents, contents == CONTENTS_LAVA ? 1 : LightAt (f->org));
 			else if (f->inliquid && contents == CONTENTS_EMPTY)

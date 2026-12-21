@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13.
+2026-12-09, 2026-12-13, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1396,7 +1396,7 @@ Pick a vector for the player to shoot along
 vector aim(entity, missilespeed)
 =============
 */
-cvar_t	sv_aim = {"sv_aim", "0.93"};
+cvar_t	sv_aim = {"sv_aim", "1"};
 void PF_aim (void)
 {
 	edict_t	*ent, *check, *bestent;
@@ -1408,6 +1408,16 @@ void PF_aim (void)
 	
 	ent = G_EDICT(OFS_PARM0);
 	speed = G_FLOAT(OFS_PARM1);
+
+	// Manual aim skips both the trace and the target search.
+	if (sv_aim.value >= 1)
+	{
+		VectorCopy (pr_global_struct->v_forward, G_VECTOR(OFS_RETURN));
+#ifdef GLQUAKE
+		Rag_PlayerAim (NUM_FOR_EDICT (ent), G_VECTOR(OFS_RETURN));
+#endif
+		return;
+	}
 
 	VectorCopy (ent->v.origin, start);
 	start[2] += 20;
