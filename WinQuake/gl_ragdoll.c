@@ -184,7 +184,7 @@ typedef struct
 	vec3_t		startpos;		// its box in the captured pose
 	float		startrot[3][3];
 	vec3_t		half;
-	qboolean	gone;
+	qboolean	gone, wet;
 } ragweapon_t;
 
 typedef struct
@@ -6551,6 +6551,55 @@ static void FlankRoll (ragdoll_t *r, float dt)
 	}
 }
 
+// A released weapon displaces water but is denser than it. Sample its
+// oriented box so a long gun entering muzzle first slows progressively.
+static void WeaponWater (ragweapon_t *w, float dt)
+{
+	vec3_t pos, bottom, lin, ang, flow;
+	float q[4], m[3][3], radius, share, size, drag;
+	int contents;
+	liquidhold_t h;
+
+	PHYS_GetTransform (w->body, pos, q);
+	QuatToMat (q, m);
+	radius = fabsf (m[2][0]) * w->half[0] + fabsf (m[2][1]) * w->half[1]
+		+ fabsf (m[2][2]) * w->half[2];
+	radius = fmaxf (radius, 0.25f);
+	VectorCopy (pos, bottom);
+	bottom[2] -= radius;
+	contents = Mod_PointInLeaf (bottom, cl.worldmodel)->contents;
+	if (R_LiquidMedium (contents) != CONTENTS_WATER)
+	{
+		// The bottom can be just inside the bed on a contact.
+		contents = Mod_PointInLeaf (pos, cl.worldmodel)->contents;
+		if (R_LiquidMedium (contents) != CONTENTS_WATER)
+		{
+			if (w->wet)
+				PHYS_SetGravityFactor (w->body, 1);
+			w->wet = false;
+			return;
+		}
+		VectorCopy (pos, bottom);
+	}
+	PHYS_GetVelocity (w->body, lin, ang);
+	if (cl_corpsedamage.value && R_WaterPressure (pos, lin, dt, 0.55f))
+		PHYS_Wake (w->body);
+	else if (w->wet && !PHYS_IsActive (w->body))
+		return;
+
+	share = Clamp ((R_LiquidTop (bottom) - pos[2] + radius) / (2 * radius), 0, 1);
+	size = 2 * cbrtf (w->half[0] * w->half[1] * w->half[2]);
+	R_MapCurrent (contents, flow);
+	VectorSubtract (lin, flow, lin);
+	LiquidHold (contents, size, 1800, Length (lin), Length (ang), &h);
+	drag = expf (-h.drag * share * dt);
+	VectorMA (flow, drag, lin, lin);
+	VectorScale (ang, expf (-h.spin * share * dt), ang);
+	PHYS_SetGravityFactor (w->body, 1 + (h.gravity - 1) * share);
+	PHYS_SetVelocity (w->body, lin, ang);
+	w->wet = true;
+}
+
 /*
 ================
 Rag_Pieces
@@ -6559,7 +6608,7 @@ Weapons leave their hands when due; weapons and fragments that have had
 their time go
 ================
 */
-static void Rag_Pieces (ragdoll_t *r)
+static void Rag_Pieces (ragdoll_t *r, float dt)
 {
 	ragweapon_t	*w;
 	int			i, j, frag;
@@ -6579,6 +6628,8 @@ static void Rag_Pieces (ragdoll_t *r)
 			w->body = -1;
 			w->gone = true;
 		}
+		if (w->body >= 0)
+			WeaponWater (w, dt);
 	}
 
 	if (!r->gibbed)
@@ -6852,7 +6903,7 @@ void Rag_Update (float dt)
 			continue;
 		}
 
-		Rag_Pieces (r);
+		Rag_Pieces (r, dt);
 		Rag_Bleed (r, dt);
 		Rag_Liquids (r, dt);
 		if (r->swims && !r->resting)

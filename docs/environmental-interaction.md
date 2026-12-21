@@ -87,3 +87,9 @@ To reproduce on the original E1M1, enable `developer 1` and god mode, then use `
 ## Map currents
 
 In enhanced mode, a tagged water current pulls ragdolls, fragments, sinking shells and loose nails toward the same 24 units per second flow that carries bubbles. Compare a shell falling in still water with one falling in a horizontal current. The shell should drift downstream as it sinks. The slow background drift of particles in ordinary water leaves solid objects alone. This change does not affect player movement or server projectiles.
+
+## Loose objects in water
+
+With enhanced mode and `sv_liquiddrag 1`, a dropped backpack rises until most of the pack is submerged. Weapons released from ragdolls are denser and sink, slowing as more of the weapon enters the water. Placed weapon pickups keep their map positions.
+
+Underwater radius damage sends a pressure front through water at 500 units per second. A standard 120-damage blast reaches 160 units. It can dislodge dropped packs, grenades and loose body parts. Solid walls and air gaps block the kick. Server motion uses the existing QuakeC radius damage event and adds no damage. Released ragdoll weapons use the client pressure effect with enhanced liquids, splashes and corpse damage enabled.
