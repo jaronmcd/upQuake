@@ -6322,6 +6322,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			// much of it
 			// Sample only for buoyancy. Keep crossings and displaced
 			// volume tied to the map surface to avoid feedback.
+			vec3_t flow;
 			float level = top;
 			if (R_LiquidMedium (in) == CONTENTS_WATER && top - low < 2 * reach[2] * scale + 4)
 			{
@@ -6353,6 +6354,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 					}
 				}
 			}
+			R_MapCurrent (in, flow);
 			if (R_LiquidMedium (contents) == CONTENTS_WATER)
 			{
 				// The launch already accounts for the blast that broke it.
@@ -6360,9 +6362,11 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 					&& R_WaterPressure (pos, lin, dt,
 					0.55f * cl_corpseblastpush.value * under))
 					WakeBody (r);
-				if (i == core)
-					R_SubmergedWake (pos, lin, top, size, dt);
 			}
+			// Drag and wake strength depend on motion through the water.
+			VectorSubtract (lin, flow, lin);
+			if (i == core && R_LiquidMedium (contents) == CONTENTS_WATER)
+				R_SubmergedWake (pos, lin, top, size, dt);
 			LiquidHold (in, size, density, Length (lin), Length (ang), &h);
 			g = 1 + (h.gravity - 1) * under;
 			// eaten from the inside, it's ever less for the liquid to hold:
@@ -6373,7 +6377,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 				g += (1 - g) * min (1.0f, (r->burn - 0.7f) / 0.2f);
 			x = h.drag * under * dt;
 			e = expf (-x);
-			VectorScale (lin, e, lin);
+			VectorMA (flow, e, lin, lin);
 			VectorScale (ang, expf (-h.spin * under * dt), ang);
 			PHYS_SetVelocity (r->body[i], lin, ang);
 			// the drag takes the motion each frame after the step, which

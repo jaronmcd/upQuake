@@ -94,21 +94,30 @@ WHERE
 =============================================================================
 */
 
-// A tagged current takes precedence over the slow background drift.
-// Blood and particles share the same velocity, in world units per second.
+// Only explicit map currents carry solid objects. The background drift
+// used by particles must not keep resting bodies in motion.
+qboolean R_MapCurrent (int contents, vec3_t flow)
+{
+	static const vec3_t currents[] = {
+		{24, 0, 0}, {0, 24, 0}, {-24, 0, 0}, {0, -24, 0}, {0, 0, 24}, {0, 0, -24}
+	};
+
+	if (contents > CONTENTS_CURRENT_0 || contents < CONTENTS_CURRENT_DOWN)
+	{
+		flow[0] = flow[1] = flow[2] = 0;
+		return false;
+	}
+	VectorCopy (currents[CONTENTS_CURRENT_0 - contents], flow);
+	return true;
+}
+
 void R_WaterCurrent (int contents, vec3_t flow)
 {
 	static int frame = -1;
 	static vec3_t drift;
-	static const int sides[] = {1, 3, 0, 2, 5, 4};
 
-	if (contents <= CONTENTS_CURRENT_0 && contents >= CONTENTS_CURRENT_DOWN)
-	{
-		int side = sides[CONTENTS_CURRENT_0 - contents];
-		VectorCopy (vec3_origin, flow);
-		flow[side >> 1] = (side & 1) ? 24 : -24;
+	if (R_MapCurrent (contents, flow))
 		return;
-	}
 	if (frame != r_framecount)
 	{
 		frame = r_framecount;

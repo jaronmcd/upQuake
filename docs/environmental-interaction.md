@@ -83,3 +83,7 @@ A fast submerged torso sheds bubbles. Within 64 units of the surface it drives a
 In a local enhanced game with `cl_ragdolls 1` and `cl_corpsedamage 1`, a rocket crossing a submerged corpse breaks it apart even if the rocket continues to a wall. Nearby blasts accumulate 90 points of damage after distance falloff while the body's center is underwater. Dry blasts still need 90 points in one hit. Fragments sink immediately and ignore extra water pressure for half a second after breakup.
 
 To reproduce on the original E1M1, enable `developer 1` and god mode, then use `sv_setpos 592 928 -320 0 0` and `sv_testkill near 0 672 928 -326`. Fire the rocket launcher ahead. For a separate test, repeat with a fresh body and use `cl_ragtest blast 70` twice instead. Check for one underwater breakup message and a small release of bubbles.
+
+## Map currents
+
+In enhanced mode, a tagged water current pulls ragdolls, fragments, sinking shells and loose nails toward the same 24 units per second flow that carries bubbles. Compare a shell falling in still water with one falling in a horizontal current. The shell should drift downstream as it sinks. The slow background drift of particles in ordinary water leaves solid objects alone. This change does not affect player movement or server projectiles.

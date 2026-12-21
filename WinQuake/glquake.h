@@ -409,6 +409,7 @@ static inline int R_LiquidMedium (int c)
 {
 	return c <= CONTENTS_CURRENT_0 && c >= CONTENTS_CURRENT_DOWN ? CONTENTS_WATER : c;
 }
+qboolean R_MapCurrent (int contents, vec3_t flow);
 void R_WaterCurrent (int contents, vec3_t flow);
 #define WATER_CASTERS 4
 int R_WaterCasters (float spheres[WATER_CASTERS][4]);

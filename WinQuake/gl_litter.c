@@ -985,7 +985,7 @@ static void MoveFlyers (float dt)
 {
 	flyer_t		*f;
 	trace_t		trace;
-	vec3_t		next, from;
+	vec3_t		next, from, flow, relative;
 	float		into, drag, size, speed;
 	int			i, c, shown;
 	int		brush;
@@ -1010,12 +1010,14 @@ static void MoveFlyers (float dt)
 			&& !f->scattered)
 			R_WaterPressure (f->org, f->vel, dt, f->kind == LIT_SHELL ? 0.85f : 0.35f);
 		size = pieces[f->kind].length * (f->kind == LIT_SHELL ? 0.62f : 0.31f);
-		if (LiquidHold (c, size, f->kind == LIT_SHELL ? 1500 : 7800, Length (f->vel), fabs (f->rate), &hold))
+		R_MapCurrent (c, flow);
+		VectorSubtract (f->vel, flow, relative);
+		if (LiquidHold (c, size, f->kind == LIT_SHELL ? 1500 : 7800, Length (relative), fabs (f->rate), &hold))
 		{
 			// the motion the liquid takes, and the weight it leaves, together
 			// over the step, as near the speed they come to as can be
 			drag = exp (-hold.drag * dt);
-			VectorScale (f->vel, drag, f->vel);
+			VectorMA (flow, drag, relative, f->vel);
 			f->vel[2] -= LITTER_GRAVITY * hold.gravity * (1 - drag) / hold.drag;
 			f->rate *= exp (-hold.spin * dt);
 			if (c == CONTENTS_LAVA)
