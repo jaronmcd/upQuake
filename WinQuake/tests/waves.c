@@ -7,8 +7,8 @@ cvar_t r_liquids, r_enhanced;
 
 int main (void)
 {
-	byte cells[32];
-	float hang[32];
+	byte cells[32*32];
+	float hang[32*32];
 	vec3_t source = {0, 0, 0}, sample = {40, 0, 0};
 	int i;
 
@@ -16,10 +16,10 @@ int main (void)
 	numsimbodies = 1;
 	simbodies[0].top = true;
 	simbodies[0].size[0] = 32;
-	simbodies[0].size[1] = 1;
+	simbodies[0].size[1] = 32;
 	simbodies[0].open = cells;
 	simbodies[0].hang = hang;
-	for (i = 0; i < 32; i++)
+	for (i = 0; i < 32*32; i++)
 	{
 		cells[i] = 1;
 		hang[i] = NO_HANG;
@@ -34,5 +34,26 @@ int main (void)
 	r_liquids.value = 1;
 	cl.time = 2;
 	assert (R_LiquidWaveOffset (sample) == 0);
+	// At the source the initial pulse is gone before the echo arrives.
+	source[0] = 22;
+	source[1] = 66;
+	R_LiquidDisturb (source, 4, 16, 0.06f);
+	cl.time = 2 + 44 / impacts[1].speed;
+	assert (R_LiquidWaveOffset (source) > 0.1f);
+	// Dry columns block the return, but covered water does not.
+	cells[16*32 + 3] = 0;
+	assert (R_LiquidWaveOffset (source) == 0);
+	cells[16*32 + 3] = 2;
+	assert (R_LiquidWaveOffset (source) > 0.1f);
+	// All four banks should reflect a normal incidence wave.
+	for (i = 0; i < 4; i++)
+	{
+		impact_t w = {0};
+		w.x = w.y = 65;
+		w.speed = 100;
+		w.width = 8;
+		ImpactBanks (&w);
+		assert (ImpactPulse (&w, w.x, w.y, 2*w.wall[i], i) > 0);
+	}
 	return 0;
 }

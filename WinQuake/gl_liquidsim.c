@@ -157,6 +157,7 @@ typedef struct
 typedef struct {
 	int body;
 	float x, y, height, width, speed;
+	float wall[4];	// distance to each bank, zero if out of reach
 	double start;
 } impact_t;
 static impact_t impacts[MAX_IMPACTS];
@@ -1423,11 +1424,93 @@ static int BodyAt (vec3_t p, qboolean *under)
 	return found;
 }
 
-// Approximate the outgoing crest and trough without a GPU readback.
-// The GPU still handles reflections, shallows and interference in detail.
+static qboolean WetCell (simbody_t *b, int x, int y)
+{
+	return x >= 0 && x < b->size[0] && y >= 0 && y < b->size[1]
+		&& b->open[y * b->size[0] + x] != 0;
+}
+
+// Find the nearest bank in each grid direction once, at impact time.
+// Columns under a bridge are continuous water, not reflecting banks.
+static void ImpactBanks (impact_t *w)
+{
+	simbody_t *b = &simbodies[w->body];
+	float xy[2] = {w->x - b->origin[0], w->y - b->origin[1]};
+	int i, axis, step, cell[2];
+
+	for (i = 0; i < 4; i++)
+	{
+		axis = i / 2;
+		step = (i & 1) ? 1 : -1;
+		cell[0] = floorf (xy[0] / SIM_CELL);
+		cell[1] = floorf (xy[1] / SIM_CELL);
+		w->wall[i] = 0;
+		while (WetCell (b, cell[0], cell[1]))
+		{
+			float edge = (cell[axis] + (step > 0)) * SIM_CELL;
+			float distance = (edge - xy[axis]) * step;
+			if (distance > 2 * w->speed + 3 * w->width)
+				break;
+			cell[axis] += step;
+			if (!WetCell (b, cell[0], cell[1]))
+				w->wall[i] = distance;
+		}
+	}
+}
+
+// Mirror the sample across a bank, then fold the path back at the bounce.
+// Reject paths crossing dry columns or hitting a gap in the bank.
+static float ImpactPulse (impact_t *w, float x, float y, float radius, int bank)
+{
+	simbody_t *b = &simbodies[w->body];
+	float d[2] = {x - w->x, y - w->y};
+	float distance, phase, wall = 0;
+	int axis = 0, step = 0, i, n;
+
+	if (bank >= 0)
+	{
+		step = (bank & 1) ? 1 : -1;
+		axis = bank / 2;
+		wall = step * w->wall[bank];
+		if (!wall || step * (wall - d[axis]) <= 0)
+			return 0;
+		d[axis] = 2 * wall - d[axis];
+	}
+	distance = sqrtf (d[0]*d[0] + d[1]*d[1]);
+	phase = (distance - radius) / w->width;
+	if (fabsf (phase) >= 3)
+		return 0;
+	if (bank >= 0)
+	{
+		float t = wall / d[axis];
+		int cx = floorf ((w->x + t*d[0] - b->origin[0]) / SIM_CELL);
+		int cy = floorf ((w->y + t*d[1] - b->origin[1]) / SIM_CELL);
+		int edge = (int)roundf (((axis ? w->y : w->x) + wall - b->origin[axis]) / SIM_CELL);
+		if (axis)
+			cy = edge - (step < 0);
+		else
+			cx = edge - (step < 0);
+		if (WetCell (b, cx, cy))
+			return 0;
+	}
+	n = (int)ceilf (2 * distance / SIM_CELL);
+	for (i = 0; i < n; i++)
+	{
+		float t = (i + 0.5f) / n;
+		float p[2] = {t*d[0], t*d[1]};
+		// A midpoint exactly on the bank belongs to its wet side.
+		if (bank >= 0)
+			p[axis] = wall - step * fmaxf (0.01f, fabsf (p[axis] - wall));
+		if (!WetCell (b, floorf ((w->x + p[0] - b->origin[0]) / SIM_CELL),
+			floorf ((w->y + p[1] - b->origin[1]) / SIM_CELL)))
+			return 0;
+	}
+	return (bank < 0 ? 1 : 0.45f) * (1 - 2 * phase * phase) * expf (-phase * phase);
+}
+
 float R_LiquidWaveOffset (vec3_t surface)
 {
-	int i, body = -1;
+	int i, bank, body = -1;
 	float offset = 0;
 	qboolean under;
 
@@ -1437,14 +1520,12 @@ float R_LiquidWaveOffset (vec3_t surface)
 	{
 		impact_t *w = &impacts[i];
 		float age = cl.time - w->start;
-		float x, y, radius, phase;
+		float radius, pulse, reach;
 		if (!w->height || age < 0 || age >= 2)
 			continue;
-		x = surface[0] - w->x;
-		y = surface[1] - w->y;
 		radius = age * w->speed;
-		phase = (sqrtf (x*x + y*y) - radius) / w->width;
-		if (fabsf (phase) >= 3)
+		reach = radius + 3 * w->width;
+		if (fabsf (surface[0] - w->x) > reach || fabsf (surface[1] - w->y) > reach)
 			continue;
 		if (body < 0)
 		{
@@ -1452,13 +1533,16 @@ float R_LiquidWaveOffset (vec3_t surface)
 			if (body < 0 || under)
 				return 0;
 		}
-		if (w->body == body)
-			offset += w->height * (1 - age * 0.5f) * (1 - 2 * phase * phase)
-				* expf (-phase * phase) / sqrtf (1 + radius / w->width);
+		if (w->body != body)
+			continue;
+		pulse = ImpactPulse (w, surface[0], surface[1], radius, -1);
+		for (bank = 0; bank < 4; bank++)
+			if (w->wall[bank] > 0 && w->wall[bank] <= reach)
+				pulse += ImpactPulse (w, surface[0], surface[1], radius, bank);
+		offset += w->height * (1 - age * 0.5f) * pulse / sqrtf (1 + radius / w->width);
 	}
 	return fmaxf (-4, fminf (4, offset));
 }
-
 
 // how a disturbance size units wide is shared out between the bands:
 // most to the band whose waves it would raise most, those about 4.4 times
@@ -1576,6 +1660,7 @@ void R_LiquidDisturb (vec3_t org, float height, float size, float time)
 		w->width = fmaxf (4, fminf (24, size * 0.5f));
 		w->speed = sqrtf (SIM_GRAVITY * (share[0] * bandlength[0]
 			+ share[1] * bandlength[1] + share[2] * bandlength[2]) / (2 * M_PI));
+		ImpactBanks (w);
 	}
 	AddSource (n, org, height, share, NULL, cl.time, cl.time + fmaxf (time, 0));
 	Wake (&simbodies[n], height, share);

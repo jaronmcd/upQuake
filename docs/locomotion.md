@@ -6,7 +6,7 @@ With `sv_swimsteer 1` (default), each stroke redirects your momentum toward the 
 
 With `sv_swimfloat 1` (default), release movement controls with your eyes above water and your torso immersed to tread water. Dive fully under and you still sink. Fast plunges carry through the surface. Set both `sv_swimfloat 0` and `sv_swimsteer 0` on the server for classic swimming. Neither setting affects slime or lava.
 
-With enhanced liquids, splashes and shore foam enabled, watch a player swim across a pool for a trailing foam wake. Compare a short drop with a high dive for a wider entry wave. A running dive carries spray forward. Floating ragdolls respond to a two-second estimate of outgoing impact waves, capped at four units. This estimate omits reflections and can travel across obstacles within a connected pool.
+With enhanced liquids, splashes and shore foam enabled, watch a player swim across a pool for a trailing foam wake. Compare a short drop with a high dive for a wider entry wave. A running dive carries spray forward. Floating ragdolls respond to outgoing impact waves and their first reflections from nearby banks. The CPU estimates these waves for two seconds, caps displacement at four units and checks paths against the water grid. It approximates banks along the grid axes and omits repeated reflections.
 
 ## Player rig
 
