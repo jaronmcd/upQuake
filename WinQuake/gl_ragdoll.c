@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for wave buoyancy.
 Modified 2026-12-17 and 2026-12-18 for water on animated models.
 
 This program is free software; you can redistribute it and/or
@@ -6276,7 +6277,15 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			// the liquid holds it as far as it's in it: as much of its
 			// weight as of the liquid it keeps out, and its thickness on as
 			// much of it
-			under = (top - low) / (2 * reach[2] * scale);
+			// Sample only for buoyancy. Keep crossings and displaced
+			// volume tied to the map surface to avoid feedback.
+			float level = top;
+			if (R_LiquidMedium (in) == CONTENTS_WATER && top - low < 2 * reach[2] * scale + 4)
+			{
+				VectorSet (p, pos[0], pos[1], top);
+				level += R_LiquidWaveOffset (p);
+			}
+			under = fmaxf (0, level - low) / (2 * reach[2] * scale);
 			if (under > 1)
 				under = 1;
 

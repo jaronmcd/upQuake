@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for buoyancy on impact waves.
 Modified 2026-12-16 for water current support.
 
 This program is free software; you can redistribute it and/or
@@ -149,6 +150,17 @@ typedef struct
 	float	way[2];			// a push's way; 0, 0: a hat
 	double	start, end;		// cl.time
 } simsource_t;
+
+// Keep the strongest nearby effects cheap to sample on the CPU. Body
+// pressure is excluded so a floating limb cannot amplify its own wave.
+#define MAX_IMPACTS 32
+typedef struct {
+	int body;
+	float x, y, height, width, speed;
+	double start;
+} impact_t;
+static impact_t impacts[MAX_IMPACTS];
+static int nextimpact;
 
 static simsource_t	pending[MAX_SIM_PENDING];
 static int			numpending;
@@ -1205,6 +1217,8 @@ void R_LiquidSimNewMap (int numbodies, const int *surfbody, int numsurf, const i
 	}
 	numsimbodies = 0;
 	numpending = 0;
+	nextimpact = 0;
+	memset (impacts, 0, sizeof (impacts));
 	numlying[0] = numlying[1] = 0;
 	simtime = 0;
 	free (bodysim);
@@ -1409,6 +1423,43 @@ static int BodyAt (vec3_t p, qboolean *under)
 	return found;
 }
 
+// Approximate the outgoing crest and trough without a GPU readback.
+// The GPU still handles reflections, shallows and interference in detail.
+float R_LiquidWaveOffset (vec3_t surface)
+{
+	int i, body = -1;
+	float offset = 0;
+	qboolean under;
+
+	if (!ENHANCED (r_liquids))
+		return 0;
+	for (i = 0; i < MAX_IMPACTS; i++)
+	{
+		impact_t *w = &impacts[i];
+		float age = cl.time - w->start;
+		float x, y, radius, phase;
+		if (!w->height || age < 0 || age >= 2)
+			continue;
+		x = surface[0] - w->x;
+		y = surface[1] - w->y;
+		radius = age * w->speed;
+		phase = (sqrtf (x*x + y*y) - radius) / w->width;
+		if (fabsf (phase) >= 3)
+			continue;
+		if (body < 0)
+		{
+			body = BodyAt (surface, &under);
+			if (body < 0 || under)
+				return 0;
+		}
+		if (w->body == body)
+			offset += w->height * (1 - age * 0.5f) * (1 - 2 * phase * phase)
+				* expf (-phase * phase) / sqrtf (1 + radius / w->width);
+	}
+	return fmaxf (-4, fminf (4, offset));
+}
+
+
 // how a disturbance size units wide is shared out between the bands:
 // most to the band whose waves it would raise most, those about 4.4 times
 // as long as it is wide
@@ -1513,6 +1564,19 @@ void R_LiquidDisturb (vec3_t org, float height, float size, float time)
 	if (under)
 		height = -height;		// out of it is down
 	Shares (size, share);
+	if (!under && fabsf (height) >= 1 && size >= 6)
+	{
+		impact_t *w = &impacts[nextimpact];
+		nextimpact = (nextimpact + 1) % MAX_IMPACTS;
+		w->body = n;
+		w->x = org[0];
+		w->y = org[1];
+		w->start = cl.time;
+		w->height = fmaxf (-8, fminf (8, height));
+		w->width = fmaxf (4, fminf (24, size * 0.5f));
+		w->speed = sqrtf (SIM_GRAVITY * (share[0] * bandlength[0]
+			+ share[1] * bandlength[1] + share[2] * bandlength[2]) / (2 * M_PI));
+	}
 	AddSource (n, org, height, share, NULL, cl.time, cl.time + fmaxf (time, 0));
 	Wake (&simbodies[n], height, share);
 }

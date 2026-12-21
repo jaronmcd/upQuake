@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for player wakes and entry waves.
 Modified 2026-12-16 and 2026-12-17 for wakes, currents, sediment and wet models.
 
 This program is free software; you can redistribute it and/or
@@ -811,7 +812,9 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 		f->vel[1] = Crandom () * 40 * (0.4 + strength) * (0.4 + 0.6 * thin) * grow;
 		rise = (60 + Random () * 140) * (0.5 + 0.5 * (strength > 1 ? 1 : strength)) * (0.4 + 0.6 * thin) * grow;
 		f->vel[2] = rise * way;
-		if (dir)
+		if (dir && how == SPLASH_BODY)
+			VectorMA (f->vel, rise * 0.55f, dir, f->vel);
+		else if (dir)
 		{
 			f->vel[2] *= 0.2f;
 			VectorMA (f->vel, rise, dir, f->vel);
@@ -837,7 +840,9 @@ static void SplashAlong (vec3_t org, int contents, float strength, float fall, s
 		f->vel[1] = Crandom () * 20 * grow;
 		rise = (20 + Random () * 30 * strength) * grow;
 		f->vel[2] = rise * way;
-		if (dir)
+		if (dir && how == SPLASH_BODY)
+			VectorMA (f->vel, rise * 0.55f, dir, f->vel);
+		else if (dir)
 		{
 			f->vel[2] *= 0.2f;
 			VectorMA (f->vel, rise * 1.5f, dir, f->vel);
@@ -2701,7 +2706,7 @@ static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, qboolean pla
 	R_LiquidPush (surface, vel, 16 * scale, depth, frametime);
 	if (depth >= 16 || cl.time - *laststride < 0.35 - (speed > 200 ? 0.15 : 0))
 		return;
-	if (body && !player && Contents (feet) == CONTENTS_WATER)
+	if (body && Contents (feet) == CONTENTS_WATER)
 		SwimWake (surface, vel, speed, depth, scale);
 	*laststride = cl.time;
 	if (depth > 0)
@@ -2814,8 +2819,17 @@ static void EntityCrossings (float frametime)
 					SplashAlong (cross, c0, strength, fall, SPLASH_OUT, p, 1);
 				}
 				else if (c1 == CONTENTS_WATER && into > 0 && IsBody (ent) && !Rag_DeadStandsIn (i))
-					// Scale the wave without increasing the number of drops.
-					SplashAlong (cross, c1, strength, fall, SPLASH_BODY, NULL, fminf (1.8f, fmaxf (1, ent->model->radius / 48)));
+				{
+					// Widen the displaced patch on hard entries without
+					// increasing the number of drops or the maximum wave.
+					float size = fmaxf (1, ent->model->radius / 48);
+					float impact = Within (0, (into - FALL_HARD) / (float)(FALL_HURTS - FALL_HARD), 1);
+					// Carry horizontal momentum into the spray, preserving lift.
+					VectorScale (move, 1 / dist, p);
+					p[2] = 0;
+					SplashAlong (cross, c1, strength, fall, SPLASH_BODY, p,
+						fminf (1.8f, size + 0.25f * impact));
+				}
 				else
 					Splash (cross, IsLiquid (c1) ? c1 : c0, strength, fall, IsLiquid (c1) ? SPLASH_IN : SPLASH_OUT);
 				lastsplash[i] = cl.time;
