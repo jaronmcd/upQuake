@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-20 for wave buoyancy and underwater gibbing.
+Modified 2026-12-20 for wave buoyancy, underwater gibbing and contact friction.
 Modified 2026-12-17 and 2026-12-18 for water on animated models.
 
 This program is free software; you can redistribute it and/or
@@ -227,6 +227,7 @@ typedef struct
 	int			burnin;			// which liquid, by its contents; 0 none yet
 	float		looseat[RAG_MAXPARTS];	// burn when each part came away, 0 if attached
 	float		lastgravity[RAG_MAXPARTS];
+	byte		wetslide[RAG_MAXPARTS];
 	signed char	partin[RAG_MAXPARTS];	// the liquid each part was in last frame, 0 none
 	float		partwet[RAG_MAXPARTS];	// time each part has been seeping into water
 	float		pushed[RAG_MAXPARTS];	// how much of the liquid it keeps out has flowed aside
@@ -6401,6 +6402,18 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			}
 			if (i == core && EatsAt (in))
 				coreeaten = true;
+		}
+		// Let contacts carry a fast slide, then regain grip near rest.
+		// Separate thresholds avoid switching back and forth on a slope.
+		{
+			float slideSpeed = r->wetslide[i] ? 6 : 16;
+			int sliding = R_LiquidMedium (in) == CONTENTS_WATER
+				&& lin[0]*lin[0] + lin[1]*lin[1] > slideSpeed * slideSpeed;
+			if (sliding != r->wetslide[i])
+			{
+				PHYS_SetWetSliding (r->body[i], sliding);
+				r->wetslide[i] = sliding;
+			}
 		}
 		if (fabs (g - r->lastgravity[i]) > 0.02f)
 		{
