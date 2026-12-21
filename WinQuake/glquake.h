@@ -562,7 +562,21 @@ qboolean R_WaterLightBake (void);
 qboolean R_WaterLightFrame (void);
 const float *R_WaterLightAt (const vec3_t p);
 GLuint R_WaterLightField (float *from, float *per, float *scatter);
-#define	WATERLIGHT_STEPS	12		// along each view ray through the water
+// Rendering budgets only. Gameplay and CPU wave queries use the same
+// inputs at every quality level.
+enum {WATER_LOW, WATER_MEDIUM, WATER_HIGH, WATER_ULTRA};
+extern cvar_t r_waterquality;
+static inline int R_WaterQuality (void)
+{
+	float v = r_waterquality.value;
+	return v <= 0.5f ? WATER_LOW : v <= 1.5f ? WATER_MEDIUM : v <= 2.5f ? WATER_HIGH : WATER_ULTRA;
+}
+
+static inline int R_WaterLightSteps (void)
+{
+	static const int samples[] = {0, 6, 12, 20};
+	return samples[R_WaterQuality ()];
+}
 
 // gl_waterblood.c
 extern cvar_t	r_waterblood;

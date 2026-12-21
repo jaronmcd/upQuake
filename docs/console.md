@@ -32,6 +32,23 @@ See [Bot habits](bot-habits.md) for how recorded players influence combat moveme
 
 ## Water appearance
 
+In `glquake`, open **Options → Enhanced video → Water Quality** and use the
+arrow keys. Changes apply immediately and persist across restarts.
+
+| Level | Console command | Wave updates per second | Light samples per ray | Surface detail |
+| --- | --- | ---: | ---: | --- |
+| Low | `r_waterquality 0` | 60 | 0 | Waves, transparency and refraction |
+| Medium | `r_waterquality 1` | 90 | Up to 6 | Adds foam, visible wake trails and underwater lighting |
+| High (default) | `r_waterquality 2` | 120 | Up to 12 | Adds caustics and screen-space reflections |
+| Ultra | `r_waterquality 3` | 180 | Up to 20 | Adds finer nearby ripples in reflections |
+
+Balanced selects Medium and Full selects High. The graphics presets also
+set individual effects, including turning off Light in water on Balanced.
+Moving only the water slider preserves those settings. The rates above are
+targets for active liquid surfaces. Ultra increases time resolution while
+keeping the same spatial grid. Swimming, buoyancy and blast pressure stay
+the same at every level.
+
 Enhanced water uses one pixel per texture texel by default (`r_waterpixels 1`).
 The pixels move with the surface texture and soften in the distance.
 Reflections, refraction and underwater lighting stay smooth at every setting.

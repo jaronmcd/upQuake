@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-20 for water quality settings.
 Modified 2026-12-18 for cutaway water.
 Modified 2026-12-16 and 2026-12-17 for water lighting, texture filtering and surfacing.
 
@@ -66,6 +67,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+cvar_t	r_waterquality = {"r_waterquality", "2", true};
 cvar_t	r_liquids = {"r_liquids", "1", true};		// 0: Quake's flat, opaque liquids
 cvar_t	r_murk = {"r_murk", "1", true};				// how quickly liquids swallow what's in them
 cvar_t	r_waterwarp = {"r_waterwarp", "1", true};	// how much the view swims inside a liquid
@@ -599,7 +601,7 @@ static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, 
 	int				i, j, steps;
 
 	lt = LiquidTexture (s->texinfo->texture);
-	steps = lit && lt->kind == LIQUID_WATER ? WATERLIGHT_STEPS : 0;		// water only has light in it
+	steps = lit && lt->kind == LIQUID_WATER ? R_WaterLightSteps () : 0;		// water only has light in it
 	if (steps != *laststeps)
 	{
 		GLSL_SetWaterLight (lightfield, lightfield + 3, steps, lightfield[6]);
@@ -868,7 +870,7 @@ void R_DrawLiquids (void)
 		DrawWaterOnSurfaces (true, lit);
 
 	if (under)
-		DrawUnderwater (viewport, depthrange, fog, lit && eyekind == LIQUID_WATER ? WATERLIGHT_STEPS : 0, lightfield, eyelight, 0);
+		DrawUnderwater (viewport, depthrange, fog, lit && eyekind == LIQUID_WATER ? R_WaterLightSteps () : 0, lightfield, eyelight, 0);
 
 	if (waterchain || numentityliquids)
 	{
@@ -1004,7 +1006,7 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 	int				count = cutaway ? numunderfaces : numopenfaces;
 	qboolean		alphatest = false;
 
-	strength = cutaway ? 0 : ENHANCED (r_caustics);
+	strength = cutaway || R_WaterQuality () < WATER_HIGH ? 0 : ENHANCED (r_caustics);
 	if (!ENHANCED (r_liquids) || (!cutaway && strength <= 0) || !count || !cl.worldmodel)
 		return;
 	drawn = 0;
@@ -2163,6 +2165,7 @@ R_LiquidsInit
 void R_LiquidsInit (void)
 {
 	Cvar_RegisterVariable (&r_liquids);
+	Cvar_RegisterVariable (&r_waterquality);
 	Cvar_RegisterVariable (&r_murk);
 	Cvar_RegisterVariable (&r_waterwarp);
 	Cvar_RegisterVariable (&r_caustics);

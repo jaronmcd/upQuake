@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 the upQuake developers
+# Modified 2026-12-20 to test water quality persistence.
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of the GNU General Public License as published by the Free
@@ -30,8 +31,8 @@ CLEARED_BINDINGS = ("z", "w", "JOY1", "MWHEELUP", "MWHEELDOWN", "p")
 CUSTOM_BINDINGS = {"x": "impulse 7"}
 RESTORED_BINDINGS = {"w": "+forward", "JOY1": "+jump", "MWHEELUP": "impulse 10",
 	"MWHEELDOWN": "impulse 12", "p": "botpaths"}
-# Two settings controlled by graphics presets and two independent overrides.
-GRAPHICS_SETTINGS = {"r_shadowlights": "4", "r_livelights": "0", "r_particlescale": "0.6", "r_lamphue": "0.8"}
+# Settings controlled by graphics presets and independent overrides.
+GRAPHICS_SETTINGS = {"r_waterquality": "3", "r_shadowlights": "4", "r_livelights": "0", "r_particlescale": "0.6", "r_lamphue": "0.8"}
 
 
 def pack_files (folder):

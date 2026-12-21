@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
-2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19.
+2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19, 2026-12-20.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1386,7 +1386,7 @@ void M_AdjustSliders (int dir)
 }
 
 
-void M_DrawSlider (int x, int y, float range)
+static void DrawSliderBar (int x, int y, float range, int width)
 {
 	int	i;
 
@@ -1395,10 +1395,15 @@ void M_DrawSlider (int x, int y, float range)
 	if (range > 1)
 		range = 1;
 	M_DrawCharacter (x-8, y, 128);
-	for (i=0 ; i<SLIDER_RANGE ; i++)
+	for (i=0 ; i<width ; i++)
 		M_DrawCharacter (x + i*8, y, 129);
 	M_DrawCharacter (x+i*8, y, 130);
-	M_DrawCharacter (x + (SLIDER_RANGE-1)*8 * range, y, 131);
+	M_DrawCharacter (x + (width-1)*8 * range, y, 131);
+}
+
+void M_DrawSlider (int x, int y, float range)
+{
+	DrawSliderBar (x, y, range, SLIDER_RANGE);
 }
 
 void M_DrawCheckbox (int x, int y, int on)
@@ -1739,6 +1744,7 @@ static enhancedrow_t	enhancedrows[] =
 	{"Worn edges", "r_wornedges", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Roundness", "r_reliefround", 4, {0, 1, 2, 3}, {"square", "round", "rounder", "roundest"}},
 	{"Water", "r_liquids"},
+	{"Water Quality", "r_waterquality", 4, {0, 1, 2, 3}, {"Low", "Medium", "High", "Ultra"}},
 	{"Caustics", "r_caustics", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Light in water", "r_waterlight", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Blood in water", "r_waterblood", 5, {0, 0.5f, 1, 1.5f, 2}},
@@ -1788,7 +1794,7 @@ enum {PRESET_BALANCED, PRESET_FULL, PRESET_CUSTOM};
 static char	*presetnames[] = {"Balanced", "Full", "Custom"};
 
 // Full uses the default quality levels. Balanced keeps enhanced rendering
-// and reduces the cost of lighting and living rigs.
+// and reduces the cost of water, lighting and living rigs.
 static const struct
 {
 	char	*cvar;
@@ -1804,6 +1810,7 @@ static const struct
 	{"r_relief", 1, 1},
 	{"r_reliefjoints", 0.5f, 1},
 	{"r_liquids", 1, 1},
+	{"r_waterquality", 1, 2},
 	{"r_caustics", 0.5f, 1},
 	{"r_waterlight", 0, 1},
 	{"r_waterblood", 0, 1},
@@ -1939,7 +1946,12 @@ static void M_Enhanced_Draw (void)
 		else
 		{
 			step = EnhancedStep (row);
-			if (row->names[step])
+			if (!strcmp (row->cvar, "r_waterquality"))
+			{
+				DrawSliderBar (220, y, (float)step / (row->numsteps - 1), row->numsteps);
+				M_Print (260, y, row->names[step]);
+			}
+			else if (row->names[step])
 				M_Print (220, y, row->names[step]);
 			else
 				M_DrawSlider (220, y, (float)step / (row->numsteps - 1));

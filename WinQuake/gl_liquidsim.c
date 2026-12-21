@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-20 for buoyancy on impact waves.
+Modified 2026-12-20 for buoyancy on impact waves and selectable update rates.
 Modified 2026-12-16 for water current support.
 
 This program is free software; you can redistribute it and/or
@@ -79,8 +79,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define	max(a,b)	((a) > (b) ? (a) : (b))
 
 #define	SIM_BANDS		3
-#define	SIM_STEP		(1.0 / 120)	// seconds
-#define	SIM_MOST_STEPS	8			// a frame; a slower one falls behind
 #define	SIM_GRAVITY		800			// Quake's, units a second squared
 #define	SIM_METRES		LIQUID_METRES
 #define	SIM_DEEPEST		256			// as deep as a column's taken to be
@@ -1915,7 +1913,7 @@ One step of a body from cl.time t: what disturbs it now, the strongest
 of it, shared into each band, and each band a step on
 ===============
 */
-static void Step (simbody_t *b, int n, double t)
+static void Step (simbody_t *b, int n, double t, double dt)
 {
 	float		got[SIM_SOURCES][5], source[SIM_SOURCES*4], way[SIM_SOURCES*4], rates[4];
 	float		amount, cell, spread;
@@ -1925,16 +1923,16 @@ static void Step (simbody_t *b, int n, double t)
 	count = 0;
 	for (i=0, src=pending ; i<numpending ; i++, src++)
 	{
-		if (src->body != n || src->end < t || src->start >= t + SIM_STEP)
+		if (src->body != n || src->end < t || src->start >= t + dt)
 			continue;
-		if (src->end - src->start < SIM_STEP)
+		if (src->end - src->start < dt)
 		{	// all at once, in the step it starts in
 			if (src->start < t)
 				continue;
 			amount = src->height;
 		}
 		else
-			amount = src->height * (fmin (src->end, t + SIM_STEP) - fmax (src->start, t)) / (src->end - src->start);
+			amount = src->height * (fmin (src->end, t + dt) - fmax (src->start, t)) / (src->end - src->start);
 		// kept strongest first
 		for (j=count ; j>0 && fabs (got[j-1][2]) < fabs (amount) ; j--)
 			if (j < SIM_SOURCES)
@@ -1968,8 +1966,8 @@ static void Step (simbody_t *b, int n, double t)
 		}
 		sx = b->size[0] / bandscale[band];
 		sy = b->size[1] / bandscale[band];
-		rates[0] = SIM_STEP;
-		rates[1] = SIM_STEP / cell;
+		rates[0] = dt;
+		rates[1] = dt / cell;
 		rates[2] = BandSlows (b, band);
 		rates[3] = SIM_LEVEL + (b->settle ? 1.5 : 0);
 		GLSL_UseSimStep (1.0 / sx, 1.0 / sy, rates, 2 * M_PI / bandlength[band], count, source, way);
@@ -2006,6 +2004,10 @@ to cl.time, a step at a time
 */
 void R_LiquidSimFrame (void)
 {
+	// Keep the same maximum catch-up time (1/15 second) at every rate.
+	static const int rates[] = {60, 90, 120, 180};
+	int hz = rates[R_WaterQuality ()];
+	double dt = 1.0 / hz;
 	static double	lastframe;
 	simbody_t		*b;
 	double			frametime;
@@ -2055,7 +2057,7 @@ void R_LiquidSimFrame (void)
 			any = true;
 	}
 
-	for (steps=0 ; simtime + (steps + 1) * SIM_STEP <= cl.time && steps < SIM_MOST_STEPS ; steps++)
+	for (steps=0 ; simtime + (steps + 1) * dt <= cl.time && steps < hz / 15 ; steps++)
 		;
 	if (!sleeping && (!any || !steps))
 		return;
@@ -2082,13 +2084,13 @@ void R_LiquidSimFrame (void)
 		if (steps)
 			Lying (b, i);
 		for (j=0 ; j<steps ; j++)
-			Step (b, i, simtime + j * SIM_STEP);
+			Step (b, i, simtime + j * dt, dt);
 		if (steps)
-			Show (b, steps * SIM_STEP);
+			Show (b, steps * dt);
 	}
 
-	simtime += steps * SIM_STEP;
-	if (cl.time - simtime > SIM_STEP)
+	simtime += steps * dt;
+	if (cl.time - simtime > dt)
 		simtime = cl.time;		// too far behind: on from here
 	for (i=0 ; i<numpending ; )
 		if (pending[i].end < simtime)

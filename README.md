@@ -48,6 +48,7 @@ keep upQuake's settings and saves separate from your usual Quake install.
   another pack.
 - **Options → Enhanced video** switches between classic and enhanced rendering
   in `glquake`. Try **Balanced** to reduce the cost of lighting and ragdolls.
+  Adjust **Water Quality** there to tune liquid rendering independently.
   Use **Options → Video Options** for window size, fullscreen, and vsync.
 - Move with WASD or the left stick. **Options → Customize controls** edits
   bindings. Press Y or Tab there to switch input devices. If Start has been
