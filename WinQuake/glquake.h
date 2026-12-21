@@ -411,6 +411,7 @@ static inline int R_LiquidMedium (int c)
 }
 qboolean R_MapCurrent (int contents, vec3_t flow);
 void R_WaterCurrent (int contents, vec3_t flow);
+void R_LocalCurrent (vec3_t pos, int contents, qboolean ambient, vec3_t flow);
 #define WATER_CASTERS 4
 int R_WaterCasters (float spheres[WATER_CASTERS][4]);
 void R_LiquidFxDraw (qboolean inliquid, float *fog);

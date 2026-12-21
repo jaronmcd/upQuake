@@ -2149,7 +2149,7 @@ void R_MoveWaterParticle (particle_t *p, float dt)
 	int j;
 
 	VectorCopy (p->org, from);
-	R_WaterCurrent (contents, flow);
+	R_LocalCurrent (p->org, contents, true, flow);
 	flow[2] += p->ramp;
 	for (j=0 ; j<3 ; j++)
 	{
@@ -3523,7 +3523,7 @@ static void MoveFx (float frametime, double previousTime)
 		if ((f->type == FX_SEDIMENT || f->type == FX_BUBBLE) && R_LiquidMedium (f->medium) == CONTENTS_WATER)
 		{
 			vec3_t flow;
-			R_WaterCurrent (f->medium, flow);
+			R_LocalCurrent (f->org, f->medium, true, flow);
 			VectorAdd (flow, f->impulse, flow);
 			VectorMA (f->org, frametime, flow, f->org);
 			VectorScale (f->impulse, 1 / (1 + 6 * frametime), f->impulse);

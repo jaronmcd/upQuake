@@ -6378,7 +6378,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 					}
 				}
 			}
-			R_MapCurrent (in, flow);
+			R_LocalCurrent (pos, in, false, flow);
 			if (R_LiquidMedium (contents) == CONTENTS_WATER)
 			{
 				// The launch already accounts for the blast that broke it.
@@ -6626,7 +6626,7 @@ static void WeaponWater (ragweapon_t *w, float dt)
 
 	share = Clamp ((R_LiquidTop (bottom) - pos[2] + radius) / (2 * radius), 0, 1);
 	size = 2 * cbrtf (w->half[0] * w->half[1] * w->half[2]);
-	R_MapCurrent (contents, flow);
+	R_LocalCurrent (bottom, contents, false, flow);
 	VectorSubtract (lin, flow, lin);
 	LiquidHold (contents, size, 1800, WaterDragSpeed (lin, w->half, m), Length (ang), &h);
 	drag = expf (-h.drag * share * dt);

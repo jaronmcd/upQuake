@@ -30,7 +30,7 @@ mleaf_t *Mod_PointInLeaf (float *p, model_t *m)
 	return &leaf;
 }
 float R_LiquidTop (vec3_t p) { return 0; }
-qboolean R_MapCurrent (int contents, vec3_t flow) { VectorClear (flow); return false; }
+void R_LocalCurrent (vec3_t p, int contents, qboolean ambient, vec3_t flow) { VectorClear (flow); }
 qboolean R_WaterPressure (vec3_t p, vec3_t lin, float dt, float response)
 {
 	if (struck)

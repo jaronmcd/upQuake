@@ -86,7 +86,9 @@ To reproduce on the original E1M1, enable `developer 1` and god mode, then use `
 
 ## Map currents
 
-In enhanced mode, a tagged water current pulls ragdolls, fragments, sinking shells and loose nails toward the same 24 units per second flow that carries bubbles. Compare a shell falling in still water with one falling in a horizontal current. The shell should drift downstream as it sinks. The slow background drift of particles in ordinary water leaves solid objects alone. This change does not affect player movement or server projectiles.
+In open water, a tagged current pulls ragdolls, released weapons, fragments, sinking shells and loose nails toward the same 24 units per second flow that carries bubbles. Compare a shell falling in still water with one falling in a horizontal current. The shell should drift downstream as it sinks. The slow background drift of particles in ordinary water leaves solid objects alone. This change does not affect player movement or server projectiles.
+
+Horizontal flow uses the existing water grid to check up to four cells ahead and behind. At a wall, watch for flow turning toward an opening, slower drift behind the wall and a small return current near a free edge. The effect follows static map geometry. Vertical currents keep their original direction. If the grid is unavailable, the original uniform flow applies.
 
 ## Loose objects in water
 

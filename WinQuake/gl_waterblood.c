@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-17 for current transport.
+Modified 2026-12-17 and 2026-12-20 for current transport.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -555,6 +555,104 @@ static int CellFor (vec3_t p, int contents)
 	return best;
 }
 
+// Use the existing water connectivity even when blood is turned off.
+// A missing link can be a wall between two otherwise wet cells.
+static int FlowNeighbour (int cell, int side)
+{
+	int stride = side < 2 ? 1 : wb_size[0];
+	if (!(wb_links[cell] & (1 << side)))
+		return -1;
+	return wb_cellat[wb_grid[cell] + ((side & 1) ? stride : -stride)];
+}
+
+// How close is the bank? Look up to four columns along the flow.
+// At a corner, prefer the side with a clear route past the obstruction.
+static float BankNear (int cell, int side, float *turn)
+{
+	int i, lateral = side < 2 ? 2 : 0;
+	*turn = 0;
+	for (i = 0; i < 4; i++)
+	{
+		int next = FlowNeighbour (cell, side);
+		if (next < 0)
+		{
+			int a = FlowNeighbour (cell, lateral);
+			int b = FlowNeighbour (cell, lateral + 1);
+			*turn = (b >= 0 && FlowNeighbour (b, side) >= 0)
+				- (a >= 0 && FlowNeighbour (a, side) >= 0);
+			return 1 - 0.25f * i;
+		}
+		cell = next;
+	}
+	return 0;
+}
+
+static void StopAtBank (int cell, vec3_t flow)
+{
+	int axis;
+	for (axis = 0; axis < 2; axis++)
+		if (!(wb_links[cell] & (1 << (2 * axis + (flow[axis] > 0)))))
+			flow[axis] = 0;
+}
+
+static void CellFlow (int cell, vec3_t flow)
+{
+	float base[2] = {flow[0], flow[1]};
+	int axis;
+
+	flow[0] = flow[1] = 0;
+	for (axis = 0; axis < 2; axis++)
+	{
+		float ahead, behind, bend, edge, carry;
+		int side;
+		if (!base[axis])
+			continue;
+		side = 2 * axis + (base[axis] > 0);
+		ahead = BankNear (cell, side, &bend);
+		behind = BankNear (cell, side ^ 1, &edge);
+		// The lee is quiet against a long wall. At a free edge, part
+		// of the stream curls back before joining the main flow.
+		carry = (1 - ahead) * (1 - 0.9f * behind);
+		if (edge && behind == 0.75f)
+			carry = -0.18f * (1 - ahead);
+		flow[axis] += base[axis] * carry;
+		flow[1-axis] += fabsf (base[axis]) * (0.65f * ahead * bend
+			+ edge * behind * (behind > 0.75f ? 0.35f : -0.35f));
+	}
+	StopAtBank (cell, flow);
+}
+
+// Blend only through connected faces. Keep vertical currents unchanged.
+void R_LocalCurrent (vec3_t pos, int contents, qboolean ambient, vec3_t flow)
+{
+	vec3_t base, other;
+	int c, axis;
+
+	if (ambient)
+		R_WaterCurrent (contents, flow);
+	else if (!R_MapCurrent (contents, flow))
+		return;
+	if (!wb_numcells || (!flow[0] && !flow[1]))
+		return;
+	c = CellFor (pos, contents);
+	if (c < 0)
+		return;
+	VectorCopy (flow, base);
+	CellFlow (c, flow);
+	for (axis = 0; axis < 2; axis++)
+	{
+		float offset = (pos[axis] - wb_pos[c][axis]) / wb_cell;
+		int next = FlowNeighbour (c, 2 * axis + (offset > 0));
+		if (next < 0 || !offset)
+			continue;
+		VectorCopy (base, other);
+		CellFlow (next, other);
+		VectorSubtract (other, flow, other);
+		VectorMA (flow, fminf (0.5f, fabsf (offset)), other, flow);
+	}
+	StopAtBank (c, flow);
+}
+
 // Move existing blood outward one connected cell. Accumulate transfers
 // before applying them so a pulse cannot move the same blood twice.
 void R_WaterBloodBlast (vec3_t org, qboolean quad)
@@ -736,7 +834,7 @@ static void Step (float seconds)
 	float	rate, each, here, there, flow, kept, faded, gone;
 	vec3_t	current;
 	int		stride[3] = {1, wb_size[0], wb_size[0] * wb_size[1]};
-	int		steps, go, i, before, c, o, s, links, last = 0;
+	int		steps, go, i, before, c, o, s, links;
 
 	if (!wb_numactive)
 		return;
@@ -789,13 +887,10 @@ static void Step (float seconds)
 		c = wb_active[i];
 		if (wb_contents[c] == CONTENTS_SLIME)
 			continue;
-		if (wb_contents[c] != last)
-		{
-			last = wb_contents[c];
-			R_WaterCurrent (last, current);
-			current[2] -= WATERBLOOD_SINK;
-			VectorScale (current, seconds / wb_cell, current);
-		}
+		R_WaterCurrent (wb_contents[c], current);
+		CellFlow (c, current);
+		current[2] -= WATERBLOOD_SINK;
+		VectorScale (current, seconds / wb_cell, current);
 		for (s=0 ; s<3 ; s++)
 		{
 			int side = 2*s + (current[s] > 0);

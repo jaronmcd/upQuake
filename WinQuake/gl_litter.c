@@ -1010,7 +1010,7 @@ static void MoveFlyers (float dt)
 			&& !f->scattered)
 			R_WaterPressure (f->org, f->vel, dt, f->kind == LIT_SHELL ? 0.85f : 0.35f);
 		size = pieces[f->kind].length * (f->kind == LIT_SHELL ? 0.62f : 0.31f);
-		R_MapCurrent (c, flow);
+		R_LocalCurrent (f->org, c, false, flow);
 		VectorSubtract (f->vel, flow, relative);
 		if (LiquidHold (c, size, f->kind == LIT_SHELL ? 1500 : 7800, Length (relative), fabs (f->rate), &hold))
 		{
