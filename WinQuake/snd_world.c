@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-17 for depth-dependent water filtering.
+Modified 2026-12-17 and 2026-12-20 for underwater sound filtering.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -211,6 +211,30 @@ static int PointContents (model_t *world, vec3_t p)
 	if (c <= CONTENTS_CURRENT_0 && c >= CONTENTS_CURRENT_DOWN)
 		c = CONTENTS_WATER;
 	return c;
+}
+
+// Impact coordinates can round into a wall. Probe the listener's side
+// of that wall, stopping at the first non-solid leaf. Keep the actual
+// source in place for distance, panning and occlusion.
+static int SourceContents (model_t *world, vec3_t eye, vec3_t source)
+{
+	int contents = PointContents (world, source);
+	vec3_t toward, probe;
+	float distance;
+	int step;
+
+	if (contents != CONTENTS_SOLID)
+		return contents;
+	VectorSubtract (eye, source, toward);
+	distance = VectorNormalize (toward);
+	for (step = 1; step <= 4 && step <= distance; step++)
+	{
+		VectorMA (source, step, toward, probe);
+		contents = PointContents (world, probe);
+		if (contents != CONTENTS_SOLID)
+			break;
+	}
+	return contents;
 }
 
 // the highest frequency through a liquid: air lets all through
@@ -456,7 +480,7 @@ float S_World_Reach (model_t *world, vec3_t eye, vec3_t source, float *walls)
 		return 1;
 	*walls = Occlusion (world, eye, source);
 	gain = Lerp (1, OCCLUDED_GAIN, *walls);
-	if ((LiquidCutoff (PointContents (world, eye)) < OPEN_CUTOFF) != (LiquidCutoff (PointContents (world, source)) < OPEN_CUTOFF))
+	if ((LiquidCutoff (PointContents (world, eye)) < OPEN_CUTOFF) != (LiquidCutoff (SourceContents (world, eye, source)) < OPEN_CUTOFF))
 		gain *= SURFACE_GAIN;
 	return gain;
 }
@@ -752,7 +776,7 @@ void S_World_Shape (channel_t *ch)
 		}
 		else if (reach <= 0 || distance < reach)
 		{
-			fx->contents = PointContents (cl.worldmodel, ch->origin);
+			fx->contents = SourceContents (cl.worldmodel, ear.origin, ch->origin);
 			if (ENHANCED (snd_occlusion) && ear.contents != CONTENTS_SOLID)
 				fx->occtarget = Occlusion (cl.worldmodel, ear.origin, ch->origin);
 			else
