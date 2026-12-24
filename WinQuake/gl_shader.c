@@ -85,9 +85,9 @@ typedef struct
 	GLint	u_contrast;
 	GLint	u_enhlight;
 	GLint	u_cube;
-	GLint	u_texsize;
+	GLint	u_texsize, u_animated;
 	GLint	u_fence;
-	int		fence, texwidth, texheight;	// last values sent to this linked program
+	int		fence, texwidth, texheight, animated;	// last values sent to this linked program
 	GLint	u_pixellight;
 
 	// shadows of moving things (gl_shadow.c), world only
@@ -397,7 +397,9 @@ static const char *distance_fragment_source =
 	"		texture2D (sundy, uv + vec2 (0.0, k)).r, texture2D (sundy, uv - vec2 (0.0, k)).r);\n" \
 	"	vec4 d2 = vec4 (texture2D (sundy, uv + vec2 (1.6 * k)).r, texture2D (sundy, uv - vec2 (1.6 * k)).r,\n" \
 	"		texture2D (sundy, uv + vec2 (1.6 * k, -1.6 * k)).r, texture2D (sundy, uv - vec2 (1.6 * k, -1.6 * k)).r);\n" \
-	"	return SHADOW_DEPTH * dot (step (d1, edge) + step (d2, edge), vec4 (0.125));\n" \
+	"	vec4 inner = smoothstep (vec4 (-1.5), vec4 (1.5), edge - d1);\n" \
+	"	vec4 outer = smoothstep (vec4 (-1.5), vec4 (1.5), edge - d2);\n" \
+	"	return SHADOW_DEPTH * dot (inner * 0.16 + outer * 0.09, vec4 (1.0));\n" \
 	"}\n"
 
 // Quake's dynamic lights nearest the view (gl_shadow.c), where the light
@@ -638,6 +640,7 @@ static const char *world_fragment_source =
 	"#define FLASH_SLOTS " GLSL_STRING (FLASH_SLOTS) "\n"
 	"uniform float shadowsourceradius;\n"
 	"uniform sampler2D lightmap;\n"
+	"uniform bool animated;\n"
 	"uniform vec2 texsize;\n"
 	"uniform float pixellight;\n"
 	"#if !COMPUTE\n"
@@ -1236,6 +1239,19 @@ static const char *world_fragment_source =
 	"		t.a = 1.0;\n"
 	"	}\n"
 	"	float glow = (1.0 - t.a) * fullbrights;\n"
+	// Sample the bound animation frame before decals. Alpha marks the
+	// non-emitting fraction. Keep spill on the surrounding material.
+	"	if (animated && enhanced > 0.5 && fullbrights > 0.0)\n"
+	"	{\n"
+	"		vec2 uv = st / texsize, d = 2.0 / texsize;\n"
+	"		vec4 a = texture2D (tex, uv + vec2 (d.x, 0.0));\n"
+	"		vec4 b = texture2D (tex, uv - vec2 (d.x, 0.0));\n"
+	"		vec4 c = texture2D (tex, uv + vec2 (0.0, d.y));\n"
+	"		vec4 e = texture2D (tex, uv - vec2 (0.0, d.y));\n"
+	"		vec3 emit = a.rgb * (1.0 - a.a) + b.rgb * (1.0 - b.a)\n"
+	"			+ c.rgb * (1.0 - c.a) + e.rgb * (1.0 - e.a);\n"
+	"		light += 0.045 * emit * (1.0 - glow);\n"
+	"	}\n"
 	// a mark or blood on this texel: its colour over the texture's, as much
 	// as it covers, lit as the wall is; a weld while it's hot, or a drop of
 	// lava or slime, covers it wholly and glows, past its own colour when
@@ -1796,6 +1812,8 @@ static void GLSL_Locations (glprogram_t *prog)
 	prog->u_contrast = qglGetUniformLocation (prog->program, "contrast");
 	prog->u_enhlight = qglGetUniformLocation (prog->program, "enhlight");
 	prog->u_cube = qglGetUniformLocation (prog->program, "cube");
+	prog->u_animated = qglGetUniformLocation (prog->program, "animated");
+	prog->animated = 0;
 	prog->u_texsize = qglGetUniformLocation (prog->program, "texsize");
 	prog->u_fence = qglGetUniformLocation (prog->program, "fence");
 	prog->fence = -1;
@@ -2808,10 +2826,18 @@ void GLSL_SetFence (qboolean fence)
 }
 
 // size of the world texture being drawn, for pixellight
-void GLSL_SetTextureSize (int width, int height)
+void GLSL_SetWorldTexture (const texture_t *texture)
 {
+	int width = texture->width, height = texture->height;
+	int animated = texture->anim_total != 0 && !texture->fence && r_glowlights.value > 0;
+
 	if (current_program != world_program->program)
 		return;
+	if (animated != world_program->animated)
+	{
+		qglUniform1i (world_program->u_animated, animated);
+		world_program->animated = animated;
+	}
 	if (width == world_program->texwidth && height == world_program->texheight)
 		return;
 	qglUniform2f (world_program->u_texsize, width, height);
@@ -2952,6 +2978,8 @@ static float	glint_pos[4*(SHADOW_SLOTS+1)], glint_col[4*(SHADOW_SLOTS+1)], glint
 	glint_more[4*(SHADOW_SLOTS+1)];
 static int		glint_count;
 static float	glint_facesize;
+static float	glint_flashpos[FLASH_SLOTS][4], glint_flashcol[FLASH_SLOTS][4];
+static int		glint_flashes;
 static glsunshadow_t	glint_sun;
 
 // the sun as the liquid shader's last light: its way back toward the sun
@@ -3003,6 +3031,18 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 	memcpy (glint_col, col, sizeof(col));
 	memcpy (glint_spot, spot, sizeof(spot));
 	memcpy (glint_more, more, sizeof(more));
+	glint_flashes = 0;
+	for (i=0 ; i<FLASH_SLOTS ; i++)
+	{
+		glflash_t *f = &flashes[i];
+
+		memcpy (glint_flashpos[i], f->pos, sizeof(f->pos));
+		glint_flashpos[i][3] = fmaxf (0, f->pos[3] - f->minlight);
+		VectorScale (f->color, flashscale * f->strength, glint_flashcol[i]);
+		glint_flashcol[i][3] = 2.0f / fmaxf (flashsize, 1);
+		if (glint_flashpos[i][3] > 0)
+			glint_flashes++;
+	}
 	glint_count = count;
 	glint_facesize = facesize;
 	glint_sun = *sun;
@@ -3286,6 +3326,21 @@ viewport (x, y, width, height).
 	/* p on the surface, n its normal as it tilts (standing for its own, near enough, for which side */ \
 	/* a light is on and to read the cubes off it), v toward the eye.  The sun is one more light, */ \
 	/* so the shader holds the code of one */ \
+	"uniform vec4 flashPos[4], flashCol[4];\n" \
+	"uniform samplerCube flashMap0, flashMap1, flashMap2, flashMap3;\n" \
+	"vec3 FlashGlint (vec3 p, vec3 n, vec3 v, vec4 pos, vec4 col, samplerCube cube)\n" \
+	"{\n" \
+	"	if (pos.w <= 0.0) return vec3 (0.0);\n" \
+	"	vec3 delta = pos.xyz - p;\n" \
+	"	float dist = length (delta);\n" \
+	"	if (dist >= pos.w || dist < 0.01 || dot (delta, n) <= 0.0)\n" \
+	"		return vec3 (0.0);\n" \
+	"	vec3 q = n * (dist * col.a) - delta;\n" \
+	"	float visible = smoothstep (-2.0, 2.0, textureCube (cube, q).r - length (q) + 2.0);\n" \
+	"	float falloff = min (1.0, (pos.w - dist) / 128.0);\n" \
+	"	float g = Glint (n, v, delta / dist, 0.065 + 2.0 / dist);\n" \
+	"	return col.rgb * (visible * falloff * falloff * min (g, 1.0));\n" \
+	"}\n" \
 	"vec3 Glints (vec3 p, vec3 n, vec3 v)\n" \
 	"{\n" \
 	"	vec3 s = vec3 (0.0);\n" \
@@ -3333,6 +3388,12 @@ viewport (x, y, width, height).
 	"		}\n" \
 	"		s += shcol[c].rgb * g;\n" \
 	"	}\n" \
+	"	s += FlashGlint (p, n, v, flashPos[0], flashCol[0], flashMap0);\n" \
+	"#if " GLSL_STRING (FLASH_SLOTS) " > 1\n" \
+	"	s += FlashGlint (p, n, v, flashPos[1], flashCol[1], flashMap1);\n" \
+	"	s += FlashGlint (p, n, v, flashPos[2], flashCol[2], flashMap2);\n" \
+	"	s += FlashGlint (p, n, v, flashPos[3], flashCol[3], flashMap3);\n" \
+	"#endif\n" \
 	"	return s * glints;\n" \
 	"}\n" \
 	"#endif\n"
@@ -4018,11 +4079,15 @@ static const char *caustics_fragment_source =
 	// Occlude only the gathered light along its existing slanted ray.
 	"	for (int i = 0; i < casterCount; i++)\n"
 	"	{\n"
-	"		float h = caster[i].z - p.z;\n"
-	"		if (h <= 0.0 || h > depth) continue;\n"
-	"		vec2 d = p.xy + h * " CAUSTIC_SLANT " - caster[i].xy;\n"
-	"		float r = caster[i].w + 0.06 * h;\n"
-	"		fade *= 0.10 + 0.90 * smoothstep (0.25 * r * r, r * r, dot (d, d));\n"
+	// Fade with the fraction of the caster between receiver and surface.
+	// A widening penumbra loses contrast with distance from the caster.
+	"		float h = caster[i].z - p.z, radius = caster[i].w;\n"
+	"		if (h <= 0.0 || h >= depth + radius) continue;\n"
+	"		vec2 d = p.xy + min (h, depth) * " CAUSTIC_SLANT " - caster[i].xy;\n"
+	"		float r = radius + 0.06 * h;\n"
+	"		float cover = smoothstep (0.0, radius, h) * smoothstep (-radius, radius, depth - h);\n"
+	"		cover *= 1.0 - smoothstep (0.25 * radius * radius, r * r, dot (d, d));\n"
+	"		fade *= 1.0 - 0.90 * cover * radius / r;\n"
 	"	}\n"
 	"	mat2 here = mat2 (0.0), bend = mat2 (0.0);\n"
 	"	vec2 slope = Breeze (at, time, body, stir, here);\n"
@@ -4077,6 +4142,7 @@ typedef struct
 	GLint	u_top, u_stir, u_strength, u_simplace, u_openplace, u_cutaway;
 	GLint	u_lightfrom, u_lightper, u_lightsteps, u_scatter, u_viewforward, u_viewright, u_viewup;
 	GLint	u_bloodfrom, u_bloodper, u_bloodsteps, u_blood;
+	GLint	u_flashpos, u_flashcol;
 	GLint	u_shpos, u_shcol, u_shspot, u_shmore, u_shcount, u_shadowsize, u_glints;		// glints
 	GLint	u_turn, u_middle, u_portal;		// a teleporter's view
 } glliquidprogram_t;
@@ -4132,6 +4198,12 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	qglUniform1i (qglGetUniformLocation (prog->program, "shst"), SHADOW_UNIT);		// the lights' cubes and the sun's map, where GLSL_SetShadows binds them
 	qglUniform1i (qglGetUniformLocation (prog->program, "shdy"), SHADOW_UNIT + SHADOW_SLOTS);
 	qglUniform1i (qglGetUniformLocation (prog->program, "sunst"), SUN_UNIT);
+	for (int i=0 ; i<FLASH_SLOTS ; i++)
+	{
+		char name[32];
+		sprintf (name, "flashMap%d", i);
+		qglUniform1i (qglGetUniformLocation (prog->program, name), FLASH_UNIT + i);
+	}
 	if (sim_unit)
 		qglUniform1i (qglGetUniformLocation (prog->program, "sim"), SIM_UNIT);
 	qglUseProgram (0);
@@ -4179,6 +4251,8 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_shmore = qglGetUniformLocation (prog->program, "shmore");
 	prog->u_shcount = qglGetUniformLocation (prog->program, "shcount");
 	prog->u_shadowsize = qglGetUniformLocation (prog->program, "shadowsize");
+	prog->u_flashpos = qglGetUniformLocation (prog->program, "flashPos[0]");
+	prog->u_flashcol = qglGetUniformLocation (prog->program, "flashCol[0]");
 	prog->u_glints = qglGetUniformLocation (prog->program, "glints");
 	prog->u_turn = qglGetUniformLocation (prog->program, "turn");
 	prog->u_middle = qglGetUniformLocation (prog->program, "middle");
@@ -4264,11 +4338,13 @@ void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye,
 	}
 	if (p->u_glints < 0)
 		return;		// made without them
-	if (!glint_count && glint_sun.pos[3] <= 0)
+	if (!glint_flashes && !glint_count && glint_sun.pos[3] <= 0)
 		glints = 0;
 	qglUniform1f (p->u_glints, glints);
 	if (glints <= 0)
 		return;
+	qglUniform4fv (p->u_flashpos, FLASH_SLOTS, glint_flashpos[0]);
+	qglUniform4fv (p->u_flashcol, FLASH_SLOTS, glint_flashcol[0]);
 	GLSL_GlintSun (&glint_sun);
 	qglUniform4fv (p->u_shpos, SHADOW_SLOTS + 1, glint_pos);
 	qglUniform4fv (p->u_shcol, SHADOW_SLOTS + 1, glint_col);
@@ -4756,6 +4832,19 @@ static const char *shafts_fragment_source =
 	"uniform vec3 sundir, suncol;\n"
 	"uniform sampler2D sunst, sundy;\n"
 	"uniform vec4 shafts;\n"				// how thick the air is (per unit), the frame for the jitter; the water seen from the air, and the water with the eye in it (per unit, 0: none)
+	"uniform sampler2D history;\n"
+	"uniform int watersteps;\n"
+	"vec4 Resolve (vec3 light, vec2 uv, float z)\n"
+	"{\n"
+	"	if (shafts.y >= 0.0)\n"
+	"	{\n"
+	"		vec4 old = texture2D (history, uv);\n"
+	"		float tolerance = max (1.0, z * 0.01);\n"
+	"		float valid = 1.0 - smoothstep (0.0, tolerance, abs (old.a - z));\n"
+	"		light = mix (light, clamp (old.rgb, light - 0.04, light + 0.04), 0.72 * valid);\n"
+	"	}\n"
+	"	return vec4 (light, min (z, 65000.0));\n"
+	"}\n"
 	"uniform vec4 water;\n"				// the way toward the sun in the water, and the height of its surface over the eye in it
 	"uniform sampler2D behind;\n"			// the depth before the water's surfaces were drawn
 	"uniform vec3 watermurk;\n"			// how fast the water swallows each colour, per unit
@@ -4825,62 +4914,83 @@ static const char *shafts_fragment_source =
 	"	vec3 ray = (viewinverse * vec4 ((uv * 2.0 - 1.0) * tanhalf * z, -z, 1.0)).xyz - eye;\n"
 	"	float len = length (ray);\n"
 	"	vec3 dir = ray / len;\n"
-	"	float j = fract (52.9829189 * fract (dot (gl_FragCoord.xy, vec2 (0.06711056, 0.00583715)) + shafts.y));\n"
+	"	float j = fract (52.9829189 * fract (dot (gl_FragCoord.xy, vec2 (0.06711056, 0.00583715)) + max (shafts.y, 0.0)));\n"
 	"	if (shafts.w > 0.0)\n"
 	"	{\n"	// the eye in the water
 	"		len = min (len, 1024.0);\n"
-	"		gl_FragColor = vec4 (suncol * WaterShafts (eye, dir, len, water.w, j, 16) * len * shafts.w * Phase (dot (dir, water.xyz)), 1.0);\n"
+	"		int n = int (min (float (watersteps), 3.0 + len / 32.0));\n"
+	"		vec3 lit = WaterShafts (eye, dir, len, water.w, j, n);\n"
+	"		gl_FragColor = Resolve (suncol * lit * len * shafts.w * Phase (dot (dir, water.xyz)), uv, z);\n"
 	"		return;\n"
 	"	}\n"
 	"	float alen = min (len, 1536.0);\n"
-	"	vec3 dm = SunMapAlong (dir) * (alen / 24.0), m = SunMap (eye) + dm * j, lit = vec3 (0.0);\n"
-	"	vec3 dp = dir * (alen / 24.0) * airper.xyz, p = (eye - airfrom.xyz) * airper.xyz + dp * j;\n"
+	"	int steps = int (min (24.0, 6.0 + alen / 32.0));\n"
+	"	vec3 dm = SunMapAlong (dir) * (alen / float (steps)), m = SunMap (eye) + dm * j, lit = vec3 (0.0);\n"
+	"	vec3 dp = dir * (alen / float (steps)) * airper.xyz, p = (eye - airfrom.xyz) * airper.xyz + dp * j;\n"
 	"	vec3 sun = suncol * Phase (dot (dir, sundir));\n"
 	// in sunlight, as thick as the air is there (outdoors and where the
 	// sun floods a room, hardly at all), the sun's colour taken toward the
 	// walls' round it, and the sky's light by how much of the sky's in view
-	"	for (int i = 0; i < 24; i++)\n"
+	"	for (int i = 0; i < steps; i++)\n"
 	"	{\n"
 	"		if (Sunlit (m))\n"
 	"		{\n"
-	"			vec4 air = texture3D (airfield, p);\n"
 	"			float t = texture3D (airthick, p).r;\n"
-	"			lit += (t * t) * (sun * pow (max (air.rgb, vec3 (0.001)), vec3 (airfrom.w)) + skyglow * air.a);\n"
+	"			if (t > 0.0)\n"
+	"			{\n"
+	"				vec4 air = texture3D (airfield, p);\n"
+	"				lit += (t * t) * (sun * pow (max (air.rgb, vec3 (0.001)), vec3 (airfrom.w)) + skyglow * air.a);\n"
+	"			}\n"
 	"		}\n"
 	"		m += dm;\n"
 	"		p += dp;\n"
 	"	}\n"
-	"	vec3 c = (lit / 24.0) * alen * shafts.x;\n"
-	"	float zb = EyeDepth (texture2D (behind, uv).r);\n"
+	"	vec3 c = (lit / float (steps)) * alen * shafts.x;\n"
+	"	float zb = shafts.z > 0.0 ? EyeDepth (texture2D (behind, uv).r) : z;\n"
 	"	if (shafts.z > 0.0 && zb > z + 1.0)\n"
 	"	{\n"	// water drawn over what's behind: on into it, from its surface
 	"		float wlen = min (len * (zb / z - 1.0), 576.0);\n"
-	"		c += suncol * WaterShafts (eye + ray, dir, wlen, eye.z + ray.z, j, 12) * wlen * shafts.z * Phase (dot (dir, water.xyz));\n"
+	"		int n = int (min (float (watersteps), 3.0 + wlen / 24.0));\n"
+	"		c += suncol * WaterShafts (eye + ray, dir, wlen, eye.z + ray.z, j, n) * wlen * shafts.z * Phase (dot (dir, water.xyz));\n"
 	"	}\n"
-	"	gl_FragColor = vec4 (c, 1.0);\n"
+	"	gl_FragColor = Resolve (c, uv, z);\n"
 	"}\n";
 
-// the shafts, worked out at a quarter of the pixels, spread over the view
+// Rebuild bilinear weights at full resolution, rejecting samples on
+// other surfaces. Missing coverage fades to zero on thin silhouettes.
 static const char *spread_fragment_source =
-	"#version 120\n"
+	LIQUID_COMMON
 	"uniform sampler2D tex;\n"
-	"uniform vec4 viewport;\n"
 	"void main ()\n"
 	"{\n"
-	"	gl_FragColor = vec4 (texture2D (tex, (gl_FragCoord.xy - viewport.xy) / viewport.zw).rgb, 1.0);\n"
+	"	vec2 uv = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
+	"	float z = EyeDepth (texture2D (scenedepth, uv).r);\n"
+	"	vec2 size = max (floor (viewport.zw * 0.5), vec2 (1.0));\n"
+	"	vec2 pos = uv * size - 0.5;\n"
+	"	vec2 f = fract (pos);\n"
+	"	vec4 sum = vec4 (0.0);\n"
+	"	for (int i = 0; i < 4; ++i)\n"
+	"	{\n"
+	"		vec2 offset = vec2 (float (i - 2 * (i / 2)), float (i / 2));\n"
+	"		vec4 tap = texture2D (tex, (floor (pos) + offset + 0.5) / size);\n"
+	"		vec2 w = mix (1.0 - f, f, offset);\n"
+	"		float diff = abs (tap.a - z) / max (4.0, z * 0.06);\n"
+	"		sum += vec4 (tap.rgb, 1.0) * (w.x * w.y / (1.0 + diff * diff));\n"
+	"	}\n"
+	"	gl_FragColor = vec4 (sum.rgb / max (sum.a, 0.16), 1.0);\n"
 	"}\n";
 
 typedef struct
 {
 	GLuint	program;
 	GLint	u_viewport, u_depthrange, u_tanhalf, u_viewinverse;
-	GLint	u_sunpos, u_sunu, u_sunv, u_sundir, u_suncol, u_shafts, u_water, u_watermurk;
+	GLint	u_sunpos, u_sunu, u_sunv, u_sundir, u_suncol, u_shafts, u_watersteps, u_water, u_watermurk;
 	GLint	u_airfrom, u_airper, u_skyglow;
 } glshaftsprogram_t;
 
 static glshaftsprogram_t	shafts_program;
 static GLuint				spread_program;
-static GLint				spread_viewport;
+static GLint				spread_viewport, spread_range;
 
 static void GLSL_InitShafts (void)
 {
@@ -4922,6 +5032,8 @@ static void GLSL_InitShafts (void)
 	p->u_sunv = qglGetUniformLocation (p->program, "sunv");
 	p->u_sundir = qglGetUniformLocation (p->program, "sundir");
 	p->u_suncol = qglGetUniformLocation (p->program, "suncol");
+	qglUniform1i (qglGetUniformLocation (p->program, "history"), 0);
+	p->u_watersteps = qglGetUniformLocation (p->program, "watersteps");
 	p->u_shafts = qglGetUniformLocation (p->program, "shafts");
 	p->u_water = qglGetUniformLocation (p->program, "water");
 	p->u_watermurk = qglGetUniformLocation (p->program, "watermurk");
@@ -4942,16 +5054,19 @@ static void GLSL_InitShafts (void)
 	qglDeleteShader (fs);
 	qglUseProgram (spread_program);
 	qglUniform1i (qglGetUniformLocation (spread_program, "tex"), 0);
+	qglUniform1i (qglGetUniformLocation (spread_program, "scenedepth"), LIQUID_SCENE_UNIT + 1);
+	spread_range = qglGetUniformLocation (spread_program, "depthrange");
 	spread_viewport = qglGetUniformLocation (spread_program, "viewport");
 	qglUseProgram (0);
 	current_program = 0;
 }
 
 // a texture over the view, from unit 0 (the shafts, worked out smaller)
-void GLSL_UseSpread (float *viewport)
+void GLSL_UseSpread (float *viewport, float *depthrange)
 {
 	qglUseProgram (spread_program);
 	current_program = spread_program;
+	qglUniform4f (spread_range, depthrange[0], depthrange[1], depthrange[2], depthrange[3]);
 	qglUniform4f (spread_viewport, viewport[0], viewport[1], viewport[2], viewport[3]);
 }
 
@@ -4981,20 +5096,23 @@ static const char *contact_fragment_source =
 	"	vec2 horizon = slope * inversesqrt (1.0 + slope * slope);\n"
 	"	return nearWeight * max (0.0, horizon.x + horizon.y - 0.035);\n"
 	"}\n"
-	"float Ring (vec2 uv, float z, float pixels)\n"
+	// Stagger the middle ring by half a sector to avoid spokes at corners.
+	"float Ring (vec2 uv, float z, float pixels, vec2 axis)\n"
 	"{\n"
+	"	vec2 side = vec2 (-axis.y, axis.x);\n"
 	"	vec2 d = pixels / viewport.zw;\n"
 	"	float span = pixels * z / settings.x;\n"
-	"	return Pair (uv, vec2 (d.x, 0.0), z, span) + Pair (uv, vec2 (0.0, d.y), z, span)\n"
-	"		 + Pair (uv, d, z, span * 1.4142) + Pair (uv, vec2 (d.x, -d.y), z, span * 1.4142);\n"
+	"	return Pair (uv, axis * d, z, span) + Pair (uv, side * d, z, span)\n"
+	"		 + Pair (uv, (axis + side) * d, z, span * 1.4142)\n"
+	"		 + Pair (uv, (axis - side) * d, z, span * 1.4142);\n"
 	"}\n"
 	"void main ()\n"
 	"{\n"
 	"	vec2 uv = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
 	"	float z = EyeDepth (texture2D (scenedepth, uv).r);\n"
 	"	if (z <= 0.0 || z >= min (depthrange.w, 16.0 * settings.x / settings.y)) discard;\n"
-	"	float shade = Ring (uv, z, settings.y) + Ring (uv, z, 3.0 * settings.y)\n"
-	"				+ Ring (uv, z, 6.0 * settings.y);\n"
+	"	float shade = Ring (uv, z, settings.y, vec2 (1.0, 0.0)) + Ring (uv, z, 3.0 * settings.y, vec2 (0.92388, 0.38268))\n"
+	"				+ Ring (uv, z, 6.0 * settings.y, vec2 (1.0, 0.0));\n"
 	"	gl_FragColor = vec4 (0.0, 0.0, 0.0, min (0.32, shade * 0.024 * settings.z));\n"
 	"}\n";
 
@@ -5211,6 +5329,7 @@ void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *
 	qglUniform4f (p->u_sunv, sun->v[0], sun->v[1], sun->v[2], sun->v[3]);
 	qglUniform3f (p->u_sundir, sun->dir[0], sun->dir[1], sun->dir[2]);
 	qglUniform3f (p->u_suncol, sun->color[0], sun->color[1], sun->color[2]);
+	qglUniform1i (p->u_watersteps, R_WaterShaftSteps (waterunder > 0));
 	qglUniform4f (p->u_shafts, density, frame, waterabove, waterunder);
 	qglUniform4f (p->u_water, water[0], water[1], water[2], water[3]);
 	qglUniform3f (p->u_watermurk, watermurk[0], watermurk[1], watermurk[2]);

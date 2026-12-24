@@ -30,6 +30,7 @@ void Cvar_SetValue (char *name, float value)
 int main (void)
 {
 	int i;
+	const int above[] = {4, 8, 12, 16}, below[] = {6, 10, 16, 20};
 	const int samples[] = {0, 6, 12, 20};
 	for (i = 0; i < ENHANCED_ROWS; i++)
 		if (enhancedrows[i].cvar && !strcmp (enhancedrows[i].cvar, "r_waterquality"))
@@ -45,6 +46,7 @@ int main (void)
 	for (i = 0; i < 4; i++)
 	{
 		assert (R_WaterQuality () == i && R_WaterLightSteps () == samples[i]);
+		assert (R_WaterShaftSteps (false) == above[i] && R_WaterShaftSteps (true) == below[i]);
 		assert (EnhancedStep (&enhancedrows[enhanced_cursor]) == i);
 		M_Enhanced_Change (1);
 	}

@@ -89,7 +89,7 @@ void GL_MakeAliasModelDisplayLists (model_t *m, aliashdr_t *hdr);
 qboolean VID_Is8bit (void);
 
 // gl_enhance.c
-extern cvar_t	r_enhanced, r_baked, r_contrast, r_maplights, r_pixellight;
+extern cvar_t	r_enhanced, r_baked, r_contrast, r_maplights, r_glowlights, r_pixellight;
 void E_Init (void);
 void E_NewMap (void);
 void E_Rebake (void);
@@ -300,7 +300,7 @@ void GLSL_SetModelBurn (float amount, float line, int contents);
 void GLSL_SetModelWounds (GLuint tex);
 void GLSL_UseLitter (void);
 void GLSL_SetModelLight (vec3_t light, float *cube);
-void GLSL_SetTextureSize (int width, int height);
+void GLSL_SetWorldTexture (const texture_t *texture);
 void GLSL_SetFence (qboolean fence);
 void GLSL_Disable (void);
 // liquids: the scene behind on this unit (2D) and its depth on the next,
@@ -578,6 +578,13 @@ static inline int R_WaterLightSteps (void)
 	return samples[R_WaterQuality ()];
 }
 
+// Maximum sunlight samples above and below the surface respectively.
+static inline int R_WaterShaftSteps (qboolean submerged)
+{
+	static const int samples[][2] = {{4, 6}, {8, 10}, {12, 16}, {16, 20}};
+	return samples[R_WaterQuality ()][submerged != 0];
+}
+
 // gl_waterblood.c
 extern cvar_t	r_waterblood;
 void R_WaterBloodInit (void);
@@ -652,7 +659,7 @@ qboolean Sky_DrawBox (msurface_t *fa);
 extern cvar_t	r_sunshafts, r_shaftcolor, r_shaftsky;
 void R_AtmosphereInit (void);
 void R_AtmosphereNewMap (void);
-void GLSL_UseSpread (float *viewport);
+void GLSL_UseSpread (float *viewport, float *depthrange);
 void GLSL_SetAir (GLuint tex, GLuint thick, const float *from, const float *per, float color, const float *skyglow);
 void R_DrawAtmosphere (void);
 qboolean R_AtmosphereBeforeWater (void);

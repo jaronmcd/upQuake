@@ -76,13 +76,14 @@ cvar_t	r_shaftsky = {"r_shaftsky", "1", true};		// how much of the sky's light s
 #define	AIR_SPREAD		8.0f		// and how fast that thins it: a room the sun floods hazes very little
 #define	AIR_OPENWATER	0.25f		// what's left of sunlit water's thickness out in the open
 
-static GLuint	depthtex, shafttex, waterdepthtex, fbo;
+static GLuint	depthtex, shafttex, historytex, waterdepthtex, fbo;
 static GLuint	airtex;				// per cell: the walls' hue, and the share of the sky in view
 static GLuint	airthicktex;		// and how thick the air and the water are to sunlight, as roots
 static vec3_t	airfrom, airper;	// its least corner, and one over its size
 static vec3_t	airsky;				// the sky's colour, linear
 static qboolean	airmade;			// for this map
 static PFNGLTEXIMAGE3DPROC	qglTexImage3D;
+static int		historyframe = -1;
 static int		depthwidth, depthheight;
 static int		waterdepthframe = -1;		// the frame the depth before the water was kept
 static qboolean	fbo_ok;
@@ -220,6 +221,7 @@ void R_AtmosphereNewMap (void)
 	qboolean	liquid;
 	mleaf_t	*leaf;
 
+	historyframe = -1;
 	airmade = false;
 	start = Sys_FloatTime () * 1000;
 	if (!m || !E_SkyAndSun (sun, airsky))
@@ -402,16 +404,21 @@ static void ViewTextures (GLint *vp)
 	{
 		depthtex = texture_extension_number++;		// as GLQuake names all its textures
 		shafttex = texture_extension_number++;
+		historytex = texture_extension_number++;
 		waterdepthtex = texture_extension_number++;
 	}
 	if (vp[2] == depthwidth && vp[3] == depthheight)
 		return;
-	glBindTexture (GL_TEXTURE_2D, shafttex);
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, max (vp[2] / 2, 1), max (vp[3] / 2, 1), 0, GL_RGBA, GL_FLOAT, NULL);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	historyframe = -1;
+	for (int i=0 ; i<2 ; i++)
+	{
+		glBindTexture (GL_TEXTURE_2D, i ? historytex : shafttex);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, max (vp[2] / 2, 1), max (vp[3] / 2, 1), 0, GL_RGBA, GL_FLOAT, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
 	DepthTexture (depthtex, vp[2], vp[3]);
 	DepthTexture (waterdepthtex, vp[2], vp[3]);
 	depthwidth = vp[2];
@@ -455,7 +462,10 @@ void R_DrawAtmosphere (void)
 	GLint		vp[4];
 	qboolean	cull, warmup;
 	static qboolean warmed;
-	static int	frame;
+	static int	frame, lastmedium;
+	static float lastview[16], lastfov[2];
+	qboolean	reuse;
+	GLuint		swap;
 	int			i, in;
 
 	if (ENHANCED (r_sunshafts) <= 0 || !fbo_ok || !R_ShadowSunNow (&sun, inv, !warmed && airmade))
@@ -504,9 +514,18 @@ void R_DrawAtmosphere (void)
 	depthrange[3] = r_farclip;
 	tanhalf[0] = tan (r_refdef.fov_x * M_PI / 360.0);
 	tanhalf[1] = tan (r_refdef.fov_y * M_PI / 360.0);
-	if (!warmup)
-		frame = (frame + 1) & 63;
-	GLSL_UseShafts (viewport, depthrange, tanhalf, inv, &sun, SHAFTS_DENSITY * ENHANCED (r_sunshafts), frame * 0.618034f,
+	// No reprojection. Only accumulate consecutive, stationary views.
+	reuse = !warmup && historyframe >= 0 && historyframe == r_framecount - 1
+		&& in == lastmedium && !memcmp (lastview, inv, sizeof(inv))
+		&& !memcmp (lastfov, tanhalf, sizeof(tanhalf));
+	frame = reuse ? (frame + 1) & 63 : 0;
+	historyframe = warmup ? -1 : r_framecount;
+	lastmedium = in;
+	memcpy (lastview, inv, sizeof(inv));
+	memcpy (lastfov, tanhalf, sizeof(tanhalf));
+	glBindTexture (GL_TEXTURE_2D, historytex);
+	currenttexture = -1;
+	GLSL_UseShafts (viewport, depthrange, tanhalf, inv, &sun, SHAFTS_DENSITY * ENHANCED (r_sunshafts), reuse ? frame * 0.618034f : -1.0f,
 		above * SHAFTS_THROUGH, in ? SHAFTS_WATER * ENHANCED (r_sunshafts) : 0, water, watermurk);
 	{
 		float	color = ENHANCED (r_shaftcolor), sky = ENHANCED (r_shaftsky), skyglow[3];
@@ -536,7 +555,10 @@ void R_DrawAtmosphere (void)
 		viewport[i] = vp[i];
 	glBindTexture (GL_TEXTURE_2D, shafttex);
 	currenttexture = -1;
-	GLSL_UseSpread (viewport);
+	GLSL_UseSpread (viewport, depthrange);
+	swap = historytex;
+	historytex = shafttex;
+	shafttex = swap;
 	glEnable (GL_BLEND);
 	glBlendFunc (GL_ONE, GL_ONE);
 	FullView ();

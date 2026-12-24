@@ -49,6 +49,15 @@ targets for active liquid surfaces. Ultra increases time resolution while
 keeping the same spatial grid. Swimming, buoyancy and blast pressure stay
 the same at every level.
 
+Sun shafts (`r_sunshafts`) have a separate sample budget. From Low through
+Ultra, rays entering water use up to 4, 8, 12 or 16 samples. Underwater
+views use up to 6, 10, 16 or 20. Short rays use fewer samples. When the
+camera is still, the renderer blends shafts across frames where the scene
+depth agrees. Moving the camera resets the blend.
+
+On drivers that support glints, `r_glints` also controls reflections from
+dynamic lights with shadow maps, including rockets and explosions.
+
 Enhanced water uses one pixel per texture texel by default (`r_waterpixels 1`).
 The pixels move with the surface texture and soften in the distance.
 Reflections, refraction and underwater lighting stay smooth at every setting.
