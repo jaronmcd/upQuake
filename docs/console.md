@@ -49,6 +49,20 @@ targets for active liquid surfaces. Ultra increases time resolution while
 keeping the same spatial grid. Swimming, buoyancy and blast pressure stay
 the same at every level.
 
+Sun shafts (`r_sunshafts`) have a separate sample budget. From Low through
+Ultra, rays entering water use up to 4, 8, 12 or 16 samples. Underwater
+views use up to 6, 10, 16 or 20. Short rays use fewer samples. As the camera
+moves, the renderer projects each visible point into the previous view
+and blends shaft lighting where the depths agree. Camera cuts, field of
+view changes and crossing the waterline reset the blend.
+
+With dynamic shadows enabled, up to four nearby submerged objects dim
+the shafts and caustics. The renderer approximates each object with a
+sphere, so shadows soften with distance and omit fine silhouette details.
+
+On drivers that support glints, `r_glints` also controls reflections from
+dynamic lights with shadow maps, including rockets and explosions.
+
 Enhanced water uses one pixel per texture texel by default (`r_waterpixels 1`).
 The pixels move with the surface texture and soften in the distance.
 Reflections, refraction and underwater lighting stay smooth at every setting.
@@ -165,6 +179,11 @@ a nearby light panel. The slider also controls how much local material
 color appears in reflected light. Explicit light colors and the colors
 of torches, flames and fluorescent lights stay fixed. Leaving the menu
 rebuilds the lighting once, which may briefly pause the game.
+
+Animated wall panels cast light onto nearby surfaces. The brightest frame
+sets the source position and hue. The current frame controls brightness,
+and indirect lighting uses the cycle average. Set `r_glowlights 0` to turn
+off light cast by glowing walls while keeping the bright pixels visible.
 
 Use `r_lightinfo 8` to inspect the eight nearest lights and their color
 sources. Set `r_walltint 0` to ignore wall tint when choosing lamp colors.

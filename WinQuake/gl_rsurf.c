@@ -747,7 +747,7 @@ static void UseShadedSurface (msurface_t *s)
 	if (lightmap_modified[i])
 		R_UploadLightmap (i);
 	GLSL_UseWorld ();
-	GLSL_SetTextureSize (t->width, t->height);
+	GLSL_SetWorldTexture (t);
 	GLSL_SetFence (t->fence);
 	sim = R_SurfaceSim (s, &simtex);
 	GLSL_SetWaterline (R_SurfaceWaterline (s), R_SurfaceShore (s), sim, simtex, R_SurfaceLine (s));
@@ -966,7 +966,7 @@ void R_DrawSequentialPoly (msurface_t *s)
 		if (lightmap_modified[i])
 			R_UploadLightmap (i);
 		GLSL_UseWorld ();
-		GLSL_SetTextureSize (t->width, t->height);
+		GLSL_SetWorldTexture (t);
 		GLSL_SetFence (t->fence);
 		sim = R_SurfaceSim (s, &simtex);
 		GLSL_SetWaterline (R_SurfaceWaterline (s), R_SurfaceShore (s), sim, simtex, R_SurfaceLine (s));

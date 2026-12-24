@@ -1059,16 +1059,11 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 				glNormal3fv (s->plane->normal);
 		}
 		GLSL_SetCaustics (face->top, bodyparams, watermurk, box);
-		// as the world drew it (R_DrawSequentialPoly), so it's at the same
-		// depth; where in its texture, in texels, for the light to keep them
+		// Match the world's geometry so the depth test still agrees.
 		p = s->polys;
 		glBegin (GL_TRIANGLE_FAN);
 		for (j=0, v=p->verts[0] ; j<p->numverts ; j++, v+=VERTEXSIZE)
-		{
-			if (!cutaway)
-				glTexCoord2f (v[3] * s->texinfo->texture->width, v[4] * s->texinfo->texture->height);
 			glVertex3fv (v);
-		}
 		glEnd ();
 	}
 	if (drawn)
@@ -1450,7 +1445,7 @@ static void MakeOpenWater (void)
 		texel *= 2;
 	for (j=0 ; j<2 ; j++)
 		size[j] = (int)ceilf ((m->maxs[j] - m->mins[j]) / texel) + 3;		// a texel of nothing all round
-	open = calloc (size[0] * size[1], 1);
+	open = calloc (size[0] * size[1], 2);
 	if (!open)
 		return;
 	openplace[0] = m->mins[0] - texel;
@@ -1508,9 +1503,9 @@ static void MakeOpenWater (void)
 						side = (w[0] - v[0]) * (y - v[1]) - (w[1] - v[1]) * (x - v[0]);
 						in = area > 0 ? side >= 0 : side <= 0;
 					}
-					if (in && !open[ty * size[0] + tx])
+					if (in && !open[2 * (ty * size[0] + tx)])
 					{
-						open[ty * size[0] + tx] = 255;
+						open[2 * (ty * size[0] + tx)] = 255;
 						numopen++;
 					}
 				}
@@ -1519,10 +1514,29 @@ static void MakeOpenWater (void)
 
 	if (numopen)
 	{
+		// Red retains the opening for slanted rays. Green fades inward
+		// over three cells so light dies away before a covered floor
+		// face drops out of the draw list. Work across BSP seams.
+		for (ty=0 ; ty<size[1] ; ty++)
+			for (tx=0 ; tx<size[0] ; tx++)
+			{
+				int index = 2 * (ty * size[0] + tx);
+				float d2 = 16, t;
+
+				if (!open[index])
+					continue;
+				for (j=-3 ; j<=3 ; j++)
+					for (k=-3 ; k<=3 ; k++)
+						if (tx+k < 0 || tx+k >= size[0] || ty+j < 0 || ty+j >= size[1]
+						|| !open[index + 2 * (j * size[0] + k)])
+							d2 = fminf (d2, j*j + k*k);
+				t = (sqrtf (d2) - 1) / 3;
+				open[index+1] = (byte)(255 * t*t * (3 - 2*t) + 0.5f);
+			}
 		opentex = texture_extension_number++;
 		glBindTexture (GL_TEXTURE_2D, opentex);
 		glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-		glTexImage2D (GL_TEXTURE_2D, 0, GL_R8, size[0], size[1], 0, GL_RED, GL_UNSIGNED_BYTE, open);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_RG8, size[0], size[1], 0, GL_RG, GL_UNSIGNED_BYTE, open);
 		glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
