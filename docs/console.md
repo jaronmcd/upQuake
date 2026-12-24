@@ -56,6 +56,10 @@ moves, the renderer projects each visible point into the previous view
 and blends shaft lighting where the depths agree. Camera cuts, field of
 view changes and crossing the waterline reset the blend.
 
+With dynamic shadows enabled, up to four nearby submerged objects dim
+the shafts and caustics. The renderer approximates each object with a
+sphere, so shadows soften with distance and omit fine silhouette details.
+
 On drivers that support glints, `r_glints` also controls reflections from
 dynamic lights with shadow maps, including rockets and explosions.
 
@@ -175,6 +179,11 @@ a nearby light panel. The slider also controls how much local material
 color appears in reflected light. Explicit light colors and the colors
 of torches, flames and fluorescent lights stay fixed. Leaving the menu
 rebuilds the lighting once, which may briefly pause the game.
+
+Animated wall panels cast light onto nearby surfaces. The brightest frame
+sets the source position and hue. The current frame controls brightness,
+and indirect lighting uses the cycle average. Set `r_glowlights 0` to turn
+off light cast by glowing walls while keeping the bright pixels visible.
 
 Use `r_lightinfo 8` to inspect the eight nearest lights and their color
 sources. Set `r_walltint 0` to ignore wall tint when choosing lamp colors.

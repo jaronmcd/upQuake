@@ -113,6 +113,14 @@ Run from the repository root. On Windows use `python` and your Windows game
 path. To test a download, add `--build-dir` with the extracted folder's path.
 The suite opens a window on macOS and Windows and runs headlessly on Linux.
 
+On Linux, after building `glquake`, run the lighting checks with registered
+Quake data. They test panel timing and bounce color, check animated lights
+in E2M1 and render above and below the water in DM3.
+
+```sh
+python3 WinQuake/tests/lighting_smoke.py --data "/path/to/Quake"
+```
+
 GitHub Actions checks dedicated startup and shutdown on all three platforms
 using a generated fixture. A `v` tag such as `v0.1.0` or a manual workflow run
 builds archives with both engines and matching source, then tests save and

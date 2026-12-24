@@ -4900,6 +4900,24 @@ static const char *shafts_fragment_source =
 	"{\n"
 	"	return 0.25 * 0.64 / pow (1.36 - 1.2 * c, 1.5);\n"
 	"}\n"
+	// Distance to the submerged segment of the refracted sunlight ray.
+	// The same bounded set of spheres casts shadows on the pool floor.
+	"uniform int casterCount;\n"
+	"uniform vec4 caster[" GLSL_STRING (WATER_CASTERS) "];\n"
+	"float WaterVisibility (vec3 at, float top)\n"
+	"{\n"
+	"	float visible = 1.0, path = max (0.0, (top - at.z) / water.z);\n"
+	"	for (int i = 0; i < casterCount; ++i)\n"
+	"	{\n"
+	"		vec3 d = caster[i].xyz - at;\n"
+	"		float along = clamp (dot (d, water.xyz), 0.0, path);\n"
+	"		vec3 offset = d - along * water.xyz;\n"
+	"		float r = caster[i].w, outer = r + 0.06 * along;\n"
+	"		float cover = 1.0 - smoothstep (0.25 * r * r, outer * outer, dot (offset, offset));\n"
+	"		visible *= 1.0 - 0.90 * cover * r / outer;\n"
+	"	}\n"
+	"	return visible;\n"
+	"}\n"
 	// The sunlight in the water along dir from p for len, its surface at
 	// the height top: at n points (jittered by j), each as lit as the sun
 	// reaches where its light came in, as thick as the water is there, and
@@ -4920,7 +4938,10 @@ static const char *shafts_fragment_source =
 	"		if (Sunlit (m))\n"
 	"		{\n"
 	"			float t = texture3D (airthick, q).g;\n"
-	"			lit += (t * t) * left;\n"
+	"			if (t > 0.0 && casterCount > 0)\n"
+	"				lit += (t * t) * left * WaterVisibility (p + dir * (step * (float (i) + j)), top);\n"
+	"			else\n"
+	"				lit += (t * t) * left;\n"
 	"		}\n"
 	"		m += dm;\n"
 	"		q += dq;\n"
@@ -5013,7 +5034,7 @@ typedef struct
 	GLuint	program;
 	GLint	u_viewport, u_depthrange, u_tanhalf, u_viewinverse, u_lastview;
 	GLint	u_sunpos, u_sunu, u_sunv, u_sundir, u_suncol, u_shafts, u_watersteps, u_water, u_watermurk;
-	GLint	u_airfrom, u_airper, u_skyglow;
+	GLint	u_airfrom, u_airper, u_skyglow, u_castercount, u_casters;
 } glshaftsprogram_t;
 
 static glshaftsprogram_t	shafts_program;
@@ -5062,6 +5083,8 @@ static void GLSL_InitShafts (void)
 	p->u_sundir = qglGetUniformLocation (p->program, "sundir");
 	p->u_suncol = qglGetUniformLocation (p->program, "suncol");
 	qglUniform1i (qglGetUniformLocation (p->program, "history"), 0);
+	p->u_castercount = qglGetUniformLocation (p->program, "casterCount");
+	p->u_casters = qglGetUniformLocation (p->program, "caster[0]");
 	p->u_watersteps = qglGetUniformLocation (p->program, "watersteps");
 	p->u_shafts = qglGetUniformLocation (p->program, "shafts");
 	p->u_water = qglGetUniformLocation (p->program, "water");
@@ -5359,6 +5382,11 @@ void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *
 	qglUniform4f (p->u_sunv, sun->v[0], sun->v[1], sun->v[2], sun->v[3]);
 	qglUniform3f (p->u_sundir, sun->dir[0], sun->dir[1], sun->dir[2]);
 	qglUniform3f (p->u_suncol, sun->color[0], sun->color[1], sun->color[2]);
+	float spheres[WATER_CASTERS][4];
+	int count = waterabove > 0 || waterunder > 0 ? R_WaterCasters (spheres) : 0;
+	qglUniform1i (p->u_castercount, count);
+	if (count)
+		qglUniform4fv (p->u_casters, count, spheres[0]);
 	qglUniform1i (p->u_watersteps, R_WaterShaftSteps (waterunder > 0));
 	qglUniform4f (p->u_shafts, density, frame, waterabove, waterunder);
 	qglUniform4f (p->u_water, water[0], water[1], water[2], water[3]);

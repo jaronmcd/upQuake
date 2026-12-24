@@ -84,6 +84,7 @@ cvar_t	r_modellight = {"r_modellight", "1", true};	// models lit by the lights r
 #define	STYLE_LAVA		68		// ...STYLE_LAVA + NUM_LAVA_GROUPS - 1
 #define	NUM_LAVA_GROUPS	16
 #define	STYLE_BOUNCE	84
+#define STYLE_PANEL     85      // one multiplier per animated emissive sequence, 255 ends a style list
 #define	SKY_LIGHT_STEPS	64		// relative positions of the two sky layers
 
 float	enh_stylescale[256];	// what each style multiplies its samples by this frame
@@ -123,6 +124,7 @@ typedef struct
 	vec3_t		mean;		// linear mean colour of mip 0
 	vec3_t		diffuse;	// material without emissive pixels
 	vec3_t		*patches;	// mean diffuse colour per 16x16 texels
+	float		emission;	// mean linear luminance of fullbrights over the whole frame
 	float		fbshare;	// fraction of texels that are fullbright
 } etexture_t;
 
@@ -810,14 +812,19 @@ static void AnalyzeTextures (void)
 		n = tx->width * tx->height;
 		pix = TexturePixels (tx);
 		VectorClear (sum);
+		et->emission = 0;
 		nfb = 0;
 		for (j=0 ; j<n ; j++)
 		{
 			p = pix[j];
 			VectorAdd (sum, palette_linear[p], sum);
 			if (p >= 224 && !(tx->fence && p == 255))
+			{
 				nfb++;
+				et->emission += 0.30f * palette_linear[p][0] + 0.59f * palette_linear[p][1] + 0.11f * palette_linear[p][2];
+			}
 		}
+		et->emission /= n;
 		VectorScale (sum, 1.0f / n, et->mean);
 		if (et->kind == TEX_WALL || et->kind == TEX_LAMP)
 			AnalyzeDiffuse (tx, et);
@@ -865,6 +872,18 @@ static void ReflectedColour (msurface_t *surf, float s, float t, vec3_t out)
 	if (y < 0) y += tx->height;
 	amount = fminf (0.6f, 0.5f * baked_lamphue);
 	VectorLerp (et->diffuse, amount, et->patches[(y / 16) * (tx->width / 16) + x / 16], out);
+	// Increase local colour separation at constant luminance. Limit the
+	// shared gain before any channel would leave the reflectance range.
+	float grey = 0.30f * out[0] + 0.59f * out[1] + 0.11f * out[2];
+	float gain = 1.0f + 0.35f * amount;
+	for (int i=0 ; i<3 ; i++)
+	{
+		float d = out[i] - grey;
+		if (d < 0) gain = fminf (gain, grey / -d);
+		if (d > 0) gain = fminf (gain, (1 - grey) / d);
+	}
+	for (int i=0 ; i<3 ; i++)
+		out[i] = grey + gain * (out[i] - grey);
 }
 
 /*
@@ -1318,7 +1337,7 @@ colour, in proportion to how much glowing wall there is.
 
 typedef struct
 {
-	int		key[4];
+	int		key[5];
 	float	area;
 	vec3_t	center, normal, color;
 } glowgroup_t;
@@ -1332,6 +1351,78 @@ static int GlowGroupCompare (const void *a, const void *b)
 	return d > 0 ? 1 : d < 0 ? -1 : 0;
 }
 
+// Bake visibility once using the brightest frame. Keep the same source
+// position and hue as it dims. Only the light style changes at runtime.
+typedef struct
+{
+	texture_t *peak;
+	float level[10], mean;
+	int count;
+} panel_t;
+
+static panel_t panels[255 - STYLE_PANEL];
+static int numpanels;
+
+static int PanelStyle (texture_t **texture)
+{
+	texture_t *tx = *texture;
+	model_t *m = cl.worldmodel;
+	panel_t panel = {0};
+	float peak = 0;
+	int i, j, count = tx->anim_total / TEXTURE_ANIM_CYCLE;
+
+	if (count < 2 || count > 10)
+		return STYLE_GLOW;
+	for (i=0 ; i<count && tx ; i++, tx=tx->anim_next)
+	{
+		for (j=0 ; j<numpanels ; j++)
+			if (panels[j].peak == tx)
+			{
+				*texture = tx;
+				return STYLE_PANEL + j;
+			}
+		for (j=0 ; j<m->numtextures && m->textures[j] != tx ; j++)
+			;
+		if (j == m->numtextures)
+			return STYLE_GLOW;
+		int frame = tx->anim_min / TEXTURE_ANIM_CYCLE;
+		if (frame < 0 || frame >= count)
+			return STYLE_GLOW;
+		panel.level[frame] = etextures[j].emission;
+		if (panel.level[frame] > peak)
+		{
+			peak = panel.level[frame];
+			panel.peak = tx;
+		}
+	}
+	if (i != count || tx != *texture || peak <= 0 || numpanels >= 255 - STYLE_PANEL)
+		return STYLE_GLOW;
+	panel.count = count;
+	for (i=0 ; i<count ; i++)
+	{
+		panel.level[i] /= peak;
+		panel.mean += panel.level[i] / count;
+	}
+	if (panel.mean >= 0.9999f)
+		return STYLE_GLOW;
+	*texture = panel.peak;
+	panels[numpanels] = panel;
+	return STYLE_PANEL + numpanels++;
+}
+
+static void AnimatePanels (void)
+{
+	int tick = (int)(cl.time * 10) / TEXTURE_ANIM_CYCLE;
+
+	for (int i=0 ; i<numpanels ; i++)
+	{
+		int frame = tick % panels[i].count;
+		if (frame < 0)
+			frame += panels[i].count;
+		enh_stylescale[STYLE_PANEL + i] = r_glowlights.value * panels[i].level[frame];
+	}
+}
+
 static void AddGlowLights (void)
 {
 	model_t		*m = cl.worldmodel;
@@ -1339,13 +1430,14 @@ static void AddGlowLights (void)
 	etexture_t	*et;
 	texture_t	*tx;
 	glowgroup_t	*groups, *g;
-	int			numgroups, i, j, n, key[4], ninside, nfb, dom;
+	int			numgroups, i, j, n, key[5], ninside, nfb, dom;
 	vec3_t		verts[MAX_POLY_VERTS], centroid, normal, fbcolor, pos, out, color;
 	float		st[MAX_POLY_VERTS][2], smin, smax, tmin, tmax, step, s, t, area, fbarea;
 	float		fbs, fbt, share, intensity;
 	byte		p;
 	elight_t	*l;
 
+	numpanels = 0;
 	groups = malloc (MAX_GLOW_GROUPS * sizeof(*groups));
 	if (!groups)
 		return;
@@ -1354,9 +1446,11 @@ static void AddGlowLights (void)
 	for (i=0, surf=m->surfaces ; i<m->nummodelsurfaces ; i++, surf++)
 	{
 		et = SurfTexture (surf);
-		if (et->fbshare <= 0)
-			continue;
 		tx = surf->texinfo->texture;
+		key[4] = tx->anim_total && (et->kind == TEX_WALL || et->kind == TEX_LAMP)
+			? PanelStyle (&tx) : STYLE_GLOW;
+		if (key[4] == STYLE_GLOW && et->fbshare <= 0)
+			continue;
 
 		n = FacePolygon (surf, verts);
 		area = FaceArea (verts, n, centroid);
@@ -1455,7 +1549,7 @@ static void AddGlowLights (void)
 		l->intensity = intensity;
 		l->radius = 144 + (352 - 144) * sqrtf (share);
 		l->exponent = 3;
-		l->style = STYLE_GLOW;
+		l->style = g->key[4];
 		l->source = "glowing wall";
 		num_glowlights++;
 	}
@@ -2723,6 +2817,8 @@ static float BakeTimeScale (int style)
 {
 	if (style < 64)
 		return r_maplights.value;
+	if (style >= STYLE_PANEL && style < STYLE_PANEL + numpanels)
+		return r_glowlights.value * panels[style - STYLE_PANEL].mean;
 	switch (style)
 	{
 	case STYLE_GLOW:	return r_glowlights.value;
@@ -3954,6 +4050,7 @@ void E_AnimateLight (void)
 		enh_stylescale[i] = r_maplights.value * powf (d_lightstylevalue[i] / 264.0f, 2.2f);
 	AnimateFire ();
 	enh_stylescale[STYLE_GLOW] = r_glowlights.value;
+	AnimatePanels ();
 	enh_stylescale[STYLE_SUN] = r_sun.value;
 	enh_stylescale[STYLE_SKY] = r_skylight.value * SkyExposure ();
 	enh_stylescale[STYLE_SLIME] = r_slimelight.value;
