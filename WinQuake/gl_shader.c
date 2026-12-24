@@ -3958,18 +3958,16 @@ static const char *caustics_vertex_source =
 	"#version 120\n"
 	"varying vec3 wpos;\n"
 	"varying vec3 facing;\n"
-	"varying vec2 st;\n"
 	"void main ()\n"
 	"{\n"
 	"	gl_Position = ftransform ();\n"
 	"	wpos = gl_Vertex.xyz;\n"
 	"	facing = gl_Normal;\n"
-	"	st = gl_MultiTexCoord0.xy;\n"
 	"}\n";
 
 static const char *caustics_fragment_source =
 	"#version 120\n"
-	"uniform float time, top, stir, strength, pixellight;\n"
+	"uniform float time, top, stir, strength;\n"
 	"uniform bool cutaway;\n"
 	"uniform vec4 body, openplace, murk;\n"
 	"uniform vec3 eye, boxmin, boxmax;\n"
@@ -3978,7 +3976,6 @@ static const char *caustics_fragment_source =
 	"uniform sampler2D openwater;\n"
 	"varying vec3 wpos;\n"
 	"varying vec3 facing;\n"
-	"varying vec2 st;\n"			// where in the surface's texture, in its texels
 	LIQUID_SIM
 	LIQUID_SWELL
 	LIQUID_BREEZE
@@ -3986,12 +3983,8 @@ static const char *caustics_fragment_source =
 	LIQUID_GLOW
 	"float CausticLight ()\n"
 	"{\n"
-	// taken at the centre of the texel, as the world's light is
-	"	vec2 off = (floor (st) + 0.5 - st) * pixellight, dsx = dFdx (st), dsy = dFdy (st);\n"
-	"	float det = dsx.x * dsy.y - dsx.y * dsy.x;\n"
+	// Keep the moving light continuous across the receiver's texture grid.
 	"	vec3 p = wpos;\n"
-	"	if (abs (det) > 1e-6)\n"
-	"		p += (dFdx (wpos) * (off.x * dsy.y - off.y * dsy.x) + dFdy (wpos) * (off.y * dsx.x - off.x * dsx.y)) / det;\n"
 	"	float depth = top - p.z;\n"
 	"	float fade = clamp (1.0 - depth / 256.0, 0.0, 1.0) * " FOG_KEPT "\n"
 	"		* clamp (facing.z + abs (dot (facing.xy, " CAUSTIC_SLANT ")), 0.0, 1.0);\n"
@@ -4004,6 +3997,10 @@ static const char *caustics_fragment_source =
 	"	{\n"	/* none where it came in under cover, the edge the softer the deeper */
 	"		vec2 way = dot (facing.xy, " CAUSTIC_SLANT ") < 0.0 ? -" CAUSTIC_SLANT " : " CAUSTIC_SLANT ";\n"	/* from the side it faces, as it's taken */
 	"		vec2 uv = (p.xy + depth * way + facing.xy * 4.0 - openplace.xy) * openplace.zw, r = (2.0 + 0.06 * depth) * openplace.zw;\n"
+	// Feather the floor under the opening independently of the ray's
+	// sideways travel. Vertical walls meet the opening at its rim.
+	"		if (facing.z > 0.0)\n"
+	"			fade *= mix (1.0, texture2D (openwater, (p.xy - openplace.xy) * openplace.zw).g, facing.z);\n"
 	"		fade *= 0.25 * (texture2D (openwater, uv + r).r + texture2D (openwater, uv - r).r\n"
 	"			+ texture2D (openwater, uv + vec2 (r.x, -r.y)).r + texture2D (openwater, uv + vec2 (-r.x, r.y)).r);\n"
 	"		if (fade <= 0.0)\n"
@@ -4077,7 +4074,7 @@ typedef struct
 	GLint	u_waves, u_shorefoam, u_waterpixels, u_waterdepth;
 	GLint	u_waterquality, u_foamcount, u_foampos, u_foamshape, u_contents;
 	GLint	u_casters, u_castercount;
-	GLint	u_top, u_stir, u_strength, u_simplace, u_pixellight, u_openplace, u_cutaway;
+	GLint	u_top, u_stir, u_strength, u_simplace, u_openplace, u_cutaway;
 	GLint	u_lightfrom, u_lightper, u_lightsteps, u_scatter, u_viewforward, u_viewright, u_viewup;
 	GLint	u_bloodfrom, u_bloodper, u_bloodsteps, u_blood;
 	GLint	u_shpos, u_shcol, u_shspot, u_shmore, u_shcount, u_shadowsize, u_glints;		// glints
@@ -4163,7 +4160,6 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_top = qglGetUniformLocation (prog->program, "top");
 	prog->u_stir = qglGetUniformLocation (prog->program, "stir");
 	prog->u_strength = qglGetUniformLocation (prog->program, "strength");
-	prog->u_pixellight = qglGetUniformLocation (prog->program, "pixellight");
 	prog->u_openplace = qglGetUniformLocation (prog->program, "openplace");
 	prog->u_cutaway = qglGetUniformLocation (prog->program, "cutaway");
 	prog->u_lightfrom = qglGetUniformLocation (prog->program, "lightfrom");
@@ -4359,7 +4355,6 @@ void GLSL_UseCaustics (float time, float strength, qboolean cutaway, const float
 	if (count)
 		qglUniform4fv (caustics_program.u_casters, count, spheres[0]);
 	qglUniform1f (caustics_program.u_waves, LiquidWaves ());
-	qglUniform1f (caustics_program.u_pixellight, r_pixellight.value < 0 ? 0 : r_pixellight.value > 1 ? 1 : r_pixellight.value);
 	if (openplace)
 		qglUniform4f (caustics_program.u_openplace, openplace[0], openplace[1], openplace[2], openplace[3]);
 	else
