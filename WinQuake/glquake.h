@@ -631,7 +631,7 @@ void GLSL_UseShadowDistance (qboolean along);
 void GLSL_SetShadowCutout (qboolean fence, float alpha);
 void GLSL_BindShadowMask (int texnum);
 qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup);
-void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *viewinverse, glsunshadow_t *sun,
+void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *viewinverse, float *lastview, glsunshadow_t *sun,
 	float density, float frame, float waterabove, float waterunder, float *water, float *watermurk);
 
 // fog, when a map asks for it (gl_fog.c)

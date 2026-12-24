@@ -391,15 +391,21 @@ static const char *distance_fragment_source =
 	"	float depth = -dot (rel, sundir);\n" \
 	"	if (texture2D (sunst, uv).r < depth - 6.0)\n" \
 	"		return 0.0;\n" \
-	"	float k = 1.2 / sunv.w;\n" \
-	"	vec4 edge = vec4 (depth - 3.0);\n" \
-	"	vec4 d1 = vec4 (texture2D (sundy, uv + vec2 (k, 0.0)).r, texture2D (sundy, uv - vec2 (k, 0.0)).r,\n" \
-	"		texture2D (sundy, uv + vec2 (0.0, k)).r, texture2D (sundy, uv - vec2 (0.0, k)).r);\n" \
-	"	vec4 d2 = vec4 (texture2D (sundy, uv + vec2 (1.6 * k)).r, texture2D (sundy, uv - vec2 (1.6 * k)).r,\n" \
-	"		texture2D (sundy, uv + vec2 (1.6 * k, -1.6 * k)).r, texture2D (sundy, uv - vec2 (1.6 * k, -1.6 * k)).r);\n" \
-	"	vec4 inner = smoothstep (vec4 (-1.5), vec4 (1.5), edge - d1);\n" \
-	"	vec4 outer = smoothstep (vec4 (-1.5), vec4 (1.5), edge - d2);\n" \
-	"	return SHADOW_DEPTH * dot (inner * 0.16 + outer * 0.09, vec4 (1.0));\n" \
+	/* Quadratic weights vanish as each tap leaves the footprint. */ \
+	"	vec2 cell = uv * sunv.w;\n" \
+	"	vec2 f = fract (cell);\n" \
+	"	vec2 lo = 0.5 * (1.0 - f) * (1.0 - f), hi = 0.5 * f * f;\n" \
+	"	vec2 mid = 1.0 - lo - hi;\n" \
+	"	vec3 wx = vec3 (lo.x, mid.x, hi.x), wy = vec3 (lo.y, mid.y, hi.y);\n" \
+	"	float blocked = 0.0;\n" \
+	"	for (int y = 0; y < 3; ++y)\n" \
+	"		for (int x = 0; x < 3; ++x)\n" \
+	"		{\n" \
+	"			vec2 at = (floor (cell) + vec2 (float (x), float (y)) - 0.5) / sunv.w;\n" \
+	"			float gap = depth - 3.0 - texture2D (sundy, at).r;\n" \
+	"			blocked += wx[x] * wy[y] * smoothstep (-1.5, 1.5, gap);\n" \
+	"		}\n" \
+	"	return SHADOW_DEPTH * blocked;\n" \
 	"}\n"
 
 // Quake's dynamic lights nearest the view (gl_shadow.c), where the light
@@ -728,7 +734,7 @@ static const char *world_fragment_source =
 	"	float k = 1.2 * dist / flsize;\n"
 	"	vec4 d = vec4 (textureCube (c, dir + a * k).r, textureCube (c, dir - a * k).r,\n"
 	"		textureCube (c, dir + b * k).r, textureCube (c, dir - b * k).r);\n"
-	"	return dot (step (vec4 (dist - 3.0 - 0.03 * dist), d), vec4 (0.25));\n"
+	"	return dot (smoothstep (vec4 (-1.0), vec4 (1.0), d - (dist - 3.0 - 0.03 * dist)), vec4 (0.25));\n"
 	"}\n"
 	"#if FLASHES\n"
 	// the four lightmap samples round g (in samples, the nearer at a whole
@@ -4834,15 +4840,31 @@ static const char *shafts_fragment_source =
 	"uniform vec4 shafts;\n"				// how thick the air is (per unit), the frame for the jitter; the water seen from the air, and the water with the eye in it (per unit, 0: none)
 	"uniform sampler2D history;\n"
 	"uniform int watersteps;\n"
-	"vec4 Resolve (vec3 light, vec2 uv, float z)\n"
+	// The previous camera axes are columns of its inverse view matrix.
+	// Project the current receiver into that camera and check its depth.
+	"uniform mat4 lastview;\n"
+	"vec4 Previous (vec3 ray, float z)\n"
 	"{\n"
 	"	if (shafts.y >= 0.0)\n"
 	"	{\n"
-	"		vec4 old = texture2D (history, uv);\n"
-	"		float tolerance = max (1.0, z * 0.01);\n"
-	"		float valid = 1.0 - smoothstep (0.0, tolerance, abs (old.a - z));\n"
-	"		light = mix (light, clamp (old.rgb, light - 0.04, light + 0.04), 0.72 * valid);\n"
+	"		vec3 delta = viewinverse[3].xyz - lastview[3].xyz;\n"
+	"		vec3 prev = (ray + delta) * mat3 (lastview);\n"
+	"		vec2 uv = 0.5 - 0.5 * prev.xy / (min (prev.z, -0.01) * tanhalf);\n"
+	"		if (prev.z < 0.0 && all (lessThan (abs (uv - 0.5), vec2 (0.5))))\n"
+	"		{\n"
+	"			vec4 old = texture2D (history, uv);\n"
+	"			float error = abs (old.a + prev.z) / max (1.0, -prev.z * 0.015);\n"
+	"			float valid = 1.0 - smoothstep (0.1, 1.0, error);\n"
+	"			float parallax = length (delta) / max (z, 32.0);\n"
+	"			valid *= 1.0 - smoothstep (0.0, 0.12, parallax);\n"
+	"			return vec4 (old.rgb, valid);\n"
+	"		}\n"
 	"	}\n"
+	"	return vec4 (0.0);\n"
+	"}\n"
+	"vec4 Resolve (vec3 light, vec4 old, float z)\n"
+	"{\n"
+	"	light = mix (light, clamp (old.rgb, light - 0.04, light + 0.04), 0.72 * old.a);\n"
 	"	return vec4 (light, min (z, 65000.0));\n"
 	"}\n"
 	"uniform vec4 water;\n"				// the way toward the sun in the water, and the height of its surface over the eye in it
@@ -4915,18 +4937,24 @@ static const char *shafts_fragment_source =
 	"	float len = length (ray);\n"
 	"	vec3 dir = ray / len;\n"
 	"	float j = fract (52.9829189 * fract (dot (gl_FragCoord.xy, vec2 (0.06711056, 0.00583715)) + max (shafts.y, 0.0)));\n"
+	"	vec4 old = Previous (ray, z);\n"
 	"	if (shafts.w > 0.0)\n"
 	"	{\n"	// the eye in the water
 	"		len = min (len, 1024.0);\n"
 	"		int n = int (min (float (watersteps), 3.0 + len / 32.0));\n"
 	"		vec3 lit = WaterShafts (eye, dir, len, water.w, j, n);\n"
-	"		gl_FragColor = Resolve (suncol * lit * len * shafts.w * Phase (dot (dir, water.xyz)), uv, z);\n"
+	"		gl_FragColor = Resolve (suncol * lit * len * shafts.w * Phase (dot (dir, water.xyz)), old, z);\n"
 	"		return;\n"
 	"	}\n"
 	"	float alen = min (len, 1536.0);\n"
 	"	int steps = int (min (24.0, 6.0 + alen / 32.0));\n"
-	"	vec3 dm = SunMapAlong (dir) * (alen / float (steps)), m = SunMap (eye) + dm * j, lit = vec3 (0.0);\n"
-	"	vec3 dp = dir * (alen / float (steps)) * airper.xyz, p = (eye - airfrom.xyz) * airper.xyz + dp * j;\n"
+	// A dim, depth-matched history permits a coarser march. Still sample
+	// the entire ray every frame so newly exposed light can appear.
+	"	if (old.a > 0.8 && max (old.r, max (old.g, old.b)) < 0.01)\n"
+	"		steps -= steps / 3;\n"
+	"	float stride = alen / float (steps);\n"
+	"	vec3 dm = SunMapAlong (dir) * stride, m = SunMap (eye) + dm * j, lit = vec3 (0.0);\n"
+	"	vec3 dp = dir * stride * airper.xyz, p = (eye - airfrom.xyz) * airper.xyz + dp * j;\n"
 	"	vec3 sun = suncol * Phase (dot (dir, sundir));\n"
 	// in sunlight, as thick as the air is there (outdoors and where the
 	// sun floods a room, hardly at all), the sun's colour taken toward the
@@ -4953,7 +4981,7 @@ static const char *shafts_fragment_source =
 	"		int n = int (min (float (watersteps), 3.0 + wlen / 24.0));\n"
 	"		c += suncol * WaterShafts (eye + ray, dir, wlen, eye.z + ray.z, j, n) * wlen * shafts.z * Phase (dot (dir, water.xyz));\n"
 	"	}\n"
-	"	gl_FragColor = Resolve (c, uv, z);\n"
+	"	gl_FragColor = Resolve (c, old, z);\n"
 	"}\n";
 
 // Rebuild bilinear weights at full resolution, rejecting samples on
@@ -4983,7 +5011,7 @@ static const char *spread_fragment_source =
 typedef struct
 {
 	GLuint	program;
-	GLint	u_viewport, u_depthrange, u_tanhalf, u_viewinverse;
+	GLint	u_viewport, u_depthrange, u_tanhalf, u_viewinverse, u_lastview;
 	GLint	u_sunpos, u_sunu, u_sunv, u_sundir, u_suncol, u_shafts, u_watersteps, u_water, u_watermurk;
 	GLint	u_airfrom, u_airper, u_skyglow;
 } glshaftsprogram_t;
@@ -5027,6 +5055,7 @@ static void GLSL_InitShafts (void)
 	p->u_depthrange = qglGetUniformLocation (p->program, "depthrange");
 	p->u_tanhalf = qglGetUniformLocation (p->program, "tanhalf");
 	p->u_viewinverse = qglGetUniformLocation (p->program, "viewinverse");
+	p->u_lastview = qglGetUniformLocation (p->program, "lastview");
 	p->u_sunpos = qglGetUniformLocation (p->program, "sunpos");
 	p->u_sunu = qglGetUniformLocation (p->program, "sunu");
 	p->u_sunv = qglGetUniformLocation (p->program, "sunv");
@@ -5313,7 +5342,7 @@ void GLSL_DrawGamma (void)
 // depths before the water and now (GLSL_BindLiquidScene); in water seen
 // from the air (waterabove) or with the eye in it (waterunder), how much
 // it scatters per unit, and the water as the shader has it
-void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *viewinverse, glsunshadow_t *sun,
+void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *viewinverse, float *lastview, glsunshadow_t *sun,
 	float density, float frame, float waterabove, float waterunder, float *water, float *watermurk)
 {
 	glshaftsprogram_t	*p = &shafts_program;
@@ -5323,6 +5352,7 @@ void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *
 	qglUniform4f (p->u_viewport, viewport[0], viewport[1], viewport[2], viewport[3]);
 	qglUniform4f (p->u_depthrange, depthrange[0], depthrange[1], depthrange[2], depthrange[3]);
 	qglUniform2f (p->u_tanhalf, tanhalf[0], tanhalf[1]);
+	qglUniformMatrix4fv (p->u_lastview, 1, GL_FALSE, lastview);
 	qglUniformMatrix4fv (p->u_viewinverse, 1, GL_FALSE, viewinverse);
 	qglUniform4f (p->u_sunpos, sun->pos[0], sun->pos[1], sun->pos[2], sun->pos[3]);
 	qglUniform4f (p->u_sunu, sun->u[0], sun->u[1], sun->u[2], sun->u[3]);

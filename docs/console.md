@@ -51,9 +51,10 @@ the same at every level.
 
 Sun shafts (`r_sunshafts`) have a separate sample budget. From Low through
 Ultra, rays entering water use up to 4, 8, 12 or 16 samples. Underwater
-views use up to 6, 10, 16 or 20. Short rays use fewer samples. When the
-camera is still, the renderer blends shafts across frames where the scene
-depth agrees. Moving the camera resets the blend.
+views use up to 6, 10, 16 or 20. Short rays use fewer samples. As the camera
+moves, the renderer projects each visible point into the previous view
+and blends shaft lighting where the depths agree. Camera cuts, field of
+view changes and crossing the waterline reset the blend.
 
 On drivers that support glints, `r_glints` also controls reflections from
 dynamic lights with shadow maps, including rockets and explosions.

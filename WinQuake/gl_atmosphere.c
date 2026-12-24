@@ -466,6 +466,7 @@ void R_DrawAtmosphere (void)
 	static float lastview[16], lastfov[2];
 	qboolean	reuse;
 	GLuint		swap;
+	vec3_t		shift;
 	int			i, in;
 
 	if (ENHANCED (r_sunshafts) <= 0 || !fbo_ok || !R_ShadowSunNow (&sun, inv, !warmed && airmade))
@@ -514,19 +515,22 @@ void R_DrawAtmosphere (void)
 	depthrange[3] = r_farclip;
 	tanhalf[0] = tan (r_refdef.fov_x * M_PI / 360.0);
 	tanhalf[1] = tan (r_refdef.fov_y * M_PI / 360.0);
-	// No reprojection. Only accumulate consecutive, stationary views.
+	// Reproject small movements only. Reset on camera cuts, projection
+	// changes, missed frames, or transitions between air and water.
+	VectorSubtract ((inv + 12), (lastview + 12), shift);
 	reuse = !warmup && historyframe >= 0 && historyframe == r_framecount - 1
-		&& in == lastmedium && !memcmp (lastview, inv, sizeof(inv))
+		&& in == lastmedium && DotProduct (shift, shift) < 32 * 32
+		&& DotProduct ((inv + 8), (lastview + 8)) > 0.94f
 		&& !memcmp (lastfov, tanhalf, sizeof(tanhalf));
 	frame = reuse ? (frame + 1) & 63 : 0;
 	historyframe = warmup ? -1 : r_framecount;
 	lastmedium = in;
-	memcpy (lastview, inv, sizeof(inv));
 	memcpy (lastfov, tanhalf, sizeof(tanhalf));
 	glBindTexture (GL_TEXTURE_2D, historytex);
 	currenttexture = -1;
-	GLSL_UseShafts (viewport, depthrange, tanhalf, inv, &sun, SHAFTS_DENSITY * ENHANCED (r_sunshafts), reuse ? frame * 0.618034f : -1.0f,
+	GLSL_UseShafts (viewport, depthrange, tanhalf, inv, lastview, &sun, SHAFTS_DENSITY * ENHANCED (r_sunshafts), reuse ? frame * 0.618034f : -1.0f,
 		above * SHAFTS_THROUGH, in ? SHAFTS_WATER * ENHANCED (r_sunshafts) : 0, water, watermurk);
+	memcpy (lastview, inv, sizeof(inv));
 	{
 		float	color = ENHANCED (r_shaftcolor), sky = ENHANCED (r_shaftsky), skyglow[3];
 
