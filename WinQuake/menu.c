@@ -3867,7 +3867,7 @@ static void M_GameOptions_Start (void)
 		M_GameOptionsMessage ("", " No level in this game", " has a deathmatch start", "");
 		return;
 	}
-	status = Host_InspectMap (map, &info);
+	status = strchr (map, ':') ? MAP_PLAYABLE : Host_InspectMap (map, &info);	// Quake II's are listed if they are
 	if (status != MAP_PLAYABLE)
 	{
 		snprintf (nostart, sizeof(nostart), " %s", map);
@@ -4004,10 +4004,28 @@ static int M_Bound (int lo, int x, int hi)
 	return x < lo ? lo : x > hi ? hi : x;
 }
 
+static void M_AddBotMap (const char *name, void *context)
+{
+	botmap_t	*grown;
+
+	if (strlen (name) >= BOTMAP_NAME_SIZE)
+		return;
+	if (numbotmaps == maxbotmaps)
+	{
+		if (maxbotmaps > INT_MAX / 2)
+			Sys_Error ("Too many maps for Bot Match");
+		maxbotmaps = maxbotmaps ? maxbotmaps * 2 : 64;
+		grown = realloc (botmaps, maxbotmaps * sizeof(*botmaps));
+		if (!grown)
+			Sys_Error ("Couldn't allocate the Bot Match map list");
+		botmaps = grown;
+	}
+	Q_strcpy (botmaps[numbotmaps++].name, (char *)name);
+}
+
 static void M_FoundBotMap (const char *path, void *context)
 {
 	char	name[BOTMAP_NAME_SIZE];
-	botmap_t	*grown;
 	int		i, len;
 	unsigned char	c;
 
@@ -4026,22 +4044,15 @@ static void M_FoundBotMap (const char *path, void *context)
 		name[i] = c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
 	}
 	name[len] = 0;
-	if (numbotmaps == maxbotmaps)
-	{
-		if (maxbotmaps > INT_MAX / 2)
-			Sys_Error ("Too many maps for Bot Match");
-		maxbotmaps = maxbotmaps ? maxbotmaps * 2 : 64;
-		grown = realloc (botmaps, maxbotmaps * sizeof(*botmaps));
-		if (!grown)
-			Sys_Error ("Couldn't allocate the Bot Match map list");
-		botmaps = grown;
-	}
-	Q_strcpy (botmaps[numbotmaps++].name, name);
+	M_AddBotMap (name, NULL);
 }
 
 static int M_CompareBotMaps (const void *first, const void *second)
 {
-	return strcmp (((const botmap_t *)first)->name, ((const botmap_t *)second)->name);
+	const char	*a = ((const botmap_t *)first)->name, *b = ((const botmap_t *)second)->name;
+	int			others = (strchr (a, ':') != NULL) - (strchr (b, ':') != NULL);
+
+	return others ? others : strcmp (a, b);		// Quake II's after Quake's own
 }
 
 // Prefer an expansion's own maps, or dm3 in the base game.
@@ -4080,6 +4091,7 @@ static int M_FindBotMaps (const char *preferred)
 	if (!botmapsloaded)
 	{
 		COM_ListFiles ("maps/", ".bsp", M_FoundBotMap, NULL);
+		Host_ListArenas (M_AddBotMap, NULL);
 		if (numbotmaps > 1)
 			qsort (botmaps, numbotmaps, sizeof(*botmaps), M_CompareBotMaps);
 		for (i = count = 0 ; i < numbotmaps ; i++)

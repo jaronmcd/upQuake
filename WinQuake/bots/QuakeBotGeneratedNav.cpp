@@ -65,13 +65,13 @@ namespace
         for (const FBox& Box : Exclusions) if (Path.Intersect(Box)) return true;
         return false;
     }
-    bool FindFloor(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Around,FVector& Out,FString& Error,bool bAllowWater)
+    bool FindFloor(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Around,FVector& Out,FString& Error,bool bAllowWater,double Depth=128)
     {
         const FVector Mins(-16,-16,-24),Maxs(16,16,32);
         for (double Rise : {48.0,32.0,16.0,0.0})
         {
             const FVector Start=Around+FVector(0,0,Rise); FQuakeCTraceResult Hit;
-            if (!Trace.TraceWorldHull(Start,Around-FVector(0,0,128),Mins,Maxs,Hit,Error)) return false;
+            if (!Trace.TraceWorldHull(Start,Around-FVector(0,0,Depth),Mins,Maxs,Hit,Error)) return false;
             if (Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction>=1.f || Hit.PlaneNormal.Z<.7) continue;
             if (Hit.bInWater)
             {
@@ -223,7 +223,7 @@ namespace
                 Platform.Brush.Origin.ContainsNaN() || Platform.BottomOrigin.ContainsNaN() || Platform.TopOrigin.ContainsNaN() ||
                 Platform.Brush.Origin.GetAbsMax()>1000000.0 || Platform.BottomOrigin.GetAbsMax()>1000000.0 || Platform.TopOrigin.GetAbsMax()>1000000.0 ||
                 FMath::Abs(Platform.TopOrigin.X-Platform.BottomOrigin.X)>.01 || FMath::Abs(Platform.TopOrigin.Y-Platform.BottomOrigin.Y)>.01 ||
-                Platform.TopOrigin.Z<=Platform.BottomOrigin.Z || Platform.TopOrigin.Z-Platform.BottomOrigin.Z>512) continue;
+                Platform.TopOrigin.Z<=Platform.BottomOrigin.Z || Platform.TopOrigin.Z-Platform.BottomOrigin.Z>FQuakeBotGeneratedNav::MaxPlatformTravel) continue;
             const FVector Center=Brush.GetCenter();
             const FVector Board(Center.X,Center.Y,Brush.Max.Z+Platform.BottomOrigin.Z-Platform.Brush.Origin.Z+23.0);
             const FVector Exit(Center.X,Center.Y,Brush.Max.Z+Platform.TopOrigin.Z-Platform.Brush.Origin.Z+23.0);
@@ -446,6 +446,148 @@ namespace
         }
         UE_LOG(LogTemp,Display,TEXT("Generated stationary supports: %d brushes, %d nodes, %d links"),Supports.Num(),AddedNodes,AddedLinks);
     }
+    // One number for each set of nodes that all lead to one another.
+    void FindParts(const TArray<FQuakeBotGeneratedNav::FNode>& Nodes,TArray<int32>& Part,int32& Parts)
+    {
+        struct FVisit { int32 Node,Next; };
+        const int32 Num=Nodes.Num(); int32 Time=0; Parts=0;
+        TArray<int32> Order,Low,Open; TArray<FVisit> Stack;
+        Part.Init(INDEX_NONE,Num); Order.Init(INDEX_NONE,Num); Low.Init(0,Num);
+        auto Out=[&](const FQuakeBotGeneratedNav::FNode& Node,int32 I) {
+            if (I<Node.Links.Num()) return Node.Links[I];
+            I-=Node.Links.Num(); if (I<Node.TeleportLinks.Num()) return Node.TeleportLinks[I];
+            I-=Node.TeleportLinks.Num(); if (I<Node.PlatformLinks.Num()) return Node.PlatformLinks[I].Target;
+            I-=Node.PlatformLinks.Num(); return I<Node.Jumps.Num() ? Node.Jumps[I].Target : int32(INDEX_NONE);
+        };
+        for (int32 Root=0; Root<Num; ++Root)
+        {
+            if (Order[Root]!=INDEX_NONE) continue;
+            Order[Root]=Low[Root]=Time++; Open.Add(Root); Stack.Add({Root,0});
+            while (!Stack.IsEmpty())
+            {
+                const int32 At=Stack.Last().Node,To=Out(Nodes[At],Stack.Last().Next++);
+                if (To!=INDEX_NONE)
+                {
+                    if (Order[To]==INDEX_NONE) { Order[To]=Low[To]=Time++; Open.Add(To); Stack.Add({To,0}); }
+                    else if (Part[To]==INDEX_NONE) Low[At]=FMath::Min(Low[At],Order[To]);
+                    continue;
+                }
+                if (Low[At]==Order[At])
+                {
+                    int32 Member;
+                    do { Member=Open.Last(); Open.Pop(); Part[Member]=Parts; } while (Member!=At);
+                    ++Parts;
+                }
+                Stack.Pop();
+                if (!Stack.IsEmpty()) Low[Stack.Last().Node]=FMath::Min(Low[Stack.Last().Node],Low[At]);
+            }
+        }
+    }
+    // Quake II's arenas are full of gaps and ledges that a walk stops at. Run
+    // and jump from one part of the graph to another it doesn't lead back
+    // from, nearest first, until there's nothing more to join.
+    void ConnectJumps(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,
+        const FQuakeBotGeneratedNav::FCancelRef& Cancel)
+    {
+        constexpr int32 MaxRuns=30000,MaxTries=48,MaxJumps=2; const double Began=FPlatformTime::Seconds();
+        const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+        struct FPair { int32 From,To; double Distance; };
+        int32 Runs=0,Added=0,Checked=0;
+        // The way to the run-up is walked, not simulated: open, and with floor under all of it.
+        auto StandsBehind=[&](const FVector& Node,const FVector& Behind,FVector& Out) {
+            FQuakeCTraceResult Hit;
+            if (!Trace.TraceWorldHull(Node,Behind,Mins,Maxs,Hit,Result.Error) || Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction<1.f) return false;
+            const int32 Steps=FMath::CeilToInt(FVector::Dist2D(Node,Behind)/16.0);
+            for (int32 I=0; I<=Steps; ++I)
+            {
+                const FVector P=Steps ? Node+(Behind-Node)*(double(I)/Steps) : Node;
+                if (!Trace.TraceWorldHull(P,P-FVector(0,0,4),Mins,Maxs,Hit,Result.Error) || Hit.bStartSolid || Hit.Fraction>=1.f || Hit.PlaneNormal.Z<.7) return false;
+            }
+            Out=Hit.EndPosition; return true;
+        };
+        auto TryJump=[&](int32 From,int32 To,FQuakeBotGeneratedNav::FJump& Out) {
+            const FVector Standing=Result.Nodes[From].Origin,Destination=Result.Nodes[To].Origin;
+            const FVector Line=(Destination-Standing).GetSafeNormal2D(); const double Length=FVector::Dist2D(Standing,Destination);
+            for (const double Back : {0.0,32.0,64.0,96.0})
+            {
+                FVector Runup;
+                if (!StandsBehind(Standing,Standing-Line*Back,Runup)) break;
+                // The last floor before the gap is where a long jump has to leave from.
+                double Edge=0;
+                for (double Along=8; Along<Length; Along+=8)
+                {
+                    const FVector P=Runup+Line*(Back+Along); FQuakeCTraceResult Hit;
+                    if (!Trace.TraceWorldHull(P,P-FVector(0,0,4),Mins,Maxs,Hit,Result.Error) || Hit.bStartSolid || Hit.Fraction>=1.f) break;
+                    Edge=Along;
+                }
+                for (const double Early : {4.0,12.0,24.0,40.0,64.0})
+                {
+                    const double Leave=Back+Edge-Early;
+                    if (Leave<66.0) break;
+                    // 270 a second up and 320 along, against gravity's 800
+                    const double Fall=270.0*270.0+1600.0*(Runup.Z-Destination.Z+8.0);
+                    if (Fall<0 || Length+Back-Leave>320.0*(270.0+FMath::Sqrt(Fall))/800.0+24.0) break;
+                    const FVector Takeoff=Runup+Line*Leave; FBox Bounds(ForceInit); bool bValid=true;
+                    // The follower jumps on the first frame past the take-off: try every place in a frame's travel.
+                    for (const float Frame : {1.f/72.f,1.f/30.f})
+                        for (double Phase=0.0; Phase<=320.0*Frame && bValid; Phase+=2.0)
+                        {
+                            bool bArrived=false,bLiquid=false; FBox Box(ForceInit); ++Runs;
+                            if (Cancel->IsCanceled()) { Result.bCanceled=true; return false; }
+                            if (!FQuakeBotWalkProbe::SimulateJump(Trace,Runup+Line*Phase,Takeoff,Destination,bArrived,Result.Error,&Box,&bLiquid,Frame)) return false;
+                            if (!bArrived || bLiquid || !Box.IsValid) bValid=false; else Bounds+=Box;
+                        }
+                    if (!bValid) continue;
+                    Bounds+=Runup+Mins; Bounds+=Runup+Maxs; Bounds+=Standing+Mins; Bounds+=Standing+Maxs;
+                    Bounds+=Destination+Mins; Bounds+=Destination+Maxs;
+                    for (const FBox& Box : Exclusions) if (Bounds.Intersect(Box)) { bValid=false; break; }
+                    if (!bValid) continue;
+                    Out.Target=To; Out.Runup=Runup; Out.Takeoff=Takeoff; Out.Bounds=Bounds; return true;
+                }
+            }
+            return false;
+        };
+        TArray<int32> Part; int32 Parts=0; FindParts(Result.Nodes,Part,Parts);
+        const TArray<int32> First=Part;	// what the tries are counted between
+        TArray<FPair> Pairs;
+        for (int32 From=0; From<Result.Nodes.Num(); ++From) for (int32 To=0; To<Result.Nodes.Num(); ++To)
+        {
+            const FVector Delta=Result.Nodes[To].Origin-Result.Nodes[From].Origin;
+            if (Part[From]==Part[To] || Delta.Z>44 || Delta.Z< -512 || Delta.SizeSquared2D()<72.0*72.0 || Delta.SizeSquared2D()>352.0*352.0) continue;
+            Pairs.Add({From,To,Delta.SizeSquared()});
+        }
+        Pairs.Sort([](const FPair& A,const FPair& B) { return A.Distance==B.Distance ? (A.From==B.From ? A.To<B.To : A.From<B.From) : A.Distance<B.Distance; });
+        struct FTried { int32 Tries=0,Found=0; };
+        TMap<uint64,FTried> Tried;
+        for (const FPair& Pair : Pairs)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            if (Runs>=MaxRuns) break;
+            if (Added>=Checked+8) { FindParts(Result.Nodes,Part,Parts); Checked=Added; }
+            if (Part[Pair.From]==Part[Pair.To]) continue;	// jumps there and back have joined them
+            FTried& Between=Tried.FindOrAdd((uint64(uint32(First[Pair.From]))<<32)|uint32(First[Pair.To]));
+            auto& Node=Result.Nodes[Pair.From];
+            if (Between.Tries>=MaxTries || Between.Found>=MaxJumps || Node.Links.Contains(Pair.To) || Node.TeleportLinks.Contains(Pair.To) ||
+                Node.PlatformLinks.ContainsByPredicate([&](const auto& Link) { return Link.Target==Pair.To; })) continue;
+            FQuakeBotGeneratedNav::FJump Jump; const int32 Before=Runs;
+            const bool bFound=TryJump(Pair.From,Pair.To,Jump);
+            if (Result.bCanceled || !Result.Error.IsEmpty()) return;
+            if (Runs>Before) ++Between.Tries;
+            if (bFound) { Node.Jumps.Add(Jump); ++Between.Found; ++Added; }
+        }
+        // A jump to where nothing leads on strands the bot, and taking one away may leave another so.
+        for (int32 Dropped=1; Dropped>0;)
+        {
+            Dropped=0;
+            for (auto& Node : Result.Nodes)
+                Dropped+=Node.Jumps.RemoveAll([&](const auto& Jump) {
+                    const auto& Landing=Result.Nodes[Jump.Target];
+                    return Landing.Links.IsEmpty() && Landing.TeleportLinks.IsEmpty() && Landing.PlatformLinks.IsEmpty() && Landing.Jumps.IsEmpty();
+                });
+            Added-=Dropped;
+        }
+        UE_LOG(LogTemp,Display,TEXT("Generated jumps: %d, leaving %d parts, %d runs of %d pairs in %.1f seconds"),Added,Parts,Runs,Pairs.Num(),FPlatformTime::Seconds()-Began);
+    }
     FResult Build(const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FVector>& Seeds,const TArray<FBox>& Exclusions,
         int32 MaxNodes,const FQuakeBotGeneratedNav::FCancelRef& Cancel,
         const TArray<FQuakeBotGeneratedNav::FTeleportTrigger>& Triggers,const TArray<FQuakeBotGeneratedNav::FTeleportDestination>& Destinations,
@@ -526,6 +668,9 @@ namespace
             }
             if (Result.bLimited) break;
         }
+        // Quake's maps keep what bots have learned of them: a graph made another
+        // way would forget it. No fall hurts Quake's player by more than five.
+        const double Depth=Trace.IsAnotherGames() ? 512 : 128;
         const FVector Directions[4]={FVector(64,0,0),FVector(-64,0,0),FVector(0,64,0),FVector(0,-64,0)};
         for (int32 Index=0; Index<Result.Nodes.Num(); ++Index)
         {
@@ -534,9 +679,9 @@ namespace
             {
                 if (Cancel->IsCanceled()) { Result.bCanceled=true; return Result; }
                 FVector End; FString ProbeError;
-                if (!FindFloor(Trace,Start+Direction,End,ProbeError,bAllowWater)) { if (!ProbeError.IsEmpty()) { Result.Error=ProbeError; return Result; } ++Result.Stats.FloorMisses; continue; }
+                if (!FindFloor(Trace,Start+Direction,End,ProbeError,bAllowWater,Depth)) { if (!ProbeError.IsEmpty()) { Result.Error=ProbeError; return Result; } ++Result.Stats.FloorMisses; continue; }
                 const double Height=End.Z-Start.Z;
-                if (Height>48 || Height< -128) { ++Result.Stats.HeightRejects; continue; }
+                if (Height>48 || Height< -Depth) { ++Result.Stats.HeightRejects; continue; }
                 if (NearExclusion(Start,End,Exclusions)) { ++Result.Stats.ExclusionRejects; continue; }
                 const int32* Existing=Indices.Find(Key(End));
                 if (!Existing && Result.Nodes.Num()>=MaxNodes) { Result.bLimited=true; continue; }
@@ -584,6 +729,7 @@ namespace
         if (!Result.bCanceled && Result.Error.IsEmpty()) ConnectTeleports(Result,Trace,Exclusions,Triggers,Destinations,Cancel,bAllowWater);
         if (!Result.bCanceled && Result.Error.IsEmpty()) ConnectPlatforms(Result,Trace,Exclusions,Platforms,Cancel);
         if (!Result.bCanceled && Result.Error.IsEmpty() && !Supports.IsEmpty()) ConnectSupports(Result,Trace,Seeds,Exclusions,Supports,MaxNodes,Cancel);
+        if (!Result.bCanceled && Result.Error.IsEmpty() && Trace.IsAnotherGames()) ConnectJumps(Result,Trace,Exclusions,Cancel);
         return Result;
     }
 }
@@ -613,7 +759,7 @@ bool FQuakeBotGeneratedNav::CapturePlatforms(FQuakeCServer& Server,const FQuakeC
         if (!Vector(Brush.Entity,Pos1,Platform.TopOrigin) || !Vector(Brush.Entity,Pos2,Platform.BottomOrigin))
         { if (Error.IsEmpty()) Error=TEXT("Invalid platform endpoints"); return false; }
         const FVector Travel=Platform.TopOrigin-Platform.BottomOrigin;
-        if (FMath::Abs(Travel.X)>.01 || FMath::Abs(Travel.Y)>.01 || Travel.Z<=0 || Travel.Z>512 ||
+        if (FMath::Abs(Travel.X)>.01 || FMath::Abs(Travel.Y)>.01 || Travel.Z<=0 || Travel.Z>MaxPlatformTravel ||
             FMath::Abs(Brush.Origin.X-Platform.BottomOrigin.X)>.01 || FMath::Abs(Brush.Origin.Y-Platform.BottomOrigin.Y)>.01 ||
             Brush.Origin.Z<Platform.BottomOrigin.Z-1 || Brush.Origin.Z>Platform.TopOrigin.Z+1) continue;
         int32 Matches=0;

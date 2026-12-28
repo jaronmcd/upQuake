@@ -976,7 +976,7 @@ static qboolean Candidate (msurface_t *s, int target, candidate_t *c)
 	vec3_t		sv, tv, c0, c1, c2;
 	float		det;
 
-	if ((s->flags & (SURF_DRAWSKY | SURF_DRAWTURB)) || (tex->flags & TEX_SPECIAL) || !s->samples
+	if ((s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_DRAWGLASS)) || (tex->flags & TEX_SPECIAL) || !s->samples
 		|| s->extents[0] <= 0 || s->extents[1] <= 0 || s->extents[0] > MARK_EXTENT || s->extents[1] > MARK_EXTENT)
 		return false;
 	VectorCopy (s->plane->normal, c->n);

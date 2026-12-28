@@ -75,6 +75,7 @@ public:
     // and moving at least 300 units/s along that line, and must land on End's floor.
     // Gravity is applied per frame, so a coarser FrameTime gives a lower arc.
     static bool SimulateJump(const FQuakeCHullTrace& Trace,const FVector& Start,const FVector& Takeoff,const FVector& End,bool& bArrived,FString& Error,int32 Entity=0,FBox* OutBounds=nullptr,bool* OutLiquid=nullptr,TArray<FVector>* OutPath=nullptr,float FrameTime=1.f/72.f);
+    static bool SimulateJump(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& Takeoff,const FVector& End,bool& bArrived,FString& Error,FBox* OutBounds,bool* OutLiquid,float FrameTime);
     // How a swimmer on its way to Target (a standing centre) moves, as the
     // predictor and every swim follower steer it: Forward along the way to
     // it, Up toward its height. Toward a dry floor above it holds 20 under

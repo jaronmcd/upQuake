@@ -691,6 +691,7 @@ qboolean R_CullBox (vec3_t mins, vec3_t maxs);
 void R_RotateForEntity (entity_t *e);
 void R_DrawWorld (void);
 void R_DrawWaterSurfaces (void);
+void R_DrawGlass (void);
 void R_DrawBrushModel (entity_t *e);
 void R_RenderBrushPoly (msurface_t *fa);
 void R_AnimateLight (void);

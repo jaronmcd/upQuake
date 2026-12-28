@@ -16,8 +16,13 @@ The first playable milestone is **a complete Quake 1 bot match on The Edge
 
 Keep Q1 working in software, classic GL and enhanced GL. Target OpenGL first
 for foreign maps and native Q2 and Q3. Explain unsupported combinations
-before starting a session. Track the Q2 rerelease, expansions, third-party
-game modules and additional rules combinations separately.
+before starting a session. Track the Q2 rerelease, expansions and third-party
+game modules separately.
+
+The later goal is **any level with any gameplay**: in single player, the player
+picks Quake, Quake II or Quake III movement, weapons and HUD for whichever
+level they choose. In multiplayer the server decides. [Step 8](#8-let-the-player-choose-the-gameplay)
+covers it. Steps 5 and 7 leave room for it.
 
 ## Engine boundaries
 
@@ -34,6 +39,13 @@ Native Q2 receives its original entities.
 | Visibility, contents, ray and swept-box queries | Q1 hulls, Q2 brushes and area portals, Q3 brushes and curved surfaces |
 | Local session lifecycle and event delivery | Spawning, simulation timing, movement, weapons, AI and game state |
 
+Keep two sides of each game apart, so that step 8 can pair them freely:
+
+- **The level's side:** entities, movers, triggers, enemies, keys, objectives
+  and unit transitions. It follows the map.
+- **The player's side:** movement, player size, weapons, ammunition, damage
+  dealt, view effects, HUD and sounds. It follows the chosen gameplay.
+
 Preserve Q1's existing QuakeC path. Prototype a separate source-built shared
 library for each native game that needs one, starting with Q2. Give each
 library a small, versioned C interface with explicit ownership of memory,
@@ -44,7 +56,7 @@ on all three platforms before committing both games to it.
 ## 1. Build one map inspector and a regression suite
 
 **First change.** Extract the checks in
-[BotSV_MapEntityRange](../WinQuake/sv_botglue.c#L534) into a reader in the
+[BotSV_MapEntityRange](../WinQuake/sv_botglue.c#L554) into a reader in the
 [common build](../WinQuake/Makefile). Accept bounded reads relative to the
 map's start, including inside archives. Read enough bytes for the detected
 format. Validate the section directory against the map length and return
@@ -56,16 +68,16 @@ the format and entity text range without starting a server or renderer.
 | Q2 | `IBSP` version 38 | [Q2 file formats](https://github.com/id-Software/Quake-2/blob/master/qcommon/qfiles.h#L202) |
 | Q3 | `IBSP` version 46 | [Q3 file formats](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/qfiles.h#L290) |
 
-- Use the inspector in both [bot map discovery paths](../WinQuake/bots/BotBridge.cpp#L1348).
+- Use the inspector in both [bot map discovery paths](../WinQuake/bots/BotBridge.cpp#L1344).
   Give the menu separate results for recognized, playable, unsupported and
   malformed maps. Check translated spawn eligibility before offering a match.
 - Route menu and console map requests through the inspector before
-  [disconnecting or tearing down the current map](../WinQuake/host_cmd.c#L397).
+  [disconnecting or tearing down the current map](../WinQuake/host_cmd.c#L952).
   Cover level changes, restarts and save loading too. Check the renderer,
   available data and rules before committing the switch. Extend these checks
   with required map features as each format becomes playable.
   Handle unsupported versions in both [software](../WinQuake/model.c#L1361)
-  and [GL](../WinQuake/gl_model.c#L1646) loaders without exiting the program.
+  and [GL](../WinQuake/gl_model.c#L1652) loaders without exiting the program.
 - Add a CI job for generated fixtures on ordinary changes. Cover all five
   headers, short reads, invalid ranges, integer overflow, unknown versions
   and a map at a nonzero archive offset. Keep these tests independent of
@@ -91,7 +103,7 @@ screenshots, loading times, peak memory and frame times before changing renderin
   decompression. Keep foreign lookups separate from Q1 registration checks.
 - Give the launcher its own redistributable font and minimal artwork. Select
   the game before [startup](../WinQuake/host.c#L961) requests Q1's `gfx.wad`,
-  palette, colormap or `quake.rc`. Extend [Host_RestartIn](../WinQuake/host_cmd.c#L62)
+  palette, colormap or `quake.rc`. Extend [Host_RestartIn](../WinQuake/host_cmd.c#L131)
   to relaunch with the selected rules, data roots and validated map choice.
 - When only the map source changes, stay in process. Mount foreign assets
   for that map only. Retain Q1 code, configs and model palette alongside the
@@ -136,7 +148,7 @@ cases in fixtures before mapping results to Q1 contents and movement flags.
 | Player clip and monster clip | Use the actor's collision mask. A bot controlling a player uses the player mask |
 | Water, slime and lava | Check entry, exit, depth, damage, camera tint and sound |
 | Ladder | Identify required climbs. Provide a tested Q1 route or mark the map unsupported |
-| Doors, lifts and rotating brushes | Test transformed traces, moving bounds and area visibility. Q1's [rotation code](../WinQuake/world.c#L707) is conditional |
+| Doors, lifts and rotating brushes | Test transformed traces, moving bounds and area visibility. Q1's [rotation code](../WinQuake/world.c#L709) is conditional |
 
 **Pass when** serial and concurrent runs agree on hit fraction, endpoint,
 normal, contents and start/all-solid flags for the same inputs. Include
@@ -179,6 +191,9 @@ Reuse the Q2 renderer and collision tests. Connect the original
 to local input, simulation, scene and sound output. Start with `base1`.
 Verify Q2 movement, enemy AI, MD2 animation, weapon timing, effects,
 inventory, objectives, keys, HUD and death.
+
+Route damage, pickups, keys and player movement through the module interface
+instead of letting level code reach into the Q2 player. Step 8 depends on it.
 
 Use versioned, explicitly sized save fields and stable identifiers for
 callbacks and monster moves. Replace the original
@@ -225,6 +240,46 @@ or incompatible `.aas` files before offering a bot match.
 **Pass when** a packaged build starts with `baseq3` alone. Complete local
 free-for-all, tournament, team and capture-the-flag matches. Test overtime,
 bot objectives, saved tier progress and returning to the launcher.
+
+## 8. Let the player choose the gameplay
+
+Add a **Gameplay** choice (Quake, Quake II or Quake III) beside the level in
+single player. Default to the level's own game. Offer only combinations whose
+data is installed and whose translation is tested, and say why others are
+unavailable. Save the choice with the game and change it only between levels.
+
+| Levels | Under another game's gameplay | Main work |
+| --- | --- | --- |
+| Arenas from any game | Matches against bots | Item and weapon tables, movement-specific bot routes. Steps 4 and 6 supply the Q1 column |
+| Q1 campaign | Q2 or Q3 player against Q1 monsters | Connect QuakeC damage, pickups, keys and runes to the chosen player |
+| Q2 campaign | Q1 or Q3 player against Q2 monsters | Connect the Q2 module the same way. Keep its inventory for keys and objectives |
+
+- Port id's released GPL code for each player instead of imitating it, so
+  that timing, speeds and damage match. Take models, sounds and HUD art from
+  the player's own installation.
+
+| Gameplay | Movement | Weapons and damage | HUD |
+| --- | --- | --- | --- |
+| Quake | Existing [player physics](../WinQuake/sv_user.c) | The installed game's QuakeC | Existing [status bar](../WinQuake/sbar.c) |
+| Quake II | [pmove.c](https://github.com/id-Software/Quake-2/blob/master/qcommon/pmove.c) | [p_weapon.c](https://github.com/id-Software/Quake-2/blob/master/game/p_weapon.c), [g_weapon.c](https://github.com/id-Software/Quake-2/blob/master/game/g_weapon.c) and [g_combat.c](https://github.com/id-Software/Quake-2/blob/master/game/g_combat.c) | [p_hud.c](https://github.com/id-Software/Quake-2/blob/master/game/p_hud.c) |
+| Quake III | [bg_pmove.c](https://github.com/id-Software/Quake-III-Arena/blob/master/code/game/bg_pmove.c) | [g_weapon.c](https://github.com/id-Software/Quake-III-Arena/blob/master/code/game/g_weapon.c), [g_missile.c](https://github.com/id-Software/Quake-III-Arena/blob/master/code/game/g_missile.c) and [g_combat.c](https://github.com/id-Software/Quake-III-Arena/blob/master/code/game/g_combat.c) | [cg_draw.c](https://github.com/id-Software/Quake-III-Arena/blob/master/code/cgame/cg_draw.c) |
+
+- Define one table per pairing for weapons, ammunition, armor, health and
+  powerups. Extend the [pickup substitutions](console.md) from step 4.
+- Scale damage in one place per pairing. Q3 weapons were never tuned against
+  monsters, so test the balance in play.
+- Check each level's required jumps, ladders, crouch spaces and swims against
+  the chosen movement. Provide a tested route or refuse the pairing.
+- Keep keys, objectives and messages visible in every HUD. Q3's has no place
+  for keys, so add one.
+- For multiplayer, announce the server's gameplay when a client joins and
+  refuse a client that lacks its data. Ignore the client's own choice.
+
+Start with Q2 gameplay on The Edge, then Q1 gameplay on `base1`, then Q2
+gameplay on `e1m1`. Add Q3 gameplay to arenas before either campaign.
+
+**Pass when** each offered pairing completes its test level, a save restores
+the same gameplay, and choosing the level's own game behaves exactly as before.
 
 ## Bring graphics improvements back to Q1 throughout
 

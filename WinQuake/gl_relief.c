@@ -1780,7 +1780,7 @@ static void Joint (model_t *m, int v, int n, int *face, int *edge, int *owner)
 #define	ENDAT(c)			(m->edges[(c)->edge].v[0] == v ? 0 : 1)
 
 	for (i=0 ; i<n ; i++)
-		if (m->surfaces[face[i]].flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER)
+		if (m->surfaces[face[i]].flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_DRAWGLASS | SURF_UNDERWATER)
 			|| owner[face[i]] != owner[face[0]])
 			return;		// one keeps its polygon, or isn't of the same brush model
 
@@ -2619,7 +2619,7 @@ static texturejoints_t *SurfaceJoints (msurface_t *s, reliefpass_t pass)
 	family_t family;
 	float z = s->plane->normal[2];
 
-	if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER))
+	if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_DRAWGLASS | SURF_UNDERWATER))
 		return NULL;
 	if (s->flags & SURF_PLANEBACK)
 		z = -z;
@@ -3974,7 +3974,7 @@ static void R_WornCheck_f (void)
 	// would find the air under it
 	for (i=0, count=0, total=0, s=m->surfaces + m->firstmodelsurface ; i<m->nummodelsurfaces ; i++, s++)
 	{
-		if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB))
+		if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_DRAWGLASS))
 			continue;
 		w = s->worn;
 		FaceNormal (s, n, &f);
@@ -4081,7 +4081,7 @@ static void BuildWorn (qboolean newmap)
 		for (k=0 ; k<s->numedges ; k++)
 		{
 			e = abs (m->surfedges[s->firstedge + k]);
-			if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER))
+			if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_DRAWGLASS | SURF_UNDERWATER))
 				second[e] = -2;		// a face that keeps its polygon: leave it
 			else if (first[e] < 0)
 				first[e] = i;

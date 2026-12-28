@@ -591,6 +591,8 @@ mapstatus_t Host_InspectMap (const char *name, mapinfo_t *info)
 	MapSource_Split (name, &game);
 	if (game != GAME_QUAKE)
 	{
+		if (strlen (name) + sizeof("maps/.bsp") > sizeof(path))
+			return MAP_MISSING;
 		Host_FindGames ();
 		bsp = MapSource_LoadMap (name, &length);
 		if (!bsp)
@@ -619,7 +621,8 @@ Host_CheckQuake2
 
 Whether glquake can draw a Quake II map, by doing all but drawing it: its
 textures and all, before anything's given up for it.  Why not, if not, and
-the report if it's wanted.
+the report.  Its entities, as Quake's code will have them, are the caller's
+to free.
 ======================
 */
 static void *LoadFrom (void *context, const char *name, int *length)
@@ -627,16 +630,23 @@ static void *LoadFrom (void *context, const char *name, int *length)
 	return GameData_Load (context, name, length);
 }
 
-static qboolean Host_CheckQuake2 (const char *name, q2report_t *report, char *why, int size)
+static qboolean Host_CheckQuake2 (const char *name, q2report_t *report, char *why, int size, char **entities)
 {
 	gamedata_t	*data;
 	q2map_t		map;
+	game_t		game;
+	const char	*base = MapSource_Split (name, &game);
 	void		*bsp;
 	int			length;
 	qboolean	ok;
 
 	Host_FindGames ();
 	memset (report, 0, sizeof(*report));
+	if (game != GAME_QUAKE2 || !Quake2_ArenaName (base, strlen (base)) || strlen (name) + sizeof("maps/.bsp") > MAX_QPATH)
+	{
+		snprintf (why, size, "invalid Quake II map name");
+		return false;
+	}
 	snprintf (why, size, "its files can't be read");
 	data = GameData_Mount (GAME_QUAKE2, MapSource_Root (GAME_QUAKE2), NULL);
 	bsp = MapSource_LoadMap (name, &length);
@@ -645,6 +655,8 @@ static qboolean Host_CheckQuake2 (const char *name, q2report_t *report, char *wh
 	{
 		ok = Quake2_Convert (bsp, length, LoadFrom, data, &map, why, size);
 		*report = map.report;
+		if (ok && entities)
+			*entities = Quake2_Entities (&map);
 		Quake2_Free (&map);
 	}
 	if (ok)
@@ -688,7 +700,7 @@ static void PrintQuake2 (const q2report_t *r)
 	if (r->animated)
 		Con_Printf ("%i textures animate\n", r->animated);
 	if (r->glass)
-		Con_Printf ("%i faces of glass: can't be drawn yet\n", r->glass);
+		Con_Printf ("%i faces of glass\n", r->glass);
 	if (r->flowing)
 		Con_Printf ("%i faces flow: drawn still\n", r->flowing);
 	if (r->switched)
@@ -710,7 +722,7 @@ Whether a map can be played, saying why if not.  Asked before anything of
 the game that's running is given up for it.
 ======================
 */
-static qboolean Host_MapReady (const char *name)
+qboolean Host_MapReady (const char *name)
 {
 	mapinfo_t	info;
 	game_t		game;
@@ -724,7 +736,7 @@ static qboolean Host_MapReady (const char *name)
 	case MAP_UNSUPPORTED:
 		if (info.format == MAPFORMAT_QUAKE2 && (MapSource_Split (name, &game), game == GAME_QUAKE2))
 		{
-			if (Host_CheckQuake2 (name, &report, why, sizeof(why)))
+			if (Host_CheckQuake2 (name, &report, why, sizeof(why), NULL))
 				return true;
 			Con_Printf ("%s can't be played: %s\n", name, why);
 			break;
@@ -747,6 +759,132 @@ static qboolean Host_MapReady (const char *name)
 	}
 	SCR_EndLoadingPlaque ();	// the menu puts it up before it asks
 	return false;
+}
+
+/*
+======================
+Host_MapEntities
+
+The entities of another game's map, as Quake's code will have them, or NULL
+if it can't be played
+======================
+*/
+char *Host_MapEntities (const char *name)
+{
+	q2report_t	report;
+	game_t		game;
+	char		why[160], *entities = NULL;
+
+	MapSource_Split (name, &game);
+	if (game != GAME_QUAKE2 || !Host_CheckQuake2 (name, &report, why, sizeof(why), &entities))
+	{
+		free (entities);
+		return NULL;
+	}
+	return entities;
+}
+
+/*
+======================
+Host_ListArenas
+
+Quake II's maps that are made to fight over, not through, and that can be
+played.  Every map of its campaign has places for a deathmatch too.
+======================
+*/
+#define	MAX_ARENAS	256
+
+typedef struct
+{
+	char	names[MAX_ARENAS][MAX_QPATH];
+	int		num;
+} arenas_t;
+
+static void FoundArena (const char *path, void *context)
+{
+	arenas_t	*found = context;
+	int			length = (int)strlen (path) - 9;	// maps/ and .bsp
+
+	if (length > 0 && Quake2_ArenaName (path + 5, length) && found->num < MAX_ARENAS)
+		snprintf (found->names[found->num++], MAX_QPATH, "q2:%.*s", length, path + 5);
+}
+
+void Host_ListArenas (void (*found) (const char *name, void *context), void *context)
+{
+#ifdef GLQUAKE
+	static arenas_t	*arenas;
+	arenas_t		all = {{{0}}};
+	gamedata_t		*data;
+	mapinfo_t		info;
+	char			*bsp, *text, *entities;
+	int				i, length;
+
+	if (cls.state == ca_dedicated)
+		return;
+	if (!arenas)
+	{	// what's installed doesn't change while it runs
+		arenas = calloc (1, sizeof(*arenas));
+		if (!arenas)
+			return;
+		Host_FindGames ();
+		data = GameData_Mount (GAME_QUAKE2, MapSource_Root (GAME_QUAKE2), NULL);
+		if (data)
+			GameData_List (data, "maps/", ".bsp", FoundArena, &all);
+		for (i=0 ; i<all.num ; i++)
+		{
+			bsp = GameData_Load (data, va ("maps/%s.bsp", all.names[i] + 3), &length);
+			text = NULL;
+			if (bsp && Map_InspectMemory (bsp, length, &info) == MAP_UNSUPPORTED && info.format == MAPFORMAT_QUAKE2)
+				text = calloc (1, (size_t)info.entitylen + 1);
+			if (text)
+				memcpy (text, bsp + info.entityofs, info.entitylen);
+			if (text && strstr (text, "\"info_player_deathmatch\"") && !strstr (text, "\"monster_"))
+			{
+				entities = Host_MapEntities (all.names[i]);
+				if (entities)
+					strcpy (arenas->names[arenas->num++], all.names[i]);
+				free (entities);
+			}
+			free (text);
+			free (bsp);
+		}
+		GameData_Unmount (data);
+	}
+	for (i=0 ; i<arenas->num ; i++)
+		found (arenas->names[i], context);
+#endif
+}
+
+/*
+======================
+Host_NextLevel
+
+Where QuakeC goes from another game's map.  Quake's own code looks for its
+way out of the level, and starts again from its start map without one; here
+it's the next the map names that can be played, or the same again.
+======================
+*/
+const char *Host_NextLevel (const char *asked)
+{
+	static char	level[MAX_QPATH];
+	q2report_t	report = {0};
+	char		why[160];
+	int			i;
+
+	if (!sv.worldmodel || !sv.worldmodel->brushes)
+		return asked;
+	snprintf (level, sizeof(level), "%s", sv.name);
+	if (Cvar_VariableValue ("samelevel"))
+		return level;
+	Host_CheckQuake2 (level, &report, why, sizeof(why), NULL);
+	for (i=0 ; i<32 && report.nextmap[0] ; i++)
+	{
+		snprintf (level, sizeof(level), "q2:%s", report.nextmap);
+		if (!Q_strcasecmp (level, sv.name) || Host_CheckQuake2 (level, &report, why, sizeof(why), NULL))
+			return level;
+	}
+	snprintf (level, sizeof(level), "%s", sv.name);
+	return level;
 }
 
 /*
@@ -801,7 +939,7 @@ void Host_MapInfo_f (void)
 	MapSource_Split (name, &game);
 	if (status == MAP_UNSUPPORTED && game == GAME_QUAKE2)
 	{
-		if (Host_CheckQuake2 (name, &report, why, sizeof(why)))
+		if (Host_CheckQuake2 (name, &report, why, sizeof(why), NULL))
 			Con_Printf ("%s: Quake II, playable\n", name);
 		else
 			Con_Printf ("%s: Quake II, unsupported: %s\n", name, why);

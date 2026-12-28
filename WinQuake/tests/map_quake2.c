@@ -410,6 +410,15 @@ static void CheckEntities (void)
 	assert (strstr (Entities ("{classname func_train model *1 target a targetname go }" A B), "\"go\""));
 	assert (!strstr (Entities ("{classname func_train model *1 target a targetname go spawnflags 1 }" A B), "\"go\""));
 
+	// sounds Quake has one like, if they're looped and nothing starts them
+	e = Entities ("{classname target_speaker noise world/drip_amb.wav spawnflags 1 origin \"1 2 3\" }"
+		"{classname target_speaker noise world/wind2.wav spawnflags 1 origin \"4 5 6\" }");
+	assert (Used ("target_speaker", Q2ENT_USED) == 2 && strstr (e, "\"ambient_drip\"\n\"origin\" \"1 2 3\"") && strstr (e, "ambient_suck_wind"));
+	e = Entities ("{classname target_speaker noise world/drip_amb.wav origin \"1 2 3\" }"
+		"{classname target_speaker noise world/wind2.wav spawnflags 1 targetname x origin \"1 2 3\" }"
+		"{classname target_speaker noise world/amb7.wav spawnflags 1 origin \"1 2 3\" }");
+	assert (Used ("target_speaker", Q2ENT_LEFT) == 3 && !strstr (e, "ambient_"));
+
 	// Only exact inline model names are precached.
 	e = Entities ("{classname func_button model *1junk }{classname trigger_push model *01 }");
 	assert (Used ("func_button", Q2ENT_LEFT) && Used ("trigger_push", Q2ENT_LEFT));
@@ -462,6 +471,27 @@ static void CheckEntities (void)
 	assert (!strstr (e, "key1") && !strstr (e, "ogre") && !strstr (e, "illusionary"));
 	Quake2_Free (&made);
 	entities = was;
+}
+
+// A see-through wall stays a face, marked as Quake II marks it
+static void CheckGlass (void)
+{
+	unsigned char		*data;
+	const unsigned char	*info;
+	size_t				size;
+	q2map_t				m;
+	char				why[160];
+	int					n;
+
+	glass = 1;
+	data = Build (&size);
+	assert (Quake2_Convert (data, size, Load, &r, &m, why, sizeof(why)));
+	info = Out (&m, 6, &n);
+	assert (m.report.glass == 1 && m.report.lit == 5 && n >= 8 * 40);
+	assert (Int (info + 7*40 + 36) == TEX_THIRD && !Int (info + 36));
+	Quake2_Free (&m);
+	free (data);
+	glass = 0;
 }
 
 static void Refused (const char *says, const char *from, const char *to)
@@ -546,9 +576,13 @@ int main (void)
 	Refused ("nowhere for a player to start", "info_player_deathmatch", "info_player_something_");
 	Refused ("no worldspawn", "worldspawn", "worldspoon");
 	Refused ("broken entities", "{\n\"classname\"", "x\n\"classname\"");
-	glass = 1;
-	Refused ("glass (1 faces)", NULL, NULL);
-	glass = 0;
+	assert (Quake2_ArenaName ("q2dm1.bsp", 5));
+	assert (!Quake2_ArenaName ("a;b", 3));
+	assert (!Quake2_ArenaName ("a b", 3));
+	assert (!Quake2_ArenaName ("a/b", 3));
+	assert (!Quake2_ArenaName ("a:b", 3));
+	assert (!Quake2_ArenaName ("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz", 52));
+	CheckGlass ();
 	notexture = 1;
 	Refused ("1 of its textures can't be found, the first e1u1/blink2", NULL, NULL);
 	notexture = 0;

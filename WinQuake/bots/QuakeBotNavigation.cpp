@@ -237,7 +237,7 @@ FString FQuakeBotNavigation::GetNavigationDirectory()
 
 bool FQuakeBotNavigation::FindNavigationData(const FString& MapName,TArray<uint8>& Bytes,FString* OutSource)
 {
-    const FString Entry=TEXT("bots/navigation/")+MapName.ToLower()+TEXT(".nav");
+    const FString Entry=TEXT("bots/navigation/")+MapName.ToLower().Replace(TEXT(":"),TEXT("/"))+TEXT(".nav");	// q2:q2dm1's is q2/q2dm1.nav
     auto From=[&](const FString& Directory,const TCHAR* Source) {
         if (Directory.IsEmpty() || !FQuakePak::ReadEntry(Directory,Entry,Bytes)) return false;
         if (OutSource) *OutSource=Source;
@@ -266,7 +266,7 @@ bool FQuakeBotNavigation::LoadForMap(const FString& MapName, const FQuakeCHullTr
     { Error=TEXT("Invalid navigation map name"); return false; }
     for (TCHAR C : MapName)
         if (!((C>=TEXT('a') && C<=TEXT('z')) || (C>=TEXT('A') && C<=TEXT('Z')) ||
-            (C>=TEXT('0') && C<=TEXT('9')) || C==TEXT('_') || C==TEXT('-')))
+            (C>=TEXT('0') && C<=TEXT('9')) || C==TEXT('_') || C==TEXT('-') || C==TEXT(':')))
         { Error=TEXT("Invalid navigation map name"); return false; }
     TArray<uint8> Bytes; FString Source;
     if (!FindNavigationData(MapName,Bytes,&Source)) { Error=FString::Printf(TEXT("No navigation data for %s"),*MapName); return false; }
@@ -384,7 +384,7 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
     Error.Reset();
     if (Generated.bCanceled || !Generated.Error.IsEmpty() || Generated.Nodes.IsEmpty() || Generated.Nodes.Num()>4096)
     { Error=TEXT("Generated navigation is unavailable or invalid"); return false; }
-    FQuakeBotNavigation Candidate; FWorldFit Fit;
+    FQuakeBotNavigation Candidate; FWorldFit Fit; TArray<TPair<int32,const FQuakeBotGeneratedNav::FJump*>> Jumps;
     Candidate.Nodes.Reserve(Generated.Nodes.Num());
     auto ValidBox=[](const FBox& Box) { return Box.IsValid && !Box.Min.ContainsNaN() && !Box.Max.ContainsNaN() &&
         Box.Min.GetAbsMax()<=1000100.0 && Box.Max.GetAbsMax()<=1000100.0 &&
@@ -403,14 +403,14 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
     {
         const auto& Source=Generated.Nodes[Index];
         if (Source.Origin.ContainsNaN() || Source.Origin.GetAbsMax()>1000000.0 ||
-            int64(Source.Links.Num())+Source.TeleportLinks.Num()+Source.PlatformLinks.Num()>65535 ||
-            int64(Candidate.Links.Num())+Source.Links.Num()+Source.TeleportLinks.Num()+Source.PlatformLinks.Num()>65535 ||
+            int64(Source.Links.Num())+Source.TeleportLinks.Num()+Source.PlatformLinks.Num()+Source.Jumps.Num()>65535 ||
+            int64(Candidate.Links.Num())+Source.Links.Num()+Source.TeleportLinks.Num()+Source.PlatformLinks.Num()+Source.Jumps.Num()>65535 ||
             (!Source.LinkSupports.IsEmpty() && Source.LinkSupports.Num()!=Source.Links.Num()) ||
             (OutFit && (Source.LinkBounds.Num()!=Source.Links.Num() || Source.TeleportBounds.Num()!=Source.TeleportLinks.Num() ||
                 Source.TeleportTriggers.Num()!=Source.TeleportLinks.Num() || Source.TeleportDestinations.Num()!=Source.TeleportLinks.Num())))
         { Error=TEXT("Invalid generated navigation node or link count"); return false; }
         FNode Node; Node.Origin=Source.Origin-FVector(0,0,24); Node.FirstLink=Candidate.Links.Num();
-        Node.LinkCount=Source.Links.Num()+Source.TeleportLinks.Num()+Source.PlatformLinks.Num();
+        Node.LinkCount=Source.Links.Num()+Source.TeleportLinks.Num()+Source.PlatformLinks.Num()+Source.Jumps.Num();
         Fit.WalkLinks+=Source.Links.Num();
         TSet<int32> Seen;
         for (int32 LinkIndex=0; LinkIndex<Source.Links.Num(); ++LinkIndex)
@@ -472,7 +472,7 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
                 Platform.Brush.Origin.GetAbsMax()>1000000.0 || Platform.BottomOrigin.GetAbsMax()>1000000.0 || Platform.TopOrigin.GetAbsMax()>1000000.0 ||
                 FMath::Abs(Platform.TopOrigin.X-Platform.BottomOrigin.X)>.01 || FMath::Abs(Platform.TopOrigin.Y-Platform.BottomOrigin.Y)>.01 ||
                 FMath::Abs(Platform.Brush.Origin.X-Platform.BottomOrigin.X)>.01 || FMath::Abs(Platform.Brush.Origin.Y-Platform.BottomOrigin.Y)>.01 ||
-                Platform.TopOrigin.Z<=Platform.BottomOrigin.Z || Platform.TopOrigin.Z-Platform.BottomOrigin.Z>512 ||
+                Platform.TopOrigin.Z<=Platform.BottomOrigin.Z || Platform.TopOrigin.Z-Platform.BottomOrigin.Z>FQuakeBotGeneratedNav::MaxPlatformTravel ||
                 SourceLink.Board.ContainsNaN() || SourceLink.Exit.ContainsNaN() || SourceLink.Board.GetAbsMax()>1000000.0 ||
                 SourceLink.Exit.GetAbsMax()>1000000.0 || !SourceLink.ApproachBounds.IsInsideOrOn(Source.Origin) ||
                 !SourceLink.ApproachBounds.IsInsideOrOn(SourceLink.Board) || !SourceLink.ExitBounds.IsInsideOrOn(SourceLink.Exit) ||
@@ -503,6 +503,23 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
                 Safety.Ride=SourceLink.RideBounds; Safety.Trigger=Platform.TriggerBounds; Fit.GeneratedPlatforms.Add(MoveTemp(Safety));
             }
         }
+        for (const auto& Jump : Source.Jumps)
+        {
+            if (!Generated.Nodes.IsValidIndex(Jump.Target) || Jump.Target==Index || Seen.Contains(Jump.Target) || Candidate.Traversals.Num()>=65535 ||
+                Jump.Runup.ContainsNaN() || Jump.Takeoff.ContainsNaN() || !ValidBox(Jump.Bounds) || !Jump.Bounds.IsInsideOrOn(Source.Origin) ||
+                !Jump.Bounds.IsInsideOrOn(Jump.Runup) || !Jump.Bounds.IsInsideOrOn(Generated.Nodes[Jump.Target].Origin))
+            { Error=TEXT("Invalid generated jump link"); return false; }
+            FTraversal Traversal; Traversal.Points[0]=Jump.Runup-FVector(0,0,24);
+            Traversal.Points[1]=Jump.Takeoff-FVector(0,0,24); Traversal.Points[2]=Generated.Nodes[Jump.Target].Origin-FVector(0,0,24);
+            FLink Link; Link.Target=Jump.Target; Link.Type=1; Link.Traversal=Candidate.Traversals.Add(Traversal);
+            Jumps.Emplace(Candidate.Links.Num(),&Jump); Candidate.Links.Add(Link); Seen.Add(Jump.Target);
+            if (OutFit)
+            {
+                Fit.SimulatedWalkBounds.Add(Jump.Bounds); Fit.GeneratedWalk.Add(0); Fit.TolerantWalkCandidate.Add(0);
+                Fit.RequiredWalkSupport.Add(INDEX_NONE); Fit.GeneratedPlatforms.AddDefaulted();
+                Fit.GeneratedTeleportTriggers.Add(FBox(ForceInit)); Fit.GeneratedTeleportDestinations.Add(FVector::ZeroVector);
+            }
+        }
         Candidate.Nodes.Add(Node);
     }
     if (OutFit)
@@ -514,6 +531,8 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
         Fit.DropLinkCandidate.Init(0,LinkCount); Fit.JumpLinkCandidate.Init(0,LinkCount);
         Fit.SimulatedJumps.SetNum(LinkCount); Fit.SimulatedBrushes.SetNum(LinkCount); Fit.SecretDoors.SetNum(LinkCount); Fit.HarmfulLiquid.Init(0,LinkCount);
         Fit.ClosedDoorWalks.Init(0,LinkCount); Fit.TrapLinks.Init(0,LinkCount);
+        for (const auto& Jump : Jumps)
+        { Fit.JumpLinkCandidate[Jump.Key]=2; Fit.SimulatedJumps[Jump.Key]={Jump.Value->Runup,Jump.Value->Takeoff}; }
     }
     *this=MoveTemp(Candidate); if (OutFit) *OutFit=MoveTemp(Fit); return true;
 }

@@ -80,6 +80,7 @@ static int	direct_layers[MAX_LIGHTMAPS];	// each block's, 0 not built
 // For gl_texsort 0
 msurface_t  *skychain = NULL;
 msurface_t  *waterchain = NULL;
+static msurface_t	*glasschain;		// the world's in sight, furthest first
 
 void R_RenderDynamicLightmaps (msurface_t *fa);
 static qboolean R_ChainLightmap (msurface_t *fa);
@@ -1559,6 +1560,57 @@ void DrawTextureChains (void)
 	}
 }
 
+/*
+=================
+R_DrawGlass
+
+Quake II's see-through faces, unlit as it has them, over what's drawn
+already.  They hide nothing drawn after them.
+=================
+*/
+static void BeginGlass (void)
+{
+	GL_DisableMultitexture ();
+	GLSL_Disable ();
+	glEnable (GL_BLEND);
+	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glDepthMask (GL_FALSE);
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+}
+
+static void DrawGlassFace (msurface_t *s)
+{
+	glpoly_t	*p;
+
+	GL_Bind (R_TextureAnimation (s->texinfo->texture)->gl_texturenum);
+	glColor4f (1, 1, 1, s->texinfo->flags & TEX_THIRD ? 0.33f : 0.66f);
+	for (p=s->polys ; p ; p=p->next)
+		DrawGLPoly (p);
+}
+
+static void EndGlass (void)
+{
+	glColor4f (1, 1, 1, 1);
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glDepthMask (GL_TRUE);
+	glDisable (GL_BLEND);
+}
+
+void R_DrawGlass (void)
+{
+	msurface_t	*s;
+
+	if (!glasschain)
+		return;
+	currententity = &cl_entities[0];
+	glLoadMatrixf (r_world_matrix);
+	BeginGlass ();
+	for (s=glasschain ; s ; s=s->texturechain)
+		DrawGlassFace (s);
+	EndGlass ();
+	glasschain = NULL;
+}
+
 static qboolean BrushFaceVisible (msurface_t *surf)
 {
 	float dot = DotProduct (modelorg, surf->plane->normal) - surf->plane->dist;
@@ -1655,7 +1707,7 @@ void R_DrawBrushModel (entity_t *e)
 	int			i;
 	msurface_t	*psurf;
 	model_t		*clmodel;
-	qboolean	rotated, tinted;
+	qboolean	rotated, tinted, glass = false;
 
 	currententity = e;
 	currenttexture = -1;
@@ -1734,6 +1786,11 @@ e->angles[0] = -e->angles[0];	// stupid quake bug
 		{
 			if (!BrushFaceVisible (psurf))
 				continue;
+			if ((psurf->flags & SURF_DRAWGLASS) && r_entalpha >= 1)
+			{
+				glass = true;
+				continue;
+			}
 			R_EntityAlphaBlend ();
 			if (gl_texsort.value)
 				R_RenderBrushPoly (psurf);
@@ -1750,6 +1807,14 @@ e->angles[0] = -e->angles[0];	// stupid quake bug
 	if (tinted)
 		GLSL_EndBrushFog ();
 	GLSL_Disable ();
+	if (glass)
+	{
+		BeginGlass ();
+		for (i=0, psurf=clmodel->surfaces+clmodel->firstmodelsurface ; i<clmodel->nummodelsurfaces ; i++, psurf++)
+			if ((psurf->flags & SURF_DRAWGLASS) && BrushFaceVisible (psurf))
+				DrawGlassFace (psurf);
+		EndGlass ();
+	}
 	glPopMatrix ();
 }
 
@@ -1865,7 +1930,7 @@ static void BuildWorldBuffer (void)
 	for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
 	{
 		s->meshfirst = s->meshcount = 0;
-		if (s->flags & SURF_DRAWTURB)
+		if (s->flags & (SURF_DRAWTURB | SURF_DRAWGLASS))
 			continue;
 		for (p=s->polys ; p ; p=p->next)
 			if (p->numverts >= 3)
@@ -1886,7 +1951,7 @@ static void BuildWorldBuffer (void)
 	numverts = numindices = 0;
 	for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
 	{
-		if (s->flags & SURF_DRAWTURB)
+		if (s->flags & (SURF_DRAWTURB | SURF_DRAWGLASS))
 			continue;
 		n = s->plane->normal;		// facing out, as SurfaceNormal gives it
 		if (s->flags & SURF_PLANEBACK)
@@ -2064,8 +2129,8 @@ static qboolean DrawCasterSurfaces (msurface_t *surf, int count, vec3_t origin, 
 
 	for (i=0 ; i<count ; i++, surf++)
 	{
-		if (surf->flags & SURF_DRAWTURB)
-			continue;
+		if (surf->flags & (SURF_DRAWTURB | SURF_DRAWGLASS))
+			continue;		// light comes through glass
 		if (nosky && (surf->flags & SURF_DRAWSKY))
 			continue;		// sunlight comes through the sky
 		if (origin)
@@ -2337,7 +2402,7 @@ static void PictureSurfaces (msurface_t *s, int count, vec3_t eye, byte *marks, 
 
 	for (i=0 ; i<count ; i++, s++)
 	{
-		if ((marks && !marks[i]) || !Faces (s, eye))
+		if ((marks && !marks[i]) || !Faces (s, eye) || (s->flags & SURF_DRAWGLASS))
 			continue;
 		if (!(s->flags & (SURF_DRAWSKY | SURF_DRAWTURB)) != !warped)
 			continue;
@@ -2574,8 +2639,13 @@ void R_RecursiveWorldNode (mnode_t *node)
 					&& R_CullBox (worldbounds[surf - worldsurfs][0], worldbounds[surf - worldsurfs][1]))
 					continue;
 
+				if (surf->flags & SURF_DRAWGLASS)
+				{
+					surf->texturechain = glasschain;
+					glasschain = surf;
+				}
 				// if sorting by texture, just store it out
-				if (gl_texsort.value)
+				else if (gl_texsort.value)
 				{
 					if (!mirror
 					|| surf->texinfo->texture != cl.worldmodel->textures[mirrortexturenum])
@@ -2708,6 +2778,7 @@ void R_DrawWorld (void)
 
 	currententity = &ent;
 	currenttexture = -1;
+	glasschain = NULL;
 
 	glColor3f (1,1,1);
 	if (gl_texsort.value)		// only it chains the lightmaps

@@ -40,9 +40,9 @@ are present, upQuake starts with the original game data. Point `-basedir` at
 `Quake/rerelease` to choose the 2021 edition. If there is no Quake there, a
 launcher opens. Add the folder a game is installed in by typing its path or
 dropping it on the window. The launcher also finds Quake II and Quake III
-Arena and lists their maps, which it can't start yet. From the console,
-`glquake` can play some Quake II maps alone, with Quake's weapons and rules:
-try `map q2:q2dm1`.
+Arena and lists their maps, which it can't start yet. In `glquake`,
+**Multiplayer > Bot Match** lists Quake II's arenas too, to play against bots
+with Quake's weapons and rules. Or type `botmatch 4 q2:q2dm1` in the console.
 
 ## Settings and saves
 

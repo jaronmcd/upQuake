@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotPlatforms.h"
+#include "QuakeBotGeneratedNav.h"
 #include "QuakeBotNavigation.h"
 #include "QuakeBotButtons.h"
 #include "QuakeCServer.h"
@@ -62,7 +63,7 @@ bool FQuakeBotPlatforms::IsDoorLift(FQuakeCServer& Server,int32 Entity,bool& bVa
     const FVector Travel=Top-Bottom;
     if (Flags<0 || Flags>=16777216.f || Flags!=FMath::FloorToFloat(Flags) || (int32(Flags)&33)!=0 ||
         Wait<1 || Wait>30 || Move!=7 || Solid!=4 || Speed<=0 || Speed>1000 || State<0 || State>3 || State!=FMath::FloorToFloat(State) ||
-        Travel.SizeSquared2D()>.0001 || Travel.Z<32 || Travel.Z>512 ||
+        Travel.SizeSquared2D()>.0001 || Travel.Z<32 || Travel.Z>FQuakeBotGeneratedNav::MaxPlatformTravel ||
         FMath::Abs(Origin.X-Bottom.X)>.01 || FMath::Abs(Origin.Y-Bottom.Y)>.01 || Origin.Z<Bottom.Z-.25 || Origin.Z>Top.Z+.25) return true;
     int32 Master=0; bool Linked=false; FQuakeCDefinition Enemy; uint32 Next=0;
     if (!FQuakeBotButtons::ResolveDoorOwner(Server,Entity,Master,Linked,Error) ||
@@ -119,7 +120,7 @@ bool FQuakeBotPlatforms::Build(const FQuakeBotNavigation& Graph,FQuakeCServer& I
             const auto& Traversal=Graph.GetTraversals()[Link.Traversal];
             const float Rise=static_cast<float>(Graph.GetVersion()==0 ? Traversal.Points[2].Z-Traversal.Points[1].Z :
                 Nodes[Link.Target].Origin.Z-Nodes[From].Origin.Z);
-            if (Rise<=0 || Rise>512) continue;
+            if (Rise<=0 || Rise>FQuakeBotGeneratedNav::MaxPlatformTravel) continue;
             int32 Matches=0; FEntry Match;
             for (const auto& Binding : Graph.GetEntityLinks())
             {
@@ -181,7 +182,7 @@ bool FQuakeBotPlatforms::Build(const FQuakeBotNavigation& Graph,FQuakeCServer& I
                         const FString ModelName=Server->GetRuntime().GetString(static_cast<int32>(ModelWord));
                         if (!ModelName.StartsWith(TEXT("*")) || !FDefaultValueHelper::ParseInt(*ModelName.Mid(1),ModelIndex) || ModelIndex<=0) continue;
                         const FVector Travel=TopOrigin-BottomOrigin;
-                        if (FMath::Abs(Travel.X)>.01 || FMath::Abs(Travel.Y)>.01 || Travel.Z<=0 || Travel.Z>512 ||
+                        if (FMath::Abs(Travel.X)>.01 || FMath::Abs(Travel.Y)>.01 || Travel.Z<=0 || Travel.Z>FQuakeBotGeneratedNav::MaxPlatformTravel ||
                             FMath::Abs(Travel.Z-Rise)>32 || FMath::Abs(CurrentOrigin.X-BottomOrigin.X)>.01 ||
                             FMath::Abs(CurrentOrigin.Y-BottomOrigin.Y)>.01 || CurrentOrigin.Z<BottomOrigin.Z-1 || CurrentOrigin.Z>TopOrigin.Z+1) continue;
                         Base=FBox(CurrentMin+BottomOrigin-CurrentOrigin,CurrentMax+BottomOrigin-CurrentOrigin);

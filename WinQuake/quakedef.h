@@ -330,6 +330,10 @@ void Host_Quit_f (void);
 void Host_WriteConfiguration (void);
 mapstatus_t Host_InspectMap (const char *name, mapinfo_t *info);	// maps/<name>.bsp, from the game's search path
 const char *Host_MapArgument (int at, int *after);
+qboolean Host_MapReady (const char *name);
+char *Host_MapEntities (const char *name);		// malloc'd
+void Host_ListArenas (void (*found) (const char *name, void *context), void *context);
+const char *Host_NextLevel (const char *asked);
 void Host_FindGames (void);		// where Quake II and III are, for MapSource_
 void Host_ChooseGame (void);		// the launcher, if it's asked for or there's no Quake to start
 // Starts again under a game's rules, from its data in root (NULL for where it is now) and a folder of it, on a map (NULL for none),

@@ -484,6 +484,7 @@ public:
     FQuakeBspCollision(const FQuakeBspCollision&) = delete;
     FQuakeBspCollision& operator=(const FQuakeBspCollision&) = delete;
     static TSharedPtr<const FQuakeBspCollision, ESPMode::ThreadSafe> Capture(FString& Error);
+    bool IsAnotherGames() const { return Collide_Format(World) != COLLIDE_QUAKE; }
     bool HasModel(int32 ModelIndex) const { return ModelIndex >= 0 && ModelIndex < Collide_NumModels(World); }
     bool TraceModel(int32 ModelIndex, const FVector& Origin, const FVector& Start, const FVector& End,
         const FVector& Mins, const FVector& Maxs, FQuakeCTraceResult& Out, FString& Error) const;
@@ -524,6 +525,15 @@ bool FQuakeBspCollision::TraceModel(int32 ModelIndex, const FVector& Origin, con
     FQuakeCTraceResult Result;
     Result.bAllSolid = Trace.allsolid != 0; Result.bStartSolid = Trace.startsolid != 0;
     Result.bInOpen = Trace.inopen != 0; Result.bInWater = Trace.inwater != 0;
+    if (Collide_Format(World) != COLLIDE_QUAKE && ModelIndex == 0 && Mins.X < Maxs.X)
+    {   // Quake's hulls say what a box went through, brushes only what a line did: where its feet and middle came to rest
+        for (const float Height : {Query.mins[2] + 1.f, 4.f})
+        {
+            const float P[3] = {Trace.endpos[0], Trace.endpos[1], Trace.endpos[2] + Height};
+            int Contents = 0;
+            if (Collide_WorldContents(World, P, &Contents) && Collide_QuakeContents(Collide_Format(World), Contents) <= -3) Result.bInWater = true;
+        }
+    }
     Result.Fraction = Trace.fraction;
     Result.EndPosition = FVector(Trace.endpos[0], Trace.endpos[1], Trace.endpos[2]);
     Result.PlaneNormal = FVector(Trace.normal[0], Trace.normal[1], Trace.normal[2]);
@@ -583,6 +593,17 @@ namespace
     }
 }
 
+// What bots learned holds for the same map made into Quake's the same way.
+static FString HashMap(const FString& Name, const uint8* Bytes, int32 Length)
+{
+    const int Revision = BotSV_MapRevision(*Name);
+    if (!Revision) return FSHA1::HashBuffer(Bytes, Length).ToString();
+    TArray<uint8> All;
+    All.Append(Bytes, Length);
+    for (int32 I = 0; I < 4; ++I) All.Add(static_cast<uint8>(Revision >> (I * 8)));
+    return FSHA1::HashBuffer(All.GetData(), All.Num()).ToString();
+}
+
 FQuakeCHullTrace::FQuakeCHullTrace(FQuakeCServer& InServer, AQuakeLevel& InLevel) : Server(InServer), Level(InLevel) {}
 
 AQuakeLevel* FQuakeCHullTrace::GetLevel() const { return Level.bLoaded ? &Level : nullptr; }
@@ -598,7 +619,7 @@ bool FQuakeCHullTrace::Initialize(FString& Error)
     const FString Path = FString::Printf(TEXT("maps/%s.bsp"), BotSV_MapName());
     if (void* Bytes = BotSV_LoadFile(*Path, &Length))
     {
-        BspHash = FSHA1::HashBuffer(Bytes, Length).ToString();
+        BspHash = HashMap(BotSV_MapName(), static_cast<const uint8*>(Bytes), Length);
         std::free(Bytes);
     }
     if (BspHash.IsEmpty()) { Geometry.Reset(); Error = TEXT("Quake trace could not read the selected BSP"); return false; }
@@ -642,6 +663,8 @@ bool FQuakeCHullTrace::FStaticSnapshot::PointContents(const FVector& Position, i
     Error = TEXT("Uninitialized static Quake BSP snapshot");
     return false;
 }
+
+bool FQuakeCHullTrace::FStaticSnapshot::IsAnotherGames() const { return Geometry && Geometry->IsAnotherGames(); }
 
 bool FQuakeCHullTrace::FStaticSnapshot::TraceModelHull(int32 ModelIndex, const FVector& Origin, const FVector& Start,
     const FVector& End, const FVector& Mins, const FVector& Maxs, FQuakeCTraceResult& Out, FString& Error) const
@@ -1317,9 +1340,20 @@ namespace
         return true;
     }
 
-    TArray<FString> ListMaps()
+    // Another game's are only for a choice that asks for them: q2:, or more of a name.
+    TArray<FString> ListMaps(const FString& Choice = FString())
     {
         TArray<FString> Maps;
+        if (Choice.Contains(TEXT(":")))
+        {
+            BotSV_ListArenas([](const char* Name, void* Context) {
+                static_cast<TArray<FString>*>(Context)->Add(FString(Name));
+            }, &Maps);
+            // A level of a campaign has to be asked for by all of its name.
+            if (!Maps.ContainsByPredicate([&](const FString& Name) { return Name.StartsWith(Choice, ESearchCase::IgnoreCase); }))
+                Maps.Add(Choice.ToLower());
+            return Maps;
+        }
         BotSV_ListFiles("maps/", ".bsp", [](const char* Name, void* Context) {
             FString Map(Name + 5);
             Map.LeftChopInline(4);
@@ -1360,6 +1394,12 @@ namespace
 
         TArray<uint8> Bsp;
         if (!LoadFromSearchPath(Path, Bsp)) return false;
+        if (BotSV_MapRevision(*Map))
+        {
+            if (!MapHasDeathmatchStart(Map)) return false;
+            *BspHash = HashMap(Map, Bsp.GetData(), Bsp.Num());
+            return true;
+        }
         int32 Offset = 0, Size = 0;
         if (!BotSV_MapEntityRange(Bsp.GetData(), Bsp.Num(), &Offset, &Size)) return false;
         if (!FQuakeBotMatch::HasDeathmatchStart(FString(std::string(reinterpret_cast<const char*>(Bsp.GetData() + Offset), Size).c_str()))) return false;
@@ -1372,7 +1412,7 @@ namespace
     FString PickMatchMap(const FString& Choice)
     {
         FRandomStream Random(static_cast<int32>(FPlatformTime::Cycles()));
-        return FQuakeBotMatch::PickMap(ListMaps(), Choice, BotSV_Active() ? FString(BotSV_MapName()) : FString(),
+        return FQuakeBotMatch::PickMap(ListMaps(Choice), Choice, BotSV_Active() ? FString(BotSV_MapName()) : FString(),
             [](const FString& Name) { return MapHasDeathmatchStart(Name); }, Random);
     }
 
@@ -1397,6 +1437,7 @@ namespace
         if (!ParseBotMatchArguments(Args, Bots, Choice, bSpectate))
         { Print(TEXT("botmatch [bots] [level] [spectate] : local native bots\n")); return; }
         const FString Map = PickMatchMap(Choice);
+        if (Map.IsEmpty() && Choice.Contains(TEXT(":")) && !BotSV_MapReady(*Choice)) return;
         if (Map.IsEmpty()) { Print(TEXT("No matching level has a deathmatch start\n")); return; }
         if (bSpectate && Bots == 0) { Print(TEXT("Add at least one bot to spectate\n")); return; }
         StopTraining();
@@ -1727,9 +1768,10 @@ namespace
         { Print(TEXT("bottrain [2-15 bots] [level|family*] [stay|cycle|auto], or bottrain stop\n")); return; }
         if (Bots < 2) { Print(TEXT("Score-based training needs at least two bots\n")); return; }
         FString Map = PickMatchMap(Choice);
+        if (Map.IsEmpty() && Choice.Contains(TEXT(":")) && !BotSV_MapReady(*Choice)) return;
         if (Map.IsEmpty()) { Print(TEXT("No matching level has a deathmatch start\n")); return; }
         StopTraining();
-        TArray<FString> Candidates = bAuto && !bFamily && !Choice.IsEmpty() ? TArray<FString>{Map} : ListMaps();
+        TArray<FString> Candidates = bAuto && !bFamily && !Choice.IsEmpty() ? TArray<FString>{Map} : ListMaps(Choice);
         if (bFamily) Candidates.RemoveAll([&Choice](const FString& Name) { return !Name.StartsWith(Choice, ESearchCase::IgnoreCase); });
         TMap<FString, FString> BspHashes;
         auto Playlist = FQuakeBotTraining::MakePlaylist(MoveTemp(Candidates), [&](const FString& Name) {

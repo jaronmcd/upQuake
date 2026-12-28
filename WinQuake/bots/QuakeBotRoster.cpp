@@ -556,7 +556,7 @@ void FQuakeBotRoster::StartDemo(int32 Entity,const FString& Name)
     FQuakeCMapWorld* Map=Game.GetMap();
     if (!Map || !BotDemoSettings(Directory,Interval)) return;
     static int32 Serial=0;
-    const FString Path=Directory/FString::Printf(TEXT("%s-%s-%03d-%02d-%s.dem"),*MemoryIdentity.MapName,
+    const FString Path=Directory/FString::Printf(TEXT("%s-%s-%03d-%02d-%s.dem"),*MemoryIdentity.MapName.Replace(TEXT(":"),TEXT("@")),
         *FDateTime::Now().ToString(TEXT("%Y%m%d%H%M%S")),++Serial,Entity,*DemoFileName(Name));
     FString Error;
     // A demo is a diagnostic: one that cannot start leaves the match alone.

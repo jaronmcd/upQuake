@@ -40,9 +40,12 @@ namespace
     {
         if (Name.IsEmpty() || Name.Len()>MaxMapName) return false;
         for (TCHAR C : Name)
-            if (!((C>='a' && C<='z') || (C>='A' && C<='Z') || (C>='0' && C<='9') || C=='_' || C=='-')) return false;
+            if (!((C>='a' && C<='z') || (C>='A' && C<='Z') || (C>='0' && C<='9') || C=='_' || C=='-' || C==':')) return false;
         return true;
     }
+    // Another game's map is q2:q2dm1, which Windows has no file for. No map of Quake's has an @.
+    FString FileName(const FString& MapName)
+    { return MapName.ToLower().Replace(TEXT(":"),TEXT("@")); }
     bool ValidHash(const FString& Hash)
     {
         if (Hash.Len()!=HashSize*2) return false;
@@ -56,7 +59,7 @@ namespace
     {
         // Prefix also keeps Windows device names such as CON from becoming a filename.
         return FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory.IsEmpty() ? FQuakeBotNavMemory::GetDirectory() : Directory,
-            TEXT("map-")+MapName.ToLower()+TEXT(".qbnm")));
+            TEXT("map-")+FileName(MapName)+TEXT(".qbnm")));
     }
     bool ValidVector(const FVector& V)
     { return !V.ContainsNaN() && V.GetAbsMax()<=1048576.0; }

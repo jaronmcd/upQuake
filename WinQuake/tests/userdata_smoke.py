@@ -146,13 +146,17 @@ def check (exe, driver, packs, quake2, temp, timeout):
 		expect ("Copied" not in log, "imported twice", log)
 
 		if quake2:
-			log = play (f"map e1m1\n{WAIT}mapinfo q2:q2dm1\nmapinfo q3:q3dm17\nmap q2:q2dm1\n{WAIT}status\nchangelevel q2:q2dm1\n{WAIT}status\nmap e1m2\n{WAIT}status\n")
+			log = play (f"map e1m1\n{WAIT}mapinfo q2:q2dm1\nmapinfo q3:q3dm17\nmap q2:q2dm1\n{WAIT}status\nchangelevel q2:q2dm1\n{WAIT}status\nmap e1m2\n{WAIT}status\nbotmatch 2 q2:nosuch\nbotmatch 2 q2:q2dm1\n"
+				+ (f"host_maxfps 20\n{WAIT * 20}host_maxfps 250\n" if exe.stem == "glquake" else WAIT)		# twenty seconds to make routes
+				+ "botstatus\n")
 			if exe.stem == "glquake":
 				expect ("q2:q2dm1: Quake II, playable" in log and ", 2 func_plat" in log and "stand still:" not in log, "can't play The Edge", log)
 				expect (log.count ("map:     q2:q2dm1") == 2 and "map:     e1m2" in log, "The Edge didn't start, or didn't end", log)
+				expect ('Couldn\'t find a map named "q2:nosuch"' in log and "Native deathmatch on q2:q2dm1 with 2 bots" in log and "q2:q2dm1: 2 bots, 2 in play" in log, "no bot match on The Edge", log)
 			else:
 				expect ("q2:q2dm1: Quake II, unsupported: only glquake" in log, "didn't find The Edge", log)
 				expect (log.count ("map:     e1m1") == 2 and "map:     e1m2" in log, "a refused map ended the game", log)
+				expect ("q2:q2dm1 can't be played: only glquake" in log and "Native deathmatch" not in log, "didn't refuse a bot match on The Edge", log)
 		expect (snapshot (install) == locked, "the installation changed")
 	finally:
 		protect (install, True)

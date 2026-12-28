@@ -42,10 +42,11 @@ own structures. The server moves things by the map's own brushes.
   hull 0 too, so the code that looks for it finds it. Moves stop at the
   sky's surface, just short of it, and `SkyStruck` finds the sky face there:
   a rocket vanishes in `q2dm1`'s sky and explodes on its walls.
-- **Windows.** A map with glass is refused, and `mapinfo` counts it. When it's
-  drawn, spectator sight lines and light tests need
-  `Collide_Mask (format, CLIP_SIGHT)` and a native trace, as hull 0 is solid at
-  a window.
+- **Windows.** Glass is drawn unlit after the solid world, as in Quake II. It
+  casts no shadow and takes no marks. It stops players and shots. Hull 0 is
+  solid at a window, so it also stops the spectator camera, the sight of bots
+  and the effects that test light with a line. To pass those through, use
+  `Collide_Mask (format, CLIP_SIGHT)` and a native trace.
 - **Grates.** None of id's masks stops at one unless it is solid too. Only
   one brush in the original Quake II maps isn't.
 - **Clip brushes.** `SV_ClipMoveToBrushes` picks the mask: a client's box is a
@@ -58,8 +59,14 @@ own structures. The server moves things by the map's own brushes.
   A player put beside each pickup in the engine can take it, on both maps.
 - **Areas.** Portals between areas count as open, so what's behind a shut door
   is drawn too. Neither arena has any.
-- **Bots.** `SV_Collision` gives them no world on these maps until they can
-  make routes there.
+- **Bots.** They trace the same brushes as the server. A box trace there
+  doesn't say whether it met water, so `FQuakeBspCollision::TraceModel` looks at
+  its end. On these maps the route maker also tries falls of up to 512 and
+  running jumps between parts that no walk joins. It leaves Quake's maps
+  alone, as a changed graph would make bots forget what they learned there.
+  Raise `Q2_TRANSLATION` when a map comes out different to walk around.
+  Bots don't yet ride trains there or reach what only a train or a shut door
+  leads to.
 
 ## Movers and pickups
 

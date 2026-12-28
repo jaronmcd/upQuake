@@ -127,6 +127,9 @@ int		BotSV_MapEntityRange (const void *map, int length, int *offset, int *size);
 char		*BotSV_LoadMapEntities (const char *path);	// NUL-terminated BSP entity lump; free() it
 void		*BotSV_LoadRereleaseFile (const char *path, int *length);	// from the rerelease installed beside the game; free() it
 void		BotSV_ListFiles (const char *prefix, const char *suffix, void (*found) (const char *name, void *context), void *context);
+void		BotSV_ListArenas (void (*found) (const char *name, void *context), void *context);	// Quake II's that can be played: "q2:q2dm1"
+int			BotSV_MapReady (const char *map);		// whether it can be played, telling the player why not
+int			BotSV_MapRevision (const char *map);	// of how another game's map becomes Quake's; 0 for Quake's own
 void		BotSV_Print (const char *text);
 void		BotSV_DPrint (const char *text);
 

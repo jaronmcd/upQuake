@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
-2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18.
+2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -2125,6 +2125,7 @@ void R_RenderView (void)
 	if (ENHANCED (r_liquids))
 	{
 		R_DrawLiquids ();		// before the gun, which they'd otherwise show in them
+		R_DrawGlass ();
 		R_DrawTranslucentEntities ();
 	}
 	GpuStamp (GPU_LIQUIDS);
@@ -2136,6 +2137,7 @@ void R_RenderView (void)
 	if (!ENHANCED (r_liquids))
 	{
 		R_DrawWaterSurfaces ();
+		R_DrawGlass ();
 		R_DrawTranslucentEntities ();
 	}
 

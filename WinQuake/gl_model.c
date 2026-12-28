@@ -1125,6 +1125,8 @@ void Mod_LoadFaces (lump_t *l)
 			continue;
 		}
 
+		if (loadmodel->brushes && (out->texinfo->flags & (TEX_THIRD | TEX_TWOTHIRDS)))
+			out->flags |= SURF_DRAWGLASS;
 	}
 }
 

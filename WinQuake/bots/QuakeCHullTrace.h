@@ -84,6 +84,8 @@ public:
         bool TraceWorldHull(const FVector& Start,const FVector& End,const FVector& Mins,const FVector& Maxs,
             FQuakeCTraceResult& Out,FString& Error) const;
         bool PointContents(const FVector& Position,int32& OutContents,FString& Error) const;
+        // Quake II's or III's map, built for players who climb and jump further.
+        bool IsAnotherGames() const;
         bool TraceModelHull(int32 ModelIndex,const FVector& Origin,const FVector& Start,const FVector& End,
             const FVector& Mins,const FVector& Maxs,FQuakeCTraceResult& Out,FString& Error) const;
         // Combine static world collision with one frozen map brush. HitEntity

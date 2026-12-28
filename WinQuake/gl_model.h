@@ -91,6 +91,7 @@ typedef struct texture_s
 #define SURF_DRAWTILED		0x20
 #define SURF_DRAWBACKGROUND	0x40
 #define SURF_UNDERWATER		0x80
+#define SURF_DRAWGLASS		0x100		// see-through, from Quake II: drawn unlit once the solid world is
 
 // The loader's limit on a lightmapped face, in texels and in samples.
 #define MAX_LIGHTMAP_EXTENT 512

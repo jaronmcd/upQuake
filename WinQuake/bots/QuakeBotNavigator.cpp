@@ -337,7 +337,8 @@ void FQuakeBotNavigator::RequestScout(const FVector& Origin) const
 
 bool FQuakeBotNavigator::IsStartNodeUsable(int32 Node,const FQuakeCHullTrace& Trace,bool& bAllowed,FString& Error) const
 {
-    bAllowed=!Graph.GetNodes()[Node].bLearned;
+    // Nor may a floor the route maker found no way off.
+    bAllowed=!Graph.GetNodes()[Node].bLearned && !(Fit.bGenerated && Graph.GetNodes()[Node].LinkCount==0);
     if (bAllowed || !SharedNavigation) return true;
     // A new floor has only overlay exits. Do not let a nearer but currently
     // unusable floor displace an original anchor that still offers a route.
@@ -955,7 +956,13 @@ bool FQuakeBotNavigator::HasUsableExit(int32 Node,const FQuakeCHullTrace& Trace,
     for (int32 Edge=Source.FirstLink; Edge<Source.FirstLink+Source.LinkCount && !bFound; ++Edge)
     {
         const auto& Exit=Graph.GetLinks()[Edge];
-        if (FQuakeBotNavigation::IsJumpLink(Exit.Type)) continue;
+        if (FQuakeBotNavigation::IsJumpLink(Exit.Type))
+        {
+            // Except where every jump was run in this very world, and to a place with a way on.
+            if (Fit.bGenerated && Fit.JumpLinkCandidate[Edge]==2 && Graph.GetNodes()[Exit.Target].LinkCount>0 &&
+                !LocalRouteFailures.IsBlocked(Edge,Trace.GetServer().GetTime())) bFound=true;
+            continue;
+        }
         if (bRefresh && SpecialLinkState.IsValidIndex(Edge)) SpecialLinkState[Edge]=2;
         bool bAllowed=false;
         if (!CheckLink(Node,Edge,Trace,bAllowed,Error)) return false;

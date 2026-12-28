@@ -32,6 +32,7 @@ class FQuakeBotGeneratedNav
 public:
     // Shared by generation and the live trigger-to-link matcher.
     static constexpr double TeleportApproachPadding=160.0;
+    static constexpr double MaxPlatformTravel=1024.0; // Quake II's lifts go further than Quake's
     struct FPlatform
     {
         FQuakeCHullTrace::FCapturedMapBrush Brush;
@@ -47,6 +48,14 @@ public:
         FVector Board=FVector::ZeroVector,Exit=FVector::ZeroVector;
         FBox ApproachBounds=FBox(ForceInit),ExitBounds=FBox(ForceInit),RideBounds=FBox(ForceInit);
     };
+    // A running jump, tried at two frame rates: settle at Runup, run at the
+    // target and jump on crossing Takeoff.
+    struct FJump
+    {
+        int32 Target=INDEX_NONE;
+        FVector Runup=FVector::ZeroVector,Takeoff=FVector::ZeroVector;
+        FBox Bounds=FBox(ForceInit);
+    };
     struct FNode
     {
         FVector Origin=FVector::ZeroVector;
@@ -57,6 +66,7 @@ public:
         TArray<FBox> TeleportTriggers;
         TArray<FVector> TeleportDestinations;
         TArray<FPlatformLink> PlatformLinks;
+        TArray<FJump> Jumps;
         // Optional parallel indices into FResult::Supports. A dependent link
         // requires that exact brush to remain present and unchanged live.
         TArray<int32> LinkSupports;

@@ -38,6 +38,7 @@ quakedef.h nor a renderer.
 #include <stddef.h>
 #include "collide.h"
 
+#define	Q2_TRANSLATION	1			// goes up when a map comes out different to walk around: bots forget what they learned
 #define	Q2_CLASSES		96		// more kinds of entity than any map of id's has
 
 typedef enum
@@ -59,7 +60,7 @@ typedef struct
 	int		faces, leafs, clusters, models, textures;
 	int		lit, sky, liquid;		// faces of each kind
 	int		hidden;					// that Quake II doesn't draw either
-	int		glass;					// seen through, and no liquid: not drawn yet
+	int		glass;					// seen through, and no liquid
 	int		flowing;				// that should slide along: drawn still
 	int		switched;				// lit by lights the map turns on and off: drawn as if all were on
 	int		animated;				// textures
@@ -68,6 +69,7 @@ typedef struct
 	int		missing;				// textures
 	char	firstmissing[40];
 	char	skybox[32];
+	char	nextmap[52];
 	q2class_t	classes[Q2_CLASSES];
 	int		numclasses;
 } q2report_t;
@@ -96,6 +98,8 @@ typedef void *(*q2load_t) (void *context, const char *name, int *length);
 // 0, and why in error, for a map that's damaged or asks for what isn't there
 // or can't be drawn yet.  The report's as full as it got.  Free it either way.
 int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context, q2map_t *out, char *error, size_t errorsize);
+int Quake2_ArenaName (const char *name, size_t length);
+char *Quake2_Entities (const q2map_t *map);		// a copy of what's in the BSP2: malloc'd
 void Quake2_Free (q2map_t *map);
 
 #endif

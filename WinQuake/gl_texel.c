@@ -380,7 +380,7 @@ static qboolean Pickable (model_t *m, msurface_t *s, qboolean polys, int *first,
 {
 	int		i = s - m->surfaces;
 
-	if (i < 0 || i >= numplanes || !planes[i].ok || (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_UNDERWATER)))
+	if (i < 0 || i >= numplanes || !planes[i].ok || (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB | SURF_DRAWGLASS | SURF_UNDERWATER)))
 		return false;
 	if (s->texinfo->texture->fence)
 		return false;		// its marking's depth would hide what's seen through its holes

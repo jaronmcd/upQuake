@@ -972,7 +972,7 @@ those are followed first.
 // each points to "" where there's none
 typedef struct
 {
-	const char	*classname, *model, *origin, *angle, *angles, *message, *sky, *target, *targetname, *killtarget,
+	const char	*classname, *model, *origin, *angle, *angles, *message, *sky, *nextmap, *noise, *target, *targetname, *killtarget,
 				*team, *height, *lip, *speed, *wait, *delay, *dmg, *health, *count, *sounds, *spawnflags;
 	int			flags;
 	int			linked;				// a door's group, or the next corner on a train's way: -1 for none
@@ -980,7 +980,7 @@ typedef struct
 
 #define	KEY(name)	{#name, offsetof (entity_t, name)}
 static const struct {const char *key; size_t at;} keys[] = {
-	KEY(classname), KEY(model), KEY(origin), KEY(angle), KEY(angles), KEY(message), KEY(sky), KEY(target),
+	KEY(classname), KEY(model), KEY(origin), KEY(angle), KEY(angles), KEY(message), KEY(sky), KEY(nextmap), KEY(noise), KEY(target),
 	KEY(targetname), KEY(killtarget), KEY(team), KEY(height), KEY(lip), KEY(speed), KEY(wait), KEY(delay),
 	KEY(dmg), KEY(health), KEY(count), KEY(sounds), KEY(spawnflags),
 };
@@ -1629,9 +1629,20 @@ static int PutPickup (const convert_t *c, const entities_t *list, int num, byte 
 }
 
 // 0 for what's left out
+// Looped sounds Quake has one like, which its own code makes
+static const char *ambients[][2] =
+{
+	{"world/drip_amb.wav", "ambient_drip"},
+	{"world/wind2.wav", "ambient_suck_wind"},
+	{"world/comp_hum1.wav", "ambient_comp_hum"},
+	{"world/comp_hum2.wav", "ambient_comp_hum"}
+};
+#define	SPEAKER_LOOPED	1
+
 static int PutPoint (const entity_t *e, buf_t *out)
 {
 	float	origin[3];
+	size_t	i;
 
 	if (!strncmp (e->classname, "light", 5)
 		&& (!e->classname[5] || !strcmp (e->classname, "light_mine1") || !strcmp (e->classname, "light_mine2")))
@@ -1647,6 +1658,16 @@ static int PutPoint (const entity_t *e, buf_t *out)
 		PutClass (out, "info_intermission", 0);
 		PutVector (out, "origin", origin);
 		PutFacing (out, "mangle", e);
+	}
+	else if (!strcmp (e->classname, "target_speaker") && (e->flags & SPEAKER_LOOPED)
+		&& !*e->targetname && Vector (e->origin, origin))
+	{
+		for (i=0 ; i<sizeof(ambients)/sizeof(ambients[0]) && strcmp (e->noise, ambients[i][0]) ; i++)
+			;
+		if (i == sizeof(ambients)/sizeof(ambients[0]))
+			return 0;
+		PutClass (out, ambients[i][1], e->flags & SKILLS);
+		PutVector (out, "origin", origin);
 	}
 	else if (IsCorner (e))
 	{	// for every skill: a train that misses one ends the game
@@ -1664,6 +1685,19 @@ static int PutPoint (const entity_t *e, buf_t *out)
 	return 1;
 }
 
+// One console argument, with space for maps/q2:<name>.bsp in MAX_QPATH.
+int Quake2_ArenaName (const char *name, size_t length)
+{
+	size_t i;
+
+	if (!length || length >= sizeof(((q2report_t *)0)->nextmap))
+		return 0;
+	for (i=0 ; i<length ; i++)
+		if ((unsigned char)name[i] <= ' ' || (unsigned char)name[i] >= 127 || strchr ("/\\\";{}()':*", name[i]))
+			return 0;
+	return 1;
+}
+
 static int PutAll (convert_t *c, entities_t *list, byte *placed)
 {
 	buf_t		*out = &c->lumps[O_ENTITIES];
@@ -1674,6 +1708,8 @@ static int PutAll (convert_t *c, entities_t *list, byte *placed)
 	int			i, starts = 0;
 
 	snprintf (report->skybox, sizeof(report->skybox), "%.31s", e->sky[0] ? e->sky : "unit1_");
+	if (Quake2_ArenaName (e->nextmap, strlen (e->nextmap)))
+		strcpy (report->nextmap, e->nextmap);
 	snprintf (text, sizeof(text), "q2:%s", report->skybox);
 	PutClass (out, "worldspawn", 0);
 	PutPair (out, "message", e->message);
@@ -1815,11 +1851,6 @@ int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context,
 		snprintf (error, errorsize, "%i of its textures can't be found, the first %s", out->report.missing, out->report.firstmissing);
 		ok = 0;
 	}
-	if (ok && out->report.glass)
-	{
-		snprintf (error, errorsize, "it has glass (%i faces), which can't be drawn yet", out->report.glass);
-		ok = 0;
-	}
 
 	for (i=0 ; i<NUM_OUTPUT ; i++)
 		free (c.lumps[i].data);
@@ -1832,6 +1863,17 @@ int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context,
 	free (c.leafcluster);
 	free (c.visofs);
 	return ok;
+}
+
+char *Quake2_Entities (const q2map_t *map)
+{
+	const byte	*bsp = map->bsp;
+	int			length = Int (bsp + 8 + O_ENTITIES*8);
+	char		*text = malloc (length);
+
+	if (text)
+		memcpy (text, bsp + Int (bsp + 4 + O_ENTITIES*8), length);		// closed already
+	return text;
 }
 
 void Quake2_Free (q2map_t *map)

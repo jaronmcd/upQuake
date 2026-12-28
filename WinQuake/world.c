@@ -109,8 +109,7 @@ static void SV_ShareCollision (void)
 
 const cworld_t *SV_Collision (void)
 {
-	// the bots can't find their way over another game's map yet
-	return sv.worldmodel && sv.worldmodel->brushes ? NULL : sv_collision;
+	return sv_collision;
 }
 
 /*

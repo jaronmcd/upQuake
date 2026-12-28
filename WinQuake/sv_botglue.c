@@ -509,11 +509,31 @@ void BotSV_SetMaxClients (int n)
 	svs.maxclients = n;
 }
 
+// Another game's map, by the path one of Quake's would have: maps/q2:q2dm1.bsp
+static const char *OthersMap (const char *path)
+{
+	static char	name[MAX_QPATH];
+	int			length = (int)strlen (path) - 9;
+	game_t		game;
+
+	if (strncmp (path, "maps/", 5) || length <= 0 || length >= (int)sizeof(name))
+		return NULL;
+	memcpy (name, path + 5, length);
+	name[length] = 0;
+	MapSource_Split (name, &game);
+	return game == GAME_QUAKE ? NULL : name;
+}
+
 void *BotSV_LoadFile (const char *path, int *length)
 {
 	int		h, len;
 	byte	*buf;
 
+	if (OthersMap (path))
+	{
+		Host_FindGames ();
+		return MapSource_LoadMap (OthersMap (path), length);
+	}
 	len = COM_OpenFile ((char *)path, &h);
 	if (h == -1)
 		return NULL;
@@ -549,6 +569,8 @@ char *BotSV_LoadMapEntities (const char *path)
 	int			length;
 	char		*entities = NULL;
 
+	if (OthersMap (path))
+		return Host_MapEntities (OthersMap (path));
 	length = COM_FOpenFile ((char *)path, &file);
 	if (!file)
 		return NULL;
@@ -578,6 +600,14 @@ void BotSV_ListFiles (const char *prefix, const char *suffix, void (*found) (con
 {
 	COM_ListFiles (prefix, suffix, found, context);
 }
+
+void BotSV_ListArenas (void (*found) (const char *name, void *context), void *context)
+{
+	Host_ListArenas (found, context);
+}
+
+int BotSV_MapReady (const char *map) { return Host_MapReady (map); }
+int BotSV_MapRevision (const char *map) { return strchr (map, ':') ? Q2_TRANSLATION : 0; }
 
 void BotSV_Print (const char *text) { Con_Printf ("%s", text); }
 void BotSV_SpectateOnJoin (void) { cl_spectatejoin = true; }
@@ -1202,13 +1232,23 @@ static void SV_BotPlace_f (void)
 static void SV_BotCommand_f (void)
 {
 	const char	*argv[BOT_MAX_ARGS];
-	int			i, argc;
+	int			at, after, argc;
+	static char	map[MAX_QPATH];
 
-	argc = Cmd_Argc ();
-	if (argc > BOT_MAX_ARGS)
-		argc = BOT_MAX_ARGS;
-	for (i=0 ; i<argc ; i++)
-		argv[i] = Cmd_Argv (i);
+	for (at=argc=0 ; at<Cmd_Argc () && argc<BOT_MAX_ARGS ; at=after)
+	{	// q2:q2dm1 comes in three.  One command names one map.
+		const char	*name = at ? Host_MapArgument (at, &after) : NULL;
+
+		if (!at)
+			after = 1;
+		if (name && after > at + 1)
+		{
+			Q_strncpy (map, (char *)name, sizeof(map) - 1);
+			argv[argc++] = map;
+		}
+		else
+			argv[argc++] = Cmd_Argv (at);
+	}
 	Bot_Command (argc, argv);
 }
 

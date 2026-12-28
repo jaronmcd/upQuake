@@ -442,6 +442,18 @@ bool FQuakeBotWalkProbe::SimulateJump(const FQuakeCHullTrace& Trace,const FVecto
     return SimulateWithTraces(World,Move,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,288,OutPath,nullptr,&Jump);
 }
 
+bool FQuakeBotWalkProbe::SimulateJump(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& Takeoff,const FVector& End,bool& bArrived,FString& Error,FBox* OutBounds,bool* OutLiquid,float FrameTime)
+{
+    auto World=[&](const FVector& A,const FVector& B,const FVector& Mins,const FVector& Maxs,int32,FQuakeCTraceResult& Hit,FString& E) {
+        return Trace.TraceWorldHull(A,B,Mins,Maxs,Hit,E);
+    };
+    auto Ground=[](int32 Hit,bool& Out,FString&) { Out=Hit==0; return true; };
+    if (!(FrameTime>=1.f/240.f && FrameTime<=.1f)) { Error=TEXT("Invalid jump probe frame time"); return false; }
+    const FJumpPlan Jump{Takeoff,FrameTime};
+    // A second to run up and two to fall: one that hasn't landed there by then won't.
+    return SimulateWithTraces(World,World,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,FMath::CeilToInt(3.f/FrameTime),nullptr,nullptr,&Jump);
+}
+
 bool FQuakeBotWalkProbe::Simulate(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& End,bool& bArrived,FString& Error,bool* OutLiquid,FBox* OutBounds)
 {
     auto World=[&](const FVector& A,const FVector& B,const FVector& Mins,const FVector& Maxs,int32,FQuakeCTraceResult& Hit,FString& E) {
