@@ -48,6 +48,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "QuakeTrainingActivity.h"
 #include "Misc/SecureHash.h"
 #include "../sv_bots.h"
+#include "../collide.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -469,8 +470,8 @@ bool FQuakeCServer::HasClientTriggerReceipt(int32 Entity,int32 Trigger,uint64 Tr
 
 THE MAP'S HULLS
 
-A copy of the map's clipping hulls, swept as SV_RecursiveHullCheck sweeps
-them, in floats, so a bot's prediction meets the wall the server will.
+The server's own collision data, held for as long as a worker may trace it,
+and its own arithmetic: a bot's prediction meets the wall the server will.
 
 ==============================================================================
 */
@@ -478,140 +479,27 @@ them, in floats, so a bot's prediction meets the wall the server will.
 class FQuakeBspCollision
 {
 public:
+    explicit FQuakeBspCollision(const cworld_t* InWorld) : World(Collide_Retain(InWorld)) {}
+    ~FQuakeBspCollision() { Collide_Release(World); }
+    FQuakeBspCollision(const FQuakeBspCollision&) = delete;
+    FQuakeBspCollision& operator=(const FQuakeBspCollision&) = delete;
     static TSharedPtr<const FQuakeBspCollision, ESPMode::ThreadSafe> Capture(FString& Error);
-    bool HasModel(int32 ModelIndex) const { return Models.IsValidIndex(ModelIndex); }
+    bool HasModel(int32 ModelIndex) const { return ModelIndex >= 0 && ModelIndex < Collide_NumModels(World); }
     bool TraceModel(int32 ModelIndex, const FVector& Origin, const FVector& Start, const FVector& End,
         const FVector& Mins, const FVector& Maxs, FQuakeCTraceResult& Out, FString& Error) const;
     bool PointContents(const FVector& Position, int32& OutContents, FString& Error) const;
 
 private:
-    struct FHull
-    {
-        const TArray<botclipnode_t>* Nodes;
-        int32 Root;
-    };
-    struct FTrace
-    {
-        bool bAllSolid = true, bStartSolid = false, bInOpen = false, bInWater = false;
-        float Fraction = 1.f;
-        float End[3] = {}, Normal[3] = {}, Dist = 0.f;
-    };
-    bool HullContents(const FHull& Hull, int32 Num, const float P[3], int32& Out) const;
-    bool Recurse(const FHull& Hull, int32 Num, float P1F, float P2F, const float P1[3], const float P2[3], FTrace& Trace, bool& bBad, int32 Depth) const;
-    TArray<botplane_t> Planes;
-    TArray<botclipnode_t> PointNodes, ClipNodes;
-    TArray<std::array<int32, 3>> Models;
+    const cworld_t* World;
 };
 
 TSharedPtr<const FQuakeBspCollision, ESPMode::ThreadSafe> FQuakeBspCollision::Capture(FString& Error)
 {
-    int NumPlanes = 0, NumNodes = 0, NumClip = 0, NumModels = 0;
-    if (!BotSV_HullCounts(&NumPlanes, &NumNodes, &NumClip, &NumModels) || NumPlanes <= 0 || NumNodes <= 0 || NumModels <= 0)
-    { Error = TEXT("The map has no hulls to trace"); return nullptr; }
-    auto Result = std::make_shared<FQuakeBspCollision>();
-    Result->Planes.SetNum(NumPlanes); Result->PointNodes.SetNum(NumNodes); Result->ClipNodes.SetNum(FMath::Max(NumClip, 1));
-    Result->Models.SetNum(NumModels);
-    BotSV_HullCopy(Result->Planes.GetData(), Result->PointNodes.GetData(), Result->ClipNodes.GetData(),
-        reinterpret_cast<int (*)[3]>(Result->Models.GetData()));
-    if (NumClip <= 0) Result->ClipNodes.Reset();
-    return TSharedPtr<const FQuakeBspCollision, ESPMode::ThreadSafe>(std::shared_ptr<const FQuakeBspCollision>(Result));
+    const cworld_t* World = BotSV_Collision();
+    if (!World) { Error = TEXT("The map has no hulls to trace"); return nullptr; }
+    return TSharedPtr<const FQuakeBspCollision, ESPMode::ThreadSafe>(std::make_shared<const FQuakeBspCollision>(World));
 }
 
-bool FQuakeBspCollision::HullContents(const FHull& Hull, int32 Num, const float P[3], int32& Out) const
-{
-    for (int32 Depth = 0; Num >= 0; ++Depth)
-    {
-        if (Depth > 4096 || !Hull.Nodes->IsValidIndex(Num)) return false;
-        const botclipnode_t& Node = (*Hull.Nodes)[Num];
-        if (!Planes.IsValidIndex(Node.planenum)) return false;
-        const botplane_t& Plane = Planes[Node.planenum];
-        const float D = Plane.type < 3 ? P[Plane.type] - Plane.dist
-            : Plane.normal[0]*P[0] + Plane.normal[1]*P[1] + Plane.normal[2]*P[2] - Plane.dist;
-        Num = Node.children[D < 0 ? 1 : 0];
-    }
-    Out = Num;
-    return true;
-}
-
-// SV_RecursiveHullCheck
-bool FQuakeBspCollision::Recurse(const FHull& Hull, int32 Num, float P1F, float P2F, const float P1[3], const float P2[3],
-    FTrace& Trace, bool& bBad, int32 Depth) const
-{
-    constexpr float DistEpsilon = 0.03125f;
-    if (Num < 0)
-    {
-        if (Num != -2)
-        {
-            Trace.bAllSolid = false;
-            if (Num == -1) Trace.bInOpen = true;
-            else Trace.bInWater = true;
-        }
-        else Trace.bStartSolid = true;
-        return true;
-    }
-    if (Depth > 4096 || !Hull.Nodes->IsValidIndex(Num)) { bBad = true; return false; }
-    const botclipnode_t& Node = (*Hull.Nodes)[Num];
-    if (!Planes.IsValidIndex(Node.planenum)) { bBad = true; return false; }
-    const botplane_t& Plane = Planes[Node.planenum];
-    float T1, T2;
-    if (Plane.type < 3)
-    {
-        T1 = P1[Plane.type] - Plane.dist;
-        T2 = P2[Plane.type] - Plane.dist;
-    }
-    else
-    {
-        T1 = Plane.normal[0]*P1[0] + Plane.normal[1]*P1[1] + Plane.normal[2]*P1[2] - Plane.dist;
-        T2 = Plane.normal[0]*P2[0] + Plane.normal[1]*P2[1] + Plane.normal[2]*P2[2] - Plane.dist;
-    }
-    if (T1 >= 0 && T2 >= 0) return Recurse(Hull, Node.children[0], P1F, P2F, P1, P2, Trace, bBad, Depth + 1);
-    if (T1 < 0 && T2 < 0) return Recurse(Hull, Node.children[1], P1F, P2F, P1, P2, Trace, bBad, Depth + 1);
-
-    float Frac = T1 < 0 ? (T1 + DistEpsilon) / (T1 - T2) : (T1 - DistEpsilon) / (T1 - T2);
-    if (Frac < 0) Frac = 0;
-    if (Frac > 1) Frac = 1;
-    float MidF = P1F + (P2F - P1F) * Frac;
-    float Mid[3];
-    for (int32 I = 0; I < 3; ++I) Mid[I] = P1[I] + Frac * (P2[I] - P1[I]);
-    const int32 Side = T1 < 0;
-
-    if (!Recurse(Hull, Node.children[Side], P1F, MidF, P1, Mid, Trace, bBad, Depth + 1)) return false;
-
-    int32 Contents;
-    if (!HullContents(Hull, Node.children[Side ^ 1], Mid, Contents)) { bBad = true; return false; }
-    if (Contents != -2) return Recurse(Hull, Node.children[Side ^ 1], MidF, P2F, Mid, P2, Trace, bBad, Depth + 1);
-
-    if (Trace.bAllSolid) return false;
-    if (!Side)
-    {
-        for (int32 I = 0; I < 3; ++I) Trace.Normal[I] = Plane.normal[I];
-        Trace.Dist = Plane.dist;
-    }
-    else
-    {
-        for (int32 I = 0; I < 3; ++I) Trace.Normal[I] = 0.f - Plane.normal[I];
-        Trace.Dist = -Plane.dist;
-    }
-    while (true)
-    {
-        if (!HullContents(Hull, Hull.Root, Mid, Contents)) { bBad = true; return false; }
-        if (Contents != -2) break;
-        Frac -= 0.1f;
-        if (Frac < 0)
-        {
-            Trace.Fraction = MidF;
-            for (int32 I = 0; I < 3; ++I) Trace.End[I] = Mid[I];
-            return false;
-        }
-        MidF = P1F + (P2F - P1F) * Frac;
-        for (int32 I = 0; I < 3; ++I) Mid[I] = P1[I] + Frac * (P2[I] - P1[I]);
-    }
-    Trace.Fraction = MidF;
-    for (int32 I = 0; I < 3; ++I) Trace.End[I] = Mid[I];
-    return false;
-}
-
-// SV_ClipMoveToEntity, for one of the map's own models at an origin
 bool FQuakeBspCollision::TraceModel(int32 ModelIndex, const FVector& Origin, const FVector& Start, const FVector& End,
     const FVector& Mins, const FVector& Maxs, FQuakeCTraceResult& Out, FString& Error) const
 {
@@ -622,35 +510,24 @@ bool FQuakeBspCollision::TraceModel(int32 ModelIndex, const FVector& Origin, con
         Error = TEXT("Invalid Quake BSP model hull trace");
         return false;
     }
-    const float Lo[3] = {float(Mins.X), float(Mins.Y), float(Mins.Z)}, Hi[3] = {float(Maxs.X), float(Maxs.Y), float(Maxs.Z)};
-    const float Width = Hi[0] - Lo[0];
-    const int32 HullIndex = Width < 3 ? 0 : Width <= 32 ? 1 : 2;
-    static const float ClipMins[3][3] = {{0, 0, 0}, {-16, -16, -24}, {-32, -32, -24}};
-    if (HullIndex > 0 && ClipNodes.IsEmpty()) { Error = TEXT("The map has no clipping hulls"); return false; }
-    const FHull Hull{HullIndex == 0 ? &PointNodes : &ClipNodes, Models[ModelIndex][HullIndex]};
-    const float O[3] = {float(Origin.X), float(Origin.Y), float(Origin.Z)};
-    const float S[3] = {float(Start.X), float(Start.Y), float(Start.Z)}, E[3] = {float(End.X), float(End.Y), float(End.Z)};
-    float Offset[3], StartL[3], EndL[3];
+    cquery_t Query{};
+    const float Place[3] = {float(Origin.X), float(Origin.Y), float(Origin.Z)};
     for (int32 I = 0; I < 3; ++I)
     {
-        Offset[I] = ClipMins[HullIndex][I] - Lo[I];
-        Offset[I] = Offset[I] + O[I];
-        StartL[I] = S[I] - Offset[I];
-        EndL[I] = E[I] - Offset[I];
+        Query.start[I] = float(Start[I]); Query.end[I] = float(End[I]);
+        Query.mins[I] = float(Mins[I]); Query.maxs[I] = float(Maxs[I]);
     }
-    FTrace Trace;
-    for (int32 I = 0; I < 3; ++I) Trace.End[I] = E[I];
-    bool bBad = false;
-    Recurse(Hull, Hull.Root, 0.f, 1.f, StartL, EndL, Trace, bBad, 0);
-    if (bBad) { Error = TEXT("Invalid or cyclic Quake BSP hull during trace"); return false; }
-    if (Trace.Fraction != 1.f) for (int32 I = 0; I < 3; ++I) Trace.End[I] = Trace.End[I] + Offset[I];
+    Query.mask = Collide_Mask(Collide_Format(World), CLIP_PLAYER);
+    ctrace_t Trace;
+    if (!Collide_TraceModel(World, ModelIndex, Place, nullptr, &Query, &Trace))
+    { Error = TEXT("The map has no clipping hulls, or a broken one"); return false; }
     FQuakeCTraceResult Result;
-    Result.bAllSolid = Trace.bAllSolid; Result.bStartSolid = Trace.bStartSolid;
-    Result.bInOpen = Trace.bInOpen; Result.bInWater = Trace.bInWater;
-    Result.Fraction = Trace.Fraction;
-    Result.EndPosition = FVector(Trace.End[0], Trace.End[1], Trace.End[2]);
-    Result.PlaneNormal = FVector(Trace.Normal[0], Trace.Normal[1], Trace.Normal[2]);
-    Result.PlaneDistance = Trace.Dist;
+    Result.bAllSolid = Trace.allsolid != 0; Result.bStartSolid = Trace.startsolid != 0;
+    Result.bInOpen = Trace.inopen != 0; Result.bInWater = Trace.inwater != 0;
+    Result.Fraction = Trace.fraction;
+    Result.EndPosition = FVector(Trace.endpos[0], Trace.endpos[1], Trace.endpos[2]);
+    Result.PlaneNormal = FVector(Trace.normal[0], Trace.normal[1], Trace.normal[2]);
+    Result.PlaneDistance = Trace.dist;
     Out = Result;
     return true;
 }
@@ -660,10 +537,10 @@ bool FQuakeBspCollision::PointContents(const FVector& Position, int32& OutConten
     Error.Reset();
     if (Position.ContainsNaN() || Position.GetAbsMax() > MAX_flt) { Error = TEXT("Invalid static point contents query"); return false; }
     const float P[3] = {float(Position.X), float(Position.Y), float(Position.Z)};
-    int32 Contents;
-    if (!HullContents(FHull{&PointNodes, Models[0][0]}, Models[0][0], P, Contents))
-    { Error = TEXT("Static point contents traversal exceeded its limit"); return false; }
-    OutContents = AQuakeLevel::NormalizePointContents(Contents);
+    int Contents;
+    if (!Collide_WorldContents(World, P, &Contents))
+    { Error = TEXT("Static point contents met a broken hull"); return false; }
+    OutContents = AQuakeLevel::NormalizePointContents(Collide_QuakeContents(Collide_Format(World), Contents));
     return true;
 }
 

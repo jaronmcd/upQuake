@@ -47,20 +47,6 @@ typedef struct
 	int		ent;				// edict number; 0 the world, and nothing hit
 } bottrace_t;
 
-// the map's collision, copied so the bots' own threads can trace it
-typedef struct
-{
-	float	normal[3];
-	float	dist;
-	int		type;
-} botplane_t;
-
-typedef struct
-{
-	int		planenum;
-	int		children[2];		// negative numbers are contents
-} botclipnode_t;
-
 #define BOT_DEBUG_ROUTE_POINTS 32
 #define BOT_DEBUG_LINES 16
 
@@ -118,8 +104,7 @@ unsigned short BotPR_CRC (void);
 void		BotSV_Move (const float start[3], const float mins[3], const float maxs[3], const float end[3],
 				int type, int passent, bottrace_t *out);
 int			BotSV_PointContents (const float p[3]);		// currents read as water, as SV_PointContents
-int			BotSV_HullCounts (int *planes, int *nodes, int *clipnodes, int *models);	// 0 with no map
-void		BotSV_HullCopy (botplane_t *planes, botclipnode_t *nodes, botclipnode_t *clipnodes, int (*roots)[3]);
+const struct cworld_s	*BotSV_Collision (void);	// the map's, to be held (collide.h); null with none to trace
 int			BotSV_LineFreeOfHazards (const float start[3], const float end[3]);
 int			BotSV_BurningNear (const float mins[3], const float maxs[3]);	// a slime or lava leaf meets the box
 int			BotSV_LightPoint (const float p[3], int *light);	// 0 if no lit face lies below

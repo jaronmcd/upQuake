@@ -17,6 +17,9 @@ jobs:
       - name: Check generated maps, archives and installations
         run: make -C WinQuake check CHECK_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
 
+      - name: Check collision with a thread sanitizer
+        run: make -C WinQuake check-threads
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

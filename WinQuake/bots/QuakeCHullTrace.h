@@ -28,9 +28,9 @@ class FQuakeBspCollision;
 class FQuakeCServer;
 
 /** upQuake: Quake BSP world hull traces and the server's entities.
- * Live traces are the server's own SV_Move; static ones sweep a copy of the
- * map's hulls with SV_RecursiveHullCheck's arithmetic, so the bots' worker
- * threads can use them. Coordinates and returned planes are Quake's. */
+ * Live traces are the server's own SV_Move; static ones sweep the map's hulls
+ * as the server holds them (collide.h), so the bots' worker threads can use
+ * them, and go on doing so after the server has left the map. Coordinates and returned planes are Quake's. */
 class FQuakeCHullTrace
 {
 public:
@@ -41,7 +41,7 @@ public:
     AQuakeLevel* GetLevel() const;
     uint64 GetWorldRevision() const { return WorldRevision; }
     const FString& GetBspHash() const { return BspHash; }
-    // Copies the running map's hulls; Reset forgets them.
+    // Holds the running map's hulls; Reset lets go of them.
     bool Initialize(FString& Error);
     void Reset();
     bool TraceLine(const FVector& Start, const FVector& End, int32 MoveType, int32 IgnoredEntity,

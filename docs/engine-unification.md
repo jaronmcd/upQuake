@@ -44,7 +44,7 @@ on all three platforms before committing both games to it.
 ## 1. Build one map inspector and a regression suite
 
 **First change.** Extract the checks in
-[BotSV_MapEntityRange](../WinQuake/sv_botglue.c#L571) into a reader in the
+[BotSV_MapEntityRange](../WinQuake/sv_botglue.c#L534) into a reader in the
 [common build](../WinQuake/Makefile). Accept bounded reads relative to the
 map's start, including inside archives. Read enough bytes for the detected
 format. Validate the section directory against the map length and return
@@ -56,7 +56,7 @@ the format and entity text range without starting a server or renderer.
 | Q2 | `IBSP` version 38 | [Q2 file formats](https://github.com/id-Software/Quake-2/blob/master/qcommon/qfiles.h#L202) |
 | Q3 | `IBSP` version 46 | [Q3 file formats](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/qfiles.h#L290) |
 
-- Use the inspector in both [bot map discovery paths](../WinQuake/bots/BotBridge.cpp#L1471).
+- Use the inspector in both [bot map discovery paths](../WinQuake/bots/BotBridge.cpp#L1348).
   Give the menu separate results for recognized, playable, unsupported and
   malformed maps. Check translated spawn eligibility before offering a match.
 - Route menu and console map requests through the inspector before
@@ -90,7 +90,7 @@ screenshots, loading times, peak memory and frame times before changing renderin
   and clean rejection beyond supported limits. Normalize paths and bound
   decompression. Keep foreign lookups separate from Q1 registration checks.
 - Give the launcher its own redistributable font and minimal artwork. Select
-  the game before [startup](../WinQuake/host.c#L960) requests Q1's `gfx.wad`,
+  the game before [startup](../WinQuake/host.c#L961) requests Q1's `gfx.wad`,
   palette, colormap or `quake.rc`. Extend [Host_RestartIn](../WinQuake/host_cmd.c#L62)
   to relaunch with the selected rules, data roots and validated map choice.
 - When only the map source changes, stay in process. Mount foreign assets
@@ -110,7 +110,7 @@ Edge. Include a minimal Q3 brush and patch case now to test the interface.
 
 - Preserve Q1 trace results as a baseline. Share immutable map collision
   data between [server movement](../WinQuake/world.c) and the
-  [bot workers](../WinQuake/bots/BotBridge.cpp#L478) that currently use
+  [bot workers](../WinQuake/bots/BotBridge.cpp#L479) that currently use
   copies of Q1 hulls. Supply moving brush transforms and area states as
   snapshots. Keep each world and its snapshots alive until outstanding
   queries finish. Discard stale worker results after map changes.
@@ -136,7 +136,7 @@ cases in fixtures before mapping results to Q1 contents and movement flags.
 | Player clip and monster clip | Use the actor's collision mask. A bot controlling a player uses the player mask |
 | Water, slime and lava | Check entry, exit, depth, damage, camera tint and sound |
 | Ladder | Identify required climbs. Provide a tested Q1 route or mark the map unsupported |
-| Doors, lifts and rotating brushes | Test transformed traces, moving bounds and area visibility. Q1's [rotation code](../WinQuake/world.c#L764) is conditional |
+| Doors, lifts and rotating brushes | Test transformed traces, moving bounds and area visibility. Q1's [rotation code](../WinQuake/world.c#L650) is conditional |
 
 **Pass when** serial and concurrent runs agree on hit fraction, endpoint,
 normal, contents and start/all-solid flags for the same inputs. Include

@@ -12,6 +12,7 @@
 #   make quake        just the software renderer
 #   make DEBUG=1      unoptimized build with full debug info
 #   make check        tests that need no game data
+#   make check-threads  the collision tests under a thread sanitizer (not on Windows)
 #   make clean
 #
 # Run with the directory that holds id1/ (any capitalization):
@@ -94,7 +95,7 @@ BOT_SRCS     := $(wildcard bots/*.cpp bots/core/*.cpp)
 # Client, server, QuakeC, networking, sound, and the SDL platform layer
 COMMON_SRCS := \
 	archive.c cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
-	cmd.c common.c console.c cputime.c crc.c cvar.c \
+	cmd.c collide.c collide_map.c collide_patch.c common.c console.c cputime.c crc.c cvar.c \
 	gamedata.c host.c host_cmd.c keys.c launcher.c liquid.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
 	pr_cmds.c pr_edict.c pr_exec.c rerelease.c \
@@ -126,7 +127,7 @@ GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/
 JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
 BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 
-.PHONY: all quake glquake check check-launcher clean
+.PHONY: all quake glquake check check-launcher check-threads clean
 
 all: glquake quake
 
@@ -177,6 +178,15 @@ check: | $(BUILDDIR)/tests
 	$(PYTHON) tests/archive.py $(BUILDDIR)/tests/archive$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/gamedata$(EXE) tests/gamedata.c gamedata.c archive.c
 	$(PYTHON) tests/gamedata.py $(BUILDDIR)/tests/gamedata$(EXE)
+	$(CHECK_CC) $(COLLIDE_CHECK)
+	$(BUILDDIR)/tests/collide$(EXE)
+
+# Given Quake II and III maps' files, build/tests/collide checks those instead
+COLLIDE_CHECK = -pthread -o $(BUILDDIR)/tests/collide$(EXE) tests/collide.c collide.c collide_map.c collide_patch.c -lm
+
+check-threads: | $(BUILDDIR)/tests
+	$(CHECK_CC) -O1 -fsanitize=thread $(COLLIDE_CHECK)
+	$(BUILDDIR)/tests/collide$(EXE)
 
 # The launcher too, which needs SDL but no window
 check-launcher: | $(BUILDDIR)/tests

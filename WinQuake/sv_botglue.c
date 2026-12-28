@@ -225,48 +225,9 @@ int BotSV_PointContents (const float p[3])
 	return SV_PointContents (v);
 }
 
-int BotSV_HullCounts (int *planes, int *nodes, int *clipnodes, int *models)
+const struct cworld_s *BotSV_Collision (void)
 {
-	model_t	*m = sv.worldmodel;
-
-	if (!m || !m->hulls[0].clipnodes)
-		return 0;
-	*planes = m->numplanes;
-	*nodes = m->hulls[0].lastclipnode + 1;
-	*clipnodes = m->numclipnodes;
-	*models = m->numsubmodels;
-	return 1;
-}
-
-void BotSV_HullCopy (botplane_t *planes, botclipnode_t *nodes, botclipnode_t *clipnodes, int (*roots)[3])
-{
-	model_t		*m = sv.worldmodel;
-	mclipnode_t	*in;
-	int			i, j, count;
-
-	for (i = 0 ; i < m->numplanes ; i++)
-	{
-		VectorCopy (m->planes[i].normal, planes[i].normal);
-		planes[i].dist = m->planes[i].dist;
-		planes[i].type = m->planes[i].type;
-	}
-	// hull 0 is built from the nodes, and hulls 1 and 2 share the map's clipnodes
-	count = m->hulls[0].lastclipnode + 1;
-	for (i = 0, in = m->hulls[0].clipnodes ; i < count ; i++, in++)
-	{
-		nodes[i].planenum = in->planenum;
-		nodes[i].children[0] = in->children[0];
-		nodes[i].children[1] = in->children[1];
-	}
-	for (i = 0, in = m->clipnodes ; i < m->numclipnodes ; i++, in++)
-	{
-		clipnodes[i].planenum = in->planenum;
-		clipnodes[i].children[0] = in->children[0];
-		clipnodes[i].children[1] = in->children[1];
-	}
-	for (i = 0 ; i < m->numsubmodels ; i++)
-		for (j = 0 ; j < 3 ; j++)
-			roots[i][j] = m->submodels[i].headnode[j];
+	return SV_Collision ();
 }
 
 int BotSV_SubmodelOf (int e)

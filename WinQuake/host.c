@@ -490,6 +490,7 @@ void Host_ClearMemory (void)
 	Mod_ClearAll ();
 	if (host_hunklevel)
 		Hunk_FreeToLowMark (host_hunklevel);
+	SV_FreeCollision ();
 	MapSource_End ();		// another game's files, if the map was from one
 
 	cls.signon = 0;

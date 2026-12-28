@@ -6,7 +6,7 @@ client_state_t cl;
 cvar_t r_liquids, r_enhanced;
 static qboolean blocked;
 
-qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float lo, float hi,
+qboolean SV_RecursiveHullCheck (const hull_t *hull, int num, float lo, float hi,
 	vec3_t from, vec3_t to, trace_t *trace)
 {
 	trace->fraction = blocked ? 0.5f : 1;

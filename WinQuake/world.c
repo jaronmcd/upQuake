@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -44,8 +44,6 @@ typedef struct
 } moveclip_t;
 
 
-int SV_HullPointContents (hull_t *hull, int num, vec3_t p);
-
 /*
 ===============================================================================
 
@@ -55,68 +53,75 @@ HULL BOXES
 */
 
 
-static	hull_t		box_hull;
-static	mclipnode_t	box_clipnodes[6];
-static	mplane_t	box_planes[6];
+// The map's collision, which the bots' workers hold too: see collide.h.
+// NULL for a map whose hulls are broken somewhere, which plays on as far as
+// they hold.
+static	cworld_t	*sv_collision;
 
 /*
 ===================
-SV_InitBoxHull
+SV_FreeCollision
 
-Set up the planes and clipnodes so that the six floats of a bounding box
-can just be stored out and get a proper hull_t structure.
+The workers still tracing the map keep it until they're done.
 ===================
 */
-void SV_InitBoxHull (void)
+void SV_FreeCollision (void)
 {
-	int		i;
-	int		side;
+	Collide_Release (sv_collision);
+	sv_collision = NULL;
+}
 
-	box_hull.clipnodes = box_clipnodes;
-	box_hull.planes = box_planes;
-	box_hull.firstclipnode = 0;
-	box_hull.lastclipnode = 5;
+/*
+===================
+SV_ShareCollision
+===================
+*/
+static void SV_ShareCollision (void)
+{
+	model_t			*m = sv.worldmodel;
+	cquakemodel_t	*models;
+	char			error[80];
+	int				i, j;
 
-	for (i=0 ; i<6 ; i++)
+	SV_FreeCollision ();
+	models = calloc (m->numsubmodels + 1, sizeof(*models));
+	if (!models)
+		Sys_Error ("SV_ShareCollision: not enough memory");
+	for (i=0 ; i<m->numsubmodels ; i++)
 	{
-		box_clipnodes[i].planenum = i;
-		
-		side = i&1;
-		
-		box_clipnodes[i].children[side] = CONTENTS_EMPTY;
-		if (i != 5)
-			box_clipnodes[i].children[side^1] = i + 1;
-		else
-			box_clipnodes[i].children[side^1] = CONTENTS_SOLID;
-		
-		box_planes[i].type = i>>1;
-		box_planes[i].normal[i>>1] = 1;
+		VectorCopy (m->submodels[i].mins, models[i].mins);
+		VectorCopy (m->submodels[i].maxs, models[i].maxs);
+		for (j=0 ; j<3 ; j++)
+			models[i].root[j] = m->submodels[i].headnode[j];
 	}
-	
+	// hull 0 is built from the nodes, and hulls 1 and 2 share the map's clipnodes
+	sv_collision = Collide_FromHulls (m->planes, m->numplanes, m->hulls[0].clipnodes, m->hulls[0].lastclipnode + 1,
+		m->clipnodes, m->numclipnodes, models, m->numsubmodels, error, sizeof(error));
+	free (models);
+	if (!sv_collision)
+		Con_Printf ("%s: %s. Bots can't play it.\n", sv.name, error);
 }
 
+const cworld_t *SV_Collision (void)
+{
+	return sv_collision;
+}
 
 /*
 ===================
-SV_HullForBox
+SV_ModelHull
 
-To keep everything totally uniform, bounding boxes are turned into small
-BSP trees instead of being compared directly.
+One of a model's hulls: the shared ones for the map itself and its own brushes.
 ===================
 */
-hull_t	*SV_HullForBox (vec3_t mins, vec3_t maxs)
+static const hull_t *SV_ModelHull (int index, model_t *model, int num)
 {
-	box_planes[0].dist = maxs[0];
-	box_planes[1].dist = mins[0];
-	box_planes[2].dist = maxs[1];
-	box_planes[3].dist = mins[1];
-	box_planes[4].dist = maxs[2];
-	box_planes[5].dist = mins[2];
+	const hull_t	*hull = NULL;
 
-	return &box_hull;
+	if (sv_collision && index >= 1)
+		hull = Collide_Hull (sv_collision, index - 1, num);
+	return hull ? hull : &model->hulls[num];
 }
-
-
 
 /*
 ================
@@ -125,15 +130,17 @@ SV_HullForEntity
 Returns a hull that can be used for testing or clipping an object of mins/maxs
 size.
 Offset is filled in to contain the adjustment that must be added to the
-testing object's origin to get a point to use with the returned hull.
+testing object's origin to get a point to use with the returned hull, which
+is in box where the entity has none of its own.
 ================
 */
-hull_t *SV_HullForEntity (edict_t *ent, vec3_t mins, vec3_t maxs, vec3_t offset)
+static const hull_t *SV_HullForEntity (edict_t *ent, vec3_t mins, vec3_t maxs, vec3_t offset, boxhull_t *box)
 {
 	model_t		*model;
 	vec3_t		size;
 	vec3_t		hullmins, hullmaxs;
-	hull_t		*hull;
+	const hull_t	*hull;
+	int			index;
 
 // decide which clipping hull to use, based on the size
 	if (ent->v.solid == SOLID_BSP)
@@ -141,18 +148,19 @@ hull_t *SV_HullForEntity (edict_t *ent, vec3_t mins, vec3_t maxs, vec3_t offset)
 		if (ent->v.movetype != MOVETYPE_PUSH)
 			Sys_Error ("SOLID_BSP without MOVETYPE_PUSH");
 
-		model = sv.models[ (int)ent->v.modelindex ];
+		index = (int)ent->v.modelindex;
+		model = sv.models[index];
 
 		if (!model || model->type != mod_brush)
 			Sys_Error ("MOVETYPE_PUSH with a non bsp model");
 
 		VectorSubtract (maxs, mins, size);
 		if (size[0] < 3)
-			hull = &model->hulls[0];
+			hull = SV_ModelHull (index, model, 0);
 		else if (size[0] <= 32)
-			hull = &model->hulls[1];
+			hull = SV_ModelHull (index, model, 1);
 		else
-			hull = &model->hulls[2];
+			hull = SV_ModelHull (index, model, 2);
 
 // calculate an offset value to center the origin
 		VectorSubtract (hull->clip_mins, mins, offset);
@@ -163,7 +171,8 @@ hull_t *SV_HullForEntity (edict_t *ent, vec3_t mins, vec3_t maxs, vec3_t offset)
 
 		VectorSubtract (ent->v.mins, maxs, hullmins);
 		VectorSubtract (ent->v.maxs, mins, hullmaxs);
-		hull = SV_HullForBox (hullmins, hullmaxs);
+		Collide_BoxHull (box, hullmins, hullmaxs);
+		hull = &box->hull;
 		
 		VectorCopy (ent->v.origin, offset);
 	}
@@ -248,8 +257,8 @@ SV_ClearWorld
 */
 void SV_ClearWorld (void)
 {
-	SV_InitBoxHull ();
-	
+	SV_ShareCollision ();
+
 	memset (sv_areanodes, 0, sizeof(sv_areanodes));
 	sv_numareanodes = 0;
 	SV_CreateAreaNode (0, sv.worldmodel->mins, sv.worldmodel->maxs);
@@ -503,42 +512,20 @@ POINT TESTING IN HULLS
 ===============================================================================
 */
 
-#if	!id386
-
 /*
 ==================
 SV_HullPointContents
 
 ==================
 */
-int SV_HullPointContents (hull_t *hull, int num, vec3_t p)
+int SV_HullPointContents (const hull_t *hull, int num, vec3_t p)
 {
-	float		d;
-	mclipnode_t	*node;
-	mplane_t	*plane;
+	int		contents = Collide_HullContents (hull, num, p);
 
-	while (num >= 0)
-	{
-		if (num < hull->firstclipnode || num > hull->lastclipnode)
-			Sys_Error ("SV_HullPointContents: bad node number");
-	
-		node = hull->clipnodes + num;
-		plane = hull->planes + node->planenum;
-		
-		if (plane->type < 3)
-			d = p[plane->type] - plane->dist;
-		else
-			d = DotProduct (plane->normal, p) - plane->dist;
-		if (d < 0)
-			num = node->children[1];
-		else
-			num = node->children[0];
-	}
-	
-	return num;
+	if (contents == COLLIDE_BADNODE)
+		Sys_Error ("SV_HullPointContents: bad node number");
+	return contents;
 }
-
-#endif	// !id386
 
 
 /*
@@ -551,7 +538,7 @@ int SV_PointContents (vec3_t p)
 {
 	int		cont;
 
-	cont = SV_HullPointContents (&sv.worldmodel->hulls[0], 0, p);
+	cont = SV_HullPointContents (SV_ModelHull (1, sv.worldmodel, 0), 0, p);
 	if (cont <= CONTENTS_CURRENT_0 && cont >= CONTENTS_CURRENT_DOWN)
 		cont = CONTENTS_WATER;
 	return cont;
@@ -559,7 +546,7 @@ int SV_PointContents (vec3_t p)
 
 int SV_TruePointContents (vec3_t p)
 {
-	return SV_HullPointContents (&sv.worldmodel->hulls[0], 0, p);
+	return SV_HullPointContents (SV_ModelHull (1, sv.worldmodel, 0), 0, p);
 }
 
 //===========================================================================
@@ -592,145 +579,43 @@ LINE TESTING IN HULLS
 ===============================================================================
 */
 
-// 1/32 epsilon to keep floating point happy
-#define	DIST_EPSILON	(0.03125)
-
 /*
 ==================
 SV_RecursiveHullCheck
 
+Adds to a trace the caller has filled in: Collide_HullCheck's, as the rest of
+the engine has it.
 ==================
 */
-qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace)
+qboolean SV_RecursiveHullCheck (const hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace)
 {
-	mclipnode_t	*node;
-	mplane_t	*plane;
-	float		t1, t2;
-	float		frac;
-	int			i;
-	vec3_t		mid;
-	int			side;
-	float		midf;
+	ctrace_t	c;
+	hullcheck_t	check;
 
-// check for empty
-	if (num < 0)
-	{
-		if (num != CONTENTS_SOLID)
-		{
-			trace->allsolid = false;
-			if (num == CONTENTS_EMPTY)
-				trace->inopen = true;
-			else
-				trace->inwater = true;
-		}
-		else
-			trace->startsolid = true;
-		return true;		// empty
-	}
+	c.allsolid = trace->allsolid;
+	c.startsolid = trace->startsolid;
+	c.inopen = trace->inopen;
+	c.inwater = trace->inwater;
+	c.fraction = trace->fraction;
+	VectorCopy (trace->endpos, c.endpos);
+	VectorCopy (trace->plane.normal, c.normal);
+	c.dist = trace->plane.dist;
 
-	if (num < hull->firstclipnode || num > hull->lastclipnode)
+	check = Collide_HullCheck (hull, num, p1f, p2f, p1, p2, &c);
+	if (check == HULL_BAD)
 		Sys_Error ("SV_RecursiveHullCheck: bad node number");
+	if (check == HULL_BACKUP)
+		Con_DPrintf ("backup past 0\n");
 
-//
-// find the point distances
-//
-	node = hull->clipnodes + num;
-	plane = hull->planes + node->planenum;
-
-	if (plane->type < 3)
-	{
-		t1 = p1[plane->type] - plane->dist;
-		t2 = p2[plane->type] - plane->dist;
-	}
-	else
-	{
-		t1 = DotProduct (plane->normal, p1) - plane->dist;
-		t2 = DotProduct (plane->normal, p2) - plane->dist;
-	}
-	
-#if 1
-	if (t1 >= 0 && t2 >= 0)
-		return SV_RecursiveHullCheck (hull, node->children[0], p1f, p2f, p1, p2, trace);
-	if (t1 < 0 && t2 < 0)
-		return SV_RecursiveHullCheck (hull, node->children[1], p1f, p2f, p1, p2, trace);
-#else
-	if ( (t1 >= DIST_EPSILON && t2 >= DIST_EPSILON) || (t2 > t1 && t1 >= 0) )
-		return SV_RecursiveHullCheck (hull, node->children[0], p1f, p2f, p1, p2, trace);
-	if ( (t1 <= -DIST_EPSILON && t2 <= -DIST_EPSILON) || (t2 < t1 && t1 <= 0) )
-		return SV_RecursiveHullCheck (hull, node->children[1], p1f, p2f, p1, p2, trace);
-#endif
-
-// put the crosspoint DIST_EPSILON pixels on the near side
-	if (t1 < 0)
-		frac = (t1 + DIST_EPSILON)/(t1-t2);
-	else
-		frac = (t1 - DIST_EPSILON)/(t1-t2);
-	if (frac < 0)
-		frac = 0;
-	if (frac > 1)
-		frac = 1;
-		
-	midf = p1f + (p2f - p1f)*frac;
-	for (i=0 ; i<3 ; i++)
-		mid[i] = p1[i] + frac*(p2[i] - p1[i]);
-
-	side = (t1 < 0);
-
-// move up to the node
-	if (!SV_RecursiveHullCheck (hull, node->children[side], p1f, midf, p1, mid, trace) )
-		return false;
-
-#ifdef PARANOID
-	if (SV_HullPointContents (sv_hullmodel, mid, node->children[side])
-	== CONTENTS_SOLID)
-	{
-		Con_Printf ("mid PointInHullSolid\n");
-		return false;
-	}
-#endif
-	
-	if (SV_HullPointContents (hull, node->children[side^1], mid)
-	!= CONTENTS_SOLID)
-// go past the node
-		return SV_RecursiveHullCheck (hull, node->children[side^1], midf, p2f, mid, p2, trace);
-	
-	if (trace->allsolid)
-		return false;		// never got out of the solid area
-		
-//==================
-// the other side of the node is solid, this is the impact point
-//==================
-	if (!side)
-	{
-		VectorCopy (plane->normal, trace->plane.normal);
-		trace->plane.dist = plane->dist;
-	}
-	else
-	{
-		VectorSubtract (vec3_origin, plane->normal, trace->plane.normal);
-		trace->plane.dist = -plane->dist;
-	}
-
-	while (SV_HullPointContents (hull, hull->firstclipnode, mid)
-	== CONTENTS_SOLID)
-	{ // shouldn't really happen, but does occasionally
-		frac -= 0.1;
-		if (frac < 0)
-		{
-			trace->fraction = midf;
-			VectorCopy (mid, trace->endpos);
-			Con_DPrintf ("backup past 0\n");
-			return false;
-		}
-		midf = p1f + (p2f - p1f)*frac;
-		for (i=0 ; i<3 ; i++)
-			mid[i] = p1[i] + frac*(p2[i] - p1[i]);
-	}
-
-	trace->fraction = midf;
-	VectorCopy (mid, trace->endpos);
-
-	return false;
+	trace->allsolid = c.allsolid;
+	trace->startsolid = c.startsolid;
+	trace->inopen = c.inopen;
+	trace->inwater = c.inwater;
+	trace->fraction = c.fraction;
+	VectorCopy (c.endpos, trace->endpos);
+	VectorCopy (c.normal, trace->plane.normal);
+	trace->plane.dist = c.dist;
+	return check == HULL_THROUGH;
 }
 
 
@@ -747,7 +632,8 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	trace_t		trace;
 	vec3_t		offset;
 	vec3_t		start_l, end_l;
-	hull_t		*hull;
+	const hull_t	*hull;
+	boxhull_t	box;
 
 // fill in a default trace
 	memset (&trace, 0, sizeof(trace_t));
@@ -756,7 +642,7 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	VectorCopy (end, trace.endpos);
 
 // get the clipping hull
-	hull = SV_HullForEntity (ent, mins, maxs, offset);
+	hull = SV_HullForEntity (ent, mins, maxs, offset, &box);
 
 	VectorSubtract (start, offset, start_l);
 	VectorSubtract (end, offset, end_l);
