@@ -54,12 +54,36 @@ own structures. The server moves things by the map's own brushes.
 - **Ladders.** `q2dm1` has none too tall to jump and `q2dm2` has seven. A
   flood of `q2dm2` with a Quake-sized player who walks, jumps, swims and rides
   its lifts and trains reaches every start, the top of every ladder and all
-  but one box of shells, so it needs no climbing. `q2dm1` misses only a box
-  of rockets and the megahealth. Try those by hand once there are items.
+  but one box of shells, so it needs no climbing.
+  A player put beside each pickup in the engine can take it, on both maps.
 - **Areas.** Portals between areas count as open, so what's behind a shut door
   is drawn too. Neither arena has any.
 - **Bots.** `SV_Collision` gives them no world on these maps until they can
   make routes there.
+
+## Movers and pickups
+
+`map_quake2.c` writes each entity it knows as one of Quake's, and drops the
+rest: the same class or flag can mean something else there. Quake's code calls
+`objerror`, which ends the game, over links Quake II lets pass, so the
+converter follows them first.
+
+- **Trains.** Every corner must lead to another, for good. Otherwise the train
+  stands still at its first corner. Corners that jump the train also stop it.
+- **Doors.** Quake opens doors that touch as one, and ends the game unless each
+  in the group touches all the others. Doors with a target name are kept apart
+  with Quake's flag 4. A group that mixes the two, or is irregular, stands still.
+- **Teleporters** need an arrival point of the right kind. Quake's trigger is a
+  point, 16 above Quake II's origin.
+- **Pickups** are 32 wide and 56 high in Quake, 30 cubed in Quake II. Each is
+  moved up to 24 units, never through a wall, until it fits. Quake removes what
+  has no floor within 256 units, so those start near the floor they'd reach.
+  One box of shells in `q2dm2` needs that.
+- **Hurt triggers** strike ten times a second in Quake II, once in Quake, so
+  their damage is multiplied by ten.
+- **Still missing:** turning and secret doors, turning brushes, moving water,
+  timers, breakable walls, triggers that start off, and the doors a train
+  opens as it passes. Quake II also doubles door speed in deathmatch.
 
 ## Authored light
 

@@ -12,7 +12,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `sv_aim 1` | Disable auto-aim (default). Use `sv_aim 0.93` for classic aim assistance. The server controls this setting. |
 | `map e1m1` | Start a new game on the named map. |
 | `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. For a Quake II map, also list what it holds and what is left out. |
-| `map q2:q2dm1` | Walk around a Quake II map with Quake's rules (`glquake` only). Lifts, doors and trains stand still, and there are no items or bots yet. Maps with glass are refused. |
+| `map q2:q2dm1` | Play a Quake II map alone with Quake's rules (`glquake` only). Lifts, trains, doors, buttons, triggers and teleporters work. Pickups become [Quake's nearest](#pickups-in-quake-ii-maps). There are no bots or enemies yet, and maps with glass are refused. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `launcher` | Restart into the launcher to choose another installation, game or map. |
 | `path` | List the folders and archives in use, and where settings and saves are written. |
@@ -327,3 +327,32 @@ to find the separate yaw and pitch sensitivity and dead-zone settings.
 | `-userdir <folder>` | Where settings, saves and everything else upQuake writes go. |
 | `-quake2dir <folder>` / `-quake3dir <folder>` | The folders that hold `baseq2` and `baseq3`. Without these, upQuake uses the ones added in the launcher, then looks beside Quake. |
 | `-launcher` | Open the launcher even when Quake is found. |
+
+## Pickups in Quake II maps
+
+Quake's own weapons and items stand in for Quake II's, matched by the ammo
+they use:
+
+| Quake II | Quake |
+| --- | --- |
+| Shotgun, super shotgun | Double-barrelled shotgun |
+| Machinegun | Nailgun |
+| Chaingun | Super nailgun |
+| Grenade launcher | Grenade launcher |
+| Rocket launcher | Rocket launcher |
+| Hyperblaster, railgun, BFG10K | Thunderbolt |
+| Shells | Shells |
+| Bullets | Nails |
+| Grenades, rockets | Rockets |
+| Cells, slugs | Cells |
+| Health (10) | Health (15) |
+| Large health (25) | Health (25) |
+| Mega health | Megahealth |
+| Jacket, combat and body armor | Green, yellow and red armor |
+| Quad damage | Quad damage |
+| Invulnerability | Pentagram of Protection |
+| Environment suit | Biosuit |
+
+Everything else is left out, such as armor shards, small health, the ammo
+pack and power armor. Where Quake II takes turns between several items in one
+place, only the first appears. `mapinfo` lists what a map loses.

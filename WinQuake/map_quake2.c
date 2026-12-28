@@ -958,25 +958,68 @@ static void PutRest (convert_t *c)
 ENTITIES
 
 Only what's listed here goes to Quake's code, whatever else has a name it
-knows: the same name can mean another thing.
+knows: the same name can mean another thing, and the same flag does.  Quake's
+code ends the game over a link that leads nowhere, where Quake II's shrugs, so
+those are followed first.
 
 ==============================================================================
 */
 
 #define	MAX_VALUE		256
+#define	MAX_ENTITIES	8192
+#define	SKILLS			0xf00		// the flags for who sees it are the same in both
+
+// each points to "" where there's none
+typedef struct
+{
+	const char	*classname, *model, *origin, *angle, *angles, *message, *sky, *target, *targetname, *killtarget,
+				*team, *height, *lip, *speed, *wait, *delay, *dmg, *health, *count, *sounds, *spawnflags;
+	int			flags;
+	int			linked;				// a door's group, or the next corner on a train's way: -1 for none
+} entity_t;
+
+#define	KEY(name)	{#name, offsetof (entity_t, name)}
+static const struct {const char *key; size_t at;} keys[] = {
+	KEY(classname), KEY(model), KEY(origin), KEY(angle), KEY(angles), KEY(message), KEY(sky), KEY(target),
+	KEY(targetname), KEY(killtarget), KEY(team), KEY(height), KEY(lip), KEY(speed), KEY(wait), KEY(delay),
+	KEY(dmg), KEY(health), KEY(count), KEY(sounds), KEY(spawnflags),
+};
+#define	NUM_KEYS	(sizeof(keys) / sizeof(keys[0]))
 
 typedef struct
 {
-	char	classname[MAX_VALUE], model[MAX_VALUE], origin[MAX_VALUE], angle[MAX_VALUE], message[MAX_VALUE],
-			sky[MAX_VALUE], target[MAX_VALUE], targetname[MAX_VALUE], height[MAX_VALUE], lip[MAX_VALUE], flags[MAX_VALUE];
-} entity_t;
+	entity_t	*e;
+	int			num;
+	char		*text;				// what they point to
+} entities_t;
 
-static const struct {const char *key; size_t at;} keys[] = {
-	{"classname", offsetof (entity_t, classname)}, {"model", offsetof (entity_t, model)},
-	{"origin", offsetof (entity_t, origin)}, {"angle", offsetof (entity_t, angle)},
-	{"message", offsetof (entity_t, message)}, {"sky", offsetof (entity_t, sky)},
-	{"target", offsetof (entity_t, target)}, {"targetname", offsetof (entity_t, targetname)},
-	{"height", offsetof (entity_t, height)}, {"lip", offsetof (entity_t, lip)}, {"spawnflags", offsetof (entity_t, flags)},
+// Quake's nearest to each pickup, by the ammo it takes.  Its box is its own
+// too: Quake's has a corner or the middle of its base at the origin.
+static const struct {const char *name, *quake; int flags; float mins[3];} pickups[] = {
+	{"weapon_shotgun", "weapon_supershotgun", 0, {-16, -16, 0}},		// everyone has the other
+	{"weapon_supershotgun", "weapon_supershotgun", 0, {-16, -16, 0}},
+	{"weapon_machinegun", "weapon_nailgun", 0, {-16, -16, 0}},
+	{"weapon_chaingun", "weapon_supernailgun", 0, {-16, -16, 0}},
+	{"weapon_grenadelauncher", "weapon_grenadelauncher", 0, {-16, -16, 0}},
+	{"weapon_rocketlauncher", "weapon_rocketlauncher", 0, {-16, -16, 0}},
+	{"weapon_hyperblaster", "weapon_lightning", 0, {-16, -16, 0}},
+	{"weapon_railgun", "weapon_lightning", 0, {-16, -16, 0}},
+	{"weapon_bfg", "weapon_lightning", 0, {-16, -16, 0}},
+	{"ammo_shells", "item_shells", 0, {0, 0, 0}},
+	{"ammo_bullets", "item_spikes", 0, {0, 0, 0}},
+	{"ammo_grenades", "item_rockets", 0, {0, 0, 0}},
+	{"ammo_rockets", "item_rockets", 0, {0, 0, 0}},
+	{"ammo_cells", "item_cells", 0, {0, 0, 0}},
+	{"ammo_slugs", "item_cells", 0, {0, 0, 0}},
+	{"item_health", "item_health", 1, {0, 0, 0}},						// 15
+	{"item_health_large", "item_health", 0, {0, 0, 0}},					// 25
+	{"item_health_mega", "item_health", 2, {0, 0, 0}},
+	{"item_armor_jacket", "item_armor1", 0, {-16, -16, 0}},
+	{"item_armor_combat", "item_armor2", 0, {-16, -16, 0}},
+	{"item_armor_body", "item_armorInv", 0, {-16, -16, 0}},
+	{"item_quad", "item_artifact_super_damage", 0, {-16, -16, -24}},
+	{"item_invulnerability", "item_artifact_invulnerability", 0, {-16, -16, -24}},
+	{"item_enviro", "item_artifact_envirosuit", 0, {-16, -16, -24}},
 };
 
 // The next word or quoted value: 0 at the end, or where one's never closed
@@ -1011,13 +1054,21 @@ static int Token (const char **at, const char *end, char out[MAX_VALUE])
 	return 1;
 }
 
-// 1 for an entity, 0 at the end, -1 for what isn't one
-static int NextEntity (const char **at, const char *end, entity_t *e)
+static const char **Field (entity_t *e, int key)
+{
+	return (const char **)((char *)e + keys[key].at);
+}
+
+// 1 for an entity, 0 at the end, -1 for what isn't one.  Values go to text, which moves on.
+static int NextEntity (const char **at, const char *end, entity_t *e, char **text)
 {
 	char	key[MAX_VALUE], value[MAX_VALUE];
 	size_t	i;
 
 	memset (e, 0, sizeof(*e));
+	for (i=0 ; i<NUM_KEYS ; i++)
+		*Field (e, i) = "";
+	e->linked = -1;
 	if (!Token (at, end, key))
 	{
 		while (*at < end && **at && (byte)**at <= ' ')
@@ -1031,13 +1082,191 @@ static int NextEntity (const char **at, const char *end, entity_t *e)
 		if (!Token (at, end, key))
 			return -1;
 		if (!strcmp (key, "}"))
+		{
+			e->flags = (int)strtol (e->spawnflags, NULL, 10);
 			return 1;
+		}
 		if (!Token (at, end, value))
 			return -1;
-		for (i=0 ; i<sizeof(keys)/sizeof(keys[0]) ; i++)
+		for (i=0 ; i<NUM_KEYS ; i++)
 			if (!strcmp (key, keys[i].key))
-				strcpy ((char *)e + keys[i].at, value);
+			{
+				*Field (e, i) = strcpy (*text, value);
+				*text += strlen (value) + 1;
+			}
 	}
+}
+
+static int ReadEntities (convert_t *c, entities_t *list)
+{
+	const char	*at = (const char *)c->lump[L_ENTITIES], *end = at + c->count[L_ENTITIES];
+	char		*text;
+	int			status;
+
+	list->e = malloc (MAX_ENTITIES * sizeof(entity_t));
+	text = list->text = malloc ((size_t)c->count[L_ENTITIES] + 2);	// a value's end takes no more room than its quotes did
+	if (!list->e || !text)
+		return Fail (c, "not enough memory");
+	while ((status = NextEntity (&at, end, &list->e[list->num], &text)) > 0)
+		if (++list->num == MAX_ENTITIES)
+			return Fail (c, "too many entities");
+	if (status < 0)
+		return Fail (c, "broken entities");
+	if (!list->num || strcmp (list->e[0].classname, "worldspawn"))
+		return Fail (c, "no worldspawn");
+	return 1;
+}
+
+static int Vector (const char *text, float out[3])
+{
+	int		i;
+
+	out[0] = out[1] = out[2] = 0;
+	if (sscanf (text, "%f %f %f", &out[0], &out[1], &out[2]) != 3)
+		return 0;
+	for (i=0 ; i<3 ; i++)
+		if (!(fabsf (out[i]) < 65536))
+			return 0;
+	return 1;
+}
+
+// Quake II reads 0 as none given, as Quake does
+static float Number (const char *text, float none)
+{
+	float	f = atof (text);
+
+	return f && fabsf (f) < 1e6 ? f : none;
+}
+
+// Whoever Quake's find would come to first, or -1
+static int Named (const entities_t *list, const char *name)
+{
+	int		i;
+
+	if (name[0])
+		for (i=0 ; i<list->num ; i++)
+			if (!strcmp (list->e[i].targetname, name))
+				return i;
+	return -1;
+}
+
+static int Killed (const entities_t *list, const entity_t *e)
+{
+	int		i;
+
+	if (e->targetname[0])
+		for (i=0 ; i<list->num ; i++)
+			if (!strcmp (list->e[i].killtarget, e->targetname))
+				return 1;
+	return 0;
+}
+
+static int BrushModel (const convert_t *c, const entity_t *e)
+{
+	char	*end;
+	long	model;
+
+	// Quake looks up the exact precached name, including the '*'.
+	if (e->model[0] != '*' || e->model[1] < '1' || e->model[1] > '9')
+		return 0;
+	model = strtol (e->model + 1, &end, 10);
+	if (*end)
+		return 0;
+
+	return model > 0 && model < c->count[L_MODELS] ? model : 0;
+}
+
+static int IsCorner (const entity_t *e)
+{
+	float	origin[3];
+
+	return !strcmp (e->classname, "path_corner") && e->targetname[0] && Vector (e->origin, origin);
+}
+
+/*
+Which corner each corner goes on to.  Quake's trains can't jump from one to
+the next, nor stop for good where there's none.
+*/
+static void LinkCorners (entities_t *list)
+{
+	int		i, next;
+
+	for (i=0 ; i<list->num ; i++)
+	{
+		if (!IsCorner (&list->e[i]) || Killed (list, &list->e[i]))
+			continue;
+		next = Named (list, list->e[i].target);
+		if (next >= 0 && IsCorner (&list->e[next]) && !(list->e[next].flags & 1))
+			list->e[i].linked = next;
+	}
+}
+
+static int TrainRuns (const entities_t *list, const entity_t *e)
+{
+	int		i, at = Named (list, e->target);
+
+	for (i=0 ; i<=list->num && at >= 0 ; i++)
+		at = list->e[at].linked;
+	return at >= 0;			// round and round
+}
+
+/*
+Quake's doors that touch open as one, and it ends the game over a group whose
+doors don't each touch all the others.  A group that's all worked from
+elsewhere needn't be one: each has the name that's called.  -2 for doors that
+can't be Quake's.
+*/
+static void LinkDoors (const convert_t *c, entities_t *list)
+{
+	const byte	*a, *b;
+	int			*doors, *group;
+	int			i, j, axis, num = 0, first, size, named, touches;
+
+	doors = malloc (list->num * 2 * sizeof(int));
+	if (!doors)
+		return;				// and they all stand still
+	group = doors + list->num;
+	for (i=0 ; i<list->num ; i++)
+		if (!strcmp (list->e[i].classname, "func_door") && BrushModel (c, &list->e[i]))
+		{
+			list->e[i].linked = -2;
+			doors[num++] = i;
+		}
+	for (first=0 ; first<num ; first++)
+	{
+		if (list->e[doors[first]].linked != -2)
+			continue;
+		size = 1;
+		group[0] = doors[first];
+		list->e[group[0]].linked = first;
+		named = touches = 0;
+		for (i=0 ; i<size ; i++)
+		{
+			named += list->e[group[i]].targetname[0] != 0;
+			a = Record (c, L_MODELS, BrushModel (c, &list->e[group[i]]));
+			for (j=0 ; j<num ; j++)
+			{
+				if (doors[j] == group[i])
+					continue;
+				b = Record (c, L_MODELS, BrushModel (c, &list->e[doors[j]]));
+				for (axis=0 ; axis<3 ; axis++)		// each a unit wider all round than the file says
+					if (Float (a + axis*4) - 1 > Float (b + 12 + axis*4) + 1 || Float (b + axis*4) - 1 > Float (a + 12 + axis*4) + 1)
+						break;
+				if (axis < 3)
+					continue;
+				touches++;
+				if (list->e[doors[j]].linked == -2)
+				{
+					list->e[doors[j]].linked = first;
+					group[size++] = doors[j];
+				}
+			}
+		}
+		if (named != size && (named || touches != size * (size - 1)))
+			for (i=0 ; i<size ; i++)
+				list->e[group[i]].linked = -1;
+	}
+	free (doors);
 }
 
 static void PutPair (buf_t *b, const char *key, const char *value)
@@ -1049,6 +1278,48 @@ static void PutPair (buf_t *b, const char *key, const char *value)
 	PutText (b, "\" \"");
 	PutText (b, value);
 	PutText (b, "\"\n");
+}
+
+static void PutNumber (buf_t *b, const char *key, float f)
+{
+	char	text[32];
+
+	snprintf (text, sizeof(text), "%g", f);
+	PutPair (b, key, text);
+}
+
+static void PutVector (buf_t *b, const char *key, const float v[3])
+{
+	char	text[96];
+
+	snprintf (text, sizeof(text), "%g %g %g", v[0], v[1], v[2]);
+	PutPair (b, key, text);
+}
+
+// Opens one: whoever does closes it
+static void PutClass (buf_t *b, const char *name, int flags)
+{
+	PutText (b, "{\n");
+	PutPair (b, "classname", name);
+	if (flags)
+		PutNumber (b, "spawnflags", flags);
+}
+
+// What it's worked by and what it works, and which way it faces
+static void PutLinks (buf_t *b, const entity_t *e)
+{
+	float	angles[3];
+
+	PutPair (b, "target", e->target);
+	PutPair (b, "targetname", e->targetname);
+	PutPair (b, "killtarget", e->killtarget);
+	PutPair (b, "message", e->message);
+	if (Number (e->delay, 0) > 0)
+		PutNumber (b, "delay", Number (e->delay, 0));
+	if (Vector (e->angles, angles))
+		PutVector (b, "angles", angles);
+	else if (Number (e->angle, 0))
+		PutNumber (b, "angle", Number (e->angle, 0));
 }
 
 static void Count (q2report_t *report, const char *name, q2use_t use)
@@ -1070,114 +1341,375 @@ static void Count (q2report_t *report, const char *name, q2use_t use)
 	k->count++;
 }
 
-/*
-A mover where Quake II has it wait: a lift down in its shaft (it's built at
-the top), a train at its first corner.  0 for one that isn't there to begin with.
-*/
-static int PlaceMover (const convert_t *c, const entity_t *e, int model, float origin[3])
+// How far down a lift goes.  It's built at the top.
+static float PlatHeight (const convert_t *c, const entity_t *e)
 {
-	const char	*at = (const char *)c->lump[L_ENTITIES], *end = at + c->count[L_ENTITIES];
-	const byte	*in = Record (c, L_MODELS, model);
-	entity_t	corner;
-	float		drop;
-	int			i;
+	const byte	*in = Record (c, L_MODELS, BrushModel (c, e));
 
-	origin[0] = origin[1] = origin[2] = 0;
-	sscanf (e->origin, "%f %f %f", &origin[0], &origin[1], &origin[2]);
-	if (!strcmp (e->classname, "func_wall") && (atoi (e->flags) & 1) && !(atoi (e->flags) & 4))
-		return 0;
 	// its bounds are a unit wider all round than the file says
-	if (!strcmp (e->classname, "func_plat") && !e->targetname[0])
-	{
-		drop = atof (e->height);
-		if (!drop)
-			drop = Float (in + 20) - Float (in + 8) + 2 - (atof (e->lip) ? atof (e->lip) : 8);
-		origin[2] -= drop;
-	}
-	if (!strcmp (e->classname, "func_train") && e->target[0])
-		while (NextEntity (&at, end, &corner) > 0)
-			if (!strcmp (corner.targetname, e->target)
-				&& sscanf (corner.origin, "%f %f %f", &origin[0], &origin[1], &origin[2]) == 3)
-			{
-				for (i=0 ; i<3 ; i++)
-					origin[i] -= Float (in + i*4) - 1;
-				break;
-			}
-	return isfinite (origin[0]) && isfinite (origin[1]) && isfinite (origin[2]);
+	return Number (e->height, Float (in + 20) - Float (in + 8) + 2 - Number (e->lip, 8));
 }
 
-static int PutEntities (convert_t *c)
+/*
+One of Quake's own movers that does what this one did.  0 for one Quake has
+none for, or that would go wrong there.
+*/
+static int PutMover (const convert_t *c, const entities_t *list, const entity_t *e, buf_t *out)
+{
+	int		skills = e->flags & SKILLS;
+	float	speed, height, origin[3];
+
+	if (!strcmp (e->classname, "func_plat"))
+	{
+		speed = Number (e->speed, 200);
+		height = PlatHeight (c, e);
+		if (speed <= 0 || height <= 0)
+			return 0;
+		PutClass (out, "func_plat", skills | (e->flags & 1));
+		PutNumber (out, "height", height);
+	}
+	else if (!strcmp (e->classname, "func_train"))
+	{
+		speed = Number (e->speed, 100);
+		if (speed <= 0 || !TrainRuns (list, e))
+			return 0;
+		PutClass (out, "func_train", skills);
+	}
+	else if (!strcmp (e->classname, "func_door"))
+	{
+		speed = Number (e->speed, 100);
+		if (speed <= 0 || e->linked < 0)
+			return 0;
+		// opens at once, by turns.  Quake's 4 keeps it from its neighbors.
+		PutClass (out, "func_door", skills | (e->flags & (1|32)) | (e->targetname[0] ? 4 : 0));
+		PutNumber (out, "wait", Number (e->wait, 3));
+		PutNumber (out, "lip", Number (e->lip, 8));
+		PutNumber (out, "sounds", atoi (e->sounds) == 1 ? 0 : 2);
+	}
+	else if (!strcmp (e->classname, "func_button"))
+	{
+		speed = Number (e->speed, 40);
+		if (speed <= 0)
+			return 0;
+		PutClass (out, "func_button", skills);
+		PutNumber (out, "wait", Number (e->wait, 3));
+		PutNumber (out, "lip", Number (e->lip, 4));
+	}
+	else
+		return 0;
+	PutPair (out, "model", e->model);
+	PutNumber (out, "speed", speed);
+	if (Number (e->dmg, 0) > 0)
+		PutNumber (out, "dmg", Number (e->dmg, 0));
+	if (Number (e->health, 0) > 0 && strcmp (e->classname, "func_plat"))
+		PutNumber (out, "health", Number (e->health, 0));
+	if (Vector (e->origin, origin))
+		PutVector (out, "origin", origin);
+	if (!strcmp (e->classname, "func_train"))
+	{
+		PutPair (out, "target", e->target);
+		if (!(e->flags & 1))		// started already, if it's 1, whatever has its name
+			PutPair (out, "targetname", e->targetname);
+	}
+	else if (!strcmp (e->classname, "func_plat"))
+		PutPair (out, "targetname", e->targetname);
+	else
+		PutLinks (out, e);
+	PutText (out, "}\n");
+	return 1;
+}
+
+/*
+A mover that can't move, where Quake II has it wait: a lift down in its shaft,
+a train at its first corner.  0 for one that isn't there to begin with.
+*/
+static int PutStill (const convert_t *c, const entities_t *list, const entity_t *e, buf_t *out)
 {
 	static const char	*movers[] = {"func_plat", "func_train", "func_door", "func_door_rotating", "func_door_secret",
 		"func_button", "func_wall", "func_object", "func_explosive", "func_rotating", "func_conveyor", NULL};
-	const char	*at = (const char *)c->lump[L_ENTITIES], *end = at + c->count[L_ENTITIES];
+	const byte	*in = Record (c, L_MODELS, BrushModel (c, e));
+	float		origin[3];
+	int			i;
+
+	for (i=0 ; movers[i] && strcmp (e->classname, movers[i]) ; i++)
+		;
+	if (!movers[i] || (!strcmp (e->classname, "func_wall") && (e->flags & 1) && !(e->flags & 4)))
+		return 0;
+	Vector (e->origin, origin);
+	if (!strcmp (e->classname, "func_plat") && !e->targetname[0])
+		origin[2] -= PlatHeight (c, e);
+	if (!strcmp (e->classname, "func_train"))
+	{
+		i = Named (list, e->target);
+		if (i >= 0 && IsCorner (&list->e[i]))
+		{
+			Vector (list->e[i].origin, origin);
+			for (i=0 ; i<3 ; i++)
+				origin[i] -= Float (in + i*4) - 1;
+		}
+	}
+	for (i=0 ; i<3 ; i++)
+		if (!isfinite (origin[i]))
+			return 0;
+	PutClass (out, "func_wall", e->flags & SKILLS);
+	PutPair (out, "model", e->model);
+	PutVector (out, "origin", origin);
+	PutText (out, "}\n");
+	return 1;
+}
+
+// 0 for a trigger Quake has none for: those that start off, or aren't for players
+static int PutTrigger (const convert_t *c, const entity_t *e, buf_t *out)
+{
+	int		skills = e->flags & SKILLS;
+
+	if (!strcmp (e->classname, "trigger_relay"))
+		PutClass (out, "trigger_relay", skills);
+	else if (!strcmp (e->classname, "trigger_counter"))
+	{
+		PutClass (out, "trigger_counter", skills | (e->flags & 1));
+		PutNumber (out, "count", Number (e->count, 2));
+	}
+	else if (!BrushModel (c, e))
+		return 0;
+	else if (!strcmp (e->classname, "trigger_multiple") && !(e->flags & (2|4)))
+	{
+		PutClass (out, "trigger_multiple", skills);
+		PutNumber (out, "wait", Number (e->wait, 0.2));
+		if (atoi (e->sounds) == 1 || atoi (e->sounds) == 2)
+			PutNumber (out, "sounds", atoi (e->sounds));
+	}
+	else if (!strcmp (e->classname, "trigger_once") && !(e->flags & (1|2|4)))
+	{
+		PutClass (out, "trigger_once", skills);
+		if (atoi (e->sounds) == 1 || atoi (e->sounds) == 2)
+			PutNumber (out, "sounds", atoi (e->sounds));
+	}
+	else if (!strcmp (e->classname, "trigger_push"))
+	{
+		PutClass (out, "trigger_push", skills | (e->flags & 1));
+		PutNumber (out, "speed", Number (e->speed, 1000));
+	}
+	else if (!strcmp (e->classname, "trigger_hurt") && !(e->flags & (1|2)))
+	{	// each tenth of a second, where Quake's is each second
+		PutClass (out, "trigger_hurt", skills);
+		PutNumber (out, "dmg", Number (e->dmg, 5) * (e->flags & 16 ? 1 : 10));
+	}
+	else
+		return 0;
+	if (BrushModel (c, e))
+		PutPair (out, "model", e->model);
+	PutLinks (out, e);
+	PutText (out, "}\n");
+	return 1;
+}
+
+static int IsArrival (const entity_t *e)
+{
+	float	origin[3];
+
+	return (!strcmp (e->classname, "misc_teleporter_dest") || !strcmp (e->classname, "info_teleport_destination"))
+		&& e->targetname[0] && Vector (e->origin, origin);
+}
+
+static void PutFacing (buf_t *b, const char *key, const entity_t *e)
+{
+	float	angles[3];
+
+	if (!Vector (e->angles, angles))
+	{
+		angles[0] = angles[2] = 0;
+		angles[1] = Number (e->angle, 0);
+	}
+	PutVector (b, key, angles);
+}
+
+// Neither game has a model for these in its map: Quake's trigger is a point where Quake II's was a small box
+static int PutTeleporter (const entities_t *list, const entity_t *e, buf_t *out)
+{
+	float	origin[3];
+	int		to;
+
+	if (!Vector (e->origin, origin))
+		return 0;
+	if (IsArrival (e))
+	{	// Quake puts who arrives 27 above it, Quake II 10
+		origin[2] += 10 - 27;
+		PutClass (out, "info_teleport_destination", 0);
+		PutPair (out, "targetname", e->targetname);
+		PutFacing (out, "angles", e);
+	}
+	else if (!strcmp (e->classname, "misc_teleporter"))
+	{
+		to = Named (list, e->target);
+		if (to < 0 || !IsArrival (&list->e[to]) || Killed (list, &list->e[to]))
+			return 0;
+		origin[2] += 16;
+		PutClass (out, "trigger_teleport", e->flags & SKILLS);
+		PutPair (out, "target", e->target);
+	}
+	else
+		return 0;
+	PutVector (out, "origin", origin);
+	PutText (out, "}\n");
+	return 1;
+}
+
+/*
+Room for one of Quake's pickups, which are larger, as near as can be to where
+Quake II's was: its box from mins, 32 wide and 56 high, whose middle is meant
+to be over origin.  Comes back as Quake's origin.
+*/
+static int FitPickup (const convert_t *c, const float mins[3], float origin[3])
+{
+	cquery_t	line, box;
+	ctrace_t	trace;
+	int			away, x, y, up, i;
+
+	memset (&line, 0, sizeof(line));
+	line.mask = box.mask = Collide_Mask (COLLIDE_QUAKE2, CLIP_PROJECTILE);
+	memcpy (line.start, origin, sizeof(line.start));
+	memcpy (box.mins, mins, sizeof(box.mins));
+	for (i=0 ; i<3 ; i++)
+		box.maxs[i] = mins[i] + (i < 2 ? 32 : 56);
+	for (away=0 ; away<=24 ; away+=4)
+		for (up=0 ; up<=16 ; up+=8)
+			for (x=-1 ; x<=1 ; x++)
+				for (y=-1 ; y<=1 ; y++)
+				{
+					if (!away && (x || y))
+						continue;
+					line.end[0] = line.start[0] + x*away;
+					line.end[1] = line.start[1] + y*away;
+					line.end[2] = line.start[2];
+					box.start[0] = line.end[0] - (mins[0] + 16);
+					box.start[1] = line.end[1] - (mins[1] + 16);
+					box.start[2] = line.end[2] - 15 - mins[2] + up;		// from as low as Quake II's reached
+					memcpy (box.end, box.start, sizeof(box.end));
+					box.start[2] += 6;									// Quake lifts it, then lets it fall
+					if (!Collide_TraceWorld (c->out->world, &line, &trace) || trace.startsolid || trace.fraction < 1)
+						continue;
+					if (!Collide_TraceWorld (c->out->world, &box, &trace) || trace.startsolid)
+						continue;
+					memcpy (origin, box.end, sizeof(box.end));
+					// Quake takes away what has no floor within 256.  In Quake II it falls the whole way.
+					box.end[2] -= 65536;
+					if (Collide_TraceWorld (c->out->world, &box, &trace) && trace.fraction < 1 && origin[2] - trace.endpos[2] > 200)
+						origin[2] = trace.endpos[2] + 1;
+					return 1;
+				}
+	return 0;
+}
+
+// 0 for one Quake has nothing like, or that takes turns with one that's there already
+static int PutPickup (const convert_t *c, const entities_t *list, int num, byte *placed, buf_t *out)
+{
+	const entity_t	*e = &list->e[num];
+	float			origin[3];
+	size_t			k;
+	int				i;
+
+	for (k=0 ; k<sizeof(pickups)/sizeof(pickups[0]) ; k++)
+		if (!strcmp (e->classname, pickups[k].name))
+			break;
+	if (k == sizeof(pickups)/sizeof(pickups[0]) || (e->flags & 3) || !Vector (e->origin, origin))
+		return 0;			// 1 and 2 are for one that isn't there yet, or can't be taken
+	if (e->team[0])
+		for (i=0 ; i<num ; i++)
+			if (placed[i] && !strcmp (list->e[i].team, e->team))
+				return 0;
+	if (!FitPickup (c, pickups[k].mins, origin))
+		return 0;
+	placed[num] = 1;
+	PutClass (out, pickups[k].quake, (e->flags & SKILLS) | pickups[k].flags);
+	PutVector (out, "origin", origin);
+	PutPair (out, "target", e->target);
+	PutText (out, "}\n");
+	return 1;
+}
+
+// 0 for what's left out
+static int PutPoint (const entity_t *e, buf_t *out)
+{
+	float	origin[3];
+
+	if (!strncmp (e->classname, "light", 5)
+		&& (!e->classname[5] || !strcmp (e->classname, "light_mine1") || !strcmp (e->classname, "light_mine2")))
+		return 1;			// it's in the lightmaps
+	if (!strcmp (e->classname, "info_player_start") || !strcmp (e->classname, "info_player_deathmatch"))
+	{
+		PutClass (out, e->classname, e->flags & SKILLS);
+		PutPair (out, "origin", e->origin);
+		PutPair (out, "angle", e->angle);
+	}
+	else if (!strcmp (e->classname, "info_player_intermission") && Vector (e->origin, origin))
+	{
+		PutClass (out, "info_intermission", 0);
+		PutVector (out, "origin", origin);
+		PutFacing (out, "mangle", e);
+	}
+	else if (IsCorner (e))
+	{	// for every skill: a train that misses one ends the game
+		Vector (e->origin, origin);
+		PutClass (out, "path_corner", 0);
+		PutVector (out, "origin", origin);
+		PutPair (out, "target", e->target);
+		PutPair (out, "targetname", e->targetname);
+		if (Number (e->wait, 0))
+			PutNumber (out, "wait", Number (e->wait, 0));
+	}
+	else
+		return 0;
+	PutText (out, "}\n");
+	return 1;
+}
+
+static int PutAll (convert_t *c, entities_t *list, byte *placed)
+{
 	buf_t		*out = &c->lumps[O_ENTITIES];
 	q2report_t	*report = &c->out->report;
-	entity_t	e;
-	char		text[96];
-	float		origin[3];
-	int			i, status, model, first = 1, starts = 0;
+	entity_t	*e = list->e;
+	q2use_t		use;
+	char		text[40];
+	int			i, starts = 0;
 
-	while ((status = NextEntity (&at, end, &e)) > 0)
+	snprintf (report->skybox, sizeof(report->skybox), "%.31s", e->sky[0] ? e->sky : "unit1_");
+	snprintf (text, sizeof(text), "q2:%s", report->skybox);
+	PutClass (out, "worldspawn", 0);
+	PutPair (out, "message", e->message);
+	PutPair (out, "_sky", text);		// which Quake's code passes over
+	PutText (out, "}\n");
+	Count (report, e->classname, Q2ENT_USED);
+
+	LinkCorners (list);
+	LinkDoors (c, list);
+	for (i=1, e++ ; i<list->num ; i++, e++)
 	{
-		if (first)
-		{
-			if (strcmp (e.classname, "worldspawn"))
-				return Fail (c, "no worldspawn");
-			snprintf (report->skybox, sizeof(report->skybox), "%.31s", e.sky[0] ? e.sky : "unit1_");
-			snprintf (text, sizeof(text), "q2:%s", report->skybox);
-			PutText (out, "{\n");
-			PutPair (out, "classname", "worldspawn");
-			PutPair (out, "message", e.message);
-			PutPair (out, "_sky", text);		// which Quake's code passes over
-			PutText (out, "}\n");
-			Count (report, e.classname, Q2ENT_USED);
-			first = 0;
-			continue;
-		}
-		if (!strcmp (e.classname, "light") || !strcmp (e.classname, "light_mine1") || !strcmp (e.classname, "light_mine2"))
-		{	// it's in the lightmaps
-			Count (report, e.classname, Q2ENT_USED);
-			continue;
-		}
-		// the same for both games: who starts there, where, and for which skills
-		snprintf (text, sizeof(text), "%i", atoi (e.flags) & 0xf00);
-		if (!strcmp (e.classname, "info_player_start") || !strcmp (e.classname, "info_player_deathmatch"))
-		{
-			PutText (out, "{\n");
-			PutPair (out, "classname", e.classname);
-			PutPair (out, "origin", e.origin);
-			PutPair (out, "angle", e.angle);
-			PutPair (out, "spawnflags", text);
-			PutText (out, "}\n");
-			Count (report, e.classname, Q2ENT_USED);
-			starts++;
-			continue;
-		}
-		for (i=0 ; movers[i] && strcmp (e.classname, movers[i]) ; i++)
-			;
-		model = e.model[0] == '*' ? atoi (e.model + 1) : 0;
-		if (movers[i] && model > 0 && model < c->count[L_MODELS] && PlaceMover (c, &e, model, origin))
-		{
-			PutText (out, "{\n");
-			PutPair (out, "classname", "func_wall");
-			PutPair (out, "spawnflags", text);
-			snprintf (text, sizeof(text), "*%i", model);
-			PutPair (out, "model", text);
-			snprintf (text, sizeof(text), "%g %g %g", origin[0], origin[1], origin[2]);
-			PutPair (out, "origin", text);
-			PutText (out, "}\n");
-			Count (report, e.classname, Q2ENT_STILL);
-			continue;
-		}
-		Count (report, e.classname[0] ? e.classname : "(no name)", Q2ENT_LEFT);
+		if (PutPoint (e, out) || PutPickup (c, list, i, placed, out) || PutTrigger (c, e, out) || PutTeleporter (list, e, out)
+			|| (BrushModel (c, e) && PutMover (c, list, e, out)))
+			use = Q2ENT_USED;
+		else
+			use = BrushModel (c, e) && PutStill (c, list, e, out) ? Q2ENT_STILL : Q2ENT_LEFT;
+		Count (report, e->classname[0] ? e->classname : "(no name)", use);
+		starts += !strcmp (e->classname, "info_player_start") || !strcmp (e->classname, "info_player_deathmatch");
 	}
-	if (status < 0)
-		return Fail (c, "broken entities");
 	if (!starts)
 		return Fail (c, "nowhere for a player to start");
 	Put (out, NULL, 1);
 	return 1;
+}
+
+static int PutEntities (convert_t *c)
+{
+	entities_t	list = {0};
+	byte		*placed = calloc (MAX_ENTITIES, 1);
+	int			ok;
+
+	ok = placed ? ReadEntities (c, &list) && PutAll (c, &list, placed) : Fail (c, "not enough memory");
+	free (placed);
+	free (list.e);
+	free (list.text);
+	return ok;
 }
 
 /*

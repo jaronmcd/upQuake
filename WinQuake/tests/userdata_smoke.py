@@ -148,7 +148,7 @@ def check (exe, driver, packs, quake2, temp, timeout):
 		if quake2:
 			log = play (f"map e1m1\n{WAIT}mapinfo q2:q2dm1\nmapinfo q3:q3dm17\nmap q2:q2dm1\n{WAIT}status\nchangelevel q2:q2dm1\n{WAIT}status\nmap e1m2\n{WAIT}status\n")
 			if exe.stem == "glquake":
-				expect ("q2:q2dm1: Quake II, playable" in log and "stand still: 2 func_plat" in log, "can't play The Edge", log)
+				expect ("q2:q2dm1: Quake II, playable" in log and ", 2 func_plat" in log and "stand still:" not in log, "can't play The Edge", log)
 				expect (log.count ("map:     q2:q2dm1") == 2 and "map:     e1m2" in log, "The Edge didn't start, or didn't end", log)
 			else:
 				expect ("q2:q2dm1: Quake II, unsupported: only glquake" in log, "didn't find The Edge", log)

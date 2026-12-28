@@ -24,7 +24,8 @@ The renderer, the client and the server's own lists all read Quake's maps.
 A Quake II map says the same things in other places, so it's written out
 again as a BSP2: its faces, tree, leafs and visibility, its WAL textures as
 miptexes, its lightmaps as Quake's with the color beside them as a .lit has
-it, and those of its entities that are understood.  Its collision isn't
+it, and those of its entities that Quake's code has a
+like for.  Its collision isn't
 among them: that's the map's own brushes, in world.
 
 What the map asks for is counted on the way, for mapinfo.  Needs neither
@@ -41,8 +42,8 @@ quakedef.h nor a renderer.
 
 typedef enum
 {
-	Q2ENT_USED,				// it does what it did
-	Q2ENT_STILL,			// a mover, solid and drawn where it starts, that doesn't move yet
+	Q2ENT_USED,				// it does what it did, or Quake's nearest to it
+	Q2ENT_STILL,			// a mover, solid and drawn where it starts, that doesn't move
 	Q2ENT_LEFT				// left out
 } q2use_t;
 

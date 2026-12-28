@@ -50,7 +50,7 @@ static void L (int lump, int v) { Bytes (lump, &v, 4); }
 static void W (int lump, int v) { short s = v; Bytes (lump, &s, 2); }
 static void F (int lump, float v) { Bytes (lump, &v, 4); }
 
-static const char	entities[] =
+static const char	*entities =
 	"{\n\"classname\" \"worldspawn\"\n\"message\" \"A room\"\n\"sky\" \"unit9_\"\n}\n"
 	"{ \"classname\" \"info_player_deathmatch\" \"origin\" \"128 128 100\" \"angle\" \"90\" \"spawnflags\" \"1792\" }\n"
 	"{ \"classname\" \"func_plat\" \"model\" \"*1\" }\n"
@@ -92,7 +92,7 @@ static unsigned char *Build (size_t *size)
 	size_t				total = HEADER;
 
 	memset (&r, 0, sizeof(r));
-	Bytes (0, entities, sizeof(entities));
+	Bytes (0, entities, strlen (entities) + 1);
 	for (i=0 ; i<14 ; i++)
 	{
 		for (j=0 ; j<3 ; j++)
@@ -153,11 +153,11 @@ static unsigned char *Build (size_t *size)
 		for (j=0 ; j<6 ; j++)
 			W (8, j < 3 ? 0 : 256);
 		W (8, i == 8 ? 4 : 0); W (8, i == 7 ? 8 : i == 8 ? 3 : 0);
-		W (8, i == 8 ? 0 : 1); W (8, i == 8);
+		W (8, i == 1 ? 1 : i == 5 ? 2 : 0); W (8, i == 8 || i == 1 || i == 5);
 	}
 	for (i=0 ; i<8 ; i++)
 		W (9, i);					// the air's, with the one that isn't drawn; the water's from 4
-	W (10, 0);
+	W (10, 0); W (10, 1); W (10, 2);
 	for (i=0 ; i<2 ; i++)
 	{
 		for (j=0 ; j<6 ; j++)
@@ -166,12 +166,16 @@ static unsigned char *Build (size_t *size)
 		L (13, i ? -1 - 9 : 0); L (13, i ? 9 : 0); L (13, i ? 1 : 9);
 	}
 	L (14, 0); L (14, 6); L (14, 32);
+	L (14, 6); L (14, 1); L (14, 1);		// one wall's, and the floor
+	L (14, 7); L (14, 1); L (14, 1);
 	for (i=0 ; i<6 ; i++)
 	{
 		static const int	sides[6] = {2, 1, 6, 5, 12, 9};
 
 		W (15, sides[i]); W (15, 5);
 	}
+	W (15, 0); W (15, 0);
+	W (15, 8); W (15, 3);
 	L (17, 0); L (17, 0);
 	L (18, 0); L (18, 0);
 	L (3, 9);					// two used, but nine make a row two bytes
@@ -330,12 +334,134 @@ static void CheckRoom (void)
 
 	ents = (const char *)Out (&m, 0, &n);
 	assert (!ents[n-1] && strstr (ents, "\"_sky\" \"q2:unit9_\"") && strstr (ents, "\"message\" \"A room\""));
-	assert (strstr (ents, "\"angle\" \"90\"\n\"spawnflags\" \"1792\""));
+	assert (strstr (ents, "\"spawnflags\" \"1792\"\n\"origin\" \"128 128 100\"\n\"angle\" \"90\""));
 	// down in its shaft: 128 high and a unit wider all round, less a lip of 8
-	assert (strstr (ents, "\"func_wall\"") && strstr (ents, "\"origin\" \"0 0 -122\""));
-	assert (!strstr (ents, "quad") && !strstr (ents, "light"));
+	assert (strstr (ents, "\"func_plat\"\n\"height\" \"122\"\n\"model\" \"*1\"\n\"speed\" \"200\""));
+	assert (strstr (ents, "super_damage") && !strstr (ents, "light"));		// moved in from the corner
 	Quake2_Free (&m);
 	assert (!m.bsp && !m.world);
+}
+
+// The room with other entities, and what becomes of them
+static q2map_t	made;
+
+static const char *Entities (const char *text)
+{
+	static char		all[4096];
+	unsigned char	*data;
+	char			why[160];
+	size_t			size;
+	int				n;
+
+	Quake2_Free (&made);
+	snprintf (all, sizeof(all), "{classname worldspawn }\n{classname info_player_start origin \"128 128 100\" }\n%s", text);
+	entities = all;
+	data = Build (&size);
+	if (!Quake2_Convert (data, size, Load, &r, &made, why, sizeof(why)))
+	{
+		printf ("%s\n", why);
+		assert (0);
+	}
+	free (data);
+	return (const char *)Out (&made, 0, &n);
+}
+
+static int Used (const char *name, q2use_t use)
+{
+	int		i;
+
+	for (i=0 ; i<made.report.numclasses ; i++)
+		if (made.report.classes[i].use == use && !strcmp (made.report.classes[i].name, name))
+			return made.report.classes[i].count;
+	return 0;
+}
+
+#define	TRAIN	"{classname func_train model *1 target a }\n"
+#define	A		"{classname path_corner targetname a target b origin \"10 20 30\" wait 2 }\n"
+#define	B		"{classname path_corner targetname b target a origin \"50 20 30\" }\n"
+
+static void CheckEntities (void)
+{
+	const char	*was = entities, *e;
+	char		text[400];
+	int			i;
+	static const char	*stuck[] = {
+		TRAIN,																// no corner at all
+		TRAIN A,															// one that leads nowhere
+		TRAIN A "{classname path_corner targetname b origin \"1 2 3\" }",	// a last one
+		TRAIN A "{classname path_corner targetname b target a }",			// one that's nowhere
+		TRAIN A "{classname path_corner targetname b target a origin \"1 2 3\" spawnflags 1 }",	// a jump
+		TRAIN A "{classname trigger_relay targetname b target a }" B,		// something else by its name
+		TRAIN A B "{classname trigger_relay killtarget b }",				// one that may go
+	};
+
+	// a train goes round, from corners every skill has
+	e = Entities (TRAIN A "{classname path_corner targetname b target a origin \"1 2 3\" spawnflags 2048 }");
+	assert (Used ("func_train", Q2ENT_USED) == 1 && Used ("path_corner", Q2ENT_USED) == 2);
+	assert (strstr (e, "\"func_train\"\n\"model\" \"*1\"\n\"speed\" \"100\"\n\"target\" \"a\""));
+	assert (strstr (e, "\"wait\" \"2\"") && !strstr (e, "spawnflags"));
+	for (i=0 ; i<(int)(sizeof(stuck)/sizeof(stuck[0])) ; i++)
+	{
+		e = Entities (stuck[i]);
+		assert (Used ("func_train", Q2ENT_STILL) == 1 && strstr (e, "func_wall") && !strstr (e, "func_train"));
+		assert (!i || strstr (e, "\"origin\" \"11 21 31\""));		// at its first, all the same
+	}
+	// named, it waits, unless it's to have started
+	assert (strstr (Entities ("{classname func_train model *1 target a targetname go }" A B), "\"go\""));
+	assert (!strstr (Entities ("{classname func_train model *1 target a targetname go spawnflags 1 }" A B), "\"go\""));
+
+	// Only exact inline model names are precached.
+	e = Entities ("{classname func_button model *1junk }{classname trigger_push model *01 }");
+	assert (Used ("func_button", Q2ENT_LEFT) && Used ("trigger_push", Q2ENT_LEFT));
+
+	// a door's flags: Quake's 8 and 16 are keys
+	e = Entities ("{classname func_door model *1 angle -1 spawnflags 2361 }");
+	assert (Used ("func_door", Q2ENT_USED) == 1 && strstr (e, "\"spawnflags\" \"2337\"") && strstr (e, "\"angle\" \"-1\""));
+	// two in one place are one.  With one of them called from elsewhere, they can't be.
+	assert (Entities ("{classname func_door model *1 }{classname func_door model *1 }") && Used ("func_door", Q2ENT_USED) == 2);
+	assert (Entities ("{classname func_door model *1 }{classname func_door model *1 targetname x }")
+		&& Used ("func_door", Q2ENT_STILL) == 2);
+	e = Entities ("{classname func_door model *1 targetname x }{classname func_door model *1 targetname x }");
+	assert (Used ("func_door", Q2ENT_USED) == 2 && strstr (e, "\"spawnflags\" \"4\""));
+	assert (strstr (Entities ("{classname func_button model *1 target x }"), "\"wait\" \"3\""));
+
+	// triggers, but not those that start off
+	e = Entities ("{classname trigger_multiple model *1 target x }{classname trigger_multiple model *1 spawnflags 4 }"
+		"{classname trigger_hurt model *1 dmg 7 }{classname trigger_hurt model *1 spawnflags 16 dmg 9 }{classname trigger_hurt model *1 spawnflags 1 }"
+		"{classname trigger_push model *1 angles \"-90 0 0\" speed 80 }{classname trigger_push }{classname trigger_relay target x delay 2 }");
+	assert (Used ("trigger_multiple", Q2ENT_USED) == 1 && Used ("trigger_multiple", Q2ENT_LEFT) == 1);
+	assert (Used ("trigger_hurt", Q2ENT_USED) == 2 && Used ("trigger_hurt", Q2ENT_LEFT) == 1);
+	assert (Used ("trigger_push", Q2ENT_USED) == 1 && Used ("trigger_push", Q2ENT_LEFT) == 1);
+	assert (strstr (e, "\"dmg\" \"70\"") && strstr (e, "\"dmg\" \"9\"") && strstr (e, "\"angles\" \"-90 0 0\"") && strstr (e, "\"delay\" \"2\""));
+
+	// a teleporter with somewhere to go, and one without
+	e = Entities ("{classname misc_teleporter target t origin \"100 100 90\" }{classname misc_teleporter target u origin \"1 2 3\" }"
+		"{classname misc_teleporter_dest targetname t origin \"50 60 90\" angle 45 angles \"nan 3 4\" }");
+	assert (Used ("misc_teleporter", Q2ENT_USED) == 1 && Used ("misc_teleporter", Q2ENT_LEFT) == 1);
+	assert (strstr (e, "\"trigger_teleport\"\n\"target\" \"t\"\n\"origin\" \"100 100 106\""));
+	assert (strstr (e, "\"angles\" \"0 45 0\"\n\"origin\" \"50 60 73\""));
+
+	// pickups: by corner or middle, in from a wall, one of those that take turns, none that Quake hasn't
+	e = Entities ("{classname ammo_bullets origin \"100 100 90\" }{classname weapon_railgun origin \"100 100 90\" team x }"
+		"{classname weapon_bfg origin \"100 100 90\" team x }{classname item_health origin \"100 100 90\" spawnflags 2048 }"
+		"{classname item_armor_shard origin \"100 100 90\" }{classname weapon_chaingun origin \"8 100 90\" }");
+	assert (strstr (e, "\"item_spikes\"\n\"origin\" \"84 84 75\""));
+	assert (strstr (e, "\"weapon_lightning\"\n\"origin\" \"100 100 75\"") && Used ("weapon_bfg", Q2ENT_LEFT) == 1);
+	assert (strstr (e, "\"item_health\"\n\"spawnflags\" \"2049\"") && Used ("item_armor_shard", Q2ENT_LEFT) == 1);
+	assert (strstr (e, "\"weapon_supernailgun\"\n\"origin\" \"16 "));
+	// further down than Quake looks for a floor
+	assert (strstr (Entities ("{classname ammo_shells origin \"100 100 250\" }"), "\"84 84 1.0"));
+	e = Entities ("{classname item_quad origin \"100 100 -60\" }{classname item_health_mega origin \"nan 1 2\" }");
+	assert (Used ("item_quad", Q2ENT_LEFT) == 1 && Used ("item_health_mega", Q2ENT_LEFT) == 1);
+
+	e = Entities ("{classname info_player_intermission origin \"1 2 3\" angles \"25 72 0\" }");
+	assert (strstr (e, "\"info_intermission\"\n\"origin\" \"1 2 3\"\n\"mangle\" \"25 72 0\""));
+	// whatever else has one of Quake's names isn't Quake's
+	snprintf (text, sizeof(text), "{classname item_key1 origin \"100 100 90\" }{classname monster_ogre }{classname func_illusionary model *1 }");
+	e = Entities (text);
+	assert (!strstr (e, "key1") && !strstr (e, "ogre") && !strstr (e, "illusionary"));
+	Quake2_Free (&made);
+	entities = was;
 }
 
 static void Refused (const char *says, const char *from, const char *to)
@@ -416,6 +542,7 @@ static void CheckDamage (void)
 int main (void)
 {
 	CheckRoom ();
+	CheckEntities ();
 	Refused ("nowhere for a player to start", "info_player_deathmatch", "info_player_something_");
 	Refused ("no worldspawn", "worldspawn", "worldspoon");
 	Refused ("broken entities", "{\n\"classname\"", "x\n\"classname\"");

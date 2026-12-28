@@ -41,7 +41,8 @@ are present, upQuake starts with the original game data. Point `-basedir` at
 launcher opens. Add the folder a game is installed in by typing its path or
 dropping it on the window. The launcher also finds Quake II and Quake III
 Arena and lists their maps, which it can't start yet. From the console,
-`glquake` can walk around some Quake II maps: try `map q2:q2dm1`.
+`glquake` can play some Quake II maps alone, with Quake's weapons and rules:
+try `map q2:q2dm1`.
 
 ## Settings and saves
 
