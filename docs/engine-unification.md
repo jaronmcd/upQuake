@@ -1,153 +1,230 @@
 # One upQuake engine for three games
 
-**Proposed roadmap.** Make Quake, Quake II and Quake III Arena playable locally
-from one installation of upQuake. Let players choose a game, then a map and
-rules. Keep existing Quake gameplay and networking working throughout.
-Defer new networking features until all three games meet the local play targets.
-
-The first playable milestone is **a Quake 1 bot match on Quake II's The Edge
-(`q2dm1`)** using the player's own game files. It exercises loading, rendering,
-collision, game rules and navigation together. A successful flythrough only
-proves the rendering part.
+**Proposed roadmap for local play.** Choose a game, map and rules from one
+installation of upQuake. Preserve the existing Quake 1 experience throughout.
+The first playable milestone is **a complete Quake 1 bot match on The Edge
+(`q2dm1`)** using the player's own Quake and Quake II data.
 
 ## What counts as support
 
-| Mode | Data the player supplies | Local play target |
+| Mode | Required data | Local play target |
 | --- | --- | --- |
 | Quake 1 | Original or 2021 Quake data | Preserve campaigns, mission packs, mods, demos, saves and bot matches |
-| Quake 1 rules on other maps | Quake 1 plus the source map and its dependencies | Quake 1 movement, weapons and bots on supported Q2 and Q3 arenas |
-| Quake II | Original `baseq2` | Base campaign with Q2 movement, weapons, enemies, objectives, unit transitions and saves |
-| Quake III Arena | Original `baseq3` | Local arena matches with Q3 movement, weapons, items, bots, scoring and tier progression |
+| Q1 rules on other maps | Q1 plus the source map and its dependencies | Q1 movement, weapons and upQuake bots on supported Q2 and Q3 arenas |
+| Quake II | Original `baseq2` alone | Base campaign with Q2 movement, weapons, enemies, objectives, unit transitions and saves |
+| Quake III Arena | Original `baseq3` alone | Arena matches with Q3 movement, weapons, items, bots, scoring and tier progression |
 
-Target the original PC releases of Q2 and Q3 first. Track the Q2 rerelease,
-expansions, third-party game modules and additional rules combinations
-separately. Keep Q1 working in software, classic GL and enhanced GL. Bring
-up Q2 and Q3 in OpenGL first. Report unsupported renderer combinations in
-the menu before starting a session.
+Keep Q1 working in software, classic GL and enhanced GL. Target OpenGL first
+for foreign maps and native Q2 and Q3. Explain unsupported combinations
+before starting a session. Track the Q2 rerelease, expansions, third-party
+game modules and additional rules combinations separately.
 
 ## Engine boundaries
 
-| Shared by the three games | Owned by each game or format |
+Choose the map reader and the game rules independently. For example, The
+Edge under Q1 rules uses Q2 geometry and collision with Q1 player dimensions,
+physics and weapons. Translate the map's entities explicitly for this mode.
+Native Q2 receives its original entities.
+
+| Shared engine services | Game or format responsibilities |
 | --- | --- |
-| SDL, input, audio output, timing, console and launcher | Startup data, controls, HUD, game settings and save format |
-| Asset lookup, validation and resource lifetime | Archive readers, image and model formats, material definitions |
+| SDL, input, audio output, timing and launcher | Startup assets, HUD, controls, settings and saves |
+| Asset lookup, validation and lifetime | Archive readers, palettes, models and materials |
 | Scene submission, lighting, shadows and graphics settings | Geometry decoding, authored lighting, animation and surface behavior |
-| Queries for visibility, contents, point and swept-box traces | Q1 hulls, Q2 brush and area queries, Q3 brush and curved surface collision |
-| Local session lifecycle and event delivery | Entity spawning, simulation timing, movement, weapons, AI and game state |
+| Visibility, contents, ray and swept-box queries | Q1 hulls, Q2 brushes and area portals, Q3 brushes and curved surfaces |
+| Local session lifecycle and event delivery | Spawning, simulation timing, movement, weapons, AI and game state |
 
-Keep the **map format** independent of the **rules**. A Q2 arena running Q1
-rules uses Q2 geometry and collision, Q1 player dimensions and physics, and
-an explicit entity translation table. Native Q2 play reads the original
-entities. Never rewrite the player's BSP or reduce every world to Q1
-clipnodes. Keep game-specific data available behind the shared queries.
+Preserve Q1's existing QuakeC path. Prototype a separate source-built shared
+library for each native game that needs one, starting with Q2. Give each
+library a small, versioned C interface with explicit ownership of memory,
+callbacks and handles. Hide internal symbols to avoid collisions. Load only
+reviewed modules shipped with upQuake. Verify the interface and packaging
+on all three platforms before committing both games to it.
 
-## 1. Establish the baseline and identify maps
+## 1. Build one map inspector and a regression suite
 
-**First change.** Add a small, renderer-independent map inspector to the
-[common build](../WinQuake/Makefile). Detect the format from the header,
-validate the section directory against the file length and return the
-entity text range without loading textures or starting a server.
+**First change.** Extract the checks in
+[BotSV_MapEntityRange](../WinQuake/sv_botglue.c#L571) into a reader in the
+[common build](../WinQuake/Makefile). Accept bounded reads relative to the
+map's start, including inside archives. Read enough bytes for the detected
+format. Validate the section directory against the map length and return
+the format and entity text range without starting a server or renderer.
 
 | Reader | Accepted header | Reference |
 | --- | --- | --- |
 | Q1 | Version 29, `BSP2`, `2PSB` | [upQuake BSP definitions](../WinQuake/bspfile.h) |
-| Q2 | `IBSP` version 38 | [id's Q2 file formats](https://github.com/id-Software/Quake-2/blob/master/qcommon/qfiles.h#L202) |
-| Q3 | `IBSP` version 46 | [id's Q3 file formats](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/qfiles.h#L290) |
+| Q2 | `IBSP` version 38 | [Q2 file formats](https://github.com/id-Software/Quake-2/blob/master/qcommon/qfiles.h#L202) |
+| Q3 | `IBSP` version 46 | [Q3 file formats](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/qfiles.h#L290) |
 
-Use generated headers to test truncation, invalid lengths, overflow, unknown
-versions and a BSP at a nonzero archive offset. Compare the Q1 results with
-[bot map inspection](../WinQuake/sv_botglue.c) and both existing loaders
-([software](../WinQuake/model.c), [GL](../WinQuake/gl_model.c)). Only route
-playable formats to a loader. Keep Q1's automatic protocol selection intact.
+- Use the inspector in both [bot map discovery paths](../WinQuake/bots/BotBridge.cpp#L1471).
+  Give the menu separate results for recognized, playable, unsupported and
+  malformed maps. Check translated spawn eligibility before offering a match.
+- Route menu and console map requests through the inspector before
+  [disconnecting or tearing down the current map](../WinQuake/host_cmd.c#L397).
+  Cover level changes, restarts and save loading too. Check the renderer,
+  available data and rules before committing the switch. Extend these checks
+  with required map features as each format becomes playable.
+  Handle unsupported versions in both [software](../WinQuake/model.c#L1361)
+  and [GL](../WinQuake/gl_model.c#L1526) loaders without exiting the program.
+- Add a CI job for generated fixtures on ordinary changes. Cover all five
+  headers, short reads, invalid ranges, integer overflow, unknown versions
+  and a map at a nonzero archive offset. Keep these tests independent of
+  retail data. Extend this job with collision and translation fixtures later.
 
-**Pass when** both builds identify all five variants, unsupported maps return
-a useful error, and [smoke tests](../WinQuake/smoke.py), demo playback and
-bot navigation still work. Save representative screenshots, load times,
-peak memory and frame times from the current Q1 build for later comparison.
+**Pass when** the menu and both builds agree on format, a rejected map
+leaves a running game playable, and Q1 [smoke tests](../WinQuake/smoke.py),
+demo playback and bot navigation still work. Record representative Q1
+screenshots, loading times, peak memory and frame times before changing rendering.
 
-## 2. Separate installations and session startup
+## 2. Isolate game data and restart on rules changes
 
-- Extend [file lookup](../WinQuake/common.c) with independent roots for
-  `id1`, `baseq2` and `baseq3`. Preserve Q1's `-basedir`, `-game`, mod
-  precedence and rerelease discovery. Add Q2 PAK and Q3 PK3 lookup with
-  bounded reads, normalized paths and limits on decompressed size.
-- Select the game before [host startup](../WinQuake/host.c) requests
-  `gfx.wad`, the palette, colormap or `quake.rc`. Separate the shared menu
-  from these Q1 dependencies. In mixed play, only map assets come from the
-  foreign root. Load game code and configuration from the chosen rules.
-- Keep saves, configs, profiles and caches separate. Key navigation by game,
-  map content, rules and movement version. Clear cached assets, audio, bots
-  and simulation state between sessions.
+- Treat installation roots as read-only inputs. Write configs, saves, demos,
+  profiles and caches under a per-user upQuake directory separated by game
+  and mod. Audit [configuration writes](../WinQuake/host.c#L268) and other
+  users of `com_gamedir`. Import existing Q1 settings and saves only when
+  the destination is empty. Leave the originals intact. Preserve `-basedir`,
+  `-game`, mod precedence and rerelease discovery.
+- Extend [file lookup](../WinQuake/common.c) for Q2 PAK and Q3 PK3. Replace
+  the fatal 2,048-entry PAK limit with bounded allocation after validating
+  the directory. Test up to [Q2's 4,096 entries](https://github.com/id-Software/Quake-2/blob/master/qcommon/qfiles.h#L44)
+  and clean rejection beyond supported limits. Normalize paths and bound
+  decompression. Keep foreign lookups separate from Q1 registration checks.
+- Give the launcher its own redistributable font and minimal artwork. Select
+  the game before [startup](../WinQuake/host.c#L960) requests Q1's `gfx.wad`,
+  palette, colormap or `quake.rc`. Extend [Host_RestartIn](../WinQuake/host_cmd.c#L62)
+  to relaunch with the selected rules, data roots and validated map choice.
+- When only the map source changes, stay in process. Mount foreign assets
+  for that map only. Retain Q1 code, configs and model palette alongside the
+  Q2 palette used for WAL textures. Release map resources on transition.
 
-**Pass when** each root can be indexed on its own, identically named assets
-stay separate, and switching back to Q1 restores the original appearance,
-bindings and saves. Missing data should identify the required game.
+**Pass when** the launcher works without Q1 installed, read-only roots remain
+unchanged after a session, and identical asset names resolve to the intended
+game. Verify Q1 settings and saves survive a round trip through another game.
 
-## 3. Play The Edge under Q1 rules
+## 3. Prove collision without a renderer
 
-1. Decode Q2 faces, texture coordinates, WAL images, RGB lightmaps, inline
-   models and visibility. Render an authored-lighting reference view before
-   adding enhanced lighting. Check water boundaries and animated surfaces.
-2. Implement [Q2 brush traces](https://github.com/id-Software/Quake-2/blob/master/qcommon/cmodel.c)
-   behind the same queries used by [server movement](../WinQuake/world.c),
-   projectiles and bots. Test stairs, ceilings, underwater contents, moving
-   brushes, corners and sight lines. Account for doors that change area visibility.
-3. Adapt [server startup](../WinQuake/sv_main.c) to translate spawns,
-   pickups, lifts, doors and teleporters before Q1 QuakeC spawns entities.
-   Preserve target links and inline model indices. Document substitutions
-   for unmatched weapons. Report unsupported entities and block play if a
-   required route or spawn is missing.
-4. Generate [bot navigation](../WinQuake/bots/QuakeBotRoster.cpp) from the
-   active world. Check routes with the Q1 player hull. Flag unreachable
-   items for a map-specific adjustment instead of changing global physics.
+Build a headless test executable and generated Q2 rooms before drawing The
+Edge. Include a minimal Q3 brush and patch case now to test the interface.
 
-**Pass when** a player and bots can spawn, fight, reach the major pickups,
-enter and leave water, respawn, finish a frag-limit match and return to a
-Q1 map. Repeat on a second arena to expose assumptions specific to The Edge.
+### One world, independent queries
 
-## 4. Play Q3 arenas under Q1 rules
+- Preserve Q1 trace results as a baseline. Share immutable map collision
+  data between [server movement](../WinQuake/world.c) and the
+  [bot workers](../WinQuake/bots/BotBridge.cpp#L478) that currently use
+  copies of Q1 hulls. Supply moving brush transforms and area states as
+  snapshots. Keep each world and its snapshots alive until outstanding
+  queries finish. Discard stale worker results after map changes.
+- Give each trace its own working storage, including visited brushes and
+  patches. Remove writes to shared trace state when adapting
+  [Q2 collision](https://github.com/id-Software/Quake-2/blob/master/qcommon/cmodel.c#L1115)
+  and [Q3 collision](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/cm_trace.c#L235).
+- Audit direct hull, leaf and node access throughout the client. Exercise
+  chase and spectator cameras, particles, marks, litter, ragdolls, liquids,
+  lighting and [sound occlusion](../WinQuake/snd_world.c). Compare an optional
+  Q2 hull-zero adapter against native point queries before using it. Q3
+  [point contents](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/cm_test.c#L214)
+  must test the brushes containing the point.
 
-Add indexed triangle surfaces, curved patches, lightmaps, light grids and
-visibility clusters. Support the material stages needed by the test maps,
-including sky, transparency, scrolling and emissive surfaces. List missing
-stages in diagnostics. Match curved rendering to [patch collision](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/cm_patch.c).
+### Contents and trace policy
 
-Start with `q3dm17` for jump pads, airborne navigation, void deaths and
-respawns. Verify each launch reaches the intended landing with Q1 physics.
-Use `q3dm6` for indoor visibility, multi-level routes and curved surfaces.
-Add directed jump links to navigation and verify bots can recover after
-missing a landing.
+Keep the source contents bits and choose a mask for each query. Specify these
+cases in fixtures before mapping results to Q1 contents and movement flags.
 
-**Pass when** both maps support complete local matches and a Q1 → Q2 → Q3
-→ Q1 map rotation under Q1 rules leaves no stale materials, lights or routes.
+| Feature | Required checks |
+| --- | --- |
+| Solid, window and grate | Test player, camera, projectile, sight and sound independently |
+| Player clip and monster clip | Use the actor's collision mask. A bot controlling a player uses the player mask |
+| Water, slime and lava | Check entry, exit, depth, damage, camera tint and sound |
+| Ladder | Identify required climbs. Provide a tested Q1 route or mark the map unsupported |
+| Doors, lifts and rotating brushes | Test transformed traces, moving bounds and area visibility. Q1's [rotation code](../WinQuake/world.c#L764) is conditional |
 
-## 5. Run the original games locally
+**Pass when** serial and concurrent runs agree on hit fraction, endpoint,
+normal, contents and start/all-solid flags for the same inputs. Include
+stairs, corners, liquid boundaries, moving brushes and a map switch with
+workers active. Check known expected results as well as agreement between
+consumers. Run a thread sanitizer build where supported.
 
-Route each session through game-specific initialization, input, simulation,
-scene and sound output, and shutdown. Keep Q1's QuakeC path. Use an in-memory
-handoff for local Q2 and Q3 game state. Preserve each game's tick timing and
-events without designing a shared wire protocol.
+## 4. Play The Edge under Q1 rules
 
-### Quake II
+1. Inventory `q2dm1` and a second arena, initially `q2dm2`, from a local
+   installation. Report contents, entity classes, flags, movers and missing
+   assets. Resolve unsupported required features before enabling each map.
+2. Decode faces, WAL textures, RGB lightmaps, inline models, visibility and
+   area portals. Verify authored lighting, animated surfaces and water
+   boundaries before applying enhanced lighting.
+3. Translate entities through an allowlist before [QuakeC dispatch](../WinQuake/pr_edict.c#L1026).
+   Define keys, flags, origin adjustments, bounds, target links and inline
+   model references per class. Include worldspawn, starts, pickups, movers,
+   triggers and teleporters. Never dispatch by a matching foreign classname
+   alone. Report skipped decorations and reject missing required behavior.
+4. Test centered [Q2 pickups](https://github.com/id-Software/Quake-2/blob/master/game/g_items.c#L862)
+   against the active Q1 game code. Verify placement near walls and after
+   dropping to the floor. Use the [bundled QuakeWorld code](../qw-qc/items.qc#L298)
+   as a reference and verify actual pickup bounds in play. Document weapon substitutions.
+5. Generate [bot routes](../WinQuake/bots/QuakeBotRoster.cpp) with Q1 player
+   dimensions. Namespace [prebuilt navigation files](../WinQuake/bots/QuakeBotNavigation.cpp#L240)
+   by source game and rules, retaining the legacy path for Q1 maps. Preserve
+   the existing BSP, graph and movement hashes for learned routes. Include
+   the translation revision when it changes traversal.
 
-Integrate the original [game interface](https://github.com/id-Software/Quake-2/blob/master/game/g_main.c#L104)
-with Q2 movement, MD2 animation, effects, sounds, inventory and HUD. Start
-with `base1`. Exercise enemy AI, objectives, keys, moving machinery, death,
-save and reload. Then verify transitions between maps in a unit, revisits
-and campaign completion. Keep Q2 saves versioned and separate from Q1.
+**Pass when** a player and bots can fight, reach major items, use lifts,
+enter and leave water, respawn and finish a frag-limit match on both maps.
+Verify a return to Q1 restores its palette, sounds and navigation. Keep
+mixed matches local and preserve ordinary Q1 sessions.
 
-### Quake III Arena
+## 5. Run native Quake II
 
-Integrate the [game](https://github.com/id-Software/Quake-III-Arena/blob/master/code/game/g_main.c#L186)
-and [client game](https://github.com/id-Software/Quake-III-Arena/blob/master/code/cgame/cg_main.c#L41)
-interfaces using reviewed source builds. Add MD3 attachments and animation,
-Q3 movement and weapon timing, item rules, scoreboards, bot navigation and
-match progression. Exercise free-for-all first, then tournament, team play
-and capture the flag. Verify bot matches, overtime and saved tier progress.
+Reuse the Q2 renderer and collision tests. Connect the original
+[game interface](https://github.com/id-Software/Quake-2/blob/master/game/g_main.c#L104)
+to local input, simulation, scene and sound output. Start with `base1`.
+Verify Q2 movement, enemy AI, MD2 animation, weapon timing, effects,
+inventory, objectives, keys, HUD and death.
 
-**Pass when** each game starts with only its own data installed and completes
-its local play tests. Check that switching games resets all game-specific
-state. Keep a per-map list of verified features and outstanding issues.
+Use versioned, explicitly sized save fields and stable identifiers for
+callbacks and monster moves. Replace the original
+[binary-relative offsets](https://github.com/id-Software/Quake-2/blob/master/game/g_save.c#L253).
+Test a save made with an active mover and a thinking monster across rebuilds.
+Report missing identifiers or incompatible versions before replacing live state.
+
+**Pass when** a packaged build runs from `baseq2` alone, loads a compatible
+save from another build, handles unit transitions and revisits, and completes
+the base campaign. Record outstanding issues per map.
+
+## 6. Play Q3 arenas under Q1 rules
+
+Load indexed triangles, curved patches, visibility clusters, lightmaps and
+light grids. Support sky, transparency, scrolling and emissive materials used
+by the test maps. Report missing shader stages. Compare the drawn curves
+against [patch collision](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/cm_patch.c).
+
+Start with `q3dm17`. Resolve each [jump pad's target](https://github.com/id-Software/Quake-III-Arena/blob/master/code/game/g_trigger.c#L148)
+and compute the required launch velocity under Q1 gravity. Translate direction
+and speed using the active Q1 trigger semantics. Check the actual landing,
+including off-center starts. Add directed jump links for upQuake bots, then
+test missed launches, void deaths and respawns. Use `q3dm6` for indoor
+visibility, multi-level routes and curved surfaces.
+
+**Pass when** both maps support complete local matches. Rotate Q1 → Q2 → Q3
+→ Q1 maps under Q1 rules in one process without stale assets, lighting,
+collision, trigger state or routes.
+
+## 7. Run native Quake III Arena
+
+Integrate the [game](https://github.com/id-Software/Quake-III-Arena/blob/master/code/game/g_main.c#L186),
+[client game](https://github.com/id-Software/Quake-III-Arena/blob/master/code/cgame/cg_main.c#L41)
+and UI through reviewed source builds. Audit all native calls and callbacks
+for pointer truncation. Use pointer-sized values for native addresses and
+explicit widths for serialized fields. Test 64-bit argument round trips.
+
+Add MD3 attachments and animation, Q3 movement, weapon timing, item rules,
+scoreboards and tier progression. Use Q3 botlib and its
+[Area Awareness System files](https://github.com/id-Software/Quake-III-Arena/blob/master/code/botlib/be_aas_file.c#L334)
+for native bots. Reserve upQuake navigation for Q1 rules. Report missing
+or incompatible `.aas` files before offering a bot match.
+
+**Pass when** a packaged build starts with `baseq3` alone. Complete local
+free-for-all, tournament, team and capture-the-flag matches. Test overtime,
+bot objectives, saved tier progress and returning to the launcher.
 
 ## Bring graphics improvements back to Q1 throughout
 
@@ -165,16 +242,15 @@ Use [lighting checks](../WinQuake/tests/lighting_smoke.py) and the
 frame time, memory and load time. Keep decorative geometry separate from
 gameplay collision and preserve the original look with enhancements off.
 
-## When to resume networking
+## Release checks
 
 - Verify Q1 regressions, both mixed-map milestones and native Q2 and Q3
-  local play on Linux, Windows and macOS. Check dedicated Q1 startup and
-  existing client compatibility. Record renderer limitations.
-- Run generated fixtures in CI. Use local game installations for commercial
-  map tests. Keep retail data out of source and release archives. For each
-  source port, record the upstream revision, files, license and dependencies.
-  Follow [contribution and release checks](../CONTRIBUTING.md).
-- Once all three games meet the local targets, review the plan on the
-  `networking-improvements` branch against the actual game interfaces.
-  Decide separately which original network protocols to support and test
-  each against independent clients and servers before claiming compatibility.
+  local play on Linux, Windows and macOS. Test each game independently,
+  then with all three installed. Record renderer limitations.
+- Run generated fixtures in CI. Use player-supplied installations for retail
+  map tests. Keep commercial data out of source and release archives.
+- Record the upstream revision, files, licenses and dependencies for each
+  port. Extend [packaging](../.github/package-build.py) to include the
+  required modules, runtime dependencies, notices and corresponding source.
+  Launch each game from the extracted package and rebuild from its source.
+  Follow the [contribution and release checks](../CONTRIBUTING.md).

@@ -4,11 +4,12 @@ Keep the original maps, models, sounds, palette and combat rhythm recognizable. 
 
 ## Current priority
 
-Follow the [engine unification plan](engine-unification.md) to support Quake,
-Quake II and Quake III Arena. Start with map detection and a Quake 1 regression
-suite. The first playable target is a local Quake 1 bot match on a Quake II
-map. Evaluate graphics improvements on original Quake maps throughout.
-Defer new networking work until the [unification checks](engine-unification.md#when-to-resume-networking) pass.
+Follow the [engine unification plan](engine-unification.md) for local play
+across Quake, Quake II and Quake III Arena. Start with a shared map inspector,
+isolated game data and collision tests that run without a renderer. The first
+playable target is a Quake 1 bot match on The Edge. Complete native Quake II
+before bringing up Quake III arenas. Evaluate graphics improvements on
+original Quake maps throughout.
 
 ## 1. Environmental interaction
 
