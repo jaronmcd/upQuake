@@ -2,6 +2,14 @@
 
 Keep the original maps, models, sounds, palette and combat rhythm recognizable. Give players control over presentation. Keep classic rendering available and leave the default controls familiar. No airborne dust, extra camera shake or effects that compete with a target.
 
+## Current priority
+
+Follow the [engine unification plan](engine-unification.md) to support Quake,
+Quake II and Quake III Arena. Start with map detection and a Quake 1 regression
+suite. The first playable target is a local Quake 1 bot match on a Quake II
+map. Evaluate graphics improvements on original Quake maps throughout.
+Defer new networking work until the [unification checks](engine-unification.md#when-to-resume-networking) pass.
+
 ## 1. Environmental interaction
 
 Begin with [explosions scattering loose shells and nails](environmental-interaction.md). Then connect litter to water, bodies, footsteps, doors and lifts. The detailed plan includes budgets, test scenes and the order for each change. Reuse those interactions in the later work below.
@@ -55,7 +63,7 @@ Build on the first milestone. Check existing responses before adding another eff
 - Try subtle head or torso tracking only for monsters already responding to a known disturbance. Preserve attack poses, QuakeC decisions and the information available to the player.
 - Check lightning and rocket light on water and existing particles. If a response is missing, try a brief local change to an existing surface or particle. Never add dust, a smoke trail, a new flash or a screen overlay for this.
 
-## Suggested release order
+## Suggested order for the presentation changes above
 
 1. Ship the litter reaction alone after the combat and performance checks in the environmental plan.
 2. Use the same test rooms to review water, corpse and doorway audio interactions. Start UI scaling independently.
