@@ -288,8 +288,8 @@ gameplay on `e1m1`. Add Q3 gameplay to arenas before either campaign.
 
 **First part done:** Q2 gameplay on Q2 maps in `glquake`, chosen with
 `gameplay` or in the Bot Match menu. Authentic is the default. Bots keep Q1
-movement and weapons. Still missing are the BFG10K, power armor, the rebreather,
-held powerups, saves, Q2 player models and Q2 gameplay on Q1 maps.
+movement and weapons. It has all of Q2's weapons, held powerups, power armor,
+player models and saves. Still missing is Q2 gameplay on Q1 maps.
 [The console guide](console.md#quake-iis-gameplay) lists the limits.
 
 It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)

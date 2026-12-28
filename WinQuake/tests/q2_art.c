@@ -123,6 +123,47 @@ static int ReadModel (const byte *data, int length)
 	return out;
 }
 
+static int ReadJoined (const byte *data, int length)
+{
+	static const byte	skin[8*4];
+	static const float	none[3];
+	q2part_t	parts[2] = {{data, length, skin, 8, 4}, {data, length, skin, 4, 8}};
+	int			out = 0;
+
+	free (Q2Art_Join (parts, 2, none, 0, &out));
+	return out;
+}
+
+static byte *SpritePicture (const char *name, int *width, int *height)
+{
+	byte	*p;
+
+	if (strncmp (name, "sprites/s_", 10))
+		return NULL;
+	*width = name[10] == 'a' ? 2 : 3;
+	*height = 2;
+	p = malloc (6);
+	memset (p, name[10], 6);
+	return p;
+}
+
+static void MakeSprite (void)
+{
+	size = 0;
+	memset (file, 0, sizeof(file));
+	L ('I' | 'D'<<8 | 'S'<<16 | '2'<<24); L (2); L (2);
+	L (2); L (2); L (1); L (1); strcpy ((char *)file + size, "sprites/s_a.pcx"); size += 64;
+	L (3); L (2); L (2); L (0); strcpy ((char *)file + size, "sprites/s_b.pcx"); size += 64;
+}
+
+static int ReadSprite (const byte *data, int length)
+{
+	int		out = 0;
+
+	free (Q2Art_Sprite (data, length, SpritePicture, &out));
+	return out;
+}
+
 static int CheckFiles (int count, char **names)
 {
 	int		i, bad = 0;
@@ -192,6 +233,32 @@ int main (int argc, char **argv)
 	}
 	free (m);
 	Broken (ReadModel);
+
+	{	// two of it: twice the corners, the second's on its own half of the skin
+		static const byte	other[4*8] = {5};
+		q2part_t	parts[2] = {{file, size, skin, 8, 4}, {file, size, other, 4, 8}};
+
+		m = Q2Art_Join (parts, 2, offset, 0, &length);
+		assert (m && GetL (m + 52) == 12 && GetL (m + 56) == 8);
+		assert (GetL (m + 60) == 10 && GetL (m + 64) == 4 && GetL (m + 68) == 2);
+		assert (length == 84 + 4 + 96 + 10*12 + 4*16 + 2*(4 + 24 + 10*4));
+		assert (m[88] == 3 && m[88 + 8] == 5);
+		assert (GetL (m + 184 + 12 + 4) == 10*8/64 && GetL (m + 184 + 6*12 + 4) == 8 + 10*4/64);
+		assert (GetL (m + 304 + 2*16 + 4) == 5);
+		verts = m + 304 + 64 + 28;
+		assert (!memcmp (verts, verts + 5*4, 5*4));
+		free (m);
+		Broken (ReadJoined);
+	}
+
+	MakeSprite ();
+	m = Q2Art_Sprite (file, size, SpritePicture, &length);
+	assert (m && !memcmp (m, "IDSP", 4) && GetL (m + 16) == 3 && GetL (m + 20) == 2 && GetL (m + 24) == 2);
+	assert (length == 36 + 20 + 4 + 20 + 6);
+	assert (GetL (m + 40) == -1 && GetL (m + 44) == 1 && GetL (m + 48) == 2 && m[56] == 'a');
+	assert (GetL (m + 64) == -2 && GetL (m + 68) == 2 && m[80] == 'b');
+	free (m);
+	Broken (ReadSprite);
 	printf ("Quake II art: passed\n");
 	return 0;
 }

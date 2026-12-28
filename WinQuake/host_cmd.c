@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1169,6 +1169,7 @@ LOAD / SAVE GAME
 */
 
 #define	SAVEGAME_VERSION	5
+#define	SAVEGAME_QUAKE2		6		// that, with a part on Quake II's gameplay
 
 /*
 ===============
@@ -1229,9 +1230,10 @@ void Host_Savegame_f (void)
 		Con_Printf ("Can't save multiplayer games.\n");
 		return;
 	}
-	if (sv_gameplay != GAMEPLAY_QUAKE)
-	{
-		Con_Printf ("Can't save with Quake II's gameplay yet. \"gameplay quake\" and a new game can.\n");
+
+	if (!svs.clients[0].spawned && !sv.loadgame)
+	{	// there's no player to save, unless a saved game has just put them back
+		Con_Printf ("Can't save before the game has begun.\n");
 		return;
 	}
 
@@ -1267,7 +1269,7 @@ void Host_Savegame_f (void)
 		return;
 	}
 	
-	fprintf (f, "%i\n", SAVEGAME_VERSION);
+	fprintf (f, "%i\n", sv_gameplay == GAMEPLAY_QUAKE2 ? SAVEGAME_QUAKE2 : SAVEGAME_VERSION);
 	Host_SavegameComment (comment);
 	fprintf (f, "%s\n", comment);
 	for (i=0 ; i<NUM_SPAWN_PARMS ; i++)
@@ -1275,6 +1277,8 @@ void Host_Savegame_f (void)
 	fprintf (f, "%d\n", current_skill);
 	fprintf (f, "%s\n", sv.name);
 	fprintf (f, "%f\n",sv.time);
+	if (sv_gameplay == GAMEPLAY_QUAKE2)
+		SV_Q2WriteSave (f);
 
 // write the light styles
 
@@ -1341,7 +1345,7 @@ void Host_Loadgame_f (void)
 	}
 
 	fscanf (f, "%i\n", &version);
-	if (version != SAVEGAME_VERSION)
+	if (version != SAVEGAME_VERSION && version != SAVEGAME_QUAKE2)
 	{
 		fclose (f);
 		Con_Printf ("Savegame is version %i, not %i\n", version, SAVEGAME_VERSION);
@@ -1355,9 +1359,19 @@ void Host_Loadgame_f (void)
 	mapname[0] = 0;
 	fscanf (f, "%63s\n",mapname);
 	fscanf (f, "%f\n",&time);
-	if (!Host_MapReady (mapname))
+	if (version == SAVEGAME_QUAKE2 && !SV_Q2ReadSave (f, str, sizeof(str)))
 	{
 		fclose (f);
+		SCR_EndLoadingPlaque ();	// the menu puts it up before it asks
+		Con_Printf ("Can't load it: %s.\n", str);
+		return;
+	}
+	// looking for the map is what finds Quake II's files, so it's first
+	if (!Host_MapReady (mapname) || (version == SAVEGAME_QUAKE2 && !Gameplay_HaveQuake2 ()))
+	{
+		fclose (f);
+		SCR_EndLoadingPlaque ();
+		SV_Q2DropSave ();
 		return;
 	}
 	cls.demonum = -1;		// stop demo loop in case this fails
@@ -1376,13 +1390,14 @@ void Host_Loadgame_f (void)
 #ifdef QUAKE2
 	SV_SpawnServer (mapname, NULL);
 #else
-	Gameplay_ForceQuake (true);		// it's what was saved
+	Gameplay_Force (version == SAVEGAME_QUAKE2 ? GAMEPLAY_QUAKE2 : GAMEPLAY_QUAKE);		// it's what was saved
 	SV_SpawnServer (mapname);
-	Gameplay_ForceQuake (false);
+	Gameplay_Force (GAMEPLAY_ASKED);
 #endif
 	if (!sv.active)
 	{
 		fclose (f);
+		SV_Q2DropSave ();
 		Con_Printf ("Couldn't load map\n");
 		return;
 	}
@@ -1446,6 +1461,7 @@ void Host_Loadgame_f (void)
 	
 	sv.num_edicts = entnum;
 	sv.time = time;
+	SV_Q2RestoreSave ();
 
 	fclose (f);
 

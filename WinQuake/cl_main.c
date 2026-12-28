@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17, 2026-12-19.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17, 2026-12-19, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // cl_main.c  -- client main loop
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 // we need to declare some mouse variables here, because the menu system
 // references them even when on a unix system.
@@ -722,6 +723,8 @@ void CL_RelinkEntities (void)
 		else if (ent->model->flags & EF_TRACER3)
 			R_RocketTrail (oldorg, ent->origin, 6);
 #ifdef GLQUAKE
+		if (ent->model->type == mod_sprite && Q2_NAME (ent->model->name))
+			CL_Q2BfgTrail (ent);
 		// a gib or a head splashes where it bounces, and pools where it rests
 		if (ent->model->flags & (EF_GIB | EF_ZOMGIB))
 			R_MarkGib (i, ent);

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-18, 2026-12-20, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1146,7 +1146,7 @@ static qboolean SV_EntityVisibleToClient (edict_t *ent, edict_t *clent, const by
 static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf_t *msg)
 {
 	int i, bits, alpha;
-	int frame = ent->v.frame;
+	int frame = ent->v.frame, model = ent->v.modelindex;
 	float miss;
 
 	// Two flag bytes, a short entity index, five byte fields and
@@ -1156,6 +1156,8 @@ static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf
 		Con_Printf ("packet overflow\n");
 		return false;
 	}
+
+	SV_Q2Shown (ent, &model, &frame);
 
 // send an update
 	bits = 0;
@@ -1193,12 +1195,12 @@ static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf
 	if (ent->baseline.effects != ent->v.effects)
 		bits |= U_EFFECTS;
 
-	if (ent->baseline.modelindex != ent->v.modelindex)
+	if (ent->baseline.modelindex != model)
 		bits |= U_MODEL;
 
 	if (sv.protocol == PROTOCOL_VERSION)
 	{
-		if ((int)ent->v.modelindex & 0xff00)
+		if (model & 0xff00)
 			return true;	// more than id's protocol can say
 		if (developer.value && !sv.warned_id_entity_fields && SV_EntityNeedsExtendedProtocol (ent))
 		{
@@ -1216,7 +1218,7 @@ static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf
 			bits |= U_ALPHA;
 		if ((bits & U_FRAME) && (frame & 0xff00))
 			bits |= U_FRAME2;
-		if ((bits & U_MODEL) && ((int)ent->v.modelindex & 0xff00))
+		if ((bits & U_MODEL) && (model & 0xff00))
 			bits |= U_MODEL2;
 		if (bits >= 65536)
 			bits |= U_EXTEND1;
@@ -1247,7 +1249,7 @@ static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf
 		MSG_WriteByte (msg,e);
 
 	if (bits & U_MODEL)
-		MSG_WriteByte (msg,	ent->v.modelindex);
+		MSG_WriteByte (msg,	model);
 	if (bits & U_FRAME)
 		MSG_WriteByte (msg, frame);
 	if (bits & U_COLORMAP)
@@ -1274,7 +1276,7 @@ static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf
 	if (bits & U_FRAME2)
 		MSG_WriteByte (msg, frame >> 8);
 	if (bits & U_MODEL2)
-		MSG_WriteByte (msg, (int)ent->v.modelindex >> 8);
+		MSG_WriteByte (msg, model >> 8);
 	return true;
 }
 

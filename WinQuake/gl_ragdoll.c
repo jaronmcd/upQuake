@@ -36,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // for local games; a client of a remote server sees Quake's death frames.
 
 #include "quakedef.h"
+#include "gameplay.h"
 #include "gl_ragdoll.h"
 #include "gl_physics.h"
 
@@ -553,6 +554,15 @@ static void Rag_FunctionHook (prhook_t hook)
 			ev->model = sv.models[(int)e->v.modelindex];
 			ev->frame = e->v.frame;
 			ev->skinnum = e->v.skin;
+			{
+				int		model = 0, frame = 0;
+
+				if (SV_Q2Shown (e, &model, &frame) && sv.models[model])
+				{
+					ev->model = sv.models[model];
+					ev->frame = frame;
+				}
+			}
 			VectorCopy (e->v.origin, ev->origin);
 			VectorCopy (e->v.angles, ev->angles);
 			ev->colormapped = e->v.colormap > 0;
@@ -2180,6 +2190,8 @@ The rig worked out from the model's own frames (gl_autorig.c)
 */
 static const rprofile_t *ProfileFor (model_t *model, aliashdr_t *hdr)
 {
+	if (!strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1))
+		return NULL;		// Quake II's players fall by id's own frames
 	return AR_Profile (model, hdr);
 }
 

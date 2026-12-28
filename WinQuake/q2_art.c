@@ -32,6 +32,7 @@ typedef unsigned char byte;
 #define	MAX_TRIS		4096
 #define	MAX_FRAMES		256
 #define	FRAME_HEADER	40			// scale, translate, name
+#define	MAX_SPRITE		32			// pictures
 
 static int Short (const byte *p)
 {
@@ -166,49 +167,75 @@ static byte *PutFloat (byte *p, float value)
 	return PutLong (p, u.i);
 }
 
-void *Q2Art_Model (const void *md2, int length, const unsigned char *skin, int width, int height,
-	const float offset[3], int flags, int *outlength)
+typedef struct {short part, xyz, st;} corner_t;		// a vertex of the .mdl: whose, its place, and its place on the skin
+
+// A frame of a part's: one with fewer than the first stays at its last
+static const byte *Frame (const md2_t *m, int frame)
 {
-	md2_t	m;
-	short	(*corner)[2] = NULL;		// a vertex of the .mdl: its place, and its place on the skin
+	return m->frames + (frame < m->numframes ? frame : m->numframes - 1) * m->framesize;
+}
+
+void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength)
+{
+	md2_t	m[Q2ART_PARTS];
+	int		left[Q2ART_PARTS];			// where its skin is in the one they share
+	corner_t	*corner = NULL;
 	int		*index = NULL, *next = NULL, *head = NULL;
 	byte	*out = NULL, *p;
 	float	mins[3], maxs[3], scale[3], reach, area;
-	int		i, j, k, n, numverts, size;
+	int		i, j, k, n, numverts, numtris = 0, numframes, tri, size, width = 0, height = 0;
 
-	if (!Open (&m, md2, length) || width < 1 || width > MAX_WIDTH || height < 1 || height > MAX_HEIGHT)
+	if (numparts < 1 || numparts > Q2ART_PARTS)
 		return NULL;
+	for (n=0 ; n<numparts ; n++)
+	{
+		if (!Open (&m[n], parts[n].md2, parts[n].length) || parts[n].width < 1 || parts[n].width > MAX_WIDTH
+			|| parts[n].height < 1 || parts[n].height > MAX_HEIGHT)
+			return NULL;
+		left[n] = width;
+		width += parts[n].width;
+		if (height < parts[n].height)
+			height = parts[n].height;
+		numtris += m[n].numtris;
+	}
+	if (numtris > MAX_TRIS)
+		return NULL;
+	numframes = m[0].numframes;
 	corner = malloc (MAX_VERTS * sizeof(*corner));
 	next = malloc (MAX_VERTS * sizeof(*next));
-	index = malloc (m.numtris * 3 * sizeof(*index));
-	head = malloc (m.numxyz * sizeof(*head));
+	index = malloc (numtris * 3 * sizeof(*index));
+	head = malloc (MAX_VERTS * sizeof(*head));
 	if (!corner || !next || !index || !head)
 		goto done;
 
 	// Quake's has one place on the skin for each vertex
-	for (i=0 ; i<m.numxyz ; i++)
-		head[i] = -1;
 	numverts = 0;
-	for (i=0 ; i<m.numtris*3 ; i++)
+	for (n=0, tri=0 ; n<numparts ; tri+=m[n].numtris, n++)
 	{
-		const byte	*t = m.tris + i/3*12 + i%3*2;
-		int			xyz = Short (t), st = Short (t + 6);
-
-		if (xyz < 0 || xyz >= m.numxyz || st < 0 || st >= m.numst)
-			goto done;
-		for (j=head[xyz] ; j>=0 && corner[j][1]!=st ; j=next[j])
-			;
-		if (j < 0)
+		for (i=0 ; i<m[n].numxyz ; i++)
+			head[i] = -1;
+		for (i=0 ; i<m[n].numtris*3 ; i++)
 		{
-			if (numverts == MAX_VERTS)
+			const byte	*t = m[n].tris + i/3*12 + i%3*2;
+			int			xyz = Short (t), st = Short (t + 6);
+
+			if (xyz < 0 || xyz >= m[n].numxyz || st < 0 || st >= m[n].numst)
 				goto done;
-			j = numverts++;
-			corner[j][0] = xyz;
-			corner[j][1] = st;
-			next[j] = head[xyz];
-			head[xyz] = j;
+			for (j=head[xyz] ; j>=0 && corner[j].st!=st ; j=next[j])
+				;
+			if (j < 0)
+			{
+				if (numverts == MAX_VERTS)
+					goto done;
+				j = numverts++;
+				corner[j].part = n;
+				corner[j].xyz = xyz;
+				corner[j].st = st;
+				next[j] = head[xyz];
+				head[xyz] = j;
+			}
+			index[tri*3 + i] = j;
 		}
-		index[i] = j;
 	}
 
 	// and one scale for every frame
@@ -217,22 +244,23 @@ void *Q2Art_Model (const void *md2, int length, const unsigned char *skin, int w
 		mins[k] = 1e9;
 		maxs[k] = -1e9;
 	}
-	for (i=0 ; i<m.numframes ; i++)
-		for (k=0 ; k<3 ; k++)
-		{
-			const byte	*f = m.frames + i*m.framesize;
-			float		s = Float (f + k*4), base = Float (f + 12 + k*4);
-
-			if (!(fabsf (s) < 100) || !(fabsf (base) < 10000))		// nor a NaN
-				goto done;
-			for (j=0 ; j<m.numxyz ; j++)
+	for (n=0 ; n<numparts ; n++)
+		for (i=0 ; i<numframes ; i++)
+			for (k=0 ; k<3 ; k++)
 			{
-				float	v = base + s * f[FRAME_HEADER + j*4 + k];
+				const byte	*f = Frame (&m[n], i);
+				float		s = Float (f + k*4), base = Float (f + 12 + k*4);
 
-				mins[k] = fminf (mins[k], v);
-				maxs[k] = fmaxf (maxs[k], v);
+				if (!(fabsf (s) < 100) || !(fabsf (base) < 10000))		// nor a NaN
+					goto done;
+				for (j=0 ; j<m[n].numxyz ; j++)
+				{
+					float	v = base + s * f[FRAME_HEADER + j*4 + k];
+
+					mins[k] = fminf (mins[k], v);
+					maxs[k] = fmaxf (maxs[k], v);
+				}
 			}
-		}
 	for (k=0, reach=0 ; k<3 ; k++)
 	{
 		float	far = fmaxf (fabsf (mins[k] + offset[k]), fabsf (maxs[k] + offset[k]));
@@ -241,7 +269,7 @@ void *Q2Art_Model (const void *md2, int length, const unsigned char *skin, int w
 		reach += far * far;
 	}
 
-	size = 84 + 4 + width*height + numverts*12 + m.numtris*16 + m.numframes*(4 + 24 + numverts*4);
+	size = 84 + 4 + width*height + numverts*12 + numtris*16 + numframes*(4 + 24 + numverts*4);
 	out = p = calloc (1, size);
 	if (!out)
 		goto done;
@@ -257,21 +285,25 @@ void *Q2Art_Model (const void *md2, int length, const unsigned char *skin, int w
 	p = PutLong (p, width);
 	p = PutLong (p, height);
 	p = PutLong (p, numverts);
-	p = PutLong (p, m.numtris);
-	p = PutLong (p, m.numframes);
+	p = PutLong (p, numtris);
+	p = PutLong (p, numframes);
 	p = PutLong (p, 0);				// in step with the others of its kind
 	p = PutLong (p, flags);
 
 	// the size of its triangles on the average, as modelgen has it
 	area = 0;
-	for (i=0 ; i<m.numtris ; i++)
+	for (i=0 ; i<numtris ; i++)
 	{
 		float	v[3][3], a[3], b[3], c[3];
 
 		for (j=0 ; j<3 ; j++)
+		{
+			const corner_t	*at = &corner[index[i*3 + j]];
+			const byte		*f = m[at->part].frames;
+
 			for (k=0 ; k<3 ; k++)
-				v[j][k] = Float (m.frames + 12 + k*4)
-					+ Float (m.frames + k*4) * m.frames[FRAME_HEADER + corner[index[i*3 + j]][0]*4 + k];
+				v[j][k] = Float (f + 12 + k*4) + Float (f + k*4) * f[FRAME_HEADER + at->xyz*4 + k];
+		}
 		for (k=0 ; k<3 ; k++)
 		{
 			a[k] = v[1][k] - v[0][k];
@@ -282,38 +314,42 @@ void *Q2Art_Model (const void *md2, int length, const unsigned char *skin, int w
 		c[2] = a[0]*b[1] - a[1]*b[0];
 		area += sqrtf (c[0]*c[0] + c[1]*c[1] + c[2]*c[2]) / 2;
 	}
-	p = PutFloat (p, area / m.numtris);
+	p = PutFloat (p, area / numtris);
 
 	p = PutLong (p, 0);				// a single skin
-	memcpy (p, skin, width*height);
+	for (n=0 ; n<numparts ; n++)
+		for (i=0 ; i<parts[n].height ; i++)
+			memcpy (p + i*width + left[n], parts[n].skin + i*parts[n].width, parts[n].width);
 	p += width*height;
 	for (i=0 ; i<numverts ; i++)
 	{
-		const byte	*st = m.st + corner[i][1]*4;
+		const md2_t	*from = &m[corner[i].part];
+		const byte	*st = from->st + corner[i].st*4;
 
+		n = corner[i].part;
 		p = PutLong (p, 0);
-		p = PutLong (p, Short (st) * width / m.skinwidth);
-		p = PutLong (p, Short (st + 2) * height / m.skinheight);
+		p = PutLong (p, left[n] + Short (st) * parts[n].width / from->skinwidth);
+		p = PutLong (p, Short (st + 2) * parts[n].height / from->skinheight);
 	}
-	for (i=0 ; i<m.numtris ; i++)
+	for (i=0 ; i<numtris ; i++)
 	{
 		p = PutLong (p, 1);			// none of it on the back of the skin
 		for (j=0 ; j<3 ; j++)
 			p = PutLong (p, index[i*3 + j]);
 	}
-	for (i=0 ; i<m.numframes ; i++)
+	for (i=0 ; i<numframes ; i++)
 	{
-		const byte	*f = m.frames + i*m.framesize;
-		byte		*box;
+		byte	*box;
 
 		p = PutLong (p, 0);			// a single frame
 		box = p;
 		memset (box, 255, 3);
-		memcpy (p + 8, f + 24, 15);
+		memcpy (p + 8, Frame (&m[0], i) + 24, 15);
 		p += 24;
 		for (j=0 ; j<numverts ; j++, p+=4)
 		{
-			const byte	*v = f + FRAME_HEADER + corner[j][0]*4;
+			const byte	*f = Frame (&m[corner[j].part], i);
+			const byte	*v = f + FRAME_HEADER + corner[j].xyz*4;
 
 			for (k=0 ; k<3 ; k++)
 			{
@@ -335,5 +371,83 @@ done:
 	free (next);
 	free (index);
 	free (head);
+	return out;
+}
+
+void *Q2Art_Model (const void *md2, int length, const unsigned char *skin, int width, int height,
+	const float offset[3], int flags, int *outlength)
+{
+	q2part_t	part;
+
+	part.md2 = md2;
+	part.length = length;
+	part.skin = skin;
+	part.width = width;
+	part.height = height;
+	return Q2Art_Join (&part, 1, offset, flags, outlength);
+}
+
+/*
+id's sprite is a list of pictures, each with its middle counted from its
+bottom left corner; Quake's has the pictures in it.
+*/
+void *Q2Art_Sprite (const void *sp2, int length, unsigned char *(*picture) (const char *name, int *width, int *height),
+	int *outlength)
+{
+	const byte	*in = sp2;
+	byte		*pics[MAX_SPRITE], *out = NULL, *p;
+	char		name[Q2ART_SKINNAME];
+	int			w[MAX_SPRITE], h[MAX_SPRITE];
+	int			i, x, y, num, wide = 1, high = 1, size = 36;
+
+	if (length < 12 || memcmp (in, "IDS2", 4) || Long (in + 4) != 2)
+		return NULL;
+	num = Long (in + 8);
+	if (num < 1 || num > MAX_SPRITE || length < 12 + num*80)
+		return NULL;
+	memset (pics, 0, sizeof(pics));
+	for (i=0 ; i<num ; i++)
+	{
+		memcpy (name, in + 12 + i*80 + 16, sizeof(name));
+		name[sizeof(name)-1] = 0;
+		pics[i] = picture (name, &w[i], &h[i]);
+		if (!pics[i])
+			goto done;
+		if (w[i] < 1 || w[i] > MAX_WIDTH || h[i] < 1 || h[i] > MAX_HEIGHT)
+			goto done;
+		wide = w[i] > wide ? w[i] : wide;
+		high = h[i] > high ? h[i] : high;
+		size += 20 + w[i]*h[i];
+	}
+	out = p = calloc (1, size);
+	if (!out)
+		goto done;
+	memcpy (p, "IDSP", 4);
+	p = PutLong (p + 4, 1);
+	p = PutLong (p, 2);				// always faces you
+	p = PutFloat (p, sqrtf (wide*wide + high*high) / 2);
+	p = PutLong (p, wide);
+	p = PutLong (p, high);
+	p = PutLong (p, num);
+	p = PutLong (p, 0);
+	p = PutLong (p, 0);
+	for (i=0 ; i<num ; i++)
+	{
+		x = Long (in + 12 + i*80 + 8);
+		y = Long (in + 12 + i*80 + 12);
+		if (x < -MAX_WIDTH || x > MAX_WIDTH || y < -MAX_HEIGHT || y > MAX_HEIGHT)
+			x = y = 0;
+		p = PutLong (p, 0);
+		p = PutLong (p, -x);
+		p = PutLong (p, h[i] - y);
+		p = PutLong (p, w[i]);
+		p = PutLong (p, h[i]);
+		memcpy (p, pics[i], w[i]*h[i]);
+		p += w[i]*h[i];
+	}
+	*outlength = size;
+done:
+	for (i=0 ; i<num ; i++)
+		free (pics[i]);
 	return out;
 }

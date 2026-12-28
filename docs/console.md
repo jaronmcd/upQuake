@@ -14,7 +14,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. For a Quake II map, also list what it holds and what is left out. |
 | `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Lifts, trains, doors, buttons, triggers and teleporters work. There are no enemies yet. |
 | `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` asks for Quake II. See [Quake II's gameplay](#quake-iis-gameplay). |
-| `gameplay_info` | Say which gameplay the current map is using. |
+| `gameplay_info` | Say which gameplay the current map is using and, for Quake II's, what you carry. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `launcher` | Restart into the launcher to choose another installation, game or map. |
 | `path` | List the folders and archives in use, and where settings and saves are written. |
@@ -347,22 +347,43 @@ in the console, to play them as Quake instead.
 | 7 | Rocket launcher |
 | 8 | Hyperblaster |
 | 9 | Railgun |
+| 0 | BFG10K |
 | G | Hand grenades: hold Fire to cook one, release to throw |
 
-G and 9 pick these weapons only if they aren't bound to something else. You
-can also bind `impulse 14` and `impulse 9`.
+Powerups wait until you use them, as in Quake II. The last one you picked up
+is selected, and its picture is at the right of the status bar.
+
+| Key | Item | To bind it elsewhere |
+| --- | --- | --- |
+| Q | Quad damage | `impulse 16` |
+| I | Invulnerability | `impulse 17` |
+| E | Environment suit | `impulse 18` |
+| B | Rebreather | `impulse 19` |
+| S | Silencer | `impulse 20` |
+| P | Power armor on or off. It runs on cells | `impulse 21` |
+| ] and [ | Select the next or previous item | `impulse 22`, `impulse 23` |
+| Enter | Use the selected item | `impulse 24` |
+
+These letters and brackets, Enter, 9, 0 and G work only if they aren't bound to
+something else. Quake binds Enter to jump, and many players bind E, Q or S to
+moving, so bind the impulse to a free key there: `bind f "impulse 24"`. The
+BFG10K is `impulse 15`, hand grenades `impulse 14` and the railgun `impulse 9`.
+
+You can hold two of each powerup on Normal, one on Hard and Nightmare, and
+any number on Easy.
 
 In single player, `give a` hands out every weapon and full ammo. `give 1` to
-`give 9` hand out one weapon. `give s 50` sets shells, and `b`, `r`, `g`, `c`
-and `l` set bullets, rockets, grenades, cells and slugs.
+`give 9` hand out one weapon, and `give 0` the BFG10K. `give p` hands out the
+powerups and power armor. `give s 50` sets shells, and `b`, `r`, `g`, `c` and
+`l` set bullets, rockets, grenades, cells and slugs.
+
+Saved games keep all of this, and load with Quake II's gameplay whatever
+`gameplay` says. Older versions of upQuake refuse them.
 
 Not there yet:
 
-- The BFG10K. A hyperblaster lies where it would.
-- Power armor and the rebreather.
-- Carrying powerups to use later. They start when you pick them up.
-- Saved games. `save` says so and does nothing.
-- Quake II's player models. Others see Quake's.
+- A choice of player. Others see Quake II's male grunt with the weapon in hand,
+  or Quake's player in team games, where its colors tell the teams apart.
 - Quake II's gameplay on Quake maps, or in the software renderer.
 
 ## Pickups in Quake II maps
@@ -390,7 +411,7 @@ stand in for Quake II's, matched by the ammo they use:
 | Invulnerability | Pentagram of Protection |
 | Environment suit | Biosuit |
 
-Armor shards, small health, the ammo pack, bandolier, adrenaline and silencer
-appear only with Quake II's gameplay. Everything else is left out, such as
-power armor. Where Quake II takes turns between several items in one
+Armor shards, small health, the ammo pack, bandolier, adrenaline, silencer,
+rebreather, power screen and power shield appear only with Quake II's
+gameplay. Everything else is left out. Where Quake II takes turns between several items in one
 place, only the first appears. `mapinfo` lists what a map loses.

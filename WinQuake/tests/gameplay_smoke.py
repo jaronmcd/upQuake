@@ -26,8 +26,8 @@ def wait (frames):
 
 
 def alone ():
-	text = "deathmatch 0\nmap q2:q2dm1\n" + wait (40) + "echo Q2MAP\ngameplay_info\nsave refused\ngive a\n"
-	for weapon in (9, 7, 3, 8, 4, 5, 6, 2, 14, 1):
+	text = "deathmatch 0\nmap q2:q2dm1\n" + wait (40) + "echo Q2MAP\ngameplay_info\ngive a\n"
+	for weapon in (9, 7, 3, 8, 4, 5, 6, 2, 14, 15, 1):
 		text += f"impulse {weapon}\n" + wait (30) + "+attack\n+jump\n" + wait (20) + "-attack\n-jump\n"
 	text += wait (30) + "kill\n" + wait (30) + "map start\n" + wait (40) + "echo Q1MAP\ngameplay_info\nsave kept\n" + wait (5)
 	text += "gameplay quake\nmap q2:q2dm1\n" + wait (40) + "echo CHOSEN\ngameplay_info\nsave classic\n"
@@ -36,23 +36,85 @@ def alone ():
 	return text
 
 
+def saved ():
+	"""What's carried and running comes back, over another choice of gameplay, with a BFG's shot in the air."""
+	text = "deathmatch 0\nmap q2:q2dm1\n" + wait (40) + "give a\ngive p\n" + wait (5)
+	for impulse in (16, 19, 20, 21, 15):		# quad, rebreather, silencer, power armor, the BFG
+		text += f"impulse {impulse}\n" + wait (5)
+	text += wait (100) + "+attack\n" + wait (86) + "-attack\necho BEFORE\ngameplay_info\nsave held\n" + wait (20)
+	text += "impulse 17\nimpulse 1\n" + wait (60) + "gameplay quake\nload held\n" + wait (12) + "echo AFTER\ngameplay_info\nsave again\n"
+	for name in BAD_SAVES:
+		text += f"echo TRYING {name}\nload {name}\n" + wait (3)
+	return text + "echo STILL\ngameplay_info\n"
+
+
+SWITCHES = 6
+
+
+def odd_moments ():
+	"""Saves with a weapon switch called off, before the game has begun, flying, and straight after a load."""
+	text = "deathmatch 0\nmap q2:q2dm1\nsave toosoon\n" + wait (40) + "god\ngive a\ngive p\n" + wait (20)
+	for i in range (SWITCHES):		# called off a little later each time
+		text += "impulse 10\n" + wait (3 + i*4) + f"impulse 12\nsave off{i}\n" + wait (40) + f"save late{i}\n"
+	for i in range (SWITCHES):
+		text += f"load off{i}\n" + wait (3) + f"load late{i}\n" + wait (3)
+	text += wait (20) + "noclip\n" + wait (10) + "save flying\n"
+	text += "load flying\n" + wait (20) + "save flown\nload flying\nsave atonce\n" + wait (20)
+	for name in ("flying", "flown", "atonce"):
+		text += f"load {name}\n" + wait (20) + f"echo KEPT {name}\ngameplay_info\n"
+	return text + "load flying\nwait\nchangelevel q2:q2dm8\n" + wait (40) + "echo KEPT onward\ngameplay_info\n"
+
+
+def saved_again ():
+	"""The next time upQuake runs: that save before any Quake II map, then one that breaks once its map is up."""
+	return ("deathmatch 0\nmap start\n" + wait (20) + "save plain\nload held\n" + wait (20) + "echo FRESH\ngameplay_info\nload lost\n" + wait (40) + "echo LOST\ngameplay_info\nload halfway\n" + wait (60) + "echo HALFWAY\ngameplay_info\nload broken\n" + wait (5)
+		+ "load plain\n" + wait (20) + "echo PLAIN\ngameplay_info\nsave plainer\n")
+
+
+SAVE_HEAD = "6\nThe_Edge\n" + "0\n" * 16 + "1\nq2:q2dm1\n5\n"
+BAD_SAVES = {
+	"newer": (SAVE_HEAD + "quake2 99\nendquake2\n", "saved as version 99"),
+	"unknown": (SAVE_HEAD + "quake2 1\nhas gun slingshot\nendquake2\n", "slingshot"),
+	"short": (SAVE_HEAD + "quake2 1\nfield alive 1\n", "damaged"),
+	"empty": (SAVE_HEAD + "quake2 1\nendquake2\n", "damaged"),
+}
+
+
 def with_bots (gameplay):
 	return f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nhost_framerate 0.03\nbotmatch 5 q2:q2dm1\n" + wait (60) + \
 		"+left\n+forward\n+attack\n" + wait (1500) + "echo MATCH\ngameplay_info\n"
 
 
-def run (exe, args, packs, commands):
+def run (exe, args, packs, commands, saves, keep):
 	with tempfile.TemporaryDirectory (prefix="upquake-gameplay-") as temp:
 		base = Path (temp)
 		folder = base / "id1"
 		smoke.stage (folder, packs)
+		user = base / "user" / "quake" / "id1"
+		if saves:
+			user.mkdir (parents=True)
+		for name, (text, _) in saves.items ():
+			(user / f"{name}.sav").write_text (text, encoding="ascii")
 		env = dict (os.environ, SDL_AUDIODRIVER="dummy")
 		if not (smoke.WINDOWS or smoke.MACOS):
 			env["SDL_VIDEODRIVER"] = smoke.RENDERERS["glquake"]
 		command = [str (exe), "-basedir", temp, "-quake2dir", str (args.quake2.resolve ()), "-userdir", str (base / "user"),
 			"-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270", "+exec", "smoke.cfg"]
 		commands = "debugmode 0\nhost_maxfps 72\n" + commands + "echo FINISHED\ntoggleconsole\nquit\n"
-		return smoke.run_script (command, base, folder, env, commands, args.timeout)
+		problem, output = smoke.run_script (command, base, folder, env, commands, args.timeout)
+		if "held" in keep and not problem and (user / "held.sav").exists ():
+			text = (user / "held.sav").read_text (encoding="latin-1")
+			(user / "broken.sav").write_text (re.sub (r'"think" "\w+"', '"think" "no_such_function"', text, count=1), encoding="latin-1")
+			# what a weapon switch that was called off once saved
+			(user / "lost.sav").write_text (text.replace ("has weapon bfg", "has weapon none"), encoding="latin-1")
+			(user / "halfway.sav").write_text (re.sub (r"(field gunframe) \d+", r"\1 57", re.sub (r"(field state) \d+", r"\1 2", text)), encoding="latin-1")
+			commands = "debugmode 0\nhost_maxfps 72\n" + saved_again () + "echo FINISHED\ntoggleconsole\nquit\n"
+			problem, more = smoke.run_script (command, base, folder, env, commands, args.timeout)
+			output += "\nSECOND SESSION\n" + more
+		for name in keep:
+			path = user / f"{name}.sav"
+			output += f"\nSAVE {name}\n" + (path.read_text (encoding="latin-1") if path.exists () else "") + f"\nEND {name}\n"
+		return problem, output
 
 
 def check_alone (output):
@@ -62,11 +124,9 @@ def check_alone (output):
 	quake2, quake, chosen, restored, automatic = (output[a:b] for a, b in zip (at, at[1:]))
 	if "Playing Quake II's gameplay" not in quake2:
 		return "a Quake II map didn't play as Quake II"
-	if "Can't save with Quake II's gameplay" not in quake2:
-		return "a save Quake II's gameplay can't have wasn't refused"
 	if "Out of item" in quake2:
 		return "a weapon given wasn't there"
-	if "Playing Quake's gameplay" not in quake or "Can't save" in quake:
+	if "Playing Quake's gameplay" not in quake:
 		return "a Quake map didn't play as Quake"
 	if "Loading game from" not in chosen or "map:     q2:q2dm1" not in restored or "Playing Quake's gameplay" not in restored:
 		return "the saved Quake rules on The Edge weren't restored"
@@ -74,6 +134,69 @@ def check_alone (output):
 		return "a saved game overrode the next map's gameplay"
 	if "Playing Quake's gameplay" not in chosen:
 		return '"gameplay quake" wasn\'t kept to'
+	return None
+
+
+def models (output, name):
+	"""Which number each model has in a save."""
+	save = output.partition (f"SAVE {name}\n")[2].partition (f"END {name}\n")[0]
+	return {(re.search (r'^"model" "(.*)"', ent, re.M) or [None, ""])[1]: number[1] for ent in save.split ("{")
+		if (number := re.search (r'^"modelindex" "(.*)"', ent, re.M))}
+
+
+def check_saved (output):
+	output, _, second = output.partition ("SECOND SESSION")
+	saves = second[second.find ("SAVE held\n"):]
+	fresh, _, plain = second.partition ("PLAIN")
+	if "Weapon: BFG10K" not in fresh.partition ("FRESH")[2]:
+		return "a save didn't load before any Quake II map had been played"
+	if "Weapon: Blaster" not in fresh.partition ("LOST")[2].partition ("HALFWAY")[0] or "Weapon: BFG10K" not in fresh.partition ("HALFWAY")[2]:
+		return "a save made as a switch was called off wasn't put right"
+	if "no_such_function" not in fresh:
+		return "a save that breaks once its map is up wasn't tried"
+	old, new = models (saves, "plain"), models (saves, "plainer")
+	both = old.keys () & new.keys ()		# lava balls come and go
+	if "Playing Quake's gameplay" not in plain or "progs/player.mdl" not in both or any (old[name] != new[name] for name in both):
+		return "Quake's save came back wrong after a broken one of Quake II's"
+	output += saves
+	at = [output.find (mark) for mark in ("BEFORE", "AFTER", "TRYING", "STILL", "FINISHED")]
+	if -1 in at:
+		return "the commands didn't all run"
+	before, after, refused, still = (output[a:b] for a, b in zip (at, at[1:]))
+	for has in ("Playing Quake II's gameplay", "Weapon: BFG10K", "power armor on", "Quad Damage 2", "Rebreather 2"):
+		for name, block in (("before", before), ("after", after)):
+			if has not in block:
+				return f'"{has}" was missing {name} the load'
+	for line in (r"^Ammo:.*150 Cells.*$", r"^Held:.*$"):
+		old, new = (re.search (line, block, re.M) for block in (before, after))
+		if not old or not new or old.group () != new.group ():
+			return "what was carried came back different"
+	if "Quad Damage," in after or "1 Invulnerability" not in after:
+		return "a powerup that was used came back, or one that wasn't didn't"
+	for name in ("held", "again"):
+		save = output.partition (f"SAVE {name}\n")[2].partition (f"END {name}\n")[0]
+		if not re.search (r"^missile \d+ bfg_blast ", save, re.M):
+			return f"the BFG's shot isn't in {name}.sav"
+	for name, (_, says) in BAD_SAVES.items ():
+		answer = refused.partition (f"TRYING {name}")[2].partition ("TRYING")[0]
+		if "Can't load it" not in answer or says not in answer:
+			return f"{name}.sav wasn't refused with a reason"
+	if "Weapon: BFG10K" not in still:
+		return "a bad saved game ended the one being played"
+	return None
+
+
+def check_odd (output):
+	if "FINISHED" not in output:
+		return "the commands didn't all run"
+	if "Can't save before the game has begun" not in output:
+		return "a game was saved with nobody in it"
+	if output.count ("Loading game from") != 2*SWITCHES + 6 or "Can't load it" in output:
+		return "a game that was saved couldn't be loaded"
+	for name in ("flying", "flown", "atonce", "onward"):
+		kept = output.partition (f"KEPT {name}")[2].partition ("KEPT")[0]
+		if "200 Cells" not in kept or "1 Power Shield" not in kept or "Weapon: Blaster" not in kept:
+			return f"what was carried was lost: {name}"
 	return None
 
 
@@ -103,12 +226,14 @@ def main ():
 		parser.error ("no id1/pak0.pak there")
 	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
 	failed = False
-	games = (("alone", alone (), check_alone),
-		("bots, each map as its own game", with_bots ("authentic"), check_bots ("Quake II's")),
-		("bots, Quake everywhere", with_bots ("quake"), check_bots ("Quake's")))
+	games = (("alone", alone (), check_alone, {}, ()),
+		("saved games", saved (), check_saved, BAD_SAVES, ("held", "again", "plain", "plainer")),
+		("saves at odd moments", odd_moments (), check_odd, {}, ()),
+		("bots, each map as its own game", with_bots ("authentic"), check_bots ("Quake II's"), {}, ()),
+		("bots, Quake everywhere", with_bots ("quake"), check_bots ("Quake's"), {}, ()))
 	with concurrent.futures.ThreadPoolExecutor () as pool:		# they mostly wait
-		played = list (pool.map (lambda game: run (exe, args, packs["id1"], game[1]), games))
-	for (name, _, check), (problem, output) in zip (games, played):
+		played = list (pool.map (lambda game: run (exe, args, packs["id1"], game[1], game[3], game[4]), games))
+	for (name, _, check, _, _), (problem, output) in zip (games, played):
 		problem = problem or check (output)
 		print (f"{'FAIL' if problem else 'PASS'} {name}" + (f": {problem}" if problem else ""))
 		if problem:

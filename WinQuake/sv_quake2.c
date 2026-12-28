@@ -32,7 +32,7 @@ say what this player has in Quake's terms, for it and for the bots, and what
 they do to anyone goes through its T_Damage.  It's kept from their buttons,
 and from its own swimming and falling.
 
-Modified by the upQuake developers on 2026-12-27.
+Modified by the upQuake developers on 2026-12-27, 2026-12-28.
 */
 
 #include "quakedef.h"
@@ -44,12 +44,14 @@ Modified by the upQuake developers on 2026-12-27.
 #define	FALL_TIME		0.3
 #define	LOOP_CHANNEL	6
 #define	GRENADE_TIMER	3.0
+#define	DAMAGE_TIME		0.5
 
 typedef enum {W_READY, W_ACTIVATING, W_DROPPING, W_FIRING} weaponstate_t;
 
 typedef enum {MOD_NONE, MOD_BLASTER, MOD_SHOTGUN, MOD_SSHOTGUN, MOD_MACHINEGUN, MOD_CHAINGUN, MOD_GRENADE, MOD_G_SPLASH,
 	MOD_ROCKET, MOD_R_SPLASH, MOD_HYPERBLASTER, MOD_RAILGUN, MOD_HANDGRENADE, MOD_HG_SPLASH, MOD_HELD_GRENADE,
-	MOD_WATER, MOD_SLIME, MOD_LAVA, MOD_FALLING} mod_t;
+	MOD_BFG_LASER, MOD_BFG_BLAST, MOD_BFG_EFFECT,
+	MOD_WATER, MOD_SLIME, MOD_LAVA, MOD_FALLING, NUM_MODS} mod_t;
 
 #define	DAMAGE_ENERGY	1
 #define	DAMAGE_NO_ARMOR	2
@@ -59,7 +61,20 @@ typedef struct
 	unsigned	have;					// a bit for each q2weapon_t
 	int			ammo[NUM_Q2AMMO], max[NUM_Q2AMMO];
 	q2weapon_t	weapon;
+	int			held[NUM_Q2HELD];
+	q2held_t	selected;
+	qboolean	power;					// its power armor is on
 } carried_t;
+
+// What the rest see of them: a frame of id's player, by id's rules for which
+typedef enum {ANIM_BASIC, ANIM_WAVE, ANIM_JUMP, ANIM_PAIN, ANIM_ATTACK, ANIM_DEATH, ANIM_REVERSE} anim_t;
+typedef struct
+{
+	int			model, frame, end;
+	anim_t		priority;
+	qboolean	duck, run;
+	int			health, armor;			// at the last tick
+} body_t;
 
 typedef struct
 {
@@ -80,6 +95,8 @@ typedef struct
 	double		nextbody;				// when the model may start another shot
 
 	float		kick[3];				// the weapon's, until the next tick
+	double		recoiltime;				// and the BFG's, which goes in half a second
+	float		recoil[2];
 	double		falltime;
 	float		fallvalue;
 	float		fallspeed;				// the last tick's
@@ -92,6 +109,10 @@ typedef struct
 	double		airtime, drowntime, burntime;
 	int			drown;
 	float		bobtime;
+	double		breather;				// when the rebreather runs out
+	double		breathtime;
+	int			breath;
+	body_t		body;
 
 	const char	*loop;
 	struct {char *name; double time;} late[4];
@@ -108,6 +129,9 @@ typedef struct
 	float		radius;
 	double		die;
 	qboolean	explodes;				// when its time's up
+	int			frame;					// the BFG's: 0 flying, then one more than its blast's
+	double		next;
+	qboolean	loops;					// its sound has begun
 } missile_t;
 
 extern cvar_t		sv_gravity;
@@ -116,9 +140,24 @@ static player_t		players[MAX_SCOREBOARD];
 static missile_t	missiles[MAX_EDICTS];
 static signed char	itemof[MAX_EDICTS];		// which of q2_items an entity is, plus one
 static struct {edict_t *owner; double next;} mega[MAX_EDICTS];	// whose health a megahealth waits for
+static struct {int model, frame;} queued[MAX_EDICTS];	// how a body that's been left behind looks
+static int			bodymodels[NUM_Q2WEAPONS], quakebody;
 static func_t		f_damage, f_regen, f_null, f_shot, f_rocket, f_targets, f_backpack;
 
 static struct {qboolean active, self; mod_t mod; int piece;} obituary;
+static struct {qboolean active; int flags; vec3_t point;} hurting;	// what T_Damage isn't told
+
+typedef struct
+{
+	player_t	p;
+	char		(*models)[MAX_QPATH];	// by the numbers they had
+	signed char	itemof[MAX_EDICTS];
+	missile_t	missiles[MAX_EDICTS];
+	struct {int owner; double next;} mega[MAX_EDICTS];
+	char		loop[MAX_QPATH];
+} save_t;
+static save_t		*loaded;
+static qboolean		loadedmap;			// the map is in, and its player isn't yet
 
 static const struct {char *model; q2ammo_t ammo; int uses, quake; const char *name;} weapons[NUM_Q2WEAPONS] =
 {
@@ -132,8 +171,16 @@ static const struct {char *model; q2ammo_t ammo; int uses, quake; const char *na
 	{"q2:models/weapons/v_rocket/tris.md2", Q2A_ROCKETS, 1, IT_ROCKET_LAUNCHER, "Rocket Launcher"},
 	{"q2:models/weapons/v_hyperb/tris.md2", Q2A_CELLS, 1, IT_LIGHTNING, "HyperBlaster"},
 	{"q2:models/weapons/v_rail/tris.md2", Q2A_SLUGS, 1, IT_LIGHTNING, "Railgun"},
+	{"q2:models/weapons/v_bfg/tris.md2", Q2A_CELLS, 50, IT_LIGHTNING, "BFG10K"},
 	{"q2:models/weapons/v_handgr/tris.md2", Q2A_GRENADES, 1, IT_GRENADE_LAUNCHER, "Grenades"},
 };
+// the gun a body holds: its model is the pair (gameplay.c)
+static char	*const bodies[NUM_Q2WEAPONS] = {"", "q2:players/male/w_blaster.md2", "q2:players/male/w_shotgun.md2",
+	"q2:players/male/w_sshotgun.md2", "q2:players/male/w_machinegun.md2", "q2:players/male/w_chaingun.md2",
+	"q2:players/male/w_glauncher.md2", "q2:players/male/w_rlauncher.md2", "q2:players/male/w_hyperblaster.md2",
+	"q2:players/male/w_railgun.md2", "q2:players/male/w_bfg.md2", "q2:players/male/a_grenades.md2"};
+static const char	*const heldnames[NUM_Q2HELD] = {"", "Quad Damage", "Invulnerability", "Environment Suit", "Rebreather",
+	"Silencer", "Power Screen", "Power Shield"};
 static const char	*const ammonames[NUM_Q2AMMO] = {"", "Shells", "Bullets", "Cells", "Grenades", "Rockets", "Slugs"};
 static const int	pickupcount[NUM_Q2AMMO] = {0, 10, 50, 50, 5, 5, 10};
 
@@ -192,7 +239,7 @@ static int LoadedIndex (char **list, int max, const char *name)
 A name as QuakeC's own strings are, in the map's memory after pr_strings: the
 bots take one from anywhere else for a broken entity
 */
-static struct {const char *from; string_t at;} names[64];
+static struct {const char *from; string_t at;} names[96];
 static int	numnames;
 
 static string_t Name (char *name)
@@ -295,6 +342,76 @@ DAMAGE
 */
 
 /*
+Power armor takes its part before QuakeC's T_Damage sees any, whoever's shot
+it is.  QuakeC multiplies by a quad afterwards, so what's saved is divided.
+*/
+float SV_Q2PowerArmor (edict_t *targ, edict_t *inflictor, edict_t *attacker, float damage)
+{
+	player_t	*p;
+	qboolean	shield, told = hurting.active;
+	vec3_t		angles, forward, right, up, point, way;
+	int			i, whole, save, percell, times = 1;
+
+	hurting.active = false;			// it's for this one only
+	if (damage <= 0 || !SV_Q2Plays (targ) || !targ->v.takedamage)
+		return damage;
+	p = PlayerOf (targ);
+	shield = p->c.held[Q2H_SHIELD] > 0;
+	if (!p->alive || !p->c.power || p->c.ammo[Q2A_CELLS] < 1 || (!shield && p->c.held[Q2H_SCREEN] < 1)
+		|| (told && hurting.flags & DAMAGE_NO_ARMOR)
+		|| (int)targ->v.flags & FL_GODMODE || FieldTime (targ, "invincible_finished") >= sv.time)
+		return damage;
+	if (FieldTime (attacker, "super_damage_finished") > sv.time)
+		times = deathmatch.value == 4 ? 8 : 4;
+	whole = (int)ceil (damage * times);
+
+	if (told)
+	{
+		VectorCopy (hurting.point, point);
+	}
+	else if (inflictor == sv.edicts)
+	{
+		VectorCopy (targ->v.origin, point);
+	}
+	else
+		for (i=0 ; i<3 ; i++)
+			point[i] = (inflictor->v.absmin[i] + inflictor->v.absmax[i]) * 0.5;
+	VectorSubtract (point, targ->v.origin, way);
+	VectorNormalize (way);
+	if (shield)
+	{
+		percell = 2;
+		whole = 2 * whole / 3;
+	}
+	else
+	{	// only from in front
+		angles[PITCH] = targ->v.v_angle[PITCH] / 3;
+		angles[YAW] = targ->v.v_angle[YAW];
+		angles[ROLL] = 0;
+		AngleVectors (angles, forward, right, up);
+		if (DotProduct (way, forward) <= 0.3)
+			return damage;
+		percell = 1;
+		whole /= 3;
+	}
+	save = p->c.ammo[Q2A_CELLS] * percell;
+	if (save > whole)
+		save = whole;
+	if (save < 1)
+		return damage;
+	p->c.ammo[Q2A_CELLS] -= save / percell;
+	VectorMA (targ->v.origin, 20, way, point);
+	if (BeginTempEntity (TE_Q2SPARKS, point))
+	{
+		for (i=0 ; i<3 ; i++)
+			MSG_WriteChar (&sv.datagram, (int)(way[i] * 127));
+		MSG_WriteByte (&sv.datagram, shield ? 0xb0 : 0xd0);
+	}
+	damage -= (float)save / times;
+	return damage > 0 ? damage : 0;
+}
+
+/*
 id's rules for how much, and how hard it pushes; QuakeC's for what comes of
 it.  A quad's part is in damage already.
 */
@@ -345,6 +462,11 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 	obituary.active = mod != MOD_NONE;
 	obituary.self = targ == attacker;
 	obituary.mod = mod;
+	hurting.active = true;
+	hurting.flags = flags;
+	if (!point)
+		point = inflictor == sv.edicts ? targ->v.origin : inflictor->v.origin;
+	VectorCopy (point, hurting.point);
 	pr_global_struct->time = sv.time;
 	i = pr_global_struct->self;
 	G_INT (OFS_PARM0) = EDICT_TO_PROG (targ);
@@ -354,6 +476,7 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 	PR_ExecuteProgram (f_damage);
 	pr_global_struct->self = i;
 	obituary.active = false;
+	hurting.active = false;
 
 	if (targ->free)
 		return;
@@ -445,6 +568,8 @@ char *SV_Q2Obituary (char *text)
 		{" was shredded by ", "'s shrapnel\n"}, {" ate ", "'s rocket\n"}, {" almost dodged ", "'s rocket\n"},
 		{" was melted by ", "'s hyperblaster\n"}, {" was railed by ", "\n"}, {" caught ", "'s handgrenade\n"},
 		{" didn't see ", "'s handgrenade\n"}, {" feels ", "'s pain\n"},
+		{" saw the pretty lights from ", "'s BFG\n"}, {" was disintegrated by ", "'s BFG blast\n"},
+		{" couldn't hide from ", "'s BFG\n"},
 	};
 
 	if (!obituary.active || !pr_xfunction || strcmp (PR_GetString (pr_xfunction->s_name), "ClientObituary"))
@@ -464,6 +589,7 @@ char *SV_Q2Obituary (char *text)
 		case MOD_G_SPLASH:
 		case MOD_HG_SPLASH: return " tripped on its own grenade.\n";
 		case MOD_R_SPLASH: return " blew itself up.\n";
+		case MOD_BFG_BLAST: return " should have used a smaller gun.\n";
 		default: return " killed itself.\n";
 		}
 	}
@@ -614,12 +740,26 @@ static edict_t *Launch (edict_t *ent, vec3_t start, vec3_t dir, float speed, cha
 	info->radius = radius;
 	info->die = sv.time + lasts;
 	info->explodes = bounces;
+	info->frame = 0;
+	info->next = sv.time + TICK;
+	info->loops = false;
 	SV_LinkEdict (m, false);
 	return m;
 }
 
+static void StopLoop (edict_t *ent)
+{
+	if (sv.reliable_datagram.cursize < sv.reliable_datagram.maxsize - 16)
+	{
+		MSG_WriteByte (&sv.reliable_datagram, svc_stopsound);
+		MSG_WriteShort (&sv.reliable_datagram, NUM_FOR_EDICT (ent)<<3 | LOOP_CHANNEL);
+	}
+}
+
 static void FreeMissile (edict_t *m)
 {
+	if (missiles[NUM_FOR_EDICT (m)].loops)
+		StopLoop (m);
 	missiles[NUM_FOR_EDICT (m)].hit = MOD_NONE;
 	ED_Free (m);
 }
@@ -650,6 +790,120 @@ static void Explode (edict_t *m, edict_t *other)
 	ED_Free (m);
 }
 
+/*
+The BFG's: it burns what's near as it goes, breaks where it hits, and a tick
+later finds everyone its owner could see too
+*/
+static void BfgLasers (edict_t *m, edict_t *owner)
+{
+	int		i, j, damage = deathmatch.value ? 5 : 10;
+	edict_t	*ent, *pass;
+	vec3_t	dir, start, end;
+	trace_t	trace;
+
+	for (i=1 ; i<sv.num_edicts ; i++)
+	{
+		ent = EDICT_NUM (i);
+		if (ent->free || ent == m || ent == owner || !ent->v.takedamage || ent->v.solid == SOLID_NOT
+			|| !((int)ent->v.flags & (FL_CLIENT|FL_MONSTER)) || Distance (m, ent) > 256)
+			continue;
+		for (j=0 ; j<3 ; j++)
+			dir[j] = (ent->v.absmin[j] + ent->v.absmax[j]) * 0.5 - m->v.origin[j];
+		VectorNormalize (dir);
+		VectorCopy (m->v.origin, start);
+		VectorMA (start, 2048, dir, end);
+		pass = m;
+		for (j=0 ; ; j++)
+		{
+			trace = SV_Move (start, vec3_origin, vec3_origin, end, MOVE_NORMAL, pass);
+			if (trace.fraction == 1 || !trace.ent || trace.allsolid || j == MAX_SCOREBOARD)
+				break;
+			if (trace.ent->v.takedamage && trace.ent != owner)
+				Damage (trace.ent, m, owner, dir, trace.endpos, damage, 1, DAMAGE_ENERGY, MOD_BFG_LASER);
+			if (!((int)trace.ent->v.flags & (FL_CLIENT|FL_MONSTER)))
+				break;
+			pass = trace.ent;
+			VectorCopy (trace.endpos, start);
+		}
+		if (BeginTempEntity (TE_Q2BFGLASER, m->v.origin))
+			for (j=0 ; j<3 ; j++)
+				MSG_WriteCoord (&sv.datagram, trace.endpos[j], sv.protocolflags);
+	}
+}
+
+static void BfgTouch (edict_t *m, edict_t *other)
+{
+	missile_t	*info = &missiles[NUM_FOR_EDICT (m)];
+	edict_t		*owner = PROG_TO_EDICT (m->v.owner);
+
+	if (info->frame)
+		return;
+	info->frame = 1;			// first: what this sets off may touch it
+	info->next = sv.time + TICK;
+	m->v.solid = SOLID_NOT;
+	if (other->v.takedamage)
+		Damage (other, m, owner, m->v.velocity, m->v.origin, 200, 0, 0, MOD_BFG_BLAST);
+	RadiusDamage (m, owner, 200, other, 100, MOD_BFG_BLAST);
+	if (info->loops)
+		StopLoop (m);
+	info->loops = false;
+	Sound (m, 2, "q2:weapons/bfg__x1b.wav", 1);
+	VectorMA (m->v.origin, -TICK, m->v.velocity, m->v.origin);
+	VectorCopy (vec3_origin, m->v.velocity);
+	m->v.movetype = MOVETYPE_NONE;
+	m->v.touch = 0;
+	SetModel (m, "q2:sprites/s_bfg3.sp2");
+	m->v.frame = 0;
+	SV_LinkEdict (m, false);
+	BeginTempEntity (TE_Q2BFGBLAST, m->v.origin);
+}
+
+static void BfgEffect (edict_t *m, edict_t *owner, const missile_t *info)
+{
+	edict_t	*ent;
+	float	away;
+	int		i;
+
+	for (i=1 ; i<sv.num_edicts ; i++)
+	{
+		ent = EDICT_NUM (i);
+		if (ent->free || ent == owner || !ent->v.takedamage || ent->v.solid == SOLID_NOT)
+			continue;
+		away = Distance (m, ent);
+		if (away > info->radius || !CanDamage (ent, m) || !CanDamage (ent, owner))
+			continue;
+		BeginTempEntity (TE_Q2BFGHIT, ent->v.origin);
+		Damage (ent, m, owner, m->v.velocity, ent->v.origin, (int)(info->splashdamage * (1 - sqrt (away / info->radius))), 0,
+			DAMAGE_ENERGY, MOD_BFG_EFFECT);
+	}
+}
+
+static void RunBfg (edict_t *m, missile_t *info)
+{
+	edict_t	*owner = PROG_TO_EDICT (m->v.owner);
+
+	if (!info->frame && !info->loops)
+	{
+		Sound (m, LOOP_CHANNEL, "q2:weapons/bfg__l1a.wav", 1);
+		info->loops = true;
+	}
+	if (info->next > sv.time)
+		return;
+	info->next = sv.time + TICK;
+	if (!info->frame)
+	{
+		m->v.frame = !m->v.frame;
+		BfgLasers (m, owner);
+		return;
+	}
+	if (info->frame == 1)
+		BfgEffect (m, owner, info);
+	if (info->frame == 5)
+		FreeMissile (m);
+	else
+		m->v.frame = info->frame++;
+}
+
 qboolean SV_Q2Impact (edict_t *ent, edict_t *other)
 {
 	missile_t	*info;
@@ -676,6 +930,11 @@ qboolean SV_Q2Impact (edict_t *ent, edict_t *other)
 	if (sv_skystruck || (other == sv.edicts && IsSky (ent->v.origin, way)))
 	{
 		FreeMissile (ent);
+		return true;
+	}
+	if (info->hit == MOD_BFG_BLAST)
+	{
+		BfgTouch (ent, other);
 		return true;
 	}
 	if (info->explodes && !other->v.takedamage)
@@ -720,6 +979,8 @@ static void RunMissiles (void)
 			else
 				FreeMissile (ent);
 		}
+		else if (missiles[i].hit == MOD_BFG_BLAST)
+			RunBfg (ent, &missiles[i]);
 	}
 }
 
@@ -730,6 +991,17 @@ THE WEAPONS
 
 ==============================================================================
 */
+
+static void Animate (player_t *p, anim_t priority, int stand, int standend, int duck, int duckend)
+{
+	qboolean	ducked = (p->pm.pm_flags & PMF_DUCKED) != 0;
+
+	p->body.priority = priority;
+	p->body.frame = ducked ? duck : stand;
+	p->body.end = ducked ? duckend : standend;
+}
+#define	AnimateAttack(p, back)	Animate (p, ANIM_ATTACK, 46 - (back), 53, 160 - (back), 168)
+#define	AnimateDrop(p)			Animate (p, ANIM_REVERSE, 66, 62, 173, 169)
 
 static void NoAmmo (edict_t *ent, player_t *p)
 {
@@ -782,6 +1054,8 @@ static void ThrowGrenade (edict_t *ent, player_t *p, qboolean held)
 		Explode (m, NULL);
 	else
 		WeaponSound (ent, "q2:weapons/hgrent1a.wav");
+	if (ent->v.health > 0)
+		Animate (p, p->pm.pm_flags & PMF_DUCKED ? ANIM_ATTACK : ANIM_REVERSE, 119, 112, 159, 162);
 }
 
 static void ChangeWeapon (edict_t *ent, player_t *p)
@@ -798,6 +1072,7 @@ static void ChangeWeapon (edict_t *ent, player_t *p)
 	p->mgshots = 0;
 	p->state = W_ACTIVATING;
 	p->gunframe = 0;
+	Animate (p, ANIM_PAIN, 62, 65, 169, 172);
 	SetLoop (ent, p->c.weapon == Q2W_RAILGUN ? "q2:weapons/rg_hum.wav" : NULL);
 }
 
@@ -856,6 +1131,7 @@ static void FireHyperBlaster (edict_t *ent, player_t *p)
 			FireBolt (ent, offset, deathmatch.value ? 15 : 20, MOD_HYPERBLASTER);
 			WeaponSound (ent, "q2:weapons/hyprbf1a.wav");
 			(*ammo)--;
+			AnimateAttack (p, 1);
 		}
 		p->gunframe++;
 		if (p->gunframe == 12 && *ammo)
@@ -915,6 +1191,7 @@ static void FireMachinegun (edict_t *ent, player_t *p)
 	GunSound (ent, 0);
 	Flash (ent);
 	p->c.ammo[Q2A_BULLETS]--;
+	AnimateAttack (p, (int)(random01 () + 0.25));
 }
 
 static void FireChaingun (edict_t *ent, player_t *p)
@@ -973,6 +1250,7 @@ static void FireChaingun (edict_t *ent, player_t *p)
 	}
 	Flash (ent);
 	*ammo -= shots;
+	AnimateAttack (p, p->gunframe & 1);
 }
 
 static void FireShotgun (edict_t *ent, player_t *p)
@@ -1082,6 +1360,34 @@ static void FireRailgun (edict_t *ent, player_t *p)
 	p->c.ammo[Q2A_SLUGS]--;
 }
 
+static void FireBfg (edict_t *ent, player_t *p)
+{
+	vec3_t	forward, right, up, start;
+	edict_t	*m;
+	int		damage = deathmatch.value ? 200 : 500;
+
+	if (p->gunframe == 9)
+	{	// it only starts to
+		WeaponSound (ent, "q2:weapons/bfg__f1y.wav");
+		Flash (ent);
+		p->gunframe++;
+		return;
+	}
+	p->gunframe++;
+	if (p->c.ammo[Q2A_CELLS] < 50)
+		return;				// power armor has had them since
+	if (HasQuad (ent))
+		damage *= 4;
+	AngleVectors (ent->v.v_angle, forward, right, up);
+	p->recoil[0] = -40;
+	p->recoil[1] = crandom () * 8;
+	p->recoiltime = sv.time + DAMAGE_TIME;
+	ProjectSource (ent, 8, 8, 0, forward, right, start);
+	p->c.ammo[Q2A_CELLS] -= 50;
+	m = Launch (ent, start, forward, 400, "q2:sprites/s_bfg1.sp2", MOD_BFG_BLAST, MOD_BFG_EFFECT, 200, damage, 1000, 60);
+	VectorCopy (vec3_origin, m->v.angles);
+}
+
 static const struct
 {
 	int		activated, fired, idled, dropped;	// the last frame of each
@@ -1099,6 +1405,7 @@ static const struct
 	{4, 12, 50, 54, {25, 33, 42, 50}, {5}, FireRocketLauncher},
 	{5, 20, 49, 53, {0}, {6, 7, 8, 9, 10, 11}, FireHyperBlaster},
 	{3, 18, 56, 61, {56}, {4}, FireRailgun},
+	{8, 32, 55, 58, {39, 45, 50, 55}, {9, 17}, FireBfg},
 };
 
 static qboolean Listed (const int *frames, int max, int frame)
@@ -1202,7 +1509,11 @@ static void ThinkWeapon (edict_t *ent, player_t *p)
 		if (p->gunframe >= moves[w].dropped)
 			ChangeWeapon (ent, p);
 		else
+		{
+			if (moves[w].dropped - p->gunframe == 4)
+				AnimateDrop (p);
 			p->gunframe++;
+		}
 		return;
 	}
 	if (p->state == W_ACTIVATING)
@@ -1220,6 +1531,8 @@ static void ThinkWeapon (edict_t *ent, player_t *p)
 	{
 		p->state = W_DROPPING;
 		p->gunframe = moves[w].idled + 1;
+		if (moves[w].dropped - p->gunframe < 4)
+			AnimateDrop (p);
 		return;
 	}
 	if (p->state == W_READY)
@@ -1240,6 +1553,7 @@ static void ThinkWeapon (edict_t *ent, player_t *p)
 		}
 		p->gunframe = moves[w].activated + 1;
 		p->state = W_FIRING;
+		AnimateAttack (p, 1);
 	}
 	// firing
 	if (Listed (moves[w].fires, 18, p->gunframe))
@@ -1297,8 +1611,8 @@ static void NextWeapon (player_t *p, int dir)
 		if (w == NUM_Q2WEAPONS)
 			w = Q2W_BLASTER;
 		if (w == p->c.weapon)
-		{	// back to what's in hand
-			p->newweapon = Q2W_NONE;
+		{	// back to what's in hand, which comes up again if it's on its way down
+			p->newweapon = p->state == W_DROPPING ? p->c.weapon : Q2W_NONE;
 			return;
 		}
 		p->newweapon = Q2W_NONE;
@@ -1309,12 +1623,112 @@ static void NextWeapon (player_t *p, int dir)
 	p->newweapon = was;
 }
 
-static qboolean Impulse (player_t *p, int impulse)
+/*
+What's carried until it's used.  QuakeC keeps the time of the three it has.
+*/
+static void NextHeld (carried_t *c, int dir)
+{
+	int		i, at = c->selected;
+
+	for (i=1 ; i<NUM_Q2HELD ; i++)
+	{
+		at += dir;
+		if (at < 1)
+			at = NUM_Q2HELD - 1;
+		if (at == NUM_Q2HELD)
+			at = 1;
+		if (c->held[at])
+		{
+			c->selected = at;
+			return;
+		}
+	}
+	if (!c->held[c->selected])
+		c->selected = Q2H_NONE;
+}
+
+static void StartPowerup (edict_t *ent, char *until, char *warned, int item)
+{
+	eval_t	*finished = GetEdictFieldValue (ent, until), *flag = GetEdictFieldValue (ent, warned);
+
+	if (!finished)
+		return;
+	finished->_float = (finished->_float > sv.time ? finished->_float : sv.time) + 30;
+	if (flag)
+		flag->_float = 1;			// it's to say when it's running out
+	ent->v.items = (int)ent->v.items | item;
+}
+
+static void UseHeld (edict_t *ent, player_t *p, int which)
+{
+	carried_t	*c = &p->c;
+
+	if (which == Q2H_SCREEN || which == Q2H_SHIELD)
+	{
+		if (!c->held[Q2H_SCREEN] && !c->held[Q2H_SHIELD])
+			Tell (p, va ("Out of item: %s\n", heldnames[Q2H_SHIELD]));
+		else if (!c->power && !c->ammo[Q2A_CELLS])
+			Tell (p, "No cells for power armor.\n");
+		else
+		{
+			c->power = !c->power;
+			Sound (ent, 0, c->power ? "q2:misc/power1.wav" : "q2:misc/power2.wav", 1);
+		}
+		return;
+	}
+	if (!c->held[which])
+	{
+		Tell (p, va ("Out of item: %s\n", heldnames[which]));
+		return;
+	}
+	c->held[which]--;
+	if (!c->held[c->selected])
+		NextHeld (c, 1);
+	switch (which)
+	{
+	case Q2H_QUAD:
+		StartPowerup (ent, "super_damage_finished", "super_time", IT_QUAD);
+		Sound (ent, 3, "q2:items/damage.wav", 1);
+		break;
+	case Q2H_INVULNERABILITY:
+		StartPowerup (ent, "invincible_finished", "invincible_time", IT_INVULNERABILITY);
+		Sound (ent, 3, "q2:items/protect.wav", 1);
+		break;
+	case Q2H_ENVIRO:
+		StartPowerup (ent, "radsuit_finished", "rad_time", IT_SUIT);
+		break;
+	case Q2H_BREATHER:
+		p->breather = (p->breather > sv.time ? p->breather : sv.time) + 30;
+		break;
+	case Q2H_SILENCER:
+		p->silenced += 30;
+		break;
+	}
+}
+
+static qboolean Impulse (edict_t *ent, player_t *p, int impulse)
 {
 	if (impulse >= 1 && impulse <= 9)
 		UseWeapon (p, impulse, true);
-	else if (impulse == 14)
+	else if (impulse == Q2IMP_GRENADES)
 		UseWeapon (p, Q2W_GRENADES, true);
+	else if (impulse == Q2IMP_BFG)
+		UseWeapon (p, Q2W_BFG, true);
+	else if (impulse == Q2IMP_POWERARMOR)
+		UseHeld (ent, p, Q2H_SHIELD);
+	else if (impulse >= Q2IMP_QUAD && impulse < Q2IMP_POWERARMOR)
+		UseHeld (ent, p, impulse - Q2IMP_QUAD + Q2H_QUAD);
+	else if (impulse == Q2IMP_NEXTITEM)
+		NextHeld (&p->c, 1);
+	else if (impulse == Q2IMP_PREVITEM)
+		NextHeld (&p->c, -1);
+	else if (impulse == Q2IMP_USEITEM)
+	{
+		if (p->c.selected)
+			UseHeld (ent, p, p->c.selected);
+		else
+			Tell (p, "No item to use.\n");
+	}
 	else if (impulse == 10)
 		NextWeapon (p, 1);
 	else if (impulse == 12)
@@ -1451,8 +1865,18 @@ static qboolean Take (edict_t *ent, player_t *p, const q2item_t *item)
 			ent->v.health = ent->v.max_health;
 		return true;
 
-	case Q2I_SILENCER:
-		p->silenced += item->count;
+	case Q2I_HELD:
+		if ((current_skill == 1 && c->held[item->which] >= 2) || (current_skill >= 2 && c->held[item->which] >= 1))
+			return false;
+		c->held[item->which]++;
+		c->selected = item->which;
+		return true;
+
+	case Q2I_POWERARMOR:
+		c->held[item->which]++;
+		c->selected = item->which;
+		if (deathmatch.value && c->held[item->which] == 1 && !c->power && c->ammo[Q2A_CELLS])
+			UseHeld (ent, p, item->which);
 		return true;
 
 	default:
@@ -1509,11 +1933,6 @@ qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 	if (!itemof[num])
 		return false;
 	item = &q2_items[itemof[num] - 1];
-	if (item->kind == Q2I_POWERUP)
-	{	// QuakeC's, but for how it looks
-		Show (ent, p, itemof[num]);
-		return false;
-	}
 	if (!p->alive || !Take (ent, p, item))
 		return true;
 	Show (ent, p, itemof[num]);
@@ -1556,6 +1975,7 @@ static void RunMega (void)
 		if (!thing->free && ent->v.health > ent->v.max_health)
 		{
 			ent->v.health--;
+			PlayerOf (ent)->body.health--;	// which doesn't hurt
 			mega[i].next = sv.time + 1;
 			continue;
 		}
@@ -1636,6 +2056,7 @@ void SV_Q2EdictCleared (edict_t *ent)
 	missiles[i].hit = MOD_NONE;
 	itemof[i] = 0;
 	mega[i].owner = NULL;
+	queued[i].model = 0;
 }
 
 /*
@@ -1670,6 +2091,127 @@ static void Fresh (carried_t *c)
 	c->weapon = Q2W_BLASTER;
 }
 
+/*
+A body's frame each tick (id's G_SetClientFrame), and what it does when hurt
+*/
+static void RunBody (edict_t *ent, player_t *p)
+{
+	static int	turn;
+	body_t		*b = &p->body;
+	qboolean	duck = (p->pm.pm_flags & PMF_DUCKED) != 0, ground = ((int)ent->v.flags & FL_ONGROUND) != 0;
+	qboolean	run = fabs (ent->v.velocity[0]) > 1 || fabs (ent->v.velocity[1]) > 1;
+
+	b->model = bodymodels[p->c.weapon];
+	if ((ent->v.health < b->health || ent->v.armorvalue < b->armor) && b->priority < ANIM_PAIN)
+	{
+		turn = (turn + 1) % 3;
+		Animate (p, ANIM_PAIN, 53 + turn*4, 57 + turn*4, 168, 172);
+	}
+	b->health = ent->v.health;
+	b->armor = ent->v.armorvalue;
+
+	if (!(duck != b->duck && b->priority < ANIM_DEATH) && !(run != b->run && b->priority == ANIM_BASIC)
+		&& !(!ground && b->priority <= ANIM_WAVE))
+	{
+		if (b->priority == ANIM_REVERSE)
+		{
+			if (b->frame > b->end)
+			{
+				b->frame--;
+				return;
+			}
+		}
+		else if (b->frame < b->end)
+		{
+			b->frame++;
+			return;
+		}
+		if (b->priority == ANIM_JUMP)
+		{
+			if (!ground)
+				return;
+			b->priority = ANIM_WAVE;
+			b->frame = 68;
+			b->end = 71;
+			return;
+		}
+	}
+	b->priority = ANIM_BASIC;
+	b->duck = duck;
+	b->run = run;
+	if (!ground)
+	{
+		b->priority = ANIM_JUMP;
+		if (b->frame != 67)
+			b->frame = 66;
+		b->end = 67;
+	}
+	else if (run)
+		Animate (p, ANIM_BASIC, 40, 45, 154, 159);
+	else
+		Animate (p, ANIM_BASIC, 0, 39, 135, 153);
+}
+
+static void RunDeadBody (player_t *p)
+{
+	static const int	ends[3][2] = {{177, 183}, {183, 189}, {189, 197}};
+	static int	turn;
+
+	if (p->body.priority != ANIM_DEATH)
+	{
+		turn = (turn + 1) % 3;
+		Animate (p, ANIM_DEATH, ends[turn][0], ends[turn][1], 172, 177);
+		p->nexttick = sv.time;
+	}
+	if (sv.time < p->nexttick)
+		return;
+	p->nexttick = sv.time + TICK;
+	if (p->body.frame < p->body.end)
+		p->body.frame++;
+}
+
+// Not in a team game: QuakeC's teams are told apart by the color of Quake's
+qboolean SV_Q2Shown (edict_t *ent, int *model, int *frame)
+{
+	int		num, m, f;
+
+	if (sv_gameplay != GAMEPLAY_QUAKE2 || teamplay.value || !quakebody || (int)ent->v.modelindex != quakebody)
+		return false;
+	num = NUM_FOR_EDICT (ent);
+	if (num <= svs.maxclients)
+	{
+		if (!SV_Q2Plays (ent))
+			return false;
+		m = players[num - 1].body.model;
+		f = players[num - 1].body.frame;
+	}
+	else
+	{
+		m = queued[num].model;
+		f = queued[num].frame;
+	}
+	if (!m || (sv.protocol == PROTOCOL_VERSION && m > 255))
+		return false;
+	*model = m;
+	*frame = f;
+	return true;
+}
+
+void SV_Q2BodyQueued (edict_t *ent, edict_t *body)
+{
+	int		num = NUM_FOR_EDICT (body);
+	body_t	*b;
+
+	queued[num].model = 0;
+	if (NUM_FOR_EDICT (ent) <= svs.maxclients && SV_Q2Shown (ent, &queued[num].model, &queued[num].frame))
+	{	// all the way down, even of one that "kill" never let fall
+		b = &PlayerOf (ent)->body;
+		queued[num].frame = b->priority == ANIM_DEATH ? b->end : 183;
+	}
+}
+
+static void ApplySave (edict_t *ent, player_t *p);
+
 static void BeginLife (edict_t *ent, player_t *p)
 {
 	int			sent[NUM_Q2STATS];
@@ -1695,6 +2237,9 @@ static void BeginLife (edict_t *ent, player_t *p)
 	p->view = ent->v.view_ofs[2];
 	p->pm.viewheight = 22;
 	p->nexttick = sv.time;
+	p->body.health = ent->v.health;
+	p->body.armor = ent->v.armorvalue;
+	p->body.model = bodymodels[p->c.weapon];
 	p->airtime = sv.time + 12;
 	p->drown = 2;
 	p->latched = false;
@@ -1890,8 +2435,16 @@ static void WorldEffects (edict_t *ent, player_t *p)
 	}
 	if (level == 3)
 	{
-		if (suit)
+		if (suit || p->breather > sv.time)
+		{
 			p->airtime = sv.time + 10;
+			if (p->breathtime <= sv.time || p->breathtime > sv.time + 2.5)
+			{
+				Sound (ent, 0, p->breath ? "q2:player/u_breath2.wav" : "q2:player/u_breath1.wav", 1);
+				p->breath = !p->breath;
+				p->breathtime = sv.time + 2.5;
+			}
+		}
 		if (p->airtime < sv.time && p->drowntime < sv.time)
 		{
 			p->drowntime = sv.time + 1;
@@ -1945,7 +2498,7 @@ static void Mirror (edict_t *ent, player_t *p)
 	carried_t	*c = &p->c;
 	int			w, kind = ArmorKind (ent), items = (int)ent->v.items & ~(guns|IT_SHELLS|IT_NAILS|IT_ROCKETS|IT_CELLS|IT_ARMOR1|IT_ARMOR2|IT_ARMOR3);
 	q2ammo_t	ammo = weapons[c->weapon].ammo;
-	double		left;
+	double		left, back;
 
 	for (w=1 ; w<NUM_Q2WEAPONS ; w++)
 		if (c->have & 1u<<w)
@@ -1971,9 +2524,12 @@ static void Mirror (edict_t *ent, player_t *p)
 	ent->v.view_ofs[2] = p->view - left * p->fallvalue * 0.4;
 	if (ent->v.view_ofs[2] < -22)
 		ent->v.view_ofs[2] = -22;
-	ent->v.punchangle[0] = rint (p->kick[0] + left * p->fallvalue);
+	back = (p->recoiltime - sv.time) / DAMAGE_TIME;
+	if (back < 0)
+		back = 0;
+	ent->v.punchangle[0] = rint (p->kick[0] + left * p->fallvalue + back * p->recoil[0]);
 	ent->v.punchangle[1] = rint (p->kick[1]);
-	ent->v.punchangle[2] = rint (p->kick[2]);
+	ent->v.punchangle[2] = rint (p->kick[2] + back * p->recoil[1]);
 }
 
 qboolean SV_Q2ClientPhysics (edict_t *ent)
@@ -1984,13 +2540,21 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 	eval_t		*jumpflag;
 	float		attack, jump, impulse, level;
 
+	if (loadedmap)
+	{
+		if (!SV_Q2Plays (ent))
+			return true;			// a loaded game waits for its player
+		ApplySave (ent, p);			// however they move: they may be flying
+	}
 	if (!SV_Q2Plays (ent) || ent->v.movetype != MOVETYPE_WALK || ent->v.health <= 0 || ent->v.deadflag)
 	{
+		if (SV_Q2Plays (ent) && ent->v.health <= 0)
+			RunDeadBody (p);
 		if (sv_gameplay == GAMEPLAY_QUAKE2 && p->alive && (ent->v.health <= 0 || !SV_Q2Plays (ent)))
 			p->alive = false;
 		if (sv_gameplay == GAMEPLAY_QUAKE2)
 			SetLoop (ent, NULL);
-		if (SV_Q2Plays (ent) && ent->v.impulse > 0 && ent->v.impulse <= 14)
+		if (SV_Q2Plays (ent) && ent->v.impulse > 0 && ent->v.impulse <= Q2IMP_LAST)
 			ent->v.impulse = 0;			// QuakeC knows other weapons by them
 		return false;
 	}
@@ -2003,7 +2567,7 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 	impulse = ent->v.impulse;
 	level = ent->v.waterlevel;
 	ent->v.button0 = ent->v.button2 = ent->v.waterlevel = 0;
-	ent->v.impulse = impulse > 14 ? impulse : 0;
+	ent->v.impulse = impulse > Q2IMP_LAST ? impulse : 0;
 	pr_global_struct->time = sv.time;
 	pr_global_struct->self = EDICT_TO_PROG (ent);
 	PR_ExecuteProgram (pr_global_struct->PlayerPreThink);
@@ -2027,7 +2591,7 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 		return true;
 	}
 
-	if (impulse && Impulse (p, (int)impulse))
+	if (impulse && Impulse (ent, p, (int)impulse))
 		ent->v.impulse = 0;
 	if (attack && !p->attack)
 		p->latched = true;
@@ -2053,6 +2617,15 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 			Falling (ent, p);
 		if (ent->v.health > 0)
 			Footsteps (ent, p);
+		if (ent->v.health > 0)
+			RunBody (ent, p);
+		if (p->c.power && !p->c.ammo[Q2A_CELLS])
+		{
+			p->c.power = false;
+			Sound (ent, 3, "q2:misc/power2.wav", 1);
+		}
+		if (p->breather - sv.time <= 3 && p->breather - sv.time > 3 - TICK)
+			Sound (ent, 3, "q2:items/airout.wav", 1);
 		p->fallspeed = ent->v.velocity[2];
 	}
 	for (i=0 ; i<4 ; i++)
@@ -2092,12 +2665,14 @@ void SV_Q2SendStats (client_t *client, qboolean all)
 		now[0] = 1;
 		now[STAT_Q2AMMOKIND - STAT_Q2FIRST] = weapons[p->c.weapon].ammo;
 		now[STAT_Q2AMMO - STAT_Q2FIRST] = p->c.ammo[weapons[p->c.weapon].ammo];
-		now[STAT_Q2ARMOR - STAT_Q2FIRST] = ArmorKind (ent);
+		now[STAT_Q2ARMOR - STAT_Q2FIRST] = ArmorKind (ent) | (p->c.power ? 4 : 0);
+		now[STAT_Q2CELLS - STAT_Q2FIRST] = p->c.ammo[Q2A_CELLS];
+		now[STAT_Q2SELECTED - STAT_Q2FIRST] = p->c.selected;
 		if (p->pickuptime > sv.time)
 			now[STAT_Q2PICKUP - STAT_Q2FIRST] = p->pickup;
-		for (i=0 ; i<3 ; i++)
+		for (i=0 ; i<4 ; i++)
 		{
-			float	left = FieldTime (ent, timers[i]) - sv.time;
+			float	left = (i < 3 ? FieldTime (ent, timers[i]) : p->breather) - sv.time;
 
 			if (left > 0)
 			{
@@ -2141,6 +2716,12 @@ void SV_Q2NewMap (void)
 	memset (itemof, 0, sizeof(itemof));
 	memset (mega, 0, sizeof(mega));
 	memset (&obituary, 0, sizeof(obituary));
+	memset (&hurting, 0, sizeof(hurting));
+	memset (queued, 0, sizeof(queued));
+	memset (bodymodels, 0, sizeof(bodymodels));
+	quakebody = 0;
+	if (loadedmap)
+		SV_Q2DropSave ();		// one that was never begun
 	for (i=0 ; i<MAX_SCOREBOARD ; i++)
 	{
 		qboolean	kept = players[i].kept;
@@ -2162,8 +2743,12 @@ void SV_Q2NewMap (void)
 void SV_Q2Precache (void)
 {
 	static char	*const models[] = {"q2:models/objects/rocket/tris.md2", "q2:models/objects/grenade/tris.md2",
-		"q2:models/objects/grenade2/tris.md2", "q2:models/objects/laser/tris.md2"};
+		"q2:models/objects/grenade2/tris.md2", "q2:models/objects/laser/tris.md2",
+		"q2:sprites/s_bfg1.sp2", "q2:sprites/s_bfg2.sp2", "q2:sprites/s_bfg3.sp2"};
 	static char	*const sounds[] = {
+		"q2:weapons/bfg__f1y.wav", "q2:weapons/bfg__l1a.wav", "q2:weapons/bfg__x1b.wav",
+		"q2:items/damage.wav", "q2:items/damage2.wav", "q2:items/protect.wav", "q2:items/protect2.wav", "q2:items/protect4.wav",
+		"q2:items/airout.wav", "q2:misc/power1.wav", "q2:misc/power2.wav", "q2:player/u_breath1.wav", "q2:player/u_breath2.wav",
 		"q2:weapons/blastf1a.wav", "q2:weapons/hyprbf1a.wav", "q2:weapons/hyprbl1a.wav", "q2:weapons/hyprbd1a.wav",
 		"q2:weapons/machgf1b.wav", "q2:weapons/machgf2b.wav", "q2:weapons/machgf3b.wav", "q2:weapons/machgf4b.wav", "q2:weapons/machgf5b.wav",
 		"q2:weapons/shotgf1b.wav", "q2:weapons/shotgr1b.wav", "q2:weapons/sshotf1b.wav",
@@ -2188,7 +2773,16 @@ void SV_Q2Precache (void)
 	for (i=1 ; i<NUM_Q2WEAPONS ; i++)
 		Precache (sv.model_precache, MAX_MODELS, weapons[i].model);
 	for (i=0 ; i<(int)(sizeof(models)/sizeof(models[0])) ; i++)
-		Precache (sv.model_precache, MAX_MODELS, models[i]);
+		if (Mod_ForName (models[i], false))
+			Precache (sv.model_precache, MAX_MODELS, models[i]);
+	Precache (sv.model_precache, MAX_MODELS, "progs/player.mdl");
+	quakebody = LoadedIndex (sv.model_precache, MAX_MODELS, "progs/player.mdl");
+	for (i=1 ; i<NUM_Q2WEAPONS ; i++)
+		if (Mod_ForName (bodies[i], false))
+		{
+			Precache (sv.model_precache, MAX_MODELS, bodies[i]);
+			bodymodels[i] = LoadedIndex (sv.model_precache, MAX_MODELS, bodies[i]);
+		}
 	for (i=0 ; i<(int)(sizeof(sounds)/sizeof(sounds[0])) ; i++)
 		Precache (sv.sound_precache, MAX_SOUNDS, sounds[i]);
 	for (i=0 ; i<num_q2items ; i++)
@@ -2214,11 +2808,12 @@ void SV_Q2Leaving (void)
 
 	for (i=0 ; i<svs.maxclients ; i++)
 	{
-		player_t	*p = &players[i];
+		player_t		*p = &players[i];
+		const player_t	*now = loadedmap && !i ? &loaded->p : p;	// a loaded one may not be back yet
 
 		p->kept = sv_gameplay == GAMEPLAY_QUAKE2 && svs.clients[i].active && !svs.clients[i].bot
-			&& p->alive && svs.clients[i].edict->v.health > 0;
-		p->carry = p->c;
+			&& now->alive && svs.clients[i].edict->v.health > 0;
+		p->carry = now->c;
 	}
 }
 
@@ -2229,10 +2824,17 @@ char *SV_Q2Sound (edict_t *ent, char *sample)
 		{"q2:player/male/pain50_1.wav", "q2:player/male/pain50_2.wav"}, {"q2:player/male/pain75_1.wav", "q2:player/male/pain75_2.wav"},
 		{"q2:player/male/pain100_1.wav", "q2:player/male/pain100_2.wav"}};
 	static char	*const deaths[4] = {"q2:player/male/death1.wav", "q2:player/male/death2.wav", "q2:player/male/death3.wav", "q2:player/male/death4.wav"};
+	static char	*const powerups[][2] = {{"items/damage2.wav", "q2:items/damage2.wav"}, {"items/protect2.wav", "q2:items/protect2.wav"},
+		{"items/protect3.wav", "q2:items/protect4.wav"}, {"items/suit2.wav", "q2:items/airout.wav"}};
 	char	*to = NULL;
 	int		level;
 
-	if (strncmp (sample, "player/", 7) || !SV_Q2Plays (ent))
+	if (!SV_Q2Plays (ent))
+		return sample;
+	for (level=0 ; level<(int)(sizeof(powerups)/sizeof(powerups[0])) ; level++)
+		if (!strcmp (sample, powerups[level][0]) && LoadedIndex (sv.sound_precache, MAX_SOUNDS, powerups[level][1]))
+			return powerups[level][1];
+	if (strncmp (sample, "player/", 7))
 		return sample;
 	if (!strncmp (sample + 7, "pain", 4) || !strncmp (sample + 7, "axhit", 5))
 	{
@@ -2280,6 +2882,14 @@ qboolean SV_Q2Give (edict_t *ent, const char *what, int count)
 		p->c.have |= 1u << (what[0] - '0');
 	else switch (what[0])
 	{
+	case '0': p->c.have |= 1u<<Q2W_BFG; break;
+	case 'p':
+		for (i=1 ; i<NUM_Q2HELD ; i++)
+			if (!p->c.held[i])
+				p->c.held[i] = 1;
+		if (!p->c.selected)
+			p->c.selected = Q2H_QUAD;
+		break;
 	case 's': p->c.ammo[Q2A_SHELLS] = count; break;
 	case 'n':
 	case 'b': p->c.ammo[Q2A_BULLETS] = count; break;
@@ -2299,8 +2909,409 @@ qboolean SV_Q2Give (edict_t *ent, const char *what, int count)
 	return true;
 }
 
+void SV_Q2Describe (void)
+{
+	player_t	*p = &players[0];
+	int			i;
+
+	if (sv_gameplay != GAMEPLAY_QUAKE2 || !sv.active || !p->alive)
+		return;
+	Con_Printf ("Weapon: %s\nAmmo:", weapons[p->c.weapon].name);
+	for (i=1 ; i<NUM_Q2AMMO ; i++)
+		Con_Printf (" %i %s", p->c.ammo[i], ammonames[i]);
+	Con_Printf ("\nHeld:");
+	for (i=1 ; i<NUM_Q2HELD ; i++)
+		if (p->c.held[i])
+			Con_Printf (" %i %s,", p->c.held[i], heldnames[i]);
+	Con_Printf (" power armor %s\nActive:", p->c.power ? "on" : "off");
+	if (HasQuad (svs.clients[0].edict))
+		Con_Printf (" Quad Damage %i", (int)(FieldTime (svs.clients[0].edict, "super_damage_finished") - sv.time));
+	if (p->breather > sv.time)
+		Con_Printf (" Rebreather %i", (int)(p->breather - sv.time));
+	Con_Printf (" silenced shots %i\n", p->silenced);
+}
+
 // debugmode's
 qboolean SV_Q2Loadout (edict_t *ent)
 {
 	return SV_Q2Give (ent, "all", 0);
+}
+
+/*
+==============================================================================
+
+SAVED GAMES
+
+QuakeC's fields are saved with its edicts.  This is the rest: what's kept
+here for the player, and for the edicts that are Quake II's.  All of it goes
+by name, so a build that numbers its weapons or its models otherwise can
+still load it.
+
+==============================================================================
+*/
+
+#define	SAVE_FORMAT		1
+
+typedef enum {S_INT, S_FLOAT, S_DOUBLE} savetype_t;
+
+#define	FIELD(type, name)	{#name, type, offsetof (player_t, name)}
+static const struct {const char *name; savetype_t type; size_t at;} fields[] =
+{
+	FIELD (S_INT, alive), FIELD (S_INT, kept), FIELD (S_INT, state), FIELD (S_INT, gunframe), FIELD (S_INT, attack),
+	FIELD (S_INT, latched), FIELD (S_INT, thunk), FIELD (S_DOUBLE, grenadetime), FIELD (S_INT, blewup), FIELD (S_INT, mgshots),
+	FIELD (S_INT, silenced), FIELD (S_DOUBLE, nextnoammo), FIELD (S_DOUBLE, nextbody),
+	FIELD (S_DOUBLE, falltime), FIELD (S_FLOAT, fallvalue), FIELD (S_FLOAT, fallspeed), FIELD (S_DOUBLE, nexttick),
+	FIELD (S_INT, pm.pm_flags), FIELD (S_INT, pm.pm_time), FIELD (S_FLOAT, pm.pm_left), FIELD (S_FLOAT, pm.viewheight),
+	FIELD (S_FLOAT, view), FIELD (S_INT, water), FIELD (S_DOUBLE, airtime), FIELD (S_DOUBLE, drowntime),
+	FIELD (S_DOUBLE, burntime), FIELD (S_INT, drown), FIELD (S_FLOAT, bobtime), FIELD (S_DOUBLE, breather),
+	FIELD (S_DOUBLE, breathtime), FIELD (S_INT, breath),
+};
+#undef FIELD
+#define	NUM_FIELDS	((int)(sizeof(fields) / sizeof(fields[0])))
+
+static const char	*const modnames[NUM_MODS] = {"none", "blaster", "shotgun", "sshotgun", "machinegun", "chaingun", "grenade",
+	"g_splash", "rocket", "r_splash", "hyperblaster", "railgun", "handgrenade", "hg_splash", "held_grenade",
+	"bfg_laser", "bfg_blast", "bfg_effect", "water", "slime", "lava", "falling"};
+static const char	*const heldkeys[NUM_Q2HELD] = {"none", "quad", "invulnerability", "enviro", "breather", "silencer", "screen", "shield"};
+static const char	*const weaponkeys[NUM_Q2WEAPONS] = {"none", "blaster", "shotgun", "supershotgun", "machinegun", "chaingun",
+	"grenadelauncher", "rocketlauncher", "hyperblaster", "railgun", "bfg", "grenades"};
+
+static int Named (const char *const *list, int num, const char *name)
+{
+	int		i;
+
+	for (i=0 ; i<num ; i++)
+		if (!strcmp (list[i], name))
+			return i;
+	return -1;
+}
+
+static void WriteCarried (FILE *f, const char *whose, const carried_t *c)
+{
+	int		i;
+
+	for (i=1 ; i<NUM_Q2WEAPONS ; i++)
+		if (c->have & 1u<<i)
+			fprintf (f, "%s gun %s\n", whose, weaponkeys[i]);
+	for (i=1 ; i<NUM_Q2AMMO ; i++)
+		fprintf (f, "%s ammo %s %i %i\n", whose, ammonames[i], c->ammo[i], c->max[i]);
+	for (i=1 ; i<NUM_Q2HELD ; i++)
+		if (c->held[i])
+			fprintf (f, "%s held %s %i\n", whose, heldkeys[i], c->held[i]);
+	fprintf (f, "%s weapon %s\n", whose, weaponkeys[c->weapon]);
+	fprintf (f, "%s selected %s\n", whose, heldkeys[c->selected]);
+	fprintf (f, "%s power %i\n", whose, c->power);
+}
+
+void SV_Q2WriteSave (FILE *f)
+{
+	const player_t	*p = loadedmap ? &loaded->p : &players[0];	// one just loaded may not be back yet
+	const char		*loop = loadedmap ? loaded->loop : p->loop;
+	int				i;
+
+	fprintf (f, "quake2 %i\n", SAVE_FORMAT);
+	for (i=0 ; i<NUM_FIELDS ; i++)
+	{
+		const byte	*at = (const byte *)p + fields[i].at;
+
+		if (fields[i].type == S_INT)
+			fprintf (f, "field %s %i\n", fields[i].name, *(const int *)at);
+		else
+			fprintf (f, "field %s %.17g\n", fields[i].name, fields[i].type == S_FLOAT ? *(const float *)at : *(const double *)at);
+	}
+	WriteCarried (f, "has", &p->c);
+	if (p->kept)
+		WriteCarried (f, "carry", &p->carry);
+	if (p->newweapon)
+		fprintf (f, "next %s\n", weaponkeys[p->newweapon]);
+	if (loop && loop[0])
+		fprintf (f, "loop %s\n", loop);
+	for (i=1 ; i<MAX_MODELS && sv.model_precache[i] ; i++)
+		fprintf (f, "model %i %s\n", i, sv.model_precache[i]);
+	for (i=svs.maxclients+1 ; i<sv.num_edicts ; i++)
+	{
+		const missile_t	*m = &missiles[i];
+
+		if (EDICT_NUM (i)->free)
+			continue;
+		if (itemof[i])
+			fprintf (f, "item %i %s\n", i, q2_items[itemof[i] - 1].classname);
+		if (mega[i].owner)
+			fprintf (f, "mega %i %i %.17g\n", i, NUM_FOR_EDICT (mega[i].owner), mega[i].next);
+		if (m->hit != MOD_NONE)
+			fprintf (f, "missile %i %s %s %i %i %.9g %.17g %i %i %.17g\n", i, modnames[m->hit], modnames[m->splash],
+				m->damage, m->splashdamage, m->radius, m->die, m->explodes, m->frame, m->next);
+	}
+	fprintf (f, "endquake2\n");
+}
+
+void SV_Q2DropSave (void)
+{
+	if (loaded)
+		free (loaded->models);
+	free (loaded);
+	loaded = NULL;
+	loadedmap = false;
+}
+
+static qboolean ReadCarried (const char *line, carried_t *c)
+{
+	char	what[16], name[32];
+	int		i, count = 0, max = 0, got = sscanf (line, "%*s %15s %31s %i %i", what, name, &count, &max);
+
+	if (got < 2)
+		return false;
+	if (!strcmp (what, "power"))
+	{
+		c->power = atoi (name) != 0;
+		return true;
+	}
+	if (!strcmp (what, "ammo"))
+	{
+		i = Named (ammonames, NUM_Q2AMMO, name);
+		if (i < 1 || got != 4 || count < 0 || count > 9999 || max < 0 || max > 9999)
+			return false;
+		c->ammo[i] = count;
+		c->max[i] = max;
+		return true;
+	}
+	if (!strcmp (what, "held") || !strcmp (what, "selected"))
+	{
+		i = Named (heldkeys, NUM_Q2HELD, name);
+		if (i < 0)
+			return false;
+		if (what[0] == 's')
+			c->selected = i;
+		else if (i < 1 || got != 3 || count < 0 || count > 9999)
+			return false;
+		else
+			c->held[i] = count;
+		return true;
+	}
+	i = Named (weaponkeys, NUM_Q2WEAPONS, name);
+	if (i < 0 || (!i && strcmp (what, "weapon")))
+		return false;
+	if (!strcmp (what, "gun"))
+		c->have |= 1u<<i;
+	else if (!strcmp (what, "weapon"))
+		c->weapon = i;
+	else
+		return false;
+	return true;
+}
+
+static qboolean ReadField (const char *line, player_t *p, int *seen)
+{
+	char	name[32];
+	double	value;
+	int		i;
+
+	if (sscanf (line, "%*s %31s %lf", name, &value) != 2 || !(fabs (value) < 1e9))
+		return false;
+	for (i=0 ; i<NUM_FIELDS ; i++)
+		if (!strcmp (fields[i].name, name))
+		{
+			byte	*at = (byte *)p + fields[i].at;
+
+			if (fields[i].type == S_INT)
+				*(int *)at = (int)value;
+			else if (fields[i].type == S_FLOAT)
+				*(float *)at = value;
+			else
+				*(double *)at = value;
+			(*seen)++;
+			return true;
+		}
+	return false;
+}
+
+static qboolean ReadLine (const char *line, int *seen)
+{
+	char		word[16], name[MAX_QPATH], other[32];
+	missile_t	m;
+	double		next;
+	int			i, num, owner;
+
+	if (sscanf (line, "%15s", word) != 1)
+		return false;
+	if (!strcmp (word, "field"))
+		return ReadField (line, &loaded->p, seen);
+	if (!strcmp (word, "has"))
+		return ReadCarried (line, &loaded->p.c);
+	if (!strcmp (word, "carry"))
+		return ReadCarried (line, &loaded->p.carry);
+	if (!strcmp (word, "next"))
+	{
+		if (sscanf (line, "%*s %63s", name) != 1 || (i = Named (weaponkeys, NUM_Q2WEAPONS, name)) < 1)
+			return false;
+		loaded->p.newweapon = i;
+		return true;
+	}
+	if (!strcmp (word, "loop"))
+		return sscanf (line, "%*s %63s", loaded->loop) == 1;
+	if (sscanf (line, "%*s %i", &num) != 1 || num < 1)
+		return false;
+	if (!strcmp (word, "model"))
+		return num < MAX_MODELS && sscanf (line, "%*s %*i %63s", loaded->models[num]) == 1;
+	if (num <= 1 || num >= MAX_EDICTS)
+		return false;
+	if (!strcmp (word, "item"))
+	{
+		if (sscanf (line, "%*s %*i %63s", name) != 1)
+			return false;
+		for (i=0 ; i<num_q2items ; i++)
+			if (!strcmp (q2_items[i].classname, name))
+				loaded->itemof[num] = i + 1;
+		return loaded->itemof[num] != 0;
+	}
+	if (!strcmp (word, "mega"))
+	{
+		if (sscanf (line, "%*s %*i %i %lf", &owner, &next) != 2 || owner != 1 || !(fabs (next) < 1e9))
+			return false;
+		loaded->mega[num].owner = owner;
+		loaded->mega[num].next = next;
+		return true;
+	}
+	if (!strcmp (word, "missile"))
+	{
+		memset (&m, 0, sizeof(m));
+		if (sscanf (line, "%*s %*i %63s %31s %i %i %f %lf %i %i %lf", name, other, &m.damage, &m.splashdamage, &m.radius,
+			&m.die, (int *)&m.explodes, &m.frame, &m.next) != 9)
+			return false;
+		i = Named (modnames, NUM_MODS, name);
+		owner = Named (modnames, NUM_MODS, other);
+		if (i < 1 || owner < 0 || m.frame < 0 || m.frame > 5 || !(fabsf (m.radius) < 1e6) || !(fabs (m.die) < 1e9) || !(fabs (m.next) < 1e9))
+			return false;
+		m.hit = i;
+		m.splash = owner;
+		loaded->missiles[num] = m;
+		return true;
+	}
+	return false;
+}
+
+qboolean SV_Q2ReadSave (FILE *f, char *why, int size)
+{
+	char		line[256];
+	player_t	*p;
+	int			format = 0, seen = 0, last;
+	size_t		length;
+
+	SV_Q2DropSave ();
+	snprintf (why, size, "the part on Quake II's gameplay is damaged");
+	if (!fgets (line, sizeof(line), f) || sscanf (line, "quake2 %i", &format) != 1)
+		return false;
+	if (format != SAVE_FORMAT)
+	{
+		snprintf (why, size, "Quake II's gameplay is saved as version %i, not %i", format, SAVE_FORMAT);
+		return false;
+	}
+	loaded = calloc (1, sizeof(*loaded));
+	if (loaded)
+		loaded->models = calloc (MAX_MODELS, sizeof(*loaded->models));
+	if (!loaded || !loaded->models)
+	{
+		SV_Q2DropSave ();
+		snprintf (why, size, "there isn't enough memory");
+		return false;
+	}
+	loaded->p.c.weapon = NUM_Q2WEAPONS;		// until it's read
+	while (fgets (line, sizeof(line), f))
+	{
+		length = strlen (line);
+		if (!length || line[length-1] != '\n')
+			break;
+		if (!strncmp (line, "endquake2", 9))
+		{
+			p = &loaded->p;
+			if (seen != NUM_FIELDS || p->c.weapon == NUM_Q2WEAPONS)
+				break;
+			if (!p->alive && !p->kept)
+				return true;		// saved before they'd begun, which they do anew
+			// a switch that was called off halfway used to lose the weapon
+			if (p->alive && p->c.weapon == Q2W_NONE)
+			{
+				p->c.weapon = Q2W_BLASTER;
+				p->state = W_ACTIVATING;
+				p->gunframe = 0;
+			}
+			if (p->state == W_DROPPING && !p->newweapon)
+				p->newweapon = p->c.weapon;
+			last = p->c.weapon == Q2W_GRENADES ? 48 : moves[p->c.weapon].dropped;
+			if (p->state < W_READY || p->state > W_FIRING
+				|| p->gunframe < 0 || p->gunframe > last
+				|| (p->state == W_FIRING && p->c.weapon != Q2W_GRENADES && p->gunframe > moves[p->c.weapon].fired + 1)
+				|| (p->kept && p->carry.weapon == Q2W_NONE) || p->silenced < 0)
+				break;
+			return true;
+		}
+		if (!ReadLine (line, &seen))
+		{
+			line[strcspn (line, "\r\n")] = 0;
+			snprintf (why, size, "it has \"%.80s\", which this version can't read", line);
+			break;
+		}
+	}
+	SV_Q2DropSave ();
+	return false;
+}
+
+// The number a model has now
+static int Renumbered (int was)
+{
+	if (was < 1 || was >= MAX_MODELS || !loaded->models[was][0])
+		return 0;
+	return LoadedIndex (sv.model_precache, MAX_MODELS, loaded->models[was]);
+}
+
+void SV_Q2RestoreSave (void)
+{
+	static char	*const globals[] = {"modelindex_player", "modelindex_eyes"};
+	ddef_t		*def;
+	edict_t		*ent;
+	int			i;
+
+	if (!loaded)
+		return;
+	for (i=0 ; i<(int)(sizeof(globals)/sizeof(globals[0])) ; i++)
+		if ((def = ED_FindGlobal (globals[i])) != NULL)
+			G_FLOAT (def->ofs) = Renumbered ((int)G_FLOAT (def->ofs));
+	for (i=1 ; i<sv.num_edicts ; i++)
+	{
+		ent = EDICT_NUM (i);
+		itemof[i] = 0;
+		missiles[i].hit = MOD_NONE;
+		mega[i].owner = NULL;
+		queued[i].model = 0;
+		if (ent->free)
+			continue;
+		if (ent->v.modelindex)
+			ent->v.modelindex = Renumbered ((int)ent->v.modelindex);
+		itemof[i] = loaded->itemof[i];
+		missiles[i] = loaded->missiles[i];
+		if (loaded->mega[i].owner)
+		{
+			mega[i].owner = EDICT_NUM (loaded->mega[i].owner);
+			mega[i].next = loaded->mega[i].next;
+		}
+	}
+	loadedmap = true;
+}
+
+// Connecting cleared what was here, so the player's part waits until they're in
+static void ApplySave (edict_t *ent, player_t *p)
+{
+	static const char	*const loops[] = {"q2:weapons/rg_hum.wav", "q2:weapons/hyprbl1a.wav", "q2:weapons/chngnl1a.wav", "q2:weapons/hgrenc1b.wav"};
+	int		i, sent[NUM_Q2STATS];
+
+	memcpy (sent, p->sent, sizeof(sent));
+	*p = loaded->p;
+	memcpy (p->sent, sent, sizeof(sent));
+	p->body.health = ent->v.health;
+	p->body.armor = ent->v.armorvalue;
+	p->body.model = bodymodels[p->c.weapon];
+	for (i=0 ; i<(int)(sizeof(loops)/sizeof(loops[0])) ; i++)
+		if (!strcmp (loops[i], loaded->loop))
+			SetLoop (ent, loops[i]);
+	SV_Q2DropSave ();
 }

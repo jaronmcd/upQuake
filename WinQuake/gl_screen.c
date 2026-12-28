@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13,
-2026-12-27.
+2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -894,6 +894,16 @@ void SCR_UpdateScreen (void)
 		if (oldreview != RagRev_HidesHud ())
 		{
 			oldreview = RagRev_HidesHud ();
+			vid.recalc_refdef = true;
+		}
+	}
+
+	{	// Quake II's status bar leaves the view the whole screen
+		static qboolean	oldquake2;
+
+		if (oldquake2 != CL_Q2Active ())
+		{
+			oldquake2 = CL_Q2Active ();
 			vid.recalc_refdef = true;
 		}
 	}

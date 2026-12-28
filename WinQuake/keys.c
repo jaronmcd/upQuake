@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
-2026-12-27.
+2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1054,7 +1054,9 @@ static void Key_EventInternal (int key, qboolean down, qboolean controller)
 	|| (key_dest == key_game && ( !con_forcedup || !consolekeys[key] ) ) )
 	{
 		kb = keybindings[key];
-		if (kb)
+		if (down && key_dest == key_game && CL_Q2KeyImpulse (key, kb))
+			Cbuf_AddText (va ("impulse %i\n", CL_Q2KeyImpulse (key, kb)));
+		else if (kb)
 		{
 			if (kb[0] == '+')
 			{	// button commands add keynum as a parm
@@ -1067,8 +1069,6 @@ static void Key_EventInternal (int key, qboolean down, qboolean controller)
 				Cbuf_AddText ("\n");
 			}
 		}
-		else if (down && CL_Q2KeyImpulse (key))
-			Cbuf_AddText (va ("impulse %i\n", CL_Q2KeyImpulse (key)));
 		return;
 	}
 

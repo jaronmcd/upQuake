@@ -459,9 +459,11 @@ static void CheckEntities (void)
 	assert (strstr (e, "\"item_health\"\n\"spawnflags\" \"2049\"") && Used ("item_armor_shard", Q2ENT_USED) == 1);
 	assert (strstr (e, "\"q2_pickup\"\n\"origin\" \"100 100 ") && strstr (e, "\"_q2\" \"item_armor_shard\"") && strstr (e, "\"_q2\" \"weapon_railgun\""));
 	assert (strstr (e, "\"weapon_supernailgun\"\n\"origin\" \"16 "));
-	// a turn that only one game could take goes to what both have, and the BFG is a hyperblaster
+	// a turn that only one game could take goes to what both have
 	e = Entities ("{classname item_adrenaline origin \"100 100 90\" team y }{classname weapon_bfg origin \"100 100 90\" team y }");
-	assert (!strstr (e, "q2_pickup") && Used ("item_adrenaline", Q2ENT_LEFT) == 1 && strstr (e, "\"_q2\" \"weapon_hyperblaster\""));
+	assert (!strstr (e, "q2_pickup") && Used ("item_adrenaline", Q2ENT_LEFT) == 1 && strstr (e, "\"_q2\" \"weapon_bfg\"") && strstr (e, "weapon_lightning"));
+	e = Entities ("{classname item_power_shield origin \"100 100 90\" }{classname item_breather origin \"100 100 90\" }");
+	assert (strstr (e, "\"_q2\" \"item_power_shield\"") && Used ("item_breather", Q2ENT_USED) == 1);
 	// further down than Quake looks for a floor
 	assert (strstr (Entities ("{classname ammo_shells origin \"100 100 250\" }"), "\"84 84 1.0"));
 	e = Entities ("{classname item_quad origin \"100 100 -60\" }{classname item_health_mega origin \"nan 1 2\" }");

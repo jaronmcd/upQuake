@@ -1027,6 +1027,9 @@ static const struct {const char *name, *quake; int flags; float mins[3];} pickup
 	{"item_bandolier", NULL, 0, {-16, -16, 0}},
 	{"item_adrenaline", NULL, 0, {-16, -16, 0}},
 	{"item_silencer", NULL, 0, {-16, -16, 0}},
+	{"item_breather", NULL, 0, {-16, -16, 0}},
+	{"item_power_screen", NULL, 0, {-16, -16, 0}},
+	{"item_power_shield", NULL, 0, {-16, -16, 0}},
 };
 #define	NUM_PICKUPS	(sizeof(pickups) / sizeof(pickups[0]))
 
@@ -1659,8 +1662,7 @@ static int PutPickup (const convert_t *c, const entities_t *list, int num, byte 
 			memcpy (origin, trace.endpos, sizeof(origin));
 	}
 	PutVector (out, "origin", origin);
-	// what it is in Quake II's game, where the BFG isn't to be had yet
-	PutPair (out, "_q2", !strcmp (e->classname, "weapon_bfg") ? "weapon_hyperblaster" : e->classname);
+	PutPair (out, "_q2", e->classname);		// what it is in Quake II's game
 	PutPair (out, "target", e->target);
 	PutText (out, "}\n");
 	return 1;

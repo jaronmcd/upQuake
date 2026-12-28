@@ -25,7 +25,7 @@ After id's client/cl_scrn.c and cl_fx.c, and game/p_view.c and g_spawn.c for
 where things go, from https://github.com/id-Software/Quake-2 at revision
 372afde46e7defc9dd2d719a1732b8ace1fa096e.
 
-Modified by the upQuake developers on 2026-12-27.
+Modified by the upQuake developers on 2026-12-27, 2026-12-28.
 */
 
 #include "quakedef.h"
@@ -46,7 +46,7 @@ THE STATUS BAR
 
 typedef struct {char name[32]; int texture, width, height;} pic_t;
 
-static pic_t	pics[64];
+static pic_t	pics[96];
 static int		numpics;
 
 static const pic_t *Picture (const char *name)
@@ -127,9 +127,9 @@ void CL_Q2DrawHud (void)
 {
 	static const char	*const ammos[NUM_Q2AMMO] = {"", "a_shells", "a_bullets", "a_cells", "a_grenades", "a_rockets", "a_slugs"};
 	static const char	*const armor[4] = {"", "i_jacketarmor", "i_combatarmor", "i_bodyarmor"};
-	static const char	*const timers[4] = {"", "p_quad", "p_invulnerability", "p_envirosuit"};
+	static const char	*const timers[5] = {"", "p_quad", "p_invulnerability", "p_envirosuit", "p_rebreather"};
 	int			x = (int)(vid.width - 320) / 2, y = vid.height - 24;
-	int			health = cl.stats[STAT_HEALTH], kind = cl.stats[STAT_Q2AMMOKIND], ammo = cl.stats[STAT_Q2AMMO];
+	int			i, health = cl.stats[STAT_HEALTH], kind = cl.stats[STAT_Q2AMMOKIND], ammo = cl.stats[STAT_Q2AMMO];
 	qboolean	blink = ((int)(cl.time * 10) & 4) != 0;
 
 	DrawNumber (x, y, health, 3, health <= 25 && (health <= 0 || blink));
@@ -140,11 +140,21 @@ void CL_Q2DrawHud (void)
 		DrawPicture (x + 150, y, ammos[kind]);
 	}
 	kind = cl.stats[STAT_Q2ARMOR];
-	if (kind > 0 && kind < 4)
+	if (kind & 4 && (kind == 4 || (int)(cl.time * 10) & 8))
+	{	// it takes turns with the other
+		DrawNumber (x + 200, y, cl.stats[STAT_Q2CELLS], 3, false);
+		DrawPicture (x + 250, y, "i_powershield");
+	}
+	else if (kind & 3)
 	{
+		kind &= 3;
 		DrawNumber (x + 200, y, cl.stats[STAT_ARMOR], 3, false);
 		DrawPicture (x + 250, y, armor[kind]);
 	}
+	kind = cl.stats[STAT_Q2SELECTED];
+	for (i=0 ; kind && i<num_q2items ; i++)
+		if ((q2_items[i].kind == Q2I_HELD || q2_items[i].kind == Q2I_POWERARMOR) && q2_items[i].which == kind)
+			DrawPicture (x + 296, y, q2_items[i].icon);
 	y -= 26;
 	kind = cl.stats[STAT_Q2PICKUP];
 	if (kind > 0 && kind <= num_q2items)
@@ -153,7 +163,7 @@ void CL_Q2DrawHud (void)
 		Draw_String (x + 26, y + 8, q2_items[kind - 1].name);
 	}
 	kind = cl.stats[STAT_Q2TIMER];
-	if (kind > 0 && kind < 4)
+	if (kind > 0 && kind < 5)
 	{
 		DrawNumber (x + 246, y, cl.stats[STAT_Q2SECONDS], 2, false);
 		DrawPicture (x + 296, y, timers[kind]);
@@ -174,6 +184,10 @@ static float	bobtime;
 static double	swaytime;
 static vec3_t	swayfrom, sway[2];
 
+// what the BFG leaves for a moment
+static struct {vec3_t org; double start;}		hits[16];
+static struct {vec3_t start, end; double die;}	lasers[32];
+
 void CL_Q2NewMap (void)
 {
 	int		i, kept = 0;
@@ -186,6 +200,8 @@ void CL_Q2NewMap (void)
 	bobtime = 0;
 	swaytime = 0;
 	memset (sway, 0, sizeof(sway));
+	memset (hits, 0, sizeof(hits));
+	memset (lasers, 0, sizeof(lasers));
 }
 
 /*
@@ -267,6 +283,7 @@ static int Nearest (int color)
 	const byte		*want = Quake2_Colors ();
 	int				i, best = 0, least = 1<<30;
 
+	color &= 255;			// the server's can be any, and a spark's is up to 7 more
 	if (!want)
 		return 15;
 	if (found[color])
@@ -374,14 +391,194 @@ static void RailTrail (vec3_t start, vec3_t end)
 	R_MarkShot (dir, MARK_HOLE);
 }
 
+static void GreenLight (vec3_t org, int key, float radius, double lasts, float decay)
+{
+	dlight_t	*dl = CL_AllocDlight (key);
+
+	VectorCopy (org, dl->origin);
+	dl->radius = radius;
+	dl->die = cl.time + lasts;
+	dl->decay = decay;
+	dl->color[0] = 0.2;
+	dl->color[1] = 1;
+	dl->color[2] = 0.2;
+}
+
+static void BfgBlast (vec3_t org)
+{
+	particle_t	*p;
+	int			i, j;
+
+	for (i=0 ; i<256 && (p = R_PartNew ()) != NULL ; i++)
+	{
+		p->color = Nearest (0xd0 + (rand () & 7));
+		p->type = pt_grav;
+		p->die = cl.time + 0.6 + (rand () & 255) / 680.0;
+		for (j=0 ; j<3 ; j++)
+		{
+			p->org[j] = org[j] + (rand () % 32) - 16;
+			p->vel[j] = (rand () % 384) - 192;
+		}
+	}
+	GreenLight (org, 0, 350, 0.5, 500);
+	R_MarkBlast (org, MARK_SCORCH);
+}
+
+// id's CL_ParticleEffect
+static void Sparks (vec3_t org, vec3_t dir, int color)
+{
+	particle_t	*p;
+	int			i, j, d;
+
+	for (i=0 ; i<40 && (p = R_PartNew ()) != NULL ; i++)
+	{
+		p->color = Nearest (color + (rand () & 7));
+		p->type = pt_grav;
+		p->die = cl.time + 0.5 + (rand () & 255) / 850.0;
+		d = rand () & 31;
+		for (j=0 ; j<3 ; j++)
+		{
+			p->org[j] = org[j] + ((rand () & 7) - 4) + d*dir[j];
+			p->vel[j] = crand ()*20;
+		}
+	}
+	S_StartSound (-1, 0, S_PrecacheSound ("q2:weapons/lashit.wav"), org, 1, 1);
+}
+
+#define	NUMVERTEXNORMALS	162
+extern float	r_avertexnormals[NUMVERTEXNORMALS][3];
+
+// The sparks that crawl about it as it flies, new for each picture
+void CL_Q2BfgTrail (entity_t *ent)
+{
+	static vec3_t	turns[NUMVERTEXNORMALS];
+	particle_t	*p;
+	vec3_t		away;
+	float		sy, cy, sp, cp, dist;
+	int			i, j;
+
+	if (strcmp (ent->model->name, "q2:sprites/s_bfg1.sp2"))
+		return;
+	GreenLight (ent->origin, ent - cl_entities, 200, 0.001, 0);
+	if (!turns[0][0])
+		for (i=0 ; i<NUMVERTEXNORMALS ; i++)
+			for (j=0 ; j<3 ; j++)
+				turns[i][j] = ((rand () & 255) + 1) * 0.01;
+	for (i=0 ; i<NUMVERTEXNORMALS && (p = R_PartNew ()) != NULL ; i++)
+	{
+		sy = sin (cl.time * turns[i][0]);
+		cy = cos (cl.time * turns[i][0]);
+		sp = sin (cl.time * turns[i][1]);
+		cp = cos (cl.time * turns[i][1]);
+		dist = sin (cl.time + i) * 64;
+		away[0] = r_avertexnormals[i][0]*dist + cp*cy*16;
+		away[1] = r_avertexnormals[i][1]*dist + cp*sy*16;
+		away[2] = r_avertexnormals[i][2]*dist - sp*16;
+		VectorAdd (ent->origin, away, p->org);
+		VectorCopy (vec3_origin, p->vel);
+		p->color = Nearest (0xd0 + (int)(Length (away) / 90 * 7));
+		p->type = pt_static;
+		p->die = cl.time;
+	}
+}
+
+void CL_Q2UpdateTEnts (entity_t *(*add) (void))
+{
+	entity_t	*ent;
+	int			i, frame;
+
+	for (i=0 ; i<(int)(sizeof(hits)/sizeof(hits[0])) ; i++)
+	{
+		frame = (int)((cl.time - hits[i].start) * 10);
+		if (!hits[i].start || frame < 0 || frame > 3)
+			continue;
+		ent = add ();
+		if (!ent)
+			return;
+		VectorCopy (hits[i].org, ent->origin);
+		ent->model = Mod_ForName ("q2:sprites/s_bfg2.sp2", false);
+		ent->frame = frame;
+		if (!ent->model || frame >= ent->model->numframes)
+			cl_numvisedicts--;			// the one just added
+	}
+}
+
+void CL_Q2DrawBeams (void)
+{
+	vec3_t	along, look, side;
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(lasers)/sizeof(lasers[0])) ; i++)
+	{
+		if (lasers[i].die <= cl.time || lasers[i].die > cl.time + 1)
+			continue;
+		VectorSubtract (lasers[i].end, lasers[i].start, along);
+		VectorSubtract (r_origin, lasers[i].start, look);
+		CrossProduct (along, look, side);
+		if (!VectorNormalize (side))
+			continue;
+		VectorScale (side, 2, side);
+		glDisable (GL_TEXTURE_2D);
+		glDisable (GL_CULL_FACE);
+		glEnable (GL_BLEND);
+		glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glDepthMask (GL_FALSE);
+		glColor4f (0.1, 1, 0.1, 0.4);
+		glBegin (GL_QUADS);
+		glVertex3f (lasers[i].start[0] + side[0], lasers[i].start[1] + side[1], lasers[i].start[2] + side[2]);
+		glVertex3f (lasers[i].start[0] - side[0], lasers[i].start[1] - side[1], lasers[i].start[2] - side[2]);
+		glVertex3f (lasers[i].end[0] - side[0], lasers[i].end[1] - side[1], lasers[i].end[2] - side[2]);
+		glVertex3f (lasers[i].end[0] + side[0], lasers[i].end[1] + side[1], lasers[i].end[2] + side[2]);
+		glEnd ();
+		glColor4f (1, 1, 1, 1);
+		glDepthMask (GL_TRUE);
+		glDisable (GL_BLEND);
+		glEnable (GL_CULL_FACE);
+		glEnable (GL_TEXTURE_2D);
+	}
+}
+
 // False for one of Quake's, and explosions, which are its but for their sound
 qboolean CL_Q2TempEntity (int type)
 {
 	vec3_t	org, to;
-	int		i;
+	int		i, best;
 
 	switch (type)
 	{
+	case TE_Q2BFGHIT:
+		Read3 (org);
+		for (i=best=0 ; i<(int)(sizeof(hits)/sizeof(hits[0])) ; i++)
+			if (hits[i].start < hits[best].start)
+				best = i;
+		VectorCopy (org, hits[best].org);
+		hits[best].start = cl.time;
+		GreenLight (org, 0, 350, 0.4, 0);
+		return true;
+
+	case TE_Q2BFGBLAST:
+		Read3 (org);
+		BfgBlast (org);
+		return true;
+
+	case TE_Q2BFGLASER:
+		Read3 (org);
+		Read3 (to);
+		for (i=best=0 ; i<(int)(sizeof(lasers)/sizeof(lasers[0])) ; i++)
+			if (lasers[i].die < lasers[best].die)
+				best = i;
+		VectorCopy (org, lasers[best].start);
+		VectorCopy (to, lasers[best].end);
+		lasers[best].die = cl.time + 0.1;
+		return true;
+
+	case TE_Q2SPARKS:
+		Read3 (org);
+		for (i=0 ; i<3 ; i++)
+			to[i] = MSG_ReadChar () / 127.0;
+		Sparks (org, to, MSG_ReadByte ());
+		return true;
+
 	case TE_Q2BLASTER:
 		Read3 (org);
 		for (i=0 ; i<3 ; i++)

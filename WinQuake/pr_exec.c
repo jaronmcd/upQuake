@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -327,6 +327,21 @@ int PR_EnterFunction (dfunction_t *f)
 	if (sv.active && pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER]
 		&& f == pr_functions + pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER])
 		SV_Q2Spawned (PROG_TO_EDICT (pr_global_struct->self));
+
+	if (sv_gameplay == GAMEPLAY_QUAKE2 && sv.active)
+	{
+		int		fnum = f - pr_functions;
+
+		if (fnum == pr_hookfunctions[PRHOOK_T_DAMAGE] && f->numparms >= 4)
+			G_FLOAT (OFS_PARM3) = SV_Q2PowerArmor (G_EDICT (OFS_PARM0), G_EDICT (OFS_PARM1), G_EDICT (OFS_PARM2), G_FLOAT (OFS_PARM3));
+		else if (fnum && fnum == pr_hookfunctions[PRHOOK_COPYTOBODYQUE])
+		{
+			ddef_t	*def = ED_FindGlobal ("bodyque_head");
+
+			if (def)
+				SV_Q2BodyQueued (G_EDICT (OFS_PARM0), PROG_TO_EDICT (((int *)pr_globals)[def->ofs]));
+		}
+	}
 
 	if (pr_functionhook)
 	{

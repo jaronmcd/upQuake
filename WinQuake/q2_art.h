@@ -20,8 +20,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /*
 q2_art.h -- Quake II's pictures and models as the engine takes them
 
-A PCX becomes rows of palette indices; an MD2 becomes an .mdl in memory
-with one skin.  Needs neither quakedef.h nor a renderer.  The files are
+A PCX becomes rows of palette indices; an MD2, or two that move together,
+becomes an .mdl in memory with one skin; an SP2 becomes an .spr.  Needs neither quakedef.h nor a renderer.  The files are
 whatever is in the player's folder, so nothing in them is trusted.
 */
 
@@ -39,5 +39,14 @@ int				Q2Art_SkinName (const void *md2, int length, char name[Q2ART_SKINNAME]);
 // An IDPO .mdl with that skin, moved by offset, with flags as its own; free() it.
 void			*Q2Art_Model (const void *md2, int length, const unsigned char *skin, int width, int height,
 					const float offset[3], int flags, int *outlength);
+
+// The same of several that share their frames, such as a body and its gun: their skins go side by side
+#define	Q2ART_PARTS		2
+typedef struct {const void *md2; int length; const unsigned char *skin; int width, height;} q2part_t;
+void			*Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength);
+
+// An IDSP .spr of the pictures it names, asked of the caller, which are freed here; free() it.
+void			*Q2Art_Sprite (const void *sp2, int length, unsigned char *(*picture) (const char *name, int *width, int *height),
+					int *outlength);
 
 #endif

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -2263,7 +2263,11 @@ void * Mod_LoadSpriteFrame (void * pin, mspriteframe_t **ppframe, int framenum)
 	pspriteframe->right = width + origin[0];
 
 	snprintf (name, sizeof(name), "%s_%i", loadmodel->name, framenum);
+	if (Q2_NAME (loadmodel->name))
+		GL_SetTexturePalette (Quake2_Colors ());
 	pspriteframe->gl_texturenum = GL_LoadMapTexture (name, width, height, (byte *)(pinframe + 1), true);
+	if (Q2_NAME (loadmodel->name))
+		GL_SetTexturePalette (NULL);
 
 	return (void *)((byte *)pinframe + sizeof (dspriteframe_t) + size);
 }

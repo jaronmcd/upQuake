@@ -39,12 +39,15 @@ extern gameplay_t	sv_gameplay;	// what the map being played started with
 
 void	Gameplay_Init (void);
 void	Gameplay_Choose (void);				// for the map just loaded
-void	Gameplay_ForceQuake (qboolean on);	// a saved game holds Quake's only
+#define	GAMEPLAY_ASKED	-1
+void	Gameplay_Force (int which);			// a saved game's, whatever is asked for; GAMEPLAY_ASKED ends it
+qboolean	Gameplay_HaveQuake2 (void);	// and says why not
 const char	*Gameplay_Next (const char *now, int dir);	// for the menus
 
 // Quake II's own files, whatever map is played: names begin "q2:".
 #define	Q2_NAME(name)	(!strncmp (name, "q2:", 3))
 #define	Q2_ART_MODEL	"q2:models/"
+#define	Q2_BODIES		"q2:players/"
 void	*Quake2_LoadModel (const char *name);		// as an .mdl; free() it
 void	*Quake2_LoadFile (const char *name, int *length);	// free() it
 byte	*Quake2_LoadPicture (const char *name, int *width, int *height);	// free() it
@@ -58,16 +61,29 @@ typedef enum {Q2A_NONE, Q2A_SHELLS, Q2A_BULLETS, Q2A_CELLS, Q2A_GRENADES, Q2A_RO
 
 // in the order of the keys that choose them; thrown grenades have g
 typedef enum {Q2W_NONE, Q2W_BLASTER, Q2W_SHOTGUN, Q2W_SUPERSHOTGUN, Q2W_MACHINEGUN, Q2W_CHAINGUN, Q2W_GRENADELAUNCHER,
-	Q2W_ROCKETLAUNCHER, Q2W_HYPERBLASTER, Q2W_RAILGUN, Q2W_GRENADES, NUM_Q2WEAPONS} q2weapon_t;
+	Q2W_ROCKETLAUNCHER, Q2W_HYPERBLASTER, Q2W_RAILGUN, Q2W_BFG, Q2W_GRENADES, NUM_Q2WEAPONS} q2weapon_t;
 
 typedef enum {Q2I_WEAPON, Q2I_AMMO, Q2I_HEALTH, Q2I_MEGA, Q2I_ARMOR, Q2I_SHARD, Q2I_PACK, Q2I_BANDOLIER, Q2I_ADRENALINE,
-	Q2I_SILENCER, Q2I_POWERUP} q2itemkind_t;
+	Q2I_HELD, Q2I_POWERARMOR} q2itemkind_t;
+
+// what's carried until it's used
+typedef enum {Q2H_NONE, Q2H_QUAD, Q2H_INVULNERABILITY, Q2H_ENVIRO, Q2H_BREATHER, Q2H_SILENCER, Q2H_SCREEN, Q2H_SHIELD, NUM_Q2HELD} q2held_t;
+
+// Quake's own impulses end at 12, but for a cheat's
+#define	Q2IMP_GRENADES		14
+#define	Q2IMP_BFG			15
+#define	Q2IMP_QUAD			16		// these six in the order of q2held_t, with one for both kinds of power armor
+#define	Q2IMP_POWERARMOR	21
+#define	Q2IMP_NEXTITEM		22
+#define	Q2IMP_PREVITEM		23
+#define	Q2IMP_USEITEM		24
+#define	Q2IMP_LAST			24
 
 typedef struct
 {
 	char			*classname;
 	q2itemkind_t	kind;
-	int				which;		// the weapon, ammo or armor
+	int				which;		// the weapon, ammo, armor or q2held_t
 	int				count;
 	float			respawn;
 	char			*model, *sound, *icon, *name;
@@ -84,18 +100,24 @@ What the client's told, in cl.stats
 #define	STAT_Q2MODE			16		// 1: Quake II's gameplay
 #define	STAT_Q2AMMOKIND		17		// q2ammo_t
 #define	STAT_Q2AMMO			18
-#define	STAT_Q2ARMOR		19		// 0, or 1-3 for its kind
+#define	STAT_Q2ARMOR		19		// 0, or 1-3 for its kind, and 4 with power armor on
 #define	STAT_Q2PICKUP		20		// what was just picked up: its place in q2_items, plus one
-#define	STAT_Q2TIMER		21		// 1 quad, 2 invulnerability, 3 enviro
+#define	STAT_Q2TIMER		21		// 1 quad, 2 invulnerability, 3 enviro, 4 rebreather
 #define	STAT_Q2SECONDS		22		// of it left
+#define	STAT_Q2CELLS		23		// what power armor runs on
+#define	STAT_Q2SELECTED		24		// q2held_t
 #define	STAT_Q2FIRST		STAT_Q2MODE
-#define	NUM_Q2STATS			7
+#define	NUM_Q2STATS			9
 
 // and shown.  Past every number QuakeC's sent.
 #define	TE_Q2ROCKET			40		// place
 #define	TE_Q2GRENADE		41		// place
 #define	TE_Q2BLASTER		42		// place, direction in bytes
 #define	TE_Q2RAIL			43		// start, end
+#define	TE_Q2BFGHIT			44		// place: someone the BFG's blast found
+#define	TE_Q2BFGBLAST		45		// place
+#define	TE_Q2BFGLASER		46		// start, end
+#define	TE_Q2SPARKS			47		// place, direction in bytes, color: power armor's
 
 /*
 sv_quake2.c
@@ -120,6 +142,19 @@ char	*SV_Q2Sound (edict_t *ent, char *sample);
 const char	*SV_Q2HeardAs (const char *sample);
 qboolean	SV_Q2Give (edict_t *ent, const char *what, int count);
 qboolean	SV_Q2Loadout (edict_t *ent);
+qboolean	SV_Q2Shown (edict_t *ent, int *model, int *frame);	// how a body of theirs looks, if not as QuakeC has it
+void	SV_Q2Describe (void);					// what the player of this computer's game has
+void	SV_Q2BodyQueued (edict_t *ent, edict_t *body);
+float	SV_Q2PowerArmor (edict_t *targ, edict_t *inflictor, edict_t *attacker, float damage);	// what's left for T_Damage
+
+/*
+A saved game's lines on it.  Reading them changes nothing, so that a bad one
+can be refused with the game before it still there.
+*/
+void	SV_Q2WriteSave (FILE *f);
+qboolean	SV_Q2ReadSave (FILE *f, char *why, int size);
+void	SV_Q2RestoreSave (void);				// once the map and its edicts are in
+void	SV_Q2DropSave (void);
 
 /*
 cl_quake2.c
@@ -130,9 +165,12 @@ void	CL_Q2DrawHud (void);
 void	CL_Q2View (entity_t *gun);
 void	CL_Q2NewMap (void);
 qboolean	CL_Q2TempEntity (int type);
+void	CL_Q2UpdateTEnts (entity_t *(*add) (void));
+void	CL_Q2BfgTrail (entity_t *ent);
+void	CL_Q2DrawBeams (void);
 #else
 #define	CL_Q2Active()	false
 #endif
-int		CL_Q2KeyImpulse (int key);
+int		CL_Q2KeyImpulse (int key, const char *binding);
 
 #endif

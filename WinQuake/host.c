@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
-2026-12-27.
+2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -683,7 +683,8 @@ void _Host_Frame (float time)
 
 	if (setjmp (host_abortserver) )
 	{
-		Gameplay_ForceQuake (false);	// a failed load can skip Host_Loadgame_f's cleanup
+		Gameplay_Force (GAMEPLAY_ASKED);	// a failed load can skip Host_Loadgame_f's cleanup
+		SV_Q2DropSave ();
 		return;
 	}
 
