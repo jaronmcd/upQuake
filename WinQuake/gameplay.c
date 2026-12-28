@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gameplay.c -- whose game the player plays, and Quake II's own files for it
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 #include "gamedata.h"
 #include "map_quake2.h"
@@ -165,7 +166,9 @@ const byte *Quake2_Colors (void)
 void *Quake2_LoadFile (const char *name, int *length)
 {
 	*length = 0;
-	if (Q2_NAME (name))
+	if (!strncmp (name, Q2_PLAIN, sizeof(Q2_PLAIN)-1))
+		name += sizeof(Q2_PLAIN)-1;
+	else if (Q2_NAME (name))
 		name += 3;
 	return OpenQuake2 () ? GameData_Load (q2data, name, length) : NULL;
 }
@@ -181,13 +184,13 @@ byte *Quake2_LoadPicture (const char *name, int *width, int *height)
 }
 
 // A model's own skin, a width the renderer takes
-static byte *LoadSkin (const void *md2, int length, int *width, int *height)
+static byte *LoadSkinNumber (const void *md2, int length, int which, int *width, int *height)
 {
 	char	name[Q2ART_SKINNAME];
 	byte	*skin;
 	int		x, y, wide;
 
-	if (!Q2Art_SkinName (md2, length, name))
+	if (!Q2Art_SkinNumber (md2, length, which, name))
 		return NULL;
 	skin = Quake2_LoadPicture (name, width, height);
 	if (!skin)
@@ -204,6 +207,46 @@ static byte *LoadSkin (const void *md2, int length, int *width, int *height)
 				skin[y*wide + x] = skin[y**width + x**width/wide];
 	*width = wide;
 	return skin;
+}
+
+static byte *LoadSkin (const void *md2, int length, int *width, int *height)
+{
+	return LoadSkinNumber (md2, length, 0, width, height);
+}
+
+// One as its own game shows it, with all its skins: a monster in pain has another
+static void *LoadPlain (const void *md2, int length, int *outlength)
+{
+	char	name[Q2ART_SKINNAME];
+	byte	*skins, *skin;
+	void	*model;
+	int		i, x, y, num, width, height, w, h;
+
+	skin = LoadSkinNumber (md2, length, 0, &width, &height);
+	if (!skin)
+		return NULL;
+	for (num=1 ; num<Q2ART_SKINS && Q2Art_SkinNumber (md2, length, num, name) ; num++)
+		;
+	skins = malloc ((size_t)num * width * height);
+	for (i=0 ; skins && i<num ; i++)
+	{	// one that can't be had looks like the first
+		if (i)
+			skin = LoadSkinNumber (md2, length, i, &w, &h);
+		else
+		{
+			w = width;
+			h = height;
+		}
+		for (y=0 ; y<height ; y++)
+			for (x=0 ; x<width ; x++)
+				skins[(i*height + y)*width + x] = skin ? skin[y*h/height*w + x*w/width] : skins[y*width + x];
+		free (skin);
+		skin = NULL;
+	}
+	free (skin);
+	model = skins ? Q2Art_Skinned (md2, length, skins, num, width, height, 0, outlength) : NULL;
+	free (skins);
+	return model;
 }
 
 /*
@@ -267,6 +310,8 @@ void *Quake2_LoadModel (const char *name)
 	i = strlen (name);
 	if (i > 4 && !strcmp (name + i - 4, ".sp2"))
 		model = Q2Art_Sprite (file, length, Quake2_LoadPicture, &length);
+	else if (!strncmp (name, Q2_PLAIN, sizeof(Q2_PLAIN)-1))
+		model = LoadPlain (file, length, &length);
 	else if ((skin = LoadSkin (file, length, &width, &height)) != NULL)
 	{
 		for (i=0 ; i<num_q2items ; i++)
@@ -292,6 +337,8 @@ qboolean Quake2_SoundLoops (const char *name)
 		"q2:weapons/bfg__l1a.wav"};
 	int		i;
 
+	if (!strncmp (name, Q2_PLAIN, sizeof(Q2_PLAIN)-1))
+		return true;			// a thing's own sound, in its own game, goes on as long as it does
 	for (i=0 ; i<(int)(sizeof(loops)/sizeof(loops[0])) ; i++)
 		if (!strcmp (name, loops[i]))
 			return true;
@@ -359,10 +406,15 @@ void Gameplay_Choose (void)
 
 	sv_gameplay = GAMEPLAY_QUAKE;
 	MapSource_Split (sv.name, &game);
-	if (forced != GAMEPLAY_ASKED)
+	if (forced != GAMEPLAY_ASKED && forced != GAMEPLAY_NATIVE)
 		asked = forced == GAMEPLAY_QUAKE2 ? "quake2" : "quake";
-	if (!Q_strcasecmp (asked, "quake"))
+	if (!Q_strcasecmp (asked, "quake") && forced != GAMEPLAY_NATIVE)
 		return;
+	if (game == GAME_QUAKE2 && (forced == GAMEPLAY_ASKED || forced == GAMEPLAY_NATIVE) && Q2N_Wanted ())
+	{
+		sv_gameplay = GAMEPLAY_NATIVE;
+		return;
+	}
 	if (Q_strcasecmp (asked, "quake2"))
 	{
 		if (Q_strcasecmp (asked, "authentic"))
@@ -378,6 +430,11 @@ void Gameplay_Choose (void)
 
 static void Gameplay_f (void)
 {
+	if (sv.active && sv_gameplay == GAMEPLAY_NATIVE)
+	{
+		Q2N_Describe ();
+		return;
+	}
 	Con_Printf ("Playing %s gameplay\n", sv_gameplay == GAMEPLAY_QUAKE2 ? "Quake II's" : "Quake's");
 	SV_Q2Describe ();
 }
@@ -386,6 +443,7 @@ void Gameplay_Init (void)
 {
 	Cvar_RegisterVariable (&gameplay);
 	Cmd_AddCommand ("gameplay_info", Gameplay_f);
+	Q2N_Init ();
 }
 
 /*
@@ -403,7 +461,11 @@ int CL_Q2KeyImpulse (int key, const char *binding)
 	};
 	int		i;
 
-	if (cls.state != ca_connected || !cl.stats[STAT_Q2MODE] || (binding && strcmp (binding, "impulse 0")))
+#ifdef GLQUAKE
+	if (q2n_active && cls.state == ca_connected && binding && (!strcmp (binding, "help") || !strcmp (binding, "+showscores")))
+		return !strcmp (binding, "help") ? Q2IMP_HELP : Q2IMP_INVENTORY;
+#endif
+	if (cls.state != ca_connected || (!q2n_active && !cl.stats[STAT_Q2MODE]) || (binding && strcmp (binding, "impulse 0")))
 		return 0;
 	for (i=0 ; i<(int)(sizeof(keys)/sizeof(keys[0])) ; i++)
 		if (keys[i].key == key)

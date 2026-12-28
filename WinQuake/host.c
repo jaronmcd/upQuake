@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // host.c -- coordinates spawning and killing of local servers
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 #include "r_local.h"
 
@@ -420,6 +421,7 @@ void Host_ShutdownServer(qboolean crash)
 
 	Bot_MapEnding (false);		// the bots leave as players do, while QuakeC can still hear them
 	SV_BotStopDemos ();
+	Q2N_Stop ();
 	sv.active = false;
 
 // stop all client sounds immediately

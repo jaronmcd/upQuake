@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_main.c -- server main program
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 
 server_t		sv;
@@ -2057,6 +2058,7 @@ void SV_SaveSpawnparms (void)
 
 	svs.serverflags = pr_global_struct->serverflags;
 	SV_Q2Leaving ();
+	Q2N_Leaving ();
 
 	for (i=0, host_client = svs.clients ; i<svs.maxclients ; i++, host_client++)
 	{
@@ -2327,12 +2329,16 @@ void SV_SpawnServer (char *server)
 	pr_global_struct->serverflags = svs.serverflags;
 	
 	SV_Q2Precache ();
-	ED_LoadFromFile (sv.worldmodel->entities);
+	ED_LoadFromFile (sv_gameplay == GAMEPLAY_NATIVE ? Q2N_MapEntities () : sv.worldmodel->entities);
 #ifdef GLQUAKE
 	RagRev_MapLoading ();	// cl_ragreview: its subjects precached while that's allowed
 #endif
 
 	sv.active = true;
+	if (sv_gameplay == GAMEPLAY_NATIVE)
+		Q2N_Spawn ();
+	else
+		Q2N_Stop ();
 
 // all setup is completed, any further precache statements are errors
 	sv.state = ss_active;

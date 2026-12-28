@@ -155,6 +155,13 @@ alone and with bots.
 python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II"
 ```
 
+Check Quake II's campaign: a fight, level changes, saves, damaged saves and a
+restart. `--maps` also plays and saves a little of all 39 levels.
+
+```sh
+python3 WinQuake/tests/native_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --maps
+```
+
 On Linux, after building `glquake`, run the lighting checks with registered
 Quake data. They test panel timing and bounce color, check animated lights
 in E2M1 and render above and below the water in DM3.
@@ -178,6 +185,8 @@ inside it.
 
 - [id Software](https://github.com/id-Software/Quake), for Quake and its
   source code.
+- [id Software](https://github.com/id-Software/Quake-2), for Quake II's game
+  code (GPL version 2 or later, `WinQuake/thirdparty/quake2/gnu.txt`).
 - [Jolt Physics](https://github.com/jrouwe/JoltPhysics), by Jorrit Rouwé (MIT
   licence, `WinQuake/thirdparty/JoltPhysics/LICENSE`).
 - [stb_vorbis](https://github.com/nothings/stb), by Sean Barrett (public

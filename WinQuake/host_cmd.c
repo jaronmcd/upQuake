@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 #include "launcher.h"
 
@@ -1097,6 +1098,7 @@ void Host_Restart_f (void)
 								// in sv_spawnserver
 	if (!Host_MapReady (mapname))
 		return;
+	Q2N_Restarting ();
 #ifdef QUAKE2
 	strcpy(startspot, sv.startspot);
 	SV_SpawnServer (mapname, startspot);
@@ -1170,6 +1172,7 @@ LOAD / SAVE GAME
 
 #define	SAVEGAME_VERSION	5
 #define	SAVEGAME_QUAKE2		6		// that, with a part on Quake II's gameplay
+#define	SAVEGAME_NATIVE		7		// Quake II's own game (sv_q2native.c)
 
 /*
 ===============
@@ -1258,14 +1261,29 @@ void Host_Savegame_f (void)
 		}
 	}
 
+	if (q2n_active && Q2N_Save (NULL))
+	{
+		Con_Printf ("Can't save: %s.\n", Q2N_Save (NULL));
+		return;
+	}
+
 	snprintf (name, MAX_OSPATH, "%s/%s", com_writedir, Cmd_Argv(1));
 	COM_DefaultExtension (name, ".sav");
 	
 	Con_Printf ("Saving game to %s...\n", name);
-	f = fopen (name, "w");
+	f = fopen (name, q2n_active ? "wb" : "w");
 	if (!f)
 	{
 		Con_Printf ("ERROR: couldn't open.\n");
+		return;
+	}
+	if (q2n_active)
+	{
+		Host_SavegameComment (comment);
+		fprintf (f, "%i\n%s\n", SAVEGAME_NATIVE, comment);
+		Q2N_Save (f);
+		i = ferror (f);
+		Con_Printf (fclose (f) || i ? "ERROR: couldn't write it.\n" : "done.\n");
 		return;
 	}
 	
@@ -1301,6 +1319,62 @@ void Host_Savegame_f (void)
 	Con_Printf ("done.\n");
 }
 
+
+/*
+===============
+Host_LoadNative
+
+A save of Quake II's own game, past its version
+===============
+*/
+static void Host_LoadNative (const char *name)
+{
+	char		problem[300], mapname[MAX_QPATH], line[256];
+	const char	*map;
+	FILE		*f = fopen (name, "rb");
+
+	if (!f)
+		return;
+	fgets (line, sizeof(line), f);		// the version and the comment
+	fgets (line, sizeof(line), f);
+	map = Q2N_ReadSave (f, problem, sizeof(problem));
+	fclose (f);
+	if (!map)
+	{
+		SCR_EndLoadingPlaque ();
+		Con_Printf ("Can't load it: %s.\n", problem);
+		return;
+	}
+	snprintf (mapname, sizeof(mapname), "%s", map);
+	if (svs.maxclients != 1)
+	{
+		SCR_EndLoadingPlaque ();
+		Con_Printf ("Can't load it: it's for maxplayers 1.\n");
+		Q2N_DropSave ();
+		return;
+	}
+	cls.demonum = -1;
+	Cvar_SetValue ("deathmatch", 0);
+	Cvar_SetValue ("coop", 0);
+	CL_Disconnect_f ();
+	Bot_MapCommand ();
+	Q2N_TakeSave ();
+	Gameplay_Force (GAMEPLAY_NATIVE);
+	SV_SpawnServer (mapname);
+	Gameplay_Force (GAMEPLAY_ASKED);
+	Q2N_DropSave ();			// what's left of it, if it wasn't to be
+	if (!sv.active || !q2n_active)
+	{
+		Con_Printf ("Couldn't load map\n");
+		Host_ShutdownServer (false);
+		return;
+	}
+	if (cls.state != ca_dedicated)
+	{
+		CL_EstablishConnection ("local");
+		Host_Reconnect_f ();
+	}
+}
 
 /*
 ===============
@@ -1345,6 +1419,12 @@ void Host_Loadgame_f (void)
 	}
 
 	fscanf (f, "%i\n", &version);
+	if (version == SAVEGAME_NATIVE)
+	{
+		fclose (f);
+		Host_LoadNative (name);
+		return;
+	}
 	if (version != SAVEGAME_VERSION && version != SAVEGAME_QUAKE2)
 	{
 		fclose (f);

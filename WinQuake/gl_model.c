@@ -2183,6 +2183,13 @@ void Mod_LoadAliasModel (model_t *mod, void *buffer)
 			mod->radius = r;
 	}
 
+	if (!strncmp (mod->name, Q2_PLAIN, sizeof(Q2_PLAIN)-1))
+		for (j=0 ; j<3 ; j++)
+		{	// whole, whichever way it's turned: id's are larger than Quake's
+			mod->mins[j] = -mod->radius;
+			mod->maxs[j] = mod->radius;
+		}
+
 	//
 	// build the draw lists
 	//

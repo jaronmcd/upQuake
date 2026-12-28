@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09.
+Modified by the upQuake developers on 2026-12-09, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -97,6 +97,9 @@ void S_Shutdown (void);
 void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol,  float attenuation);
 void S_StartSoundPitched (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation, float pitch, qboolean always);
 void S_StaticSound (sfx_t *sfx, vec3_t origin, float vol, float attenuation);
+#define	S_LOOPCHANNEL	9			// past any a sound can be sent for
+// A looped one a thing makes for as long as this is called: false if it's not to be heard
+qboolean S_KeepLooping (int entnum, sfx_t *sfx, vec3_t origin, float fvol, float attenuation);
 void S_StopSound (int entnum, int entchannel);
 void S_StopAllSounds(qboolean clear);
 void S_ClearBuffer (void);

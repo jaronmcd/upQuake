@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
-Modified by the upQuake developers on 2026-12-13, 2026-12-27.
+Modified by the upQuake developers on 2026-12-13, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "q2native.h"
 
 void CL_FinishTimeDemo (void);
 
@@ -242,6 +243,11 @@ void CL_Record_f (void)
 //
 	if (c > 2)
 		Cmd_ExecuteString ( va("map %s", map), src_command);
+	if (q2n_active)
+	{
+		Con_Printf ("Quake II's campaign can't be recorded\n");
+		return;
+	}
 	
 //
 // open the demo file

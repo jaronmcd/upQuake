@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -569,6 +569,26 @@ void S_StartSoundPitched (int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
 	S_StartSound (entnum, entchannel, sfx, origin, fvol, attenuation);
 	s_pitch = 1;
 	s_always = false;
+}
+
+qboolean S_KeepLooping (int entnum, sfx_t *sfx, vec3_t origin, float fvol, float attenuation)
+{
+	vec3_t	away;
+	int		i;
+
+	if (!sound_started || nosound.value || !sfx)
+		return false;
+	VectorSubtract (origin, listener_origin, away);
+	if (entnum != CL_ViewBody () && Length (away) * attenuation >= sound_nominal_clip_dist)
+		return false;
+	for (i=NUM_AMBIENTS ; i<NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS ; i++)
+		if (channels[i].entnum == entnum && channels[i].entchannel == S_LOOPCHANNEL && channels[i].sfx == sfx)
+		{
+			VectorCopy (origin, channels[i].origin);
+			return true;
+		}
+	S_StartSound (entnum, S_LOOPCHANNEL, sfx, origin, fvol, attenuation);
+	return true;
 }
 
 void S_StopSound(int entnum, int entchannel)

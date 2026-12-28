@@ -32,7 +32,7 @@ tells the client by STAT_Q2MODE, which draws it (cl_quake2.c).
 #ifndef GAMEPLAY_H
 #define GAMEPLAY_H
 
-typedef enum {GAMEPLAY_QUAKE, GAMEPLAY_QUAKE2} gameplay_t;
+typedef enum {GAMEPLAY_QUAKE, GAMEPLAY_QUAKE2, GAMEPLAY_NATIVE} gameplay_t;	// the last is Quake II's own game, level and all (q2native.h)
 
 extern cvar_t		gameplay;		// "authentic", "quake" or "quake2"
 extern gameplay_t	sv_gameplay;	// what the map being played started with
@@ -48,6 +48,7 @@ const char	*Gameplay_Next (const char *now, int dir);	// for the menus
 #define	Q2_NAME(name)	(!strncmp (name, "q2:", 3))
 #define	Q2_ART_MODEL	"q2:models/"
 #define	Q2_BODIES		"q2:players/"
+#define	Q2_PLAIN		"q2:="				// before a model's or a sound's: as its own game has it
 void	*Quake2_LoadModel (const char *name);		// as an .mdl; free() it
 void	*Quake2_LoadFile (const char *name, int *length);	// free() it
 byte	*Quake2_LoadPicture (const char *name, int *width, int *height);	// free() it
@@ -78,6 +79,8 @@ typedef enum {Q2H_NONE, Q2H_QUAD, Q2H_INVULNERABILITY, Q2H_ENVIRO, Q2H_BREATHER,
 #define	Q2IMP_PREVITEM		23
 #define	Q2IMP_USEITEM		24
 #define	Q2IMP_LAST			24
+#define	Q2IMP_HELP			25		// these two in its own game alone
+#define	Q2IMP_INVENTORY		26
 
 typedef struct
 {
@@ -182,6 +185,17 @@ void	CL_Q2BfgTrail (entity_t *ent);
 void	CL_Q2DrawBeams (void);
 #else
 #define	CL_Q2Active()	false
+#endif
+#ifdef GLQUAKE
+void	CL_Q2Picture (int x, int y, const char *name);	// one of pics/
+void	CL_Q2Number (int x, int y, int value, int width, qboolean red);
+int		CL_Q2Nearest (int color);				// Quake's nearest to one of Quake II's colors
+void	CL_Q2BlasterHit (vec3_t org, vec3_t dir);
+void	CL_Q2RailTrail (vec3_t start, vec3_t end);
+void	CL_Q2BfgHit (vec3_t org);
+void	CL_Q2BfgBlast (vec3_t org);
+void	CL_Q2BfgLaser (vec3_t start, vec3_t end);
+void	CL_Q2BfgSparks (vec3_t org);
 #endif
 int		CL_Q2KeyImpulse (int key, const char *binding);
 

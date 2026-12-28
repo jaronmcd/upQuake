@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-20,
-2026-12-27.
+2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_user.c -- server code for moving users
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 
 edict_t	*sv_player;
@@ -591,6 +592,12 @@ nextmsg:
 				{	// the entities the client holds (SV_ClientEdictLimit)
 					host_client->maxedicts = Q_atoi (s + 10);
 					break;
+				}
+				if (q2n_active)
+				{
+					Cmd_TokenizeString (s);
+					if (Q2N_Command ())
+						break;
 				}
 				if (host_client->privileged)
 					ret = 2;

@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // screen.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 
 /*
@@ -298,7 +299,7 @@ static void SCR_CalcRefdef (void)
 	else
 		sb_lines = 24+16+8;
 
-	if (CL_Q2Active () && size >= 100)
+	if ((q2n_active || CL_Q2Active ()) && size >= 100)
 		sb_lines = 0;		// its status bar's drawn over the view
 
 	if (scr_viewsize.value >= 100.0) {
@@ -901,9 +902,9 @@ void SCR_UpdateScreen (void)
 	{	// Quake II's status bar leaves the view the whole screen
 		static qboolean	oldquake2;
 
-		if (oldquake2 != CL_Q2Active ())
+		if (oldquake2 != (q2n_active || CL_Q2Active ()))
 		{
-			oldquake2 = CL_Q2Active ();
+			oldquake2 = q2n_active || CL_Q2Active ();
 			vid.recalc_refdef = true;
 		}
 	}

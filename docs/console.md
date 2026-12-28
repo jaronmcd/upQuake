@@ -12,7 +12,8 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `sv_aim 1` | Disable auto-aim (default). Use `sv_aim 0.93` for classic aim assistance. The server controls this setting. |
 | `map e1m1` | Start a new game on the named map. |
 | `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. For a Quake II map, also list what it holds and what is left out. |
-| `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Lifts, trains, doors, buttons, triggers and teleporters work. There are no enemies yet. |
+| `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Campaign levels play with [Quake II's own game](#quake-iis-campaign), enemies and all. |
+| `map q2:base1` | Start Quake II's campaign. |
 | `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` plays Quake II everywhere. See [Quake II's gameplay](#quake-iis-gameplay). |
 | `gameplay_info` | Say which gameplay the current map is using and, for Quake II's, what you carry. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
@@ -386,6 +387,39 @@ Not there yet:
 - A choice of player. Others see Quake II's male grunt with the weapon in hand,
   or Quake's player in team games, where its colors tell the teams apart.
 - Quake II's gameplay in the software renderer, or in Quake's mission packs.
+
+## Quake II's campaign
+
+`map q2:base1` starts it, in `glquake`. Quake II's own game code runs the
+level: enemies, weapons, items, objectives, secrets and level changes. The
+weapon and item keys are those above.
+
+| Key | What it does |
+| --- | --- |
+| F1 | Objectives, kills, goals and secrets |
+| Tab | What you carry. `]`, `[` and Enter choose and use |
+
+Console commands are Quake II's: `use Railgun`, `use Quad Damage`, `drop`,
+`give all`, `god`, `notarget`, `noclip` and `kill`. Set `skill` from 0 to 3 before
+starting. When you die, press Fire to begin the level again with what you
+brought into it.
+
+`save` and `load` work anywhere you're alive. A save holds the levels you've left
+in this unit too, and loads in other versions of upQuake that know everything
+it names. If something in it is unknown or damaged, upQuake says what and the
+game you're playing goes on.
+
+With `gameplay quake`, more than one player, or `q2game` missing from beside
+`glquake`, these levels play as they did before, without enemies.
+
+Not there yet:
+
+- Films between units, the end sequence and music.
+- Demos, cooperative play and the software renderer.
+- Shells of light around powered-up players and enemies. They're tinted instead.
+- Playing without Quake's own files. upQuake still needs `id1`.
+- Anyone having finished it. Every level loads, plays and saves in tests, but
+  the campaign hasn't been played through.
 
 ## Quake II's gameplay on Quake maps
 

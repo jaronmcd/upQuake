@@ -45,6 +45,12 @@ def main():
             shutil.unpack_archive(archive, work, filter="data")
             build = work / archive.name.removesuffix(".tar.gz")
 
+        # No free Quake II data to play here, but its game must be there and load
+        extension = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+        # (in a process of its own: Windows can't delete a library that's in use)
+        subprocess.run([sys.executable, "-c", "import ctypes, sys; ctypes.CDLL(sys.argv[1]).Q2Game_Open",
+                        str(build / ("q2game" + extension))], check=True)
+
         download = work / "librequake.zip"
         download_verified(DATA_URL, download, DATA_SHA256)
 

@@ -42,12 +42,15 @@ def main():
             shutil.copy2(args.build / (renderer + suffix), package)
             for renderer in ("quake", "glquake")
         ]
+        library = "q2game" + (".dll" if windows else ".dylib" if macos else ".so")
+        shutil.copy2(args.build / library, package)
         if macos:
-            for executable in executables:
+            for executable in [*executables, package / library]:
                 subprocess.run(["lipo", executable, "-verify_arch", "arm64"], check=True)
         shutil.copy2(ROOT / "LICENSE", package)
         (package / "licenses").mkdir()
         shutil.copy2(ROOT / "WinQuake/thirdparty/JoltPhysics/LICENSE", package / "licenses/Jolt.txt")
+        shutil.copy2(ROOT / "WinQuake/thirdparty/quake2/gnu.txt", package / "licenses/Quake II.txt")
         stb = (ROOT / "WinQuake/thirdparty/stb/stb_vorbis.c").read_text(encoding="utf-8")
         stb_license = stb.rsplit("/*", 1)[1].rsplit("*/", 1)[0].strip()
         (package / "licenses/stb_vorbis.txt").write_text(stb_license + "\n", encoding="utf-8")
@@ -81,6 +84,7 @@ def main():
             "to play the 2021 edition. Without a path, or if there is no Quake there,\n"
             "a launcher opens to choose one. Your game folders are only read.\n"
             "README.md says where settings and saves are kept.\n\n"
+            f"Keep {library} beside glquake{suffix}: it plays Quake II's campaign.\n"
             f"Use quake{suffix} for the software renderer. The matching engine source\n"
             "and README.md are in source.tar.gz.\n",
             encoding="utf-8",

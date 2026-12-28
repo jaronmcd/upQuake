@@ -201,6 +201,27 @@ callbacks and monster moves. Replace the original
 Test a save made with an active mover and a thinking monster across rebuilds.
 Report missing identifiers or incompatible versions before replacing live state.
 
+**First part done:** the campaign plays in `glquake` with id's own game code.
+It's a separate library, [q2game.c](../WinQuake/q2game.c), behind the versioned
+interface in [q2game.h](../WinQuake/q2game.h). The engine's side is
+[sv_q2native.c](../WinQuake/sv_q2native.c), and
+[cl_q2native.c](../WinQuake/cl_q2native.c) draws it. The library owns the
+player, damage, pickups and keys. Its entities are drawn directly, not sent as
+Quake's, so there are no demos or remote players.
+
+[Saves](../WinQuake/q2save.c) name every field, callback, monster move and item,
+and are checked whole before the running game is touched: the file's sum, each
+level against its map as installed, and what the game's code can't do without.
+Models, sounds and pictures are matched by name, so a build that numbers them
+differently still loads them. An optimized build's saves have loaded in a
+sanitizer build. [Tests](../WinQuake/tests/native_smoke.py)
+cover a fight, a level change and revisit, death, restart, refused saves, and
+playing and saving briefly on all 39 levels.
+
+Still to do: starting with `baseq2` alone, films, music, powerup shells, a check
+of the packages on Windows and macOS, and completing the campaign. Per-map issues
+can be recorded only once it's played through.
+
 **Pass when** a packaged build runs from `baseq2` alone, loads a compatible
 save from another build, handles unit transitions and revisits, and completes
 the base campaign. Record outstanding issues per map.
@@ -293,7 +314,7 @@ held powerups, power armor, player models and saves. On Q1 maps, one table in
 [gameplay.c](../WinQuake/gameplay.c) pairs Quake's pickups with Q2's, and
 QuakeC keeps the level, monsters, keys and runes. An automatic player has
 finished `e1m1`; nobody has played the campaign through. Still missing are the
-mission packs and Q1 gameplay on `base1`, which needs step 5.
+mission packs and Q1 gameplay on `base1`, which builds on step 5.
 [The console guide](console.md#quake-iis-gameplay) lists the limits.
 
 It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)

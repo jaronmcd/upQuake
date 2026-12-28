@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27,
+2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -337,7 +338,7 @@ typedef struct {
 } aliashdr_t;
 
 #define	MAXALIASVERTS	4096		// the mission packs' largest has 1912
-#define	MAXALIASFRAMES	256
+#define	MAXALIASFRAMES	512		// as id's Quake II: its soldiers have 475
 #define	MAXALIASTRIS	4096
 extern	aliashdr_t	*pheader;
 extern	stvert_t	stverts[MAXALIASVERTS];

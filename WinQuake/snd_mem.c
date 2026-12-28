@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-27.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -122,7 +122,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 //	Con_Printf ("loading %s\n",namebuffer);
 
 	if (Q2_NAME (s->name))
-		data = own = Quake2_LoadFile (va ("q2:sound/%s", s->name + 3), &length);
+		data = own = Quake2_LoadFile (va ("q2:sound/%s", s->name + (s->name[3] == '=' ? 4 : 3)), &length);
 	else
 	{
 		data = COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf));

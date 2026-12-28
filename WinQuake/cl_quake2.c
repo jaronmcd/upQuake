@@ -29,11 +29,12 @@ Modified by the upQuake developers on 2026-12-27, 2026-12-28.
 */
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 
 qboolean CL_Q2Active (void)
 {
-	return cls.state == ca_connected && cl.stats[STAT_Q2MODE] && !cl.stats[STAT_SPECTATE];
+	return cls.state == ca_connected && !q2n_active && cl.stats[STAT_Q2MODE] && !cl.stats[STAT_SPECTATE];
 }
 
 /*
@@ -89,7 +90,7 @@ static const pic_t *Picture (const char *name)
 	return p;
 }
 
-static void DrawPicture (int x, int y, const char *name)
+void CL_Q2Picture (int x, int y, const char *name)
 {
 	const pic_t	*p = Picture (name);
 
@@ -109,7 +110,7 @@ static void DrawPicture (int x, int y, const char *name)
 	glEnd ();
 }
 
-static void DrawNumber (int x, int y, int value, int width, qboolean red)
+void CL_Q2Number (int x, int y, int value, int width, qboolean red)
 {
 	char	text[16], *at = text;
 	int		length;
@@ -120,7 +121,7 @@ static void DrawNumber (int x, int y, int value, int width, qboolean red)
 		length = width;
 	x += 2 + 16 * (width - length);
 	for ( ; length ; length--, at++, x+=16)
-		DrawPicture (x, y, va (*at == '-' ? "%snum_minus" : "%snum_%c", red ? "a" : "", *at));
+		CL_Q2Picture (x, y, va (*at == '-' ? "%snum_minus" : "%snum_%c", red ? "a" : "", *at));
 }
 
 void CL_Q2DrawHud (void)
@@ -132,45 +133,45 @@ void CL_Q2DrawHud (void)
 	int			i, health = cl.stats[STAT_HEALTH], kind = cl.stats[STAT_Q2AMMOKIND], ammo = cl.stats[STAT_Q2AMMO];
 	qboolean	blink = ((int)(cl.time * 10) & 4) != 0;
 
-	DrawNumber (x, y, health, 3, health <= 25 && (health <= 0 || blink));
-	DrawPicture (x + 50, y, "i_health");
+	CL_Q2Number (x, y, health, 3, health <= 25 && (health <= 0 || blink));
+	CL_Q2Picture (x + 50, y, "i_health");
 	if (kind > 0 && kind < NUM_Q2AMMO)
 	{
-		DrawNumber (x + 100, y, ammo, 3, ammo <= 5 && blink);
-		DrawPicture (x + 150, y, ammos[kind]);
+		CL_Q2Number (x + 100, y, ammo, 3, ammo <= 5 && blink);
+		CL_Q2Picture (x + 150, y, ammos[kind]);
 	}
 	kind = cl.stats[STAT_Q2ARMOR];
 	if (kind & 4 && (kind == 4 || (int)(cl.time * 10) & 8))
 	{	// it takes turns with the other
-		DrawNumber (x + 200, y, cl.stats[STAT_Q2CELLS], 3, false);
-		DrawPicture (x + 250, y, "i_powershield");
+		CL_Q2Number (x + 200, y, cl.stats[STAT_Q2CELLS], 3, false);
+		CL_Q2Picture (x + 250, y, "i_powershield");
 	}
 	else if (kind & 3)
 	{
 		kind &= 3;
-		DrawNumber (x + 200, y, cl.stats[STAT_ARMOR], 3, false);
-		DrawPicture (x + 250, y, armor[kind]);
+		CL_Q2Number (x + 200, y, cl.stats[STAT_ARMOR], 3, false);
+		CL_Q2Picture (x + 250, y, armor[kind]);
 	}
 	kind = cl.stats[STAT_Q2SELECTED];
 	for (i=0 ; kind && i<num_q2items ; i++)
 		if ((q2_items[i].kind == Q2I_HELD || q2_items[i].kind == Q2I_POWERARMOR) && q2_items[i].which == kind)
-			DrawPicture (x + 296, y, q2_items[i].icon);
+			CL_Q2Picture (x + 296, y, q2_items[i].icon);
 	y -= 26;
 	kind = cl.stats[STAT_Q2PICKUP];
 	if (kind > 0 && kind <= num_q2items)
 	{
-		DrawPicture (x, y, q2_items[kind - 1].icon);
+		CL_Q2Picture (x, y, q2_items[kind - 1].icon);
 		Draw_String (x + 26, y + 8, q2_items[kind - 1].name);
 	}
 	kind = cl.stats[STAT_Q2TIMER];
 	if (kind > 0 && kind < 5)
 	{
-		DrawNumber (x + 246, y, cl.stats[STAT_Q2SECONDS], 2, false);
-		DrawPicture (x + 296, y, timers[kind]);
+		CL_Q2Number (x + 246, y, cl.stats[STAT_Q2SECONDS], 2, false);
+		CL_Q2Picture (x + 296, y, timers[kind]);
 	}
 	Sbar_DrawCarried (x + 160, y + 4);		// what the level's own game has them carry
 	if (cl.gametype == GAME_DEATHMATCH && cl.viewentity > 0 && cl.viewentity <= cl.maxclients)
-		DrawNumber (vid.width - 50, 2, cl.scores[cl.viewentity - 1].frags, 3, false);
+		CL_Q2Number (vid.width - 50, 2, cl.scores[cl.viewentity - 1].frags, 3, false);
 }
 
 /*
@@ -278,7 +279,7 @@ SHOTS
 */
 
 // Quake's nearest to one of Quake II's colors
-static int Nearest (int color)
+int CL_Q2Nearest (int color)
 {
 	static short	found[256];
 	const byte		*want = Quake2_Colors ();
@@ -318,7 +319,7 @@ static void Read3 (vec3_t v)
 		v[i] = MSG_ReadCoord (cl.protocolflags);
 }
 
-static void BlasterHit (vec3_t org, vec3_t dir)
+void CL_Q2BlasterHit (vec3_t org, vec3_t dir)
 {
 	particle_t	*p;
 	dlight_t	*dl;
@@ -326,7 +327,7 @@ static void BlasterHit (vec3_t org, vec3_t dir)
 
 	for (i=0 ; i<40 && (p = R_PartNew ()) != NULL ; i++)
 	{
-		p->color = Nearest (0xe0 + (rand () & 7));
+		p->color = CL_Q2Nearest (0xe0 + (rand () & 7));
 		p->type = pt_grav;
 		p->die = cl.time + 0.5 + (rand () & 255) / 850.0;
 		d = rand () & 15;
@@ -345,7 +346,7 @@ static void BlasterHit (vec3_t org, vec3_t dir)
 	S_StartSound (-1, 0, S_PrecacheSound ("q2:weapons/lashit.wav"), org, 1, 1);
 }
 
-static void RailTrail (vec3_t start, vec3_t end)
+void CL_Q2RailTrail (vec3_t start, vec3_t end)
 {
 	vec3_t		along, right, up, dir;
 	particle_t	*p;
@@ -367,7 +368,7 @@ static void RailTrail (vec3_t start, vec3_t end)
 	{
 		float	c = cos (at * 0.1), s = sin (at * 0.1);
 
-		p->color = Nearest (0x74 + (rand () & 7));
+		p->color = CL_Q2Nearest (0x74 + (rand () & 7));
 		p->type = pt_static;
 		p->die = cl.time + 0.8 + (rand () & 255) / 1275.0;
 		for (j=0 ; j<3 ; j++)
@@ -379,7 +380,7 @@ static void RailTrail (vec3_t start, vec3_t end)
 	}
 	for (i=0, at=0 ; at<length && (p = R_PartNew ()) != NULL ; at+=step, i++)
 	{
-		p->color = Nearest (rand () & 15);
+		p->color = CL_Q2Nearest (rand () & 15);
 		p->type = pt_static;
 		p->die = cl.time + 0.4 + (rand () & 255) / 1275.0;
 		for (j=0 ; j<3 ; j++)
@@ -405,14 +406,14 @@ static void GreenLight (vec3_t org, int key, float radius, double lasts, float d
 	dl->color[2] = 0.2;
 }
 
-static void BfgBlast (vec3_t org)
+void CL_Q2BfgBlast (vec3_t org)
 {
 	particle_t	*p;
 	int			i, j;
 
 	for (i=0 ; i<256 && (p = R_PartNew ()) != NULL ; i++)
 	{
-		p->color = Nearest (0xd0 + (rand () & 7));
+		p->color = CL_Q2Nearest (0xd0 + (rand () & 7));
 		p->type = pt_grav;
 		p->die = cl.time + 0.6 + (rand () & 255) / 680.0;
 		for (j=0 ; j<3 ; j++)
@@ -433,7 +434,7 @@ static void Sparks (vec3_t org, vec3_t dir, int color)
 
 	for (i=0 ; i<40 && (p = R_PartNew ()) != NULL ; i++)
 	{
-		p->color = Nearest (color + (rand () & 7));
+		p->color = CL_Q2Nearest (color + (rand () & 7));
 		p->type = pt_grav;
 		p->die = cl.time + 0.5 + (rand () & 255) / 850.0;
 		d = rand () & 31;
@@ -450,7 +451,7 @@ static void Sparks (vec3_t org, vec3_t dir, int color)
 extern float	r_avertexnormals[NUMVERTEXNORMALS][3];
 
 // The sparks that crawl about it as it flies, new for each picture
-void CL_Q2BfgTrail (entity_t *ent)
+void CL_Q2BfgSparks (vec3_t org)
 {
 	static vec3_t	turns[NUMVERTEXNORMALS];
 	particle_t	*p;
@@ -458,9 +459,6 @@ void CL_Q2BfgTrail (entity_t *ent)
 	float		sy, cy, sp, cp, dist;
 	int			i, j;
 
-	if (strcmp (ent->model->name, "q2:sprites/s_bfg1.sp2"))
-		return;
-	GreenLight (ent->origin, ent - cl_entities, 200, 0.001, 0);
 	if (!turns[0][0])
 		for (i=0 ; i<NUMVERTEXNORMALS ; i++)
 			for (j=0 ; j<3 ; j++)
@@ -475,12 +473,44 @@ void CL_Q2BfgTrail (entity_t *ent)
 		away[0] = r_avertexnormals[i][0]*dist + cp*cy*16;
 		away[1] = r_avertexnormals[i][1]*dist + cp*sy*16;
 		away[2] = r_avertexnormals[i][2]*dist - sp*16;
-		VectorAdd (ent->origin, away, p->org);
+		VectorAdd (org, away, p->org);
 		VectorCopy (vec3_origin, p->vel);
-		p->color = Nearest (0xd0 + (int)(Length (away) / 90 * 7));
+		p->color = CL_Q2Nearest (0xd0 + (int)(Length (away) / 90 * 7));
 		p->type = pt_static;
 		p->die = cl.time;
 	}
+}
+
+void CL_Q2BfgTrail (entity_t *ent)
+{
+	if (strcmp (ent->model->name, "q2:sprites/s_bfg1.sp2"))
+		return;
+	GreenLight (ent->origin, ent - cl_entities, 200, 0.001, 0);
+	CL_Q2BfgSparks (ent->origin);
+}
+
+void CL_Q2BfgHit (vec3_t org)
+{
+	int		i, best;
+
+	for (i=best=0 ; i<(int)(sizeof(hits)/sizeof(hits[0])) ; i++)
+		if (hits[i].start < hits[best].start)
+			best = i;
+	VectorCopy (org, hits[best].org);
+	hits[best].start = cl.time;
+	GreenLight (org, 0, 350, 0.4, 0);
+}
+
+void CL_Q2BfgLaser (vec3_t start, vec3_t end)
+{
+	int		i, best;
+
+	for (i=best=0 ; i<(int)(sizeof(lasers)/sizeof(lasers[0])) ; i++)
+		if (lasers[i].die < lasers[best].die)
+			best = i;
+	VectorCopy (start, lasers[best].start);
+	VectorCopy (end, lasers[best].end);
+	lasers[best].die = cl.time + 0.1;
 }
 
 void CL_Q2UpdateTEnts (entity_t *(*add) (void))
@@ -543,34 +573,24 @@ void CL_Q2DrawBeams (void)
 qboolean CL_Q2TempEntity (int type)
 {
 	vec3_t	org, to;
-	int		i, best;
+	int		i;
 
 	switch (type)
 	{
 	case TE_Q2BFGHIT:
 		Read3 (org);
-		for (i=best=0 ; i<(int)(sizeof(hits)/sizeof(hits[0])) ; i++)
-			if (hits[i].start < hits[best].start)
-				best = i;
-		VectorCopy (org, hits[best].org);
-		hits[best].start = cl.time;
-		GreenLight (org, 0, 350, 0.4, 0);
+		CL_Q2BfgHit (org);
 		return true;
 
 	case TE_Q2BFGBLAST:
 		Read3 (org);
-		BfgBlast (org);
+		CL_Q2BfgBlast (org);
 		return true;
 
 	case TE_Q2BFGLASER:
 		Read3 (org);
 		Read3 (to);
-		for (i=best=0 ; i<(int)(sizeof(lasers)/sizeof(lasers[0])) ; i++)
-			if (lasers[i].die < lasers[best].die)
-				best = i;
-		VectorCopy (org, lasers[best].start);
-		VectorCopy (to, lasers[best].end);
-		lasers[best].die = cl.time + 0.1;
+		CL_Q2BfgLaser (org, to);
 		return true;
 
 	case TE_Q2SPARKS:
@@ -584,13 +604,13 @@ qboolean CL_Q2TempEntity (int type)
 		Read3 (org);
 		for (i=0 ; i<3 ; i++)
 			to[i] = MSG_ReadChar () / 127.0;
-		BlasterHit (org, to);
+		CL_Q2BlasterHit (org, to);
 		return true;
 
 	case TE_Q2RAIL:
 		Read3 (org);
 		Read3 (to);
-		RailTrail (org, to);
+		CL_Q2RailTrail (org, to);
 		return true;
 	}
 	return false;

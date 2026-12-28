@@ -1,0 +1,15 @@
+Quake II's game code, https://github.com/id-Software/Quake-2 at revision
+372afde46e7defc9dd2d719a1732b8ace1fa096e, under GPL version 2 or later (gnu.txt).
+The game/ directory is vendored, with qcommon/pmove.c beside it. It holds no game data.
+It's built as a library of its own, q2game, which glquake loads to play Quake II's
+campaign (q2game.h, q2game.c, sv_q2native.c and cl_q2native.c). g_save.c isn't used:
+q2save.c saves by name instead.
+
+Changed from id's:
+- pmove.c includes q_shared.h in place of qcommon.h, and declares Com_DPrintf.
+- g_items.c: jacket_armor_index and the two after it aren't static, as g_local.h declares them extern.
+- m_boss31.c: SP_monster_makron's declaration has its type.
+- g_items.c, g_misc.c, g_monster.c and g_weapon.c: functions a save may have to name
+  aren't static.
+
+After changing the code here, run names.py, which writes q2names.c.

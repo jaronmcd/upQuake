@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sbar.c -- status bar code
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 
 
@@ -1078,6 +1079,12 @@ void Sbar_Draw (void)
 	sb_updates++;
 
 #ifdef GLQUAKE
+	if (q2n_active)
+	{
+		CL_Q2NDrawHud ();
+		sb_updates = 0;
+		return;
+	}
 	if (CL_Q2Active () && !sb_showscores && cl.stats[STAT_HEALTH] > 0)
 	{
 		CL_Q2DrawHud ();

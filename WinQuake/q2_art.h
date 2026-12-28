@@ -29,6 +29,7 @@ whatever is in the player's folder, so nothing in them is trusted.
 #define Q2_ART_H
 
 #define	Q2ART_SKINNAME	64
+#define	Q2ART_SKINS		32		// as many as Quake's takes
 
 // width*height indices into Quake II's palette, 255 the clear one; free() it.  NULL if it's no such picture.
 unsigned char	*Q2Art_Picture (const void *pcx, int length, int *width, int *height);
@@ -36,9 +37,15 @@ unsigned char	*Q2Art_Picture (const void *pcx, int length, int *width, int *heig
 // The file its first skin is in, "" if it names none.  0 if it's no model.
 int				Q2Art_SkinName (const void *md2, int length, char name[Q2ART_SKINNAME]);
 
+// The rest of them, from 0.  0 if it has no such skin.
+int				Q2Art_SkinNumber (const void *md2, int length, int which, char name[Q2ART_SKINNAME]);
+
 // An IDPO .mdl with that skin, moved by offset, with flags as its own; free() it.
 void			*Q2Art_Model (const void *md2, int length, const unsigned char *skin, int width, int height,
 					const float offset[3], int flags, int *outlength);
+// With several, one after another in skins, all of that size
+void			*Q2Art_Skinned (const void *md2, int length, const unsigned char *skins, int numskins, int width, int height,
+					int flags, int *outlength);
 
 // The same of several that share their frames, such as a body and its gun: their skins go side by side
 #define	Q2ART_PARTS		2

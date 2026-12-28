@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -96,7 +96,19 @@ typedef struct entity_s
 	vec3_t					stepfrom[2], stepto[2];	// origin, angles
 	double					steptime;
 	float					stepinterval;
+
+// drawn as Quake II's own game has it (cl_q2native.c)
+	int						q2draw;			// Q2DRAW_
+	int						q2from;			// the frame it's on its way from
+	float					q2back;			// and how much of that's left
 } entity_t;
+
+#define	Q2DRAW_NATIVE		1		// its frames blend as q2from and q2back say
+#define	Q2DRAW_FULLBRIGHT	2
+#define	Q2DRAW_GLOW			4		// as the pickups do
+#define	Q2DRAW_RED			8		// the colors of what's around it
+#define	Q2DRAW_GREEN		16
+#define	Q2DRAW_BLUE			32
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!
 typedef struct

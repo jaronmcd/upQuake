@@ -234,6 +234,18 @@ int main (int argc, char **argv)
 	free (m);
 	Broken (ReadModel);
 
+	{	// two skins, one after the other
+		static const byte	both[2*8*4] = {3, [32] = 9};
+
+		assert (Q2Art_SkinNumber (file, size, 0, name) && !strcmp (name, "models/a/skin.pcx") && !Q2Art_SkinNumber (file, size, -1, name)
+			&& !Q2Art_SkinNumber (file, size, 1000, name));
+		m = Q2Art_Skinned (file, size, both, 2, 8, 4, 0, &length);
+		assert (m && GetL (m + 48) == 2 && length == 84 + 2*(4 + 32) + 5*12 + 2*16 + 2*(4 + 24 + 5*4));
+		assert (m[88] == 3 && GetL (m + 120) == 0 && m[124] == 9);
+		free (m);
+		assert (!Q2Art_Skinned (file, size, both, 33, 8, 4, 0, &length));
+	}
+
 	{	// two of it: twice the corners, the second's on its own half of the skin
 		static const byte	other[4*8] = {5};
 		q2part_t	parts[2] = {{file, size, skin, 8, 4}, {file, size, other, 4, 8}};

@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <SDL.h>
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 
 entity_t	r_worldentity;
@@ -665,6 +666,14 @@ void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *b
 	if (numposes > 1)
 		pose += (int)(cl.time / hdr->frames[frame].interval) % numposes;
 
+	if (e->q2draw & Q2DRAW_NATIVE)
+	{	// its game has the time of both
+		*pose1 = pose;
+		*pose0 = e->q2from >= 0 && e->q2from < hdr->numframes ? hdr->frames[e->q2from].firstpose : pose;
+		*blend = 1 - e->q2back;
+		return;
+	}
+
 	reset = !ENHANCED (r_lerpmodels) || e->lerpmodel != e->model
 		|| cl.time - e->lerpseen > 0.25 || cl.time < e->lerpstart
 		|| numposes > 1;
@@ -1201,9 +1210,26 @@ void R_AliasLighting (entity_t *e, vec3_t enhlight)
 		|| !strcmp (clmodel->name, "progs/flame.mdl") )
 		ambientlight = shadelight = 256;
 
+	if (e->q2draw & Q2DRAW_FULLBRIGHT)
+	{
+		ambientlight = shadelight = 256;
+		r_modelcubed = false;
+		enhlight[0] = enhlight[1] = enhlight[2] = 1;
+	}
+	if (e->q2draw & (Q2DRAW_RED|Q2DRAW_GREEN|Q2DRAW_BLUE))
+		for (i=0 ; i<3 ; i++)
+		{
+			float	by = e->q2draw & (Q2DRAW_RED << i) ? 1.6f : 0.35f;
+
+			shadetint[i] *= by;
+			enhlight[i] = enhlight[i] * by + (by > 1 ? 0.1f : 0);
+			for (lnum=0 ; lnum<6 && r_modelcubed ; lnum++)
+				r_modelcube[lnum*3 + i] = r_modelcube[lnum*3 + i] * by + (by > 1 ? 0.1f : 0);
+		}
+
 	shadedots = r_avertexnormal_dots[((int)(e->angles[1] * (SHADEDOT_QUANT / 360.0))) & (SHADEDOT_QUANT - 1)];
 	shadelight = shadelight / 200.0;
-	if (!strncmp (clmodel->name, "q2:models/items/", 16) || !strncmp (clmodel->name, "q2:models/weapons/g_", 20))
+	if (e->q2draw & Q2DRAW_GLOW || !strncmp (clmodel->name, "q2:models/items/", 16) || !strncmp (clmodel->name, "q2:models/weapons/g_", 20))
 	{	// Quake II's pickups glow
 		shadelight = Pulsed (shadelight, 0.1 * sin (cl.time * 7));
 		PulseLinear (enhlight, 3);
@@ -1966,6 +1992,7 @@ void R_RenderScene (void)
 
 	R_DrawParticles ();
 	CL_Q2DrawBeams ();
+	CL_Q2NDrawBeams ();
 
 #ifdef GLTEST
 	Test_Draw ();

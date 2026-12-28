@@ -55,6 +55,7 @@ LDLIBS    += $(SDL_LIBS) -lm
 ifdef WINDOWS
 CC        := gcc
 EXE       := .exe
+LIB       := .dll
 SYS_SRCS  := sys_win64.c
 GL_LIBS   := -lopengl32 -lglu32
 LDLIBS    += -lws2_32
@@ -69,8 +70,11 @@ SDL_DEPS  := $(notdir $(filter %.dll,$(shell ldd $(SDL_DLLS))))
 SDL_DLLS  += $(wildcard $(addprefix $(SDL_BINDIR)/,$(SDL_DEPS)))
 WIN_DLLS  := $(addprefix $(BUILDDIR)/,$(sort $(notdir $(SDL_DLLS))))
 else
+LIB       := .so
+FPIC      := -fPIC
 SYS_SRCS  := sys_linux.c
 ifeq ($(shell uname -s),Darwin)
+LIB       := .dylib
 GL_LIBS   := -framework OpenGL
 else
 GL_LIBS   := -lGL -lpthread
@@ -116,11 +120,21 @@ SW_SRCS := $(COMMON_SRCS) \
 
 # OpenGL renderer
 GL_SRCS := $(COMMON_SRCS) \
-	cl_quake2.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
+	cl_q2native.c cl_quake2.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
 	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c \
 	gl_shader.c gl_enhance.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
 
 GL_CXX_SRCS := gl_physics.cpp
+
+# Quake II's own game, vendored in thirdparty/: a library beside the engine,
+# which loads it for that game's campaign.  q2game.c is its way in and out, and
+# the only name it shows.
+Q2GAME_DIR    := thirdparty/quake2/game
+Q2GAME_CFLAGS := -std=gnu99 $(OPTFLAGS) -fno-strict-aliasing -fwrapv $(FPIC) -fvisibility=hidden \
+                 -DC_ONLY -Dstricmp=strcasecmp -w -MMD -MP
+Q2GAME_SRCS   := $(wildcard $(Q2GAME_DIR)/*.c)
+Q2GAME_OBJS   := $(BUILDDIR)/q2game/q2game.o $(BUILDDIR)/q2game/q2save.o $(BUILDDIR)/q2game/q2names.o \
+                 $(Q2GAME_SRCS:$(Q2GAME_DIR)/%.c=$(BUILDDIR)/q2game/%.o)
 
 SW_OBJS := $(SW_SRCS:%.c=$(BUILDDIR)/sw/%.o)
 GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/%.o)
@@ -132,13 +146,24 @@ BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 all: glquake quake
 
 quake: $(BUILDDIR)/quake$(EXE) $(WIN_DLLS)
-glquake: $(BUILDDIR)/glquake$(EXE) $(WIN_DLLS)
+glquake: $(BUILDDIR)/glquake$(EXE) $(BUILDDIR)/q2game$(LIB) $(WIN_DLLS)
 
 $(BUILDDIR)/quake$(EXE): $(SW_OBJS) $(BOT_OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $(SW_OBJS) $(BOT_OBJS) $(LDLIBS) $(BOT_LIBS)
 
 $(BUILDDIR)/glquake$(EXE): $(GL_OBJS) $(JOLT_OBJS) $(BOT_OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $(GL_OBJS) $(JOLT_OBJS) $(BOT_OBJS) $(LDLIBS) $(GL_LIBS) $(BOT_LIBS)
+
+$(BUILDDIR)/q2game$(LIB): $(Q2GAME_OBJS)
+	$(CC) -shared $(filter -static-libgcc,$(LDFLAGS)) -o $@ $(Q2GAME_OBJS) -lm
+
+$(BUILDDIR)/q2game/q2%.o: q2%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q2GAME_CFLAGS) -Wall -Wno-unknown-pragmas -c -o $@ $<
+
+$(BUILDDIR)/q2game/%.o: $(Q2GAME_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q2GAME_CFLAGS) -c -o $@ $<
 
 $(BUILDDIR)/%.dll: $(SDL_BINDIR)/%.dll | $(BUILDDIR)/gl
 	cp $< $@
@@ -205,4 +230,4 @@ $(BUILDDIR)/tests:
 clean:
 	rm -rf $(BUILDDIR)
 
--include $(SW_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(JOLT_OBJS:.o=.d) $(BOT_OBJS:.o=.d)
+-include $(SW_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(JOLT_OBJS:.o=.d) $(BOT_OBJS:.o=.d) $(Q2GAME_OBJS:.o=.d)

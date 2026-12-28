@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
-2026-12-27.
+2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // view.c -- player eye positioning
 
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 #include "r_local.h"
 
@@ -563,6 +564,7 @@ void V_CalcBlend (void)
 		v_blend[3] = 1;
 	if (v_blend[3] < 0)
 		v_blend[3] = 0;
+	CL_Q2NBlend (v_blend);		// Quake II's own game has its own
 }
 #endif
 
@@ -955,6 +957,11 @@ void V_CalcRefdef (void)
 	vec3_t		angles;
 	float		bob;
 	static float oldz = 0;
+
+#ifdef GLQUAKE
+	if (CL_Q2NView ())
+		return;			// Quake II's own game says where from
+#endif
 
 	V_DriftPitch ();
 

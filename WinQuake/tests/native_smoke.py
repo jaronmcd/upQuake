@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 the upQuake developers
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the Free
+# Software Foundation; either version 2 of the License, or (at your option)
+# any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
+
+"""Check in glquake that Quake II's campaign plays with its own game: a fight,
+a level change and back, saves, death and a restart. With --maps, that every
+level of it plays, saves and loads. Needs both games' installations."""
+
+import argparse
+import concurrent.futures
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+sys.path.insert (0, str (Path (__file__).resolve ().parent.parent))
+import smoke
+
+MAPS = """base1 base2 base3 train bunk1 ware1 ware2 jail1 jail2 jail3 jail4 jail5 security mintro mine1 mine2 mine3 mine4
+	fact1 fact2 fact3 power1 power2 cool1 waste1 waste2 waste3 biggun hangar1 hangar2 lab command strike space
+	city1 city2 city3 boss1 boss2""".split ()
+SESSIONS = 6
+FAST = "r_norefresh 1\nhost_maxfps 1000\nhost_framerate 0.015\n"
+
+
+def wait (frames):
+	return "wait\n" * frames
+
+
+def fight ():
+	"""Stand before a soldier till they've hurt the player, shoot them, and go to the next level and back."""
+	return ("skill 1\nmap q2:base1\nsave toosoon\n" + wait (100) + "echo BEGUN\ngameplay_info\nsv_setpos -904 780 -24 0 90\n" + wait (170)
+		+ "echo HURT\ngameplay_info\ngive Health\ngive Machinegun\ngive Bullets\n" + wait (10) + "use Machinegun\n" + wait (90)
+		+ "+attack\n" + wait (30) + "save fight\n" + wait (100) + "-attack\nsv_setpos -1776 1540 0\n" + wait (15)
+		+ "changelevel q2:base2\n" + wait (100) + "echo NEXT\ngameplay_info\nsave next\nsv_setpos 840 2292 -40\n" + wait (15)
+		+ "changelevel q2:base1\n" + wait (100) + "echo BACK\ngameplay_info\nsave back\n" + wait (400) + "kill\n" + wait (60)
+		+ "echo DEAD\ngameplay_info\nsave dead\nrestart\n" + wait (100) + "echo AGAIN\ngameplay_info\n")
+
+
+BROKEN = {
+	"function": (lambda t: re.sub (r"(?m)^think \w+", "think no_such_function", t, count=1), "no function called no_such_function"),
+	"move": (lambda t: re.sub (r"(?m)^(monsterinfo.currentmove) \w+", r"\1 no_such_move", t, count=1), "no move called no_such_move"),
+	"field": (lambda t: re.sub (r"(?m)^nextthink ", "nextthought ", t, count=1), "nothing called nextthought"),
+	"newer": (lambda t: t.replace ("quake2level 1\n", "quake2level 9\n", 1), "it's version 9"),
+	"short": (lambda t: t[:t.rfind ("\n", 0, len (t)//2) + 1], "it stops short"),
+	"another": (lambda t: re.sub (r"(?m)^mapname .*", 'mapname "base2"', t, count=1), "its level is base2, not base1"),
+	"models": (lambda t: t.replace ('"*1"', '"*2"', 1), "another version of the map base1"),
+	"worldmodel": (lambda t: t.replace ('string 33 "maps/base1.bsp"', 'string 33 "other.md2"', 1), "the world model for base1 should be maps/base1.bsp"),
+	"nameless": (lambda t: re.sub (r"(?m)^s.sound \d+", "s.sound 255", t, count=1), "s.sound is number 255, which has no name"),
+	"thoughtless": (lambda t: re.sub (r"(?m)^think \w+\n", "", t), "is to think and has no thought"),
+	"movetype": (lambda t: re.sub (r"(?m)^movetype 5$", "movetype 99", t, count=1), "nothing moves in way 99"),
+	"aimless": (lambda t: re.sub (r"(?m)^monsterinfo.run \w+\n", "", t), "a monster doesn't know what to do"),
+	"entity": (lambda t: re.sub (r"(?m)^owner \d+", "owner 5000", t, count=1), "5000 isn't a number it can be"),
+}
+
+
+# The same for the save as a whole: from the first level, or the second with the first left behind
+BROKENWHOLE = {
+	"mapname": ("fight", lambda t: t.replace ("map base1\n", "map base2\n", 1), "its level is base1, not base2"),
+	"arena": ("fight", lambda t: t.replace ("map base1\n", "map q2dm1\n", 1), "q2dm1 isn't a level of the campaign"),
+	"nomap": ("fight", lambda t: t.replace ("map base1\n", "map nowhere\n", 1), "nowhere can't be played"),
+	"place": ("next", lambda t: re.sub (r"(?m)^spot .*", "spot nowhere", t, count=1), "has no place called nowhere"),
+	"left": ("next", lambda t: re.sub (r"(?m)^(left \d+) base1$", r"\1 base3", t, count=1), "its level is base1, not base3"),
+	"nolevel": ("fight", lambda t: t[:-len ("end\n")], "it's damaged"),
+}
+
+
+def summed (text):
+	"""That save with its sum put right"""
+	body, mark, _ = text.rpartition ("sum ")
+	total = 2166136261
+	for byte in body.encode ("latin-1"):
+		total = (total ^ byte) * 16777619 & 0xffffffff
+	return f"{body}{mark}{total:08x}\nend\n" if mark else text
+
+
+def unsummed (text):
+	"""What the sum's of: all past the version and the comment"""
+	head = re.match (r"[^\n]*\n[^\n]*\n", text)[0]
+	return head, text[len (head):]
+
+
+def broken (text, change):
+	"""That save with one thing wrong in its level, the sizes and the sum put right again"""
+	head, text = unsummed (text)
+	parts = re.split (r"(?m)^((?:game|level|entry|left) \d+(?: \w+)?\n)", text)
+	for i in range (1, len (parts), 2):
+		kind, _, *name = parts[i].split ()
+		if kind == "level":
+			tail = change (parts[i+1])
+			parts[i+1] = tail
+			parts[i] = " ".join ([kind, str (len (tail.encode ("latin-1"))), *name]) + "\n"
+	return head + summed ("".join (parts))
+
+
+def brokenwhole (text, change):
+	head, text = unsummed (text)
+	changed = change (text)
+	return head + (summed (changed) if changed.endswith ("\nend\n") else changed)
+
+
+MODELS, NUMBERED = 32, r"(?m)^(s\.modelindex[234]?) (\d+)$"
+
+
+def names (level):
+	"""The models a level's save has, by number"""
+	return {int (n) - MODELS: name for n, name in re.findall (r'(?m)^string (\d+) "(.*)"$', level) if MODELS < int (n) < MODELS + 256}
+
+
+def otherorder (level):
+	"""The same level from a version that numbered its models the other way around"""
+	mine = sorted (n for n, name in names (level).items () if name[0] != "*" and not name.startswith ("maps/"))
+	other = dict (zip (mine, reversed (mine)))
+	level = re.sub (r'(?m)^string (\d+) ', lambda m: f"string {other.get (int (m[1]) - MODELS, int (m[1]) - MODELS) + MODELS} ", level)
+	return re.sub (NUMBERED, lambda m: f"{m[1]} {other.get (int (m[2]), int (m[2]))}", level)
+
+
+def worn (save):
+	"""Which models are to be seen in a save's level, but for what comes and goes"""
+	level = re.split (r"(?m)^(?:level|entry) \d+\n", save)[1]
+	called = names (level)
+	return {called.get (int (n), n) for _, n in re.findall (NUMBERED, level) if n != "0"}
+
+
+def loads ():
+	text = "gameplay quake\nload fight\n" + wait (100) + "echo LOADED\ngameplay_info\nsave fight2\ngod\n"
+	for name in [*BROKEN, *BROKENWHOLE, "sum"]:
+		text += f"echo TRYING {name}\nload {name}\n" + wait (3)
+	return (text + "echo STILL\ngameplay_info\nsave still\nload otherorder\n" + wait (60) + "echo REORDERED\ngameplay_info\nsave reordered\nload unsummed\n"
+		+ wait (60) + "echo OLDER\ngameplay_info\ngameplay authentic\nload next\n" + wait (60) + "sv_setpos 840 2292 -40\n" + wait (15)
+		+ "changelevel q2:base1\n" + wait (100) + "echo RETURNED\ngameplay_info\nsave returned\nmap start\n" + wait (40) + "load mapname\nload models\n" + wait (20) + "echo QUAKE\ngameplay_info\n"
+		+ "map q2:q2dm1\n" + wait (40) + "echo ARENA\ngameplay_info\n")
+
+
+def tour (maps):
+	text = FAST
+	for name in maps:
+		text += (f"map q2:{name}\n" + wait (40) + "give all\ngod\n+attack\n" + wait (300) + f"-attack\nsave {name}\nload {name}\n" + wait (100)
+			+ f"echo TOUR {name}\ngameplay_info\nsave {name}\n")
+	return text
+
+
+def run (exe, args, packs, commands, second=None):
+	with tempfile.TemporaryDirectory (prefix="upquake-native-") as temp:
+		base = Path (temp)
+		folder = base / "id1"
+		smoke.stage (folder, packs)
+		user = base / "user" / "quake" / "id1"
+		env = dict (os.environ, SDL_AUDIODRIVER="dummy")
+		if not (smoke.WINDOWS or smoke.MACOS):
+			env["SDL_VIDEODRIVER"] = smoke.RENDERERS["glquake"]
+		command = [str (exe), "-basedir", temp, "-quake2dir", str (args.quake2.resolve ()), "-userdir", str (base / "user"),
+			"-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270", "+exec", "smoke.cfg"]
+		head, tail = "debugmode 0\nhost_maxfps 72\n", "echo FINISHED\ntoggleconsole\nquit\n"
+		problem, output = smoke.run_script (command, base, folder, env, head + commands + tail, args.timeout)
+		if second and not problem and (user / "fight.sav").exists ():
+			text = (user / "fight.sav").read_bytes ().decode ("latin-1")
+			kept = {name: (user / f"{name}.sav").read_bytes ().decode ("latin-1") for name in ("fight", "next")}
+			made = {name: broken (text, change) for name, (change, _) in BROKEN.items ()}
+			made.update ((name, brokenwhole (kept[which], change)) for name, (which, change, _) in BROKENWHOLE.items ())
+			made["sum"] = text.replace ("\nskill 1\n", "\nskill 2\n", 1)
+			made["otherorder"] = broken (text, otherorder)
+			made["unsummed"] = re.sub (r"(?m)^sum \w+\n", "", text)
+			for name, changed in made.items ():
+				(user / f"{name}.sav").write_bytes (changed.encode ("latin-1"))
+			problem, more = smoke.run_script (command, base, folder, env, head + second + tail, args.timeout)
+			output += "\nSECOND SESSION \n" + more
+		saves = {path.stem: path.read_bytes ().decode ("latin-1") for path in user.glob ("*.sav")}
+		return problem, output, saves
+
+
+def said (output, *marks):
+	"""What's said after each mark, up to the next"""
+	at = [output.find (mark + " \n") for mark in marks]
+	if -1 in at:
+		return None
+	return [output[a:b] for a, b in zip (at, at[1:] + [len (output)])]
+
+
+def health (text):
+	found = re.search (r"^health (-?\d+), at", text, re.M)
+	return int (found[1]) if found else None
+
+
+def check_campaign (output, saves):
+	blocks = said (output, "BEGUN", "HURT", "NEXT", "BACK", "DEAD", "AGAIN", "SECOND SESSION",
+		"LOADED", "STILL", "REORDERED", "OLDER", "RETURNED", "QUAKE", "ARENA")
+	if not blocks or output.count ("FINISHED") < 2:
+		return "the commands didn't all run"
+	begun, hurt, onward, back, dead, again, _, loaded, still, reordered, older, returned, quake, arena = blocks
+	for name, block in (("base1", begun), ("base2, from base1", onward), ("base1, from base2", back), ("base1, from base2", again),
+			("base1", loaded), ("base1", still), ("base1", reordered), ("base1", older), ("base1, from base2", returned)):
+		if f"Quake II's own game, in q2:{name}\n" not in block:
+			return f"it wasn't Quake II's own game in {name}"
+	if health (begun) != 100 or not 0 < health (hurt) < 100:
+		return "the soldier did the player no harm"
+	if health (onward) != health (back) or health (again) != health (back):
+		return "the player's health didn't last from level to level"
+	if health (dead) > 0:
+		return "the player didn't die"
+	if "toosoon" in saves or "dead" in saves:
+		return "a game was saved with nobody alive in it"
+	for name in ("fight", "fight2", "still", "reordered", "next", "back", "returned"):
+		if name not in saves:
+			return f"{name} wasn't saved"
+		if not re.search (r'^pers.weapon "Machinegun"$', saves[name], re.M):
+			return f"the player's gun was lost: {name}"
+	for name in ("back", "returned"):
+		if not re.search (r"^killed_monsters [1-9]", saves[name].partition ("\nlevel ")[2], re.M):
+			return f"the soldier came back to life: {name}"
+	if "monsterinfo.currentmove soldier_move_" not in saves["fight"]:
+		return "no soldier was moving in the save"
+	if worn (saves["reordered"]) != worn (saves["fight"]):
+		return f"models changed with their order: {sorted (worn (saves['reordered']) ^ worn (saves['fight']))}"
+	frame = [int (re.search (r"(?m)^framenum (\d+)$", saves[name])[1]) for name in ("fight2", "still")]
+	if frame[1] <= frame[0]:
+		return "a bad save took the game being played back"
+	for name, why in [*((name, why) for name, (*_, why) in {**BROKEN, **BROKENWHOLE}.items ()), ("sum", "it's damaged")]:
+		if why not in output.partition (f"TRYING {name}")[2].partition ("TRYING")[0].partition ("STILL")[0]:
+			return f"a bad save wasn't refused for what's wrong with it: {name}"
+	if "Playing Quake's gameplay" not in quake or "Playing Quake II's gameplay" not in arena:
+		return "another map was played as the campaign's"
+	return None
+
+
+def check_tour (maps):
+	def check (output, saves):
+		for name in maps:
+			if f"Quake II's own game, in q2:{name}\n" not in output.partition (f"TOUR {name} ")[2][:200]:
+				return f"{name} didn't play"
+			if name not in saves:
+				return f"{name} wasn't saved"
+		return None if "FINISHED" in output and "Can't" not in output else "something couldn't be done"
+	return check
+
+
+def main ():
+	parser = argparse.ArgumentParser (description=__doc__)
+	parser.add_argument ("--data", type=Path, required=True, help="Quake installation, with id1/pak0.pak")
+	parser.add_argument ("--quake2", type=Path, required=True, help="Quake II installation, with baseq2/pak0.pak")
+	parser.add_argument ("--build-dir", type=Path, default=smoke.HERE / "build")
+	parser.add_argument ("--maps", action="store_true", help="play a little of every level too")
+	parser.add_argument ("--timeout", type=float, default=90)
+	args = parser.parse_args ()
+	packs = smoke.content (args.data.resolve ())
+	if not packs:
+		parser.error ("no id1/pak0.pak there")
+	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
+	games = [("the campaign's first levels, and saves", fight (), check_campaign, loads ())]
+	if args.maps:
+		games += [(f"levels, part {i + 1}", tour (MAPS[i::SESSIONS]), check_tour (MAPS[i::SESSIONS]), None) for i in range (SESSIONS)]
+	with concurrent.futures.ThreadPoolExecutor (SESSIONS + 1) as pool:
+		played = list (pool.map (lambda game: run (exe, args, packs["id1"], game[1], game[3]), games))
+	failed = False
+	for (name, _, check, _), (problem, output, saves) in zip (games, played):
+		problem = problem or check (output, saves)
+		print (f"{'FAIL' if problem else 'PASS'} {name}" + (f": {problem}" if problem else ""))
+		if problem:
+			print ("\n".join (line for line in output.split ("\n") if not re.match ("PackFile|FindFile|meshing", line))[-6000:])
+			failed = True
+	raise SystemExit (failed)
+
+
+if __name__ == "__main__":
+	main ()

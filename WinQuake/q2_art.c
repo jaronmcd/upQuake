@@ -30,7 +30,7 @@ typedef unsigned char byte;
 #define	MAX_HEIGHT		480
 #define	MAX_VERTS		4096		// what gl_model.c takes, a corner of a triangle each
 #define	MAX_TRIS		4096
-#define	MAX_FRAMES		256
+#define	MAX_FRAMES		512
 #define	FRAME_HEADER	40			// scale, translate, name
 #define	MAX_SPRITE		32			// pictures
 
@@ -150,6 +150,18 @@ int Q2Art_SkinName (const void *md2, int length, char name[Q2ART_SKINNAME])
 	return 1;
 }
 
+int Q2Art_SkinNumber (const void *md2, int length, int which, char name[Q2ART_SKINNAME])
+{
+	md2_t	m;
+
+	name[0] = 0;
+	if (!Open (&m, md2, length) || which < 0 || which >= m.numskins)
+		return 0;
+	memcpy (name, m.skins + which*Q2ART_SKINNAME, Q2ART_SKINNAME);
+	name[Q2ART_SKINNAME-1] = 0;
+	return 1;
+}
+
 static byte *PutLong (byte *p, int value)
 {
 	p[0] = value;
@@ -175,7 +187,7 @@ static const byte *Frame (const md2_t *m, int frame)
 	return m->frames + (frame < m->numframes ? frame : m->numframes - 1) * m->framesize;
 }
 
-void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength)
+static void *Join (const q2part_t *parts, int numparts, int numskins, const float offset[3], int flags, int *outlength)
 {
 	md2_t	m[Q2ART_PARTS];
 	int		left[Q2ART_PARTS];			// where its skin is in the one they share
@@ -185,7 +197,7 @@ void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], in
 	float	mins[3], maxs[3], scale[3], reach, area;
 	int		i, j, k, n, numverts, numtris = 0, numframes, tri, size, width = 0, height = 0;
 
-	if (numparts < 1 || numparts > Q2ART_PARTS)
+	if (numparts < 1 || numparts > Q2ART_PARTS || numskins < 1 || numskins > Q2ART_SKINS)
 		return NULL;
 	for (n=0 ; n<numparts ; n++)
 	{
@@ -269,7 +281,7 @@ void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], in
 		reach += far * far;
 	}
 
-	size = 84 + 4 + width*height + numverts*12 + numtris*16 + numframes*(4 + 24 + numverts*4);
+	size = 84 + (4 + width*height)*numskins + numverts*12 + numtris*16 + numframes*(4 + 24 + numverts*4);
 	out = p = calloc (1, size);
 	if (!out)
 		goto done;
@@ -281,7 +293,7 @@ void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], in
 		p = PutFloat (p, mins[k] + offset[k]);
 	p = PutFloat (p, sqrtf (reach));
 	p += 12;						// where its eyes are: nothing reads it
-	p = PutLong (p, 1);
+	p = PutLong (p, numskins);
 	p = PutLong (p, width);
 	p = PutLong (p, height);
 	p = PutLong (p, numverts);
@@ -316,11 +328,14 @@ void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], in
 	}
 	p = PutFloat (p, area / numtris);
 
-	p = PutLong (p, 0);				// a single skin
-	for (n=0 ; n<numparts ; n++)
-		for (i=0 ; i<parts[n].height ; i++)
-			memcpy (p + i*width + left[n], parts[n].skin + i*parts[n].width, parts[n].width);
-	p += width*height;
+	for (j=0 ; j<numskins ; j++)
+	{
+		p = PutLong (p, 0);			// a single skin
+		for (n=0 ; n<numparts ; n++)
+			for (i=0 ; i<parts[n].height ; i++)
+				memcpy (p + i*width + left[n], parts[n].skin + (j*parts[n].height + i)*parts[n].width, parts[n].width);
+		p += width*height;
+	}
 	for (i=0 ; i<numverts ; i++)
 	{
 		const md2_t	*from = &m[corner[i].part];
@@ -372,6 +387,25 @@ done:
 	free (index);
 	free (head);
 	return out;
+}
+
+void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength)
+{
+	return Join (parts, numparts, 1, offset, flags, outlength);
+}
+
+void *Q2Art_Skinned (const void *md2, int length, const unsigned char *skins, int numskins, int width, int height,
+	int flags, int *outlength)
+{
+	static const float	none[3];
+	q2part_t	part;
+
+	part.md2 = md2;
+	part.length = length;
+	part.skin = skins;
+	part.width = width;
+	part.height = height;
+	return Join (&part, 1, numskins, none, flags, outlength);
 }
 
 void *Q2Art_Model (const void *md2, int length, const unsigned char *skin, int width, int height,
