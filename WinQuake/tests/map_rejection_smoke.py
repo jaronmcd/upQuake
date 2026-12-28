@@ -69,7 +69,7 @@ def run (exe, driver, packs, timeout):
 		env = dict (os.environ, SDL_AUDIODRIVER="dummy")
 		if not (smoke.WINDOWS or smoke.MACOS):
 			env["SDL_VIDEODRIVER"] = driver
-		command = [str (exe), "-basedir", temp, "-noudp", "-nojoy", "-window", "-novsync",
+		command = [str (exe), "-basedir", temp, "-userdir", str (base / "user"), "-noudp", "-nojoy", "-window", "-novsync",
 			"-width", "480", "-height", "270", "+exec", "smoke.cfg"]
 		problem, output = smoke.run_script (command, base, folder, env, commands, timeout)
 	if problem:

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13.
+2026-12-09, 2026-12-13, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -26,9 +26,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <ctype.h>
 #include <dirent.h>
-#ifndef _WIN32
+#include <errno.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <process.h>
+#else
+#include <pwd.h>
 #endif
+#include "archive.h"
 
 #define NUM_SAFE_ARGVS  7
 
@@ -1274,18 +1281,11 @@ int     com_filesize;
 // in memory
 //
 
-typedef struct
-{
-	char    name[MAX_QPATH];
-	int             filepos, filelen;
-} packfile_t;
-
 typedef struct pack_s
 {
 	char    filename[MAX_OSPATH];
 	int             handle;
-	int             numfiles;
-	packfile_t      *files;
+	archive_t       *archive;		// its directory, checked against the file
 } pack_t;
 
 //
@@ -1304,10 +1304,9 @@ typedef struct
 	int             dirlen;
 } dpackheader_t;
 
-#define MAX_FILES_IN_PACK       2048
-
 char    com_cachedir[MAX_OSPATH];
 char    com_gamedir[MAX_OSPATH];
+char    com_writedir[MAX_OSPATH];
 char    com_basedir[MAX_OSPATH];
 
 typedef struct searchpath_s
@@ -1334,11 +1333,12 @@ void COM_Path_f (void)
 	{
 		if (s->pack)
 		{
-			Con_Printf ("%s (%i files)\n", s->pack->filename, s->pack->numfiles);
+			Con_Printf ("%s (%i files)\n", s->pack->filename, s->pack->archive->count);
 		}
 		else
 			Con_Printf ("%s\n", s->filename);
 	}
+	Con_Printf ("Settings, saves and all else written: %s\n", com_writedir);
 }
 
 /*
@@ -1355,15 +1355,13 @@ static qboolean COM_ListedBefore (searchpath_t *upto, const char *name)
 	searchpath_t	*search;
 	FILE			*f;
 	char			path[MAX_OSPATH];
-	int				i;
 
 	for (search = com_searchpaths ; search != upto ; search = search->next)
 	{
 		if (search->pack)
 		{
-			for (i=0 ; i<search->pack->numfiles ; i++)
-				if (!Q_strcasecmp (search->pack->files[i].name, (char *)name))
-					return true;
+			if (Archive_Find (search->pack->archive, name) >= 0)
+				return true;
 		}
 		else
 		{
@@ -1392,16 +1390,18 @@ void COM_ListFiles (const char *prefix, const char *suffix, void (*found) (const
 	DIR				*dir;
 	struct dirent	*de;
 	char			path[MAX_OSPATH], name[MAX_OSPATH];
+	archivefile_t	*files;
 	int				i;
 
 	for (search = com_searchpaths ; search ; search = search->next)
 	{
 		if (search->pack)
 		{
-			for (i=0 ; i<search->pack->numfiles ; i++)
-				if (COM_NameMatches (search->pack->files[i].name, prefix, suffix)
-				&& !COM_ListedBefore (search, search->pack->files[i].name))
-					found (search->pack->files[i].name, context);
+			files = search->pack->archive->files;
+			for (i=0 ; i<search->pack->archive->count ; i++)
+				if (COM_NameMatches (files[i].name, prefix, suffix)
+				&& !COM_ListedBefore (search, files[i].name))
+					found (files[i].name, context);
 			continue;
 		}
 		snprintf (path, sizeof(path), "%s/%s", search->filename, prefix);
@@ -1422,7 +1422,7 @@ void COM_ListFiles (const char *prefix, const char *suffix, void (*found) (const
 ============
 COM_WriteFile
 
-The filename will be prefixed by the current game directory
+The filename will be prefixed by the game's folder for what's written
 ============
 */
 void COM_WriteFile (char *filename, void *data, int len)
@@ -1430,7 +1430,7 @@ void COM_WriteFile (char *filename, void *data, int len)
 	int             handle;
 	char    name[MAX_OSPATH];
 	
-	sprintf (name, "%s/%s", com_gamedir, filename);
+	snprintf (name, sizeof(name), "%s/%s", com_writedir, filename);
 
 	handle = Sys_FileOpenWrite (name);
 	if (handle == -1)
@@ -1598,6 +1598,7 @@ int COM_FindFile (char *filename, int *handle, FILE **file)
 	char            netpath[MAX_OSPATH];
 	char            cachepath[MAX_OSPATH];
 	pack_t          *pak;
+	archivefile_t   *files;
 	int                     i;
 	int                     findtime, cachetime;
 
@@ -1621,24 +1622,25 @@ int COM_FindFile (char *filename, int *handle, FILE **file)
 	// is the element a pak file?
 		if (search->pack)
 		{
-		// look through all the pak file elements
+		// names count in the case they're written in, as they always have
 			pak = search->pack;
-			for (i=0 ; i<pak->numfiles ; i++)
-				if (!strcmp (pak->files[i].name, filename))
+			files = pak->archive->files;
+			for (i = Archive_Find (pak->archive, filename) ; i >= 0 ; i = files[i].next)
+				if (!strcmp (files[i].name, filename))
 				{       // found it!
 					Sys_Printf ("PackFile: %s : %s\n",pak->filename, filename);
 					if (handle)
 					{
 						*handle = pak->handle;
-						Sys_FileSeek (pak->handle, pak->files[i].filepos);
+						Sys_FileSeek (pak->handle, files[i].offset);
 					}
 					else
 					{       // open a new file on the pakfile
 						*file = fopen (pak->filename, "rb");
 						if (*file)
-							fseek (*file, pak->files[i].filepos, SEEK_SET);
+							fseek (*file, files[i].offset, SEEK_SET);
 					}
-					com_filesize = pak->files[i].filelen;
+					com_filesize = files[i].size;
 					return com_filesize;
 				}
 		}
@@ -1878,68 +1880,69 @@ COM_LoadPackFile
 
 Takes an explicit (not game tree related) path to a pak file.
 
-Loads the header and directory, adding the files at the beginning
-of the list so they override previous pack files.
+Loads the header and directory. NULL for one that isn't there, or that
+can't be used, which is said and *damaged set.
 =================
 */
-pack_t *COM_LoadPackFile (char *packfile)
+pack_t *COM_LoadPackFile (char *packfile, qboolean *damaged)
 {
-	dpackheader_t   header;
-	int                             i;
-	packfile_t              *newfiles;
-	int                             numpackfiles;
+	archive_t				*archive;
+	const char				*error;
 	pack_t                  *pack;
-	int                             packhandle;
-	dpackfile_t             info[MAX_FILES_IN_PACK];
+	byte					*info;
+	int						i, packhandle;
 	unsigned short          crc;
 
-	if (Sys_FileOpenRead (packfile, &packhandle) == -1)
+	*damaged = false;
+	archive = Archive_Open (packfile, &error);
+	if (archive && archive->pk3)
 	{
-//              Con_Printf ("Couldn't open %s\n", packfile);
+		Archive_Close (archive);
+		archive = NULL;
+		error = "it's a PK3, which Quake's own files don't come in";
+	}
+	if (!archive)
+	{
+		if (error)
+		{
+			Con_Printf ("%s can't be used: %s\n", packfile, error);
+			*damaged = true;
+		}
 		return NULL;
 	}
-	Sys_FileRead (packhandle, (void *)&header, sizeof(header));
-	if (header.id[0] != 'P' || header.id[1] != 'A'
-	|| header.id[2] != 'C' || header.id[3] != 'K')
-		Sys_Error ("%s is not a packfile", packfile);
-	header.dirofs = LittleLong (header.dirofs);
-	header.dirlen = LittleLong (header.dirlen);
-
-	numpackfiles = header.dirlen / sizeof(dpackfile_t);
-
-	if (numpackfiles > MAX_FILES_IN_PACK)
-		Sys_Error ("%s has %i files", packfile, numpackfiles);
-
-	if (numpackfiles != PAK0_COUNT)
-		com_modified = true;    // not the original file
-
-	newfiles = Hunk_AllocName (numpackfiles * sizeof(packfile_t), "packfile");
-
-	Sys_FileSeek (packhandle, header.dirofs);
-	Sys_FileRead (packhandle, (void *)info, header.dirlen);
-
-// crc the directory to check for modifications
-	CRC_Init (&crc);
-	for (i=0 ; i<header.dirlen ; i++)
-		CRC_ProcessByte (&crc, ((byte *)info)[i]);
-	if (crc != PAK0_CRC)
-		com_modified = true;
-
-// parse the directory
-	for (i=0 ; i<numpackfiles ; i++)
+	if (Sys_FileOpenRead (packfile, &packhandle) == -1)
 	{
-		strcpy (newfiles[i].name, info[i].name);
-		newfiles[i].filepos = LittleLong(info[i].filepos);
-		newfiles[i].filelen = LittleLong(info[i].filelen);
+		Archive_Close (archive);
+		*damaged = true;
+		return NULL;
+	}
+
+	if (archive->dirlen / sizeof(dpackfile_t) != PAK0_COUNT)
+		com_modified = true;    // not the original file
+	else
+	{
+	// crc the directory to check for modifications
+		CRC_Init (&crc);
+		info = malloc (archive->dirlen);
+		if (!info)
+			Sys_Error ("COM_LoadPackFile: out of memory");
+		Sys_FileSeek (packhandle, archive->dirofs);
+		Sys_FileRead (packhandle, info, archive->dirlen);
+		for (i=0 ; i<(int)archive->dirlen ; i++)
+			CRC_ProcessByte (&crc, info[i]);
+		free (info);
+		if (crc != PAK0_CRC)
+			com_modified = true;
 	}
 
 	pack = Hunk_Alloc (sizeof (pack_t));
-	strcpy (pack->filename, packfile);
+	Q_strncpy (pack->filename, packfile, sizeof(pack->filename) - 1);
 	pack->handle = packhandle;
-	pack->numfiles = numpackfiles;
-	pack->files = newfiles;
-	
-	Con_Printf ("Added packfile %s (%i files)\n", packfile, numpackfiles);
+	pack->archive = archive;
+
+	Con_Printf ("Added packfile %s (%i files)\n", packfile, archive->count);
+	if (archive->skipped)
+		Con_Printf ("%i more in it have bad names or run past its end\n", archive->skipped);
 	return pack;
 }
 
@@ -1988,19 +1991,309 @@ int COM_PakFind (char *packfile, char *name, int *length)
 
 
 /*
+==============================================================================
+
+WHAT'S WRITTEN
+
+The folders games are installed in are only read. Settings, saves, demos,
+bot profiles and caches go under a folder of the user's, apart for each
+game and mod, and for the 2021 rerelease, whose saves and settings aren't
+the original's.
+
+==============================================================================
+*/
+
+/*
+================
+COM_UserRoot
+
+The user's upQuake folder: -userdir's, or the system's place for it
+================
+*/
+const char *COM_UserRoot (void)
+{
+	static char	root[MAX_OSPATH];
+	const char	*home = NULL, *under = "";
+	int			i, n;
+
+	if (root[0])
+		return root;
+	i = COM_CheckParm ("-userdir");
+	if (i && i < com_argc-1)
+		home = com_argv[i+1];
+	else
+	{
+#if defined(_WIN32)
+		home = getenv ("APPDATA");
+		under = "/upQuake";
+#elif defined(__APPLE__)
+		home = getenv ("HOME");
+		under = "/Library/Application Support/upQuake";
+#else
+		home = getenv ("XDG_DATA_HOME");
+		under = "/upQuake";
+		if (!home || home[0] != '/')		// only a full path counts
+		{
+			home = getenv ("HOME");
+			under = "/.local/share/upQuake";
+		}
+#endif
+	}
+#ifndef _WIN32
+	if ((!home || !home[0]) && getpwuid (getuid ()))
+		home = getpwuid (getuid ())->pw_dir;	// a service has no HOME
+#endif
+	if (!home || !home[0])
+		Sys_Error ("There's no home folder to keep settings and saves in: name a folder with -userdir");
+	n = snprintf (root, sizeof(root), "%s%s", home, under);
+	if (n >= (int)sizeof(root) - 256)	// room for a game's folder and a file in it
+		Sys_Error ("The folder for settings and saves has too long a name: name another with -userdir");
+	for (i=0 ; i<n ; i++)
+		if (root[i] == '\\')
+			root[i] = '/';
+	while (n > 1 && root[n-1] == '/')
+		root[--n] = 0;
+	return root;
+}
+
+// The user's folder for a game's folder, as -game names it
+static void COM_UserFolder (const char *name, qboolean rerelease, char *path, int size)
+{
+	char	folder[64];
+	int		i, n = strlen (name);
+
+	while (n && (name[n-1] == '/' || name[n-1] == '\\'))
+		n--;
+	if (n >= (int)sizeof(folder))
+		Sys_Error ("%s is too long a name for a game's folder", name);
+	for (i=0 ; i<n ; i++)
+	{	// one name on every system, whatever case it's given in
+		folder[i] = tolower ((unsigned char)name[i]);
+		if (strchr ("/\\:*?\"<>|", folder[i]) || (!i && folder[i] == '.'))
+			folder[i] = '_';
+	}
+	folder[n] = 0;
+	snprintf (path, size, "%s/%s/%s", COM_UserRoot (), rerelease ? "quake-rerelease" : "quake", folder);
+}
+
+static qboolean COM_FolderEmpty (const char *path)
+{
+	DIR				*dir = opendir (path);
+	struct dirent	*de;
+	qboolean		empty = true;
+
+	if (!dir)
+		return true;
+	while (empty && (de = readdir (dir)) != NULL)
+		empty = !strcmp (de->d_name, ".") || !strcmp (de->d_name, "..");
+	closedir (dir);
+	return empty;
+}
+
+static qboolean COM_ImportFile (const char *from, const char *to)
+{
+	FILE		*in, *out;
+	char		buf[16384];
+	size_t		n;
+	qboolean	ok;
+
+	in = fopen (from, "rb");
+	if (!in)
+		return false;
+	out = fopen (to, "wb");
+	if (!out)
+	{
+		fclose (in);
+		return false;
+	}
+	ok = true;
+	while (ok && (n = fread (buf, 1, sizeof(buf), in)) > 0)
+		ok = fwrite (buf, 1, n, out) == n;
+	if (ferror (in))
+		ok = false;
+	fclose (in);
+	if (fclose (out))
+		ok = false;
+	return ok;
+}
+
+// Gives a finished copy its own name, never in place of a file that's there
+static qboolean COM_PublishFile (const char *temp, const char *to)
+{
+#ifndef _WIN32
+	if (!link (temp, to))
+	{
+		unlink (temp);
+		return true;
+	}
+	if (errno == EEXIST || Sys_FileTime ((char *)to) != -1)
+		return false;		// else a file system without links
+#endif
+	return !rename (temp, to);		// on Windows this doesn't replace a file
+}
+
+/*
+================
+COM_ImportFolder
+
+Copies the settings and saves of a game's folder, or everything in one of
+the bots' own folders, by way of temp.  What's in the destination already
+stays as it is.  Adds to the files copied and those that couldn't be.
+================
+*/
+static void COM_ImportFolder (const char *from, const char *temp, const char *to, qboolean all, int *copied, int *failed)
+{
+	DIR				*dir;
+	struct dirent	*de;
+	struct stat		st;
+	char			in[MAX_OSPATH], half[MAX_OSPATH], out[MAX_OSPATH];
+	int				n;
+
+	dir = opendir (from);
+	if (!dir)
+	{
+		if (errno != ENOENT)
+			(*failed)++;
+		return;
+	}
+	while ((de = readdir (dir)) != NULL)
+	{
+		n = strlen (de->d_name);
+		if (!all && Q_strcasecmp (de->d_name, "config.cfg") && Q_strcasecmp (de->d_name, "console_history.txt")
+			&& (n < 5 || Q_strcasecmp (de->d_name + n - 4, ".sav")))
+			continue;
+		if (snprintf (in, sizeof(in), "%s/%s", from, de->d_name) >= (int)sizeof(in)
+			|| snprintf (half, sizeof(half), "%s/%s", temp, de->d_name) >= (int)sizeof(half)
+			|| snprintf (out, sizeof(out), "%s/%s", to, de->d_name) >= (int)sizeof(out))
+		{
+			(*failed)++;
+			continue;
+		}
+		if (stat (in, &st))
+		{
+			if (errno != ENOENT)
+				(*failed)++;
+			continue;
+		}
+		if (!S_ISREG (st.st_mode) || !stat (out, &st))
+			continue;
+		COM_CreatePath (half);
+		COM_CreatePath (out);
+		if (COM_ImportFile (in, half) && COM_PublishFile (half, out))
+			(*copied)++;
+		else
+		{
+			unlink (half);
+			if (stat (out, &st))	// one that's there by now is another program's doing, and does as well
+				(*failed)++;
+		}
+	}
+	closedir (dir);
+}
+
+// A new folder beside path, never one that was there
+static qboolean COM_MakeTempFolder (const char *path, char *temp, int size)
+{
+	int		i;
+
+	for (i=0 ; i<1000 ; i++)
+	{
+		if (snprintf (temp, size, "%s.import-%i-%i", path, (int)getpid (), i) >= size)
+			return false;
+#ifdef _WIN32
+		if (!_mkdir (temp))
+#else
+		if (!mkdir (temp, 0700))
+#endif
+			return true;
+		if (errno != EEXIST)
+			return false;
+	}
+	return false;
+}
+
+/*
+================
+COM_OpenWriteFolder
+
+Makes the game's folder for what's written.  If it's new or empty, it
+starts from the settings and saves in the game's own folder, which stay as
+they are.  A file in it marks that as unfinished until every one is
+copied: a later start then goes on with those still missing.
+================
+*/
+static void COM_OpenWriteFolder (void)
+{
+	static const char	*bots[] = {"bots/BotProfiles", "bots/BotNavigationMemory"};
+	char		mark[MAX_OSPATH+32], temp[MAX_OSPATH], from[MAX_OSPATH], half[MAX_OSPATH], to[MAX_OSPATH];
+	int			i, copied = 0, failed = 0;
+	qboolean	fresh;
+	FILE		*f;
+
+	fresh = COM_FolderEmpty (com_writedir);
+	snprintf (mark, sizeof(mark), "%s/import-unfinished", com_writedir);
+	COM_CreatePath (mark);
+	if (fresh)
+	{
+		f = fopen (mark, "wb");
+		if (!f || fclose (f))
+		{	// without the mark, whatever was written here would end the import for good
+			remove (mark);
+			rmdir (com_writedir);
+			Con_Printf ("Couldn't write in %s: settings and games won't be saved\n", com_writedir);
+			return;
+		}
+	}
+	if (Sys_FileTime (mark) != -1)
+	{
+		if (COM_MakeTempFolder (com_writedir, temp, sizeof(temp)))
+		{
+			COM_ImportFolder (com_gamedir, temp, com_writedir, false, &copied, &failed);
+			for (i=0 ; i<2 ; i++)
+			{
+				if (snprintf (from, sizeof(from), "%s/%s", com_gamedir, bots[i]) >= (int)sizeof(from)
+					|| snprintf (half, sizeof(half), "%s/%s", temp, bots[i]) >= (int)sizeof(half)
+					|| snprintf (to, sizeof(to), "%s/%s", com_writedir, bots[i]) >= (int)sizeof(to))
+				{
+					failed++;
+					continue;
+				}
+				COM_ImportFolder (from, half, to, true, &copied, &failed);
+				rmdir (half);
+			}
+			snprintf (half, sizeof(half), "%s/bots", temp);
+			rmdir (half);		// these are empty by now, or else they stay
+			rmdir (temp);
+		}
+		else
+			failed++;
+		if (copied)
+			Con_Printf ("Copied %i settings and saves from %s\n", copied, com_gamedir);
+		if (failed)
+			Con_Printf ("Couldn't copy all the settings and saves in %s: the next start tries again\n", com_gamedir);
+		else
+			remove (mark);
+	}
+	Con_Printf ("Settings and saves are in %s\n", com_writedir);
+}
+
+/*
 ================
 COM_AddGameDirectory
 
-Sets com_gamedir, adds the directory to the head of the path,
+Sets com_gamedir and com_writedir, adds the directory to the head of the
+path, then the user's folder for it, which stands in for its loose files,
 then loads and adds pak1.pak pak2.pak ... 
 ================
 */
-void COM_AddGameDirectory (char *indir)
+void COM_AddGameDirectory (char *indir, const char *name)
 {
+	static qboolean			rerelease;
 	int                             i;
-	searchpath_t    *search;
+	searchpath_t    *search, *loose, *user;
 	pack_t                  *pak;
-	char                    pakfile[MAX_OSPATH];
+	qboolean				damaged;
+	char                    pakfile[MAX_OSPATH+16];
 	char                    dir[MAX_OSPATH];
 
 	Q_strncpy (dir, indir, sizeof(dir) - 1);
@@ -2011,31 +2304,38 @@ void COM_AddGameDirectory (char *indir)
 //
 // add the directory to the search path
 //
-	search = Hunk_Alloc (sizeof(searchpath_t));
-	strcpy (search->filename, dir);
-	search->next = com_searchpaths;
-	com_searchpaths = search;
+	loose = Hunk_Alloc (sizeof(searchpath_t));
+	strcpy (loose->filename, dir);
+	loose->next = com_searchpaths;
+	user = Hunk_Alloc (sizeof(searchpath_t));
+	user->next = loose;
+	com_searchpaths = user;
 
 //
 // add any pak files in the format pak0.pak pak1.pak, ...
 //
 	for (i=0 ; ; i++)
 	{
-		sprintf (pakfile, "%s/pak%i.pak", dir, i);
+		snprintf (pakfile, sizeof(pakfile), "%s/pak%i.pak", dir, i);
 		COM_FixPathCase (pakfile);	// e.g. pak0.pak -> PAK0.PAK
-		pak = COM_LoadPackFile (pakfile);
+		pak = COM_LoadPackFile (pakfile, &damaged);
+		if (damaged)
+			continue;
 		if (!pak)
 			break;
 		search = Hunk_Alloc (sizeof(searchpath_t));
 		search->pack = pak;
 		search->next = com_searchpaths;
 		com_searchpaths = search;               
+		if (Archive_Find (pak->archive, "localization/loc_english.txt") >= 0)
+			rerelease = true;
 	}
+	snprintf (pakfile, sizeof(pakfile), "%s/localization/loc_english.txt", dir);
+	if (COM_FixPathCase (pakfile))
+		rerelease = true;
 
-//
-// add the contents of the parms.txt file to the end of the command line
-//
-
+	COM_UserFolder (name, rerelease, com_writedir, sizeof(com_writedir));
+	strcpy (user->filename, com_writedir);
 }
 
 /*
@@ -2109,9 +2409,9 @@ static void COM_AddGameFolder (char *name)
 	{
 		rereleaseid1 = true;
 		if (Q_strcasecmp (name, GAMENAME))
-			COM_AddGameDirectory (va("%s/rerelease/"GAMENAME, com_basedir));
+			COM_AddGameDirectory (va("%s/rerelease/"GAMENAME, com_basedir), GAMENAME);
 	}
-	COM_AddGameDirectory (path);
+	COM_AddGameDirectory (path, name);
 }
 
 /*
@@ -2149,33 +2449,35 @@ int COM_FOpenRerelease (char *filename, FILE **file)
 
 /*
 ================
+COM_FindBaseDir
+
+-basedir <path>
+Overrides the system supplied base directory (under GAMENAME)
+================
+*/
+void COM_FindBaseDir (void)
+{
+	int		i;
+
+	i = COM_CheckParm ("-basedir");
+	Q_strncpy (com_basedir, i && i < com_argc-1 ? com_argv[i+1] : host_parms.basedir, sizeof(com_basedir) - 1);
+	i = strlen (com_basedir);
+	if (i > 0 && (com_basedir[i-1] == '\\' || com_basedir[i-1] == '/'))
+		com_basedir[i-1] = 0;
+}
+
+/*
+================
 COM_InitFilesystem
 ================
 */
 void COM_InitFilesystem (void)
 {
-	int             i, j;
-	char    basedir[MAX_OSPATH];
+	int             i;
 	searchpath_t    *search;
+	qboolean        damaged;
 
-//
-// -basedir <path>
-// Overrides the system supplied base directory (under GAMENAME)
-//
-	i = COM_CheckParm ("-basedir");
-	if (i && i < com_argc-1)
-		strcpy (basedir, com_argv[i+1]);
-	else
-		strcpy (basedir, host_parms.basedir);
-
-	j = strlen (basedir);
-
-	if (j > 0)
-	{
-		if ((basedir[j-1] == '\\') || (basedir[j-1] == '/'))
-			basedir[j-1] = 0;
-	}
-	Q_strcpy (com_basedir, basedir);
+	COM_FindBaseDir ();
 
 //
 // -cachedir <path>
@@ -2215,6 +2517,7 @@ void COM_InitFilesystem (void)
 		com_modified = true;
 		COM_AddGameFolder (com_argv[i+1]);
 	}
+	COM_OpenWriteFolder ();
 
 //
 // -path <dir or packfile> [<dir or packfile>] ...
@@ -2233,7 +2536,7 @@ void COM_InitFilesystem (void)
 			search = Hunk_Alloc (sizeof(searchpath_t));
 			if ( !strcmp(COM_FileExtension(com_argv[i]), "pak") )
 			{
-				search->pack = COM_LoadPackFile (com_argv[i]);
+				search->pack = COM_LoadPackFile (com_argv[i], &damaged);
 				if (!search->pack)
 					Sys_Error ("Couldn't load packfile: %s", com_argv[i]);
 			}

@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -221,9 +221,9 @@ void Con_Init (void)
 
 	if (con_debuglog)
 	{
-		if (strlen (com_gamedir) < (MAXGAMEDIRLEN - strlen (t2)))
+		if (strlen (com_writedir) < (MAXGAMEDIRLEN - strlen (t2)))
 		{
-			sprintf (temp, "%s%s", com_gamedir, t2);
+			sprintf (temp, "%s%s", com_writedir, t2);
 			unlink (temp);
 		}
 	}
@@ -391,7 +391,7 @@ void Con_Printf (char *fmt, ...)
 
 // log all messages to file
 	if (con_debuglog)
-		Con_DebugLog(va("%s/qconsole.log",com_gamedir), "%s", msg);
+		Con_DebugLog(va("%s/qconsole.log",com_writedir), "%s", msg);
 
 	if (!con_initialized)
 		return;

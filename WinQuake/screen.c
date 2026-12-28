@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -633,7 +634,7 @@ void SCR_ScreenShot_f (void)
 	{ 
 		pcxname[5] = i/10 + '0'; 
 		pcxname[6] = i%10 + '0'; 
-		sprintf (checkname, "%s/%s", com_gamedir, pcxname);
+		sprintf (checkname, "%s/%s", com_writedir, pcxname);
 		if (Sys_FileTime(checkname) == -1)
 			break;	// file doesn't exist
 	} 

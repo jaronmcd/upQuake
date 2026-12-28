@@ -1921,7 +1921,7 @@ extern "C" int Bot_MapHasDeathmatchStart(const char* Map, char* Title, int Title
 
 extern "C" void Bot_Init(int argc, const char** argv)
 {
-    CoreSetEngine(BotSV_GameDir(), argc, argv);
+    CoreSetEngine(BotSV_WriteDir(), argc, argv);
 }
 
 extern "C" void Bot_Shutdown(void)

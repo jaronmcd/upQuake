@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -265,7 +266,7 @@ void Host_WriteConfiguration (void)
 // config.cfg cvars
 	if (host_initialized & !isDedicated)
 	{
-		f = fopen (va("%s/config.cfg",com_gamedir), "w");
+		f = fopen (va("%s/config.cfg",com_writedir), "w");
 		if (!f)
 		{
 			Con_Printf ("Couldn't write config.cfg.\n");
@@ -489,6 +490,7 @@ void Host_ClearMemory (void)
 	Mod_ClearAll ();
 	if (host_hunklevel)
 		Hunk_FreeToLowMark (host_hunklevel);
+	MapSource_End ();		// another game's files, if the map was from one
 
 	cls.signon = 0;
 	memset (&sv, 0, sizeof(sv));
@@ -879,7 +881,7 @@ void Host_InitVCR (quakeparms_t *parms)
 		if (com_argc != 2)
 			Sys_Error("No other parameters allowed with -playback\n");
 
-		Sys_FileOpenRead("quake.vcr", &vcrFile);
+		Sys_FileOpenRead(va("%s/quake.vcr", COM_UserRoot ()), &vcrFile);
 		if (vcrFile == -1)
 			Sys_Error("playback file not found\n");
 
@@ -904,7 +906,9 @@ void Host_InitVCR (quakeparms_t *parms)
 
 	if ( (n = COM_CheckParm("-record")) != 0)
 	{
-		vcrFile = Sys_FileOpenWrite("quake.vcr");
+		p = va("%s/quake.vcr", COM_UserRoot ());
+		COM_CreatePath (p);
+		vcrFile = Sys_FileOpenWrite(p);
 
 		i = VCR_SIGNATURE;
 		Sys_FileWrite(vcrFile, &i, sizeof(int));
@@ -957,6 +961,7 @@ void Host_Init (quakeparms_t *parms)
 	V_Init ();
 	Chase_Init ();
 	Host_InitVCR (parms);
+	Host_ChooseGame ();		// before anything of Quake's own is asked for
 	COM_Init (parms->basedir);
 	Host_InitLocal ();
 	RR_Init ();		// the rerelease's text and settings, if its data is loaded

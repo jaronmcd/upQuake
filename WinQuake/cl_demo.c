@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
-Modified by the upQuake developers on 2026-12-13.
+Modified by the upQuake developers on 2026-12-13, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -197,7 +197,7 @@ record <demoname> <map> [cd track]
 void CL_Record_f (void)
 {
 	int		c;
-	char	name[MAX_OSPATH];
+	char	name[MAX_OSPATH+8];
 	int		track;
 
 	if (cmd_source != src_command)
@@ -231,7 +231,7 @@ void CL_Record_f (void)
 	else
 		track = -1;	
 
-	sprintf (name, "%s/%s", com_gamedir, Cmd_Argv(1));
+	snprintf (name, MAX_OSPATH, "%s/%s", com_writedir, Cmd_Argv(1));
 	
 //
 // start the map up

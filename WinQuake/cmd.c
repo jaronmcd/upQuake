@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
-2026-12-16.
+2026-12-16, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -267,11 +267,12 @@ void Cmd_StuffCmds_f (void)
 	
 	for (i=0 ; i<s-1 ; i++)
 	{
-		if (text[i] == '+')
+		// only where a word starts: folders and maps have names with either in
+		if (text[i] == '+' && (!i || text[i-1] == ' '))
 		{
 			i++;
 
-			for (j=i ; (text[j] != '+') && (text[j] != '-') && (text[j] != 0) ; j++)
+			for (j=i ; ((text[j] != '+' && text[j] != '-') || text[j-1] != ' ') && text[j] != 0 ; j++)
 				;
 
 			c = text[j];

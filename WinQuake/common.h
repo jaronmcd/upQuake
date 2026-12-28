@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -172,9 +173,12 @@ char	*va(char *format, ...);
 extern int com_filesize;
 struct cache_user_s;
 
-extern	char	com_gamedir[MAX_OSPATH];
+extern	char	com_gamedir[MAX_OSPATH];		// the game's own folder: only read
+extern	char	com_writedir[MAX_OSPATH];	// the user's folder for it: settings, saves, all that's written
 extern	char	com_basedir[MAX_OSPATH];	// what the game's folders are in
 
+void COM_FindBaseDir (void);
+const char *COM_UserRoot (void);		// what com_writedir is in, for every game
 const char *COM_GameFolder (void);		// the game's folder, as the game started: id1, or another
 qboolean COM_IsGameFolder (const char *name);
 void COM_ListGameFolders (void (*found) (const char *name, void *context), void *context);

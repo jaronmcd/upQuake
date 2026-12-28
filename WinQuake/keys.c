@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -210,7 +211,7 @@ static void Key_LoadHistory (void)
 	char	line[MAXCMDLINE+2];
 	int		n, len, c;
 
-	sprintf (key_historyfile, "%s/console_history.txt", com_gamedir);
+	sprintf (key_historyfile, "%s/console_history.txt", com_writedir);
 	f = fopen (key_historyfile, "rb");
 	if (!f)
 		return;

@@ -30,7 +30,7 @@ def main():
         print("PASS panel timing and bounce color")
         stage(base / "id1", packs)
         env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", MESA_DEBUG="1")
-        cmd = [str(ROOT / "build/glquake"), "-basedir", tmp, "-window", "-width", "641", "-height",
+        cmd = [str(ROOT / "build/glquake"), "-basedir", tmp, "-userdir", str(base / "user"), "-window", "-width", "641", "-height",
                "361", "-noudp", "-nojoy", "-novsync", "+exec", "smoke.cfg"]
         wait = "wait\n" * 5
         script = (
@@ -46,7 +46,7 @@ def main():
         styles = re.findall(r"style (\d+), glowing wall", log)
         if problem or "Mesa: error" in log or not any(85 <= int(s) < 255 for s in styles):
             sys.exit(log + "\n" + (problem or "Check the OpenGL log and E2M1 panel styles"))
-        captures = list((base / "id1").glob("quake*.tga"))
+        captures = list((base / "user").glob("quake*/id1/quake*.tga"))
         if len(captures) != 2 or any(p.stat().st_size < 641 * 361 * 3 for p in captures):
             sys.exit(log + "\nExpected two complete DM3 captures")
         print("PASS E2M1 animated lights and DM3 waterline rendering")

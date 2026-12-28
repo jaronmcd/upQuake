@@ -66,6 +66,7 @@ int BotSV_MaxClients (void) { return svs.maxclients; }
 double BotSV_Time (void) { return sv.time; }
 const char *BotSV_MapName (void) { return sv.name; }
 const char *BotSV_GameDir (void) { return com_gamedir; }
+const char *BotSV_WriteDir (void) { return com_writedir; }
 const char *BotSV_BaseDir (void) { return host_parms.basedir; }
 const char *BotSV_EntityString (void) { return sv.worldmodel ? sv.worldmodel->entities : ""; }
 

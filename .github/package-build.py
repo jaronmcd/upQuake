@@ -78,8 +78,9 @@ def main():
             "with either id1/pak0.pak or rerelease/id1/pak0.pak inside it.\n\n"
             f"    {launch}\n\n"
             "If both editions are installed, pass the rerelease folder to -basedir\n"
-            "to play the 2021 edition. The active game folder must be writable for\n"
-            "config.cfg and saves. If gfx.wad fails to load, check the -basedir path.\n\n"
+            "to play the 2021 edition. Without a path, or if there is no Quake there,\n"
+            "a launcher opens to choose one. Your game folders are only read.\n"
+            "README.md says where settings and saves are kept.\n\n"
             f"Use quake{suffix} for the software renderer. The matching engine source\n"
             "and README.md are in source.tar.gz.\n",
             encoding="utf-8",

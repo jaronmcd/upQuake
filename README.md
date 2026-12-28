@@ -37,9 +37,29 @@ On Windows, run this in PowerShell or Command Prompt.
 
 The path should contain `id1/pak0.pak` or `rerelease/id1/pak0.pak`. If both
 are present, upQuake starts with the original game data. Point `-basedir` at
-`Quake/rerelease` to choose the 2021 edition. The active game folder must be
-writable for saves and `config.cfg`. Use a separate copy of your game data to
-keep upQuake's settings and saves separate from your usual Quake install.
+`Quake/rerelease` to choose the 2021 edition. If there is no Quake there, a
+launcher opens. Add the folder a game is installed in by typing its path or
+dropping it on the window. The launcher also finds Quake II and Quake III
+Arena and lists their maps, which upQuake can't play yet.
+
+## Settings and saves
+
+upQuake only reads your game folders. Settings, saves, demos, screenshots and
+bot profiles go in a folder of your own, apart for each mod and for the 2021
+edition (`quake/id1`, `quake/hipnotic`, `quake-rerelease/id1`).
+
+| System | Folder |
+| --- | --- |
+| Linux | `~/.local/share/upQuake`, or `$XDG_DATA_HOME/upQuake` |
+| macOS | `~/Library/Application Support/upQuake` |
+| Windows | `%APPDATA%\upQuake` |
+
+Use `-userdir "/path/to/folder"` to choose another. The first time a game
+starts, upQuake copies the `config.cfg`, saves, console history, bot profiles
+and learned bot routes it finds in the game's own folder, and leaves the
+originals alone. If some can't be copied, the next start tries those again.
+Two installations of the same edition share one folder, so
+give one of them its own `-userdir` if you want to keep them apart.
 
 ## Playing
 
@@ -64,7 +84,8 @@ If startup fails with `couldn't load gfx.wad`, check the `-basedir` path and
 the game data files. Run with `-window` if fullscreen is causing problems.
 When opening a GitHub issue, include the build or commit, OS, GPU, renderer,
 game edition and pack, and steps to reproduce it. Add `-condebug` to the
-launch command to write `qconsole.log` in the active game folder.
+launch command to write `qconsole.log` in the folder that holds the game's
+[settings and saves](#settings-and-saves).
 
 ## Building from source
 

@@ -11,8 +11,10 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | --- | --- |
 | `sv_aim 1` | Disable auto-aim (default). Use `sv_aim 0.93` for classic aim assistance. The server controls this setting. |
 | `map e1m1` | Start a new game on the named map. |
-| `mapinfo q2dm1` | Show a map's format and whether upQuake can play it. |
+| `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
+| `launcher` | Restart into the launcher to choose another installation, game or map. |
+| `path` | List the folders and archives in use, and where settings and saves are written. |
 | `save mysave` / `load mysave` | Save or load a single-player game. |
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
@@ -314,3 +316,13 @@ On these rigs, `cl_playerinertia 1` (default) lets the joint motors finish abrup
 Use `joystick 1` to re-enable the gamepad. In the **Custom** stick layout, run
 `joyadvancedupdate` after changing any `joyadvaxis` mappings. Use `cvarlist joy`
 to find the separate yaw and pitch sensitivity and dead-zone settings.
+
+## Launch options for installed games
+
+| Option | What it does |
+| --- | --- |
+| `-basedir <folder>` | The folder that holds `id1` or `rerelease`. |
+| `-game <folder>` | A mod's folder inside it. |
+| `-userdir <folder>` | Where settings, saves and everything else upQuake writes go. |
+| `-quake2dir <folder>` / `-quake3dir <folder>` | The folders that hold `baseq2` and `baseq3`. Without these, upQuake uses the ones added in the launcher, then looks beside Quake. |
+| `-launcher` | Open the launcher even when Quake is found. |

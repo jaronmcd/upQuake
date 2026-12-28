@@ -29,7 +29,7 @@ def main():
 
         for executable in executables:
             result = subprocess.run(
-                [str(executable), "-basedir", str(base), "-dedicated", "-noudp"],
+                [str(executable), "-basedir", str(base), "-userdir", str(base / "user"), "-dedicated", "-noudp"],
                 cwd=base, env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, errors="replace", timeout=30,

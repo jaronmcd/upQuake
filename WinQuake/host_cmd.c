@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "launcher.h"
 
 extern cvar_t	pausable;
 
@@ -52,19 +53,19 @@ void Host_Quit_f (void)
 
 /*
 ==================
-Host_RestartIn
+Host_Relaunch
 
-The game started again in another of the base folder's game folders, with
-the command line it had but for its folder and what it ran at the start
-(its + commands), and then the command given (a menu to come back to)
+Starts the program again as it was started, but for the game: its base
+folder (NULL for the same one), its folder there, and a command to begin
+with (NULL for none) in place of those it was given.  Doesn't return.
 ==================
 */
-void Host_RestartIn (const char *folder, const char *then)
+static void Host_Relaunch (const char *root, const char *folder, const char *then, qboolean launcher)
 {
-	static char	*argv[MAX_NUM_ARGVS + 8];
-	static char	name[MAX_OSPATH], command[64];
+	static char	*argv[MAX_NUM_ARGVS + 12];
+	static char	base[MAX_OSPATH], name[MAX_OSPATH], command[MAX_QPATH + 32];
 	int			i, n = 0;
-	qboolean	starting = false;
+	qboolean	skipping = false;
 
 	Q_strncpy (name, (char *)folder, sizeof(name) - 1);
 	argv[n++] = com_argv[0];
@@ -73,17 +74,25 @@ void Host_RestartIn (const char *folder, const char *then)
 		if (!com_argv[i])
 			continue;
 		if (com_argv[i][0] == '+')
-			starting = true;		// it runs to the next switch
+			skipping = true;		// it runs to the next switch
 		else if (com_argv[i][0] == '-')
-			starting = false;
-		if (starting || !Q_strcasecmp (com_argv[i], "-hipnotic") || !Q_strcasecmp (com_argv[i], "-rogue"))
+			skipping = root && !Q_strcasecmp (com_argv[i], "-path");	// so does this, of another base folder
+		if (skipping || !Q_strcasecmp (com_argv[i], "-hipnotic") || !Q_strcasecmp (com_argv[i], "-rogue")
+			|| !Q_strcasecmp (com_argv[i], "-launcher"))
 			continue;
-		if (!Q_strcasecmp (com_argv[i], "-game"))
+		if (!Q_strcasecmp (com_argv[i], "-game") || !Q_strcasecmp (com_argv[i], "-rules")
+			|| (root && !Q_strcasecmp (com_argv[i], "-basedir")))
 		{
 			i++;
 			continue;
 		}
 		argv[n++] = com_argv[i];
+	}
+	if (root)
+	{
+		Q_strncpy (base, (char *)root, sizeof(base) - 1);
+		argv[n++] = "-basedir";
+		argv[n++] = base;
 	}
 	if (!Q_strcasecmp (name, "hipnotic"))
 		argv[n++] = "-hipnotic";
@@ -94,6 +103,8 @@ void Host_RestartIn (const char *folder, const char *then)
 		argv[n++] = "-game";
 		argv[n++] = name;
 	}
+	if (launcher)
+		argv[n++] = "-launcher";
 	if (then)
 	{
 		snprintf (command, sizeof(command), "+%s", then);
@@ -101,9 +112,184 @@ void Host_RestartIn (const char *folder, const char *then)
 	}
 	argv[n] = NULL;
 
-	CL_Disconnect ();
-	Host_ShutdownServer (false);
+	if (host_initialized)
+	{
+		CL_Disconnect ();
+		Host_ShutdownServer (false);
+	}
 	Sys_Restart (argv);
+}
+
+/*
+==================
+Host_RestartIn
+
+Starts the game again in another game folder, with a command to begin with
+(NULL for none).  The rest of the command line it was started with goes along
+==================
+*/
+void Host_RestartIn (const char *folder, const char *then)
+{
+	Host_Relaunch (NULL, folder, then, false);
+}
+
+/*
+==================
+Host_RestartGame
+
+Everything asked for is looked at first, so a wrong choice leaves what's
+running as it is
+==================
+*/
+const char *Host_RestartGame (game_t rules, const char *root, const char *folder, const char *map, const char *then)
+{
+	static char	why[MAX_OSPATH + 80];
+	char		command[MAX_QPATH + 8], file[MAX_QPATH + 16];
+	gamedata_t	*data;
+	mapinfo_t	info;
+	mapstatus_t	status = MAP_MISSING;
+	void		*bsp;
+	int			length;
+
+	if (rules != GAME_QUAKE)
+	{
+		snprintf (why, sizeof(why), "%s's own rules can't be played yet", Game_Title (rules));
+		return why;
+	}
+	if (!GameData_Find (rules, root ? root : com_basedir, folder, NULL, 0))
+	{
+		snprintf (why, sizeof(why), "%s/%s holds no game", root ? root : com_basedir, folder);
+		return why;
+	}
+	if (map)
+	{
+		if (strlen (map) < MAX_QPATH - 10 && (data = GameData_Mount (rules, root ? root : com_basedir, folder)) != NULL)
+		{
+			snprintf (file, sizeof(file), "maps/%s.bsp", map);
+			bsp = GameData_Load (data, file, &length);
+			if (bsp)
+				status = Map_InspectMemory (bsp, length, &info);
+			free (bsp);
+			GameData_Unmount (data);
+		}
+		if (status != MAP_PLAYABLE || !info.entitylen)
+		{
+			snprintf (why, sizeof(why), "%.64s can't be played there", map);
+			return why;
+		}
+		snprintf (command, sizeof(command), "map \"%s\"", map);
+		then = command;
+	}
+	Host_Relaunch (root, folder, then, false);
+	return NULL;
+}
+
+/*
+==================
+Host_FindGames
+
+Where Quake II and III are: -quake2dir and -quake3dir, the folders added in
+the launcher, or else beside Quake
+==================
+*/
+static const char *Host_LauncherList (void)
+{
+	return va("%s/launcher.cfg", COM_UserRoot ());
+}
+
+static void Host_FindGames (void)
+{
+	static qboolean	found;
+	char			root[GAMEDATA_PATH];
+	int				game, i;
+
+	if (found)
+		return;
+	found = true;
+	for (game=GAME_QUAKE2 ; game<NUM_GAMES ; game++)
+	{
+		i = COM_CheckParm (va("-%sdir", Game_Key (game)));
+		if (i && i < com_argc-1)
+		{
+			MapSource_SetRoot (game, com_argv[i+1]);
+			continue;
+		}
+		Launcher_ListedRoot (Host_LauncherList (), game, root, sizeof(root));
+		if (root[0] || GameData_Search (game, com_basedir, root, sizeof(root)))
+			MapSource_SetRoot (game, root);
+	}
+}
+
+/*
+==================
+Host_ChooseGame
+
+Opens the launcher when -launcher asks for it, when the rules asked for
+can't be played, or when there's no Quake where it's looked for.  Nothing
+of any game's is needed or loaded yet.
+==================
+*/
+void Host_ChooseGame (void)
+{
+	char			message[160];
+	const char		*error, *why = NULL;
+	launchchoice_t	choice;
+	int				i, rules = GAME_QUAKE;
+
+	COM_FindBaseDir ();
+	i = COM_CheckParm ("-rules");
+	if (i)
+		rules = i < com_argc-1 ? Game_Named (com_argv[i+1]) : -1;
+	message[0] = 0;
+	if (rules < 0)
+		snprintf (message, sizeof(message), "-rules takes quake, quake2 or quake3");
+	else if (rules != GAME_QUAKE)
+		snprintf (message, sizeof(message), "%s's own rules can't be played yet", Game_Title (rules));
+	if (COM_CheckParm ("-dedicated"))
+	{
+		if (message[0])
+			Sys_Error ("%s", message);
+		return;
+	}
+	if (!message[0] && !COM_CheckParm ("-launcher"))
+	{
+		i = COM_CheckParm ("-game");		// one that's complete by itself needs no id1
+		if (COM_CheckParm ("-path") || COM_CheckParm ("-playback") || GameData_Find (GAME_QUAKE, com_basedir, NULL, NULL, 0)
+			|| (i && i < com_argc-1 && GameData_Find (GAME_QUAKE, com_basedir, com_argv[i+1], NULL, 0)))
+			return;
+		if (COM_CheckParm ("-basedir"))
+			snprintf (message, sizeof(message), "There's no Quake in %s", com_basedir);
+	}
+
+	COM_CreatePath (va("%s/", COM_UserRoot ()));
+	for ( ; ; )
+	{
+		Launcher_Open (com_basedir, Host_LauncherList (), why ? why : message[0] ? message : NULL);
+		for (i=GAME_QUAKE2 ; i<NUM_GAMES ; i++)
+		{
+			int		at = COM_CheckParm (va("-%sdir", Game_Key (i)));
+
+			if (at && at < com_argc-1)
+				Launcher_AddRoot (i, com_argv[at+1]);
+		}
+		i = Launcher_Run (&choice, &error);
+		Launcher_Close ();
+		if (error)
+			Sys_Error ("%s%sThe launcher couldn't open: %s", message, message[0] ? "\n" : "", error);
+		if (!i)
+			Sys_Quit ();
+		why = Host_RestartGame (choice.game, choice.root, choice.folder, choice.map[0] ? choice.map : NULL, NULL);
+	}
+}
+
+void Host_Launcher_f (void)
+{
+	if (cls.state == ca_dedicated)
+	{
+		Con_Printf ("A dedicated server has no launcher\n");
+		return;
+	}
+	Host_Relaunch (NULL, COM_GameFolder (), NULL, true);
 }
 
 /*
@@ -112,7 +298,7 @@ Host_Game_f
 
 game [folder]: the game's folder, and the others the base folder holds;
 named, the game starts again in it.  Everything loaded comes from the
-game's folder, and the files written go there, so it changes only so
+game's folder, and what's written goes to the user's for it, so it changes only so
 ==================
 */
 static void ListGameFolder (const char *name, void *context)
@@ -398,8 +584,23 @@ mapstatus_t Host_InspectMap (const char *name, mapinfo_t *info)
 	FILE		*file;
 	int			length;
 	mapstatus_t	status;
+	game_t		game;
+	void		*bsp;
 
 	memset (info, 0, sizeof(*info));
+	MapSource_Split (name, &game);
+	if (game != GAME_QUAKE)
+	{
+		Host_FindGames ();
+		bsp = MapSource_LoadMap (name, &length);
+		if (!bsp)
+			return MAP_MISSING;
+		status = Map_InspectMemory (bsp, length, info);
+		free (bsp);
+		if (info->format != (game == GAME_QUAKE2 ? MAPFORMAT_QUAKE2 : MAPFORMAT_QUAKE3) && status != MAP_MALFORMED)
+			return MAP_UNRECOGNIZED;	// not a map that game could have played
+		return status;
+	}
 	if (!*name || snprintf (path, sizeof(path), "maps/%s.bsp", name) >= (int)sizeof(path))
 		return MAP_MISSING;
 	length = COM_FOpenFile (path, &file);
@@ -423,6 +624,7 @@ the game that's running is given up for it.
 static qboolean Host_MapReady (const char *name)
 {
 	mapinfo_t	info;
+	game_t		game;
 
 	switch (Host_InspectMap (name, &info))
 	{
@@ -438,7 +640,11 @@ static qboolean Host_MapReady (const char *name)
 		Con_Printf ("%s is damaged or incomplete\n", name);
 		break;
 	case MAP_MISSING:
-		Con_Printf ("Couldn't find a map named \"%s\"\n", name);
+		MapSource_Split (name, &game);
+		if (game != GAME_QUAKE && !GameData_Find (game, MapSource_Root (game), NULL, NULL, 0))
+			Con_Printf ("%s isn't found: name its folder with -%sdir\n", Game_Title (game), Game_Key (game));
+		else
+			Con_Printf ("Couldn't find a map named \"%s\"\n", name);
 		break;
 	}
 	SCR_EndLoadingPlaque ();	// the menu puts it up before it asks
@@ -447,9 +653,33 @@ static qboolean Host_MapReady (const char *name)
 
 /*
 ======================
+Host_MapArgument
+
+The map a command names first, and which argument comes after it.  A colon
+is a word by itself to the parser, so q2:q2dm1 comes as three
+======================
+*/
+static const char *Host_MapArgument (int *after)
+{
+	static char	name[MAX_QPATH];
+
+	*after = 2;
+	if (Cmd_Argc () >= 4 && !strcmp (Cmd_Argv (2), ":") && Game_Named (Cmd_Argv (1)) >= 0)
+	{
+		*after = 4;
+		snprintf (name, sizeof(name), "%s:%s", Cmd_Argv (1), Cmd_Argv (3));
+	}
+	else
+		snprintf (name, sizeof(name), "%s", Cmd_Argv (1));
+	return name;
+}
+
+/*
+======================
 Host_MapInfo_f
 
-mapinfo <map>: its format, and whether it can be played
+mapinfo <map>: its format, and whether it can be played.  q2:<map> and
+q3:<map> are the other games' own
 ======================
 */
 void Host_MapInfo_f (void)
@@ -457,14 +687,17 @@ void Host_MapInfo_f (void)
 	static const char	*says[] = {"playable", "unsupported", "unrecognized", "malformed", "missing"};
 	mapinfo_t			info;
 	mapstatus_t			status;
+	const char			*name;
+	int					after;
 
-	if (Cmd_Argc () != 2)
+	name = Host_MapArgument (&after);
+	if (Cmd_Argc () != after)
 	{
 		Con_Printf ("mapinfo <map> : what format a map is in\n");
 		return;
 	}
-	status = Host_InspectMap (Cmd_Argv (1), &info);
-	Con_Printf ("%s: %s, %s\n", Cmd_Argv (1), Map_FormatName (info.format), says[status]);
+	status = Host_InspectMap (name, &info);
+	Con_Printf ("%s: %s, %s\n", name, Map_FormatName (info.format), says[status]);
 }
 
 /*
@@ -478,12 +711,13 @@ command from the console.  Active clients are kicked off.
 */
 void Host_Map_f (void)
 {
-	int		i;
+	int		i, after;
 	char	name[MAX_QPATH];
 
 	if (cmd_source != src_command)
 		return;
-	if (!Host_MapReady (Cmd_Argv(1)))
+	strcpy (name, Host_MapArgument (&after));
+	if (!Host_MapReady (name))
 	{
 		Bot_MapRejected ();
 		return;
@@ -507,7 +741,6 @@ void Host_Map_f (void)
 	strcat (cls.mapstring, "\n");
 
 	svs.serverflags = 0;			// haven't completed an episode yet
-	strcpy (name, Cmd_Argv(1));
 #ifdef QUAKE2
 	SV_SpawnServer (name, NULL);
 #else
@@ -520,7 +753,7 @@ void Host_Map_f (void)
 	{
 		strcpy (cls.spawnparms, "");
 
-		for (i=2 ; i<Cmd_Argc() ; i++)
+		for (i=after ; i<Cmd_Argc() ; i++)
 		{
 			strcat (cls.spawnparms, Cmd_Argv(i));
 			strcat (cls.spawnparms, " ");
@@ -568,8 +801,10 @@ void Host_Changelevel_f (void)
 	SV_SpawnServer (level, startspot);
 #else
 	char	level[MAX_QPATH];
+	int		after;
 
-	if (Cmd_Argc() != 2)
+	strcpy (level, Host_MapArgument (&after));
+	if (Cmd_Argc() != after)
 	{
 		Con_Printf ("changelevel <levelname> : continue game on a new level\n");
 		return;
@@ -579,13 +814,12 @@ void Host_Changelevel_f (void)
 		Con_Printf ("Only the server may changelevel\n");
 		return;
 	}
-	if (!Host_MapReady (Cmd_Argv(1)))
+	if (!Host_MapReady (level))
 	{
 		svs.changelevel_issued = false;		// QuakeC may ask again, or for another
 		return;
 	}
 	SV_SaveSpawnparms ();
-	strcpy (level, Cmd_Argv(1));
 	SV_SpawnServer (level);
 #endif
 }
@@ -720,7 +954,7 @@ Host_Savegame_f
 */
 void Host_Savegame_f (void)
 {
-	char	name[256];
+	char	name[MAX_OSPATH+8];
 	FILE	*f;
 	int		i;
 	char	comment[SAVEGAME_COMMENT_LENGTH+1];
@@ -767,7 +1001,7 @@ void Host_Savegame_f (void)
 		}
 	}
 
-	sprintf (name, "%s/%s", com_gamedir, Cmd_Argv(1));
+	snprintf (name, MAX_OSPATH, "%s/%s", com_writedir, Cmd_Argv(1));
 	COM_DefaultExtension (name, ".sav");
 	
 	Con_Printf ("Saving game to %s...\n", name);
@@ -816,7 +1050,7 @@ Host_Loadgame_f
 */
 void Host_Loadgame_f (void)
 {
-	char	name[MAX_OSPATH];
+	char	name[MAX_OSPATH+8];
 	FILE	*f;
 	char	mapname[MAX_QPATH];
 	float	time, tfloat;
@@ -836,7 +1070,7 @@ void Host_Loadgame_f (void)
 		return;
 	}
 
-	sprintf (name, "%s/%s", com_gamedir, Cmd_Argv(1));
+	snprintf (name, MAX_OSPATH, "%s/%s", com_writedir, Cmd_Argv(1));
 	COM_DefaultExtension (name, ".sav");
 	
 // we can't call SCR_BeginLoadingPlaque, because too much stack space has
@@ -977,7 +1211,7 @@ void SaveGamestate()
 	char	comment[SAVEGAME_COMMENT_LENGTH+1];
 	edict_t	*ent;
 
-	sprintf (name, "%s/%s.gip", com_gamedir, sv.name);
+	sprintf (name, "%s/%s.gip", com_writedir, sv.name);
 	
 	Con_Printf ("Saving game to %s...\n", name);
 	f = fopen (name, "w");
@@ -1033,7 +1267,7 @@ int LoadGamestate(char *level, char *startspot)
 	int		version;
 //	float	spawn_parms[NUM_SPAWN_PARMS];
 
-	sprintf (name, "%s/%s.gip", com_gamedir, level);
+	sprintf (name, "%s/%s.gip", com_writedir, level);
 	
 	Con_Printf ("Loading game from %s...\n", name);
 	f = fopen (name, "r");
@@ -2244,6 +2478,7 @@ void Host_InitCommands (void)
 	Cmd_AddCommand ("status", Host_Status_f);
 	Cmd_AddCommand ("quit", Host_Quit_f);
 	Cmd_AddCommand ("game", Host_Game_f);
+	Cmd_AddCommand ("launcher", Host_Launcher_f);
 	Cmd_AddCommand ("god", Host_God_f);
 	Cmd_AddCommand ("notarget", Host_Notarget_f);
 	Cmd_AddCommand ("fly", Host_Fly_f);

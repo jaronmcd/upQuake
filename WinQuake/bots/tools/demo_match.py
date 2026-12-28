@@ -58,11 +58,12 @@ def record(args, output, *, pool=None, previous=None, fast=False):
             if not pak:
                 raise FileNotFoundError(name)
             shutil.copyfile(pak, data / name)
-        profiles = data / "bots" / "BotProfiles"
+        user = Path(tmp) / "user"
+        profiles = user / "quake" / "id1" / "bots" / "BotProfiles"
         if previous is not None:
             shutil.copytree(previous, profiles)
         training = pool is not None
-        cmd = [str(args.engine.resolve()), "-basedir", tmp, "-dedicated", str(args.bots + 1),
+        cmd = [str(args.engine.resolve()), "-basedir", tmp, "-userdir", str(user), "-dedicated", str(args.bots + 1),
                "-noudp", "-nocdaudio", "-QuakeBotDemos=" + str(demos), "+sys_ticrate", ".0001" if fast else ".004", "+host_maxfps", "0",
                "+host_framerate", ".05", "+sv_botmemory", "0", "+sv_botprofiles", "2" if training else "0",
                "+skill", str(args.skill), "+botmatch", str(args.bots), args.map]

@@ -397,7 +397,7 @@ void VID_Init (unsigned char *palette)
 
 	GL_Init ();
 
-	sprintf (gldir, "%s/glquake", com_gamedir);
+	sprintf (gldir, "%s/glquake", com_writedir);
 	Sys_mkdir (gldir);
 
 	Check_Gamma (palette);

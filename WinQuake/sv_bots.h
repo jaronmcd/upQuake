@@ -87,7 +87,8 @@ int			BotSV_Dedicated (void);
 int			BotSV_MaxClients (void);
 double		BotSV_Time (void);
 const char	*BotSV_MapName (void);			// "dm4"
-const char	*BotSV_GameDir (void);			// the game's directory, in full
+const char	*BotSV_GameDir (void);			// the game's directory, in full: only read
+const char	*BotSV_WriteDir (void);			// the user's folder for it, for profiles, routes and training
 const char	*BotSV_BaseDir (void);			// the directory id1 is in
 const char	*BotSV_EntityString (void);		// the map's own entity lump
 

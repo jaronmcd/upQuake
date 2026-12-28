@@ -71,6 +71,12 @@ def run_script (command, base, folder, env, commands, timeout):
 	return (f"exit status {result.returncode}" if result.returncode else None), output
 
 
+def contents (folder):
+	"""Every file of an installation but the script and the user's folder, with its size and time"""
+	return {p: (p.stat ().st_size, p.stat ().st_mtime_ns) for p in folder.rglob ("*")
+		if p.is_file () and p.name != "smoke.cfg" and "user" not in p.relative_to (folder).parts}
+
+
 def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 	with tempfile.TemporaryDirectory (prefix="upquake-smoke-") as temp:
 		base = Path (temp)
@@ -95,7 +101,9 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 			f"save {SAVE}\ndisconnect\nload {SAVE}\n{wait}status\n"
 			f"{changes}echo {FINISHED}\ntoggleconsole\nquit\n")
 		folder = install / game
-		command = [str (exe), "-basedir", temp, "-noudp", "-nojoy", "-window", "-novsync",
+		user = base / "user"
+		before_run = contents (install)
+		command = [str (exe), "-basedir", temp, "-userdir", str (user), "-noudp", "-nojoy", "-window", "-novsync",
 			"-width", "480", "-height", "270"]
 		if game != "id1":
 			command.append ("-" + game)
@@ -114,13 +122,15 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 			if "players: 1 active (1 max)" not in before:
 				return "map after bots kept multiplayer slots", output
 		map_status = f"map:     {level}"
-		save = folder / SAVE
+		saves = list (user.glob (f"quake*/{game}/{SAVE}"))
 		if map_status not in before or "CL_SignonReply: 4" not in before:
 			return f"client did not join {level}", output
-		if not save.is_file () or save.stat ().st_size == 0:
+		if len (saves) != 1 or saves[0].stat ().st_size == 0:
 			return f"did not write {SAVE}", output
+		if contents (install) != before_run:
+			return "wrote in the game's own folder", output
 		if bots:
-			entities = save.read_bytes ().split (b"}")
+			entities = saves[0].read_bytes ().split (b"}")
 			if not any (b'"classname" "func_button"' in ent and b'"spawnflags" "2048.' in ent for ent in entities):
 				return "map after bots omitted the campaign buttons", output
 		if not load or map_status not in after or "CL_SignonReply: 4" not in after:

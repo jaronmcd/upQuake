@@ -239,16 +239,17 @@ def run_one (args, game, case, size, enhanced, number, gpu):
 	rundir = os.path.join (os.path.dirname (game), "runs", name)
 	os.makedirs (rundir, exist_ok=True)
 	gid1 = os.path.join (game, "Id1")
-	log = os.path.join (gid1, "qconsole.log")
-	if os.path.exists (log):
-		os.remove (log)
+	# a new folder each run, which starts from the config.cfg given here
+	user = os.path.join (rundir, "user")
+	shutil.rmtree (user, ignore_errors=True)
+	log = os.path.join (user, "quake", "id1", "qconsole.log")
 	auto = script (case, enhanced, args, gpu)
 	for fname, text in (("config.cfg", TEST_CONFIG), ("autoexec.cfg", auto)):
 		with open (os.path.join (gid1, fname), "w") as f:
 			f.write (text)
 		with open (os.path.join (rundir, fname), "w") as f:
 			f.write (text)
-	command = [args.exe, "-basedir", game, "-condebug", "-noudp", "-width", str (size[0]), "-height", str (size[1]), "-novsync"]
+	command = [args.exe, "-basedir", game, "-userdir", user, "-condebug", "-noudp", "-width", str (size[0]), "-height", str (size[1]), "-novsync"]
 	env = dict (os.environ)
 	if not args.windowed:
 		env["SDL_VIDEODRIVER"] = "offscreen"

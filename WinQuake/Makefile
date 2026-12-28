@@ -93,9 +93,9 @@ BOT_SRCS     := $(wildcard bots/*.cpp bots/core/*.cpp)
 
 # Client, server, QuakeC, networking, sound, and the SDL platform layer
 COMMON_SRCS := \
-	cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
+	archive.c cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
 	cmd.c common.c console.c cputime.c crc.c cvar.c \
-	host.c host_cmd.c keys.c liquid.c mapinspect.c menu.c mathlib.c \
+	gamedata.c host.c host_cmd.c keys.c launcher.c liquid.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
 	pr_cmds.c pr_edict.c pr_exec.c rerelease.c \
 	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_user.c sv_botglue.c sv_spectate.c \
@@ -126,7 +126,7 @@ GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/
 JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
 BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 
-.PHONY: all quake glquake check clean
+.PHONY: all quake glquake check check-launcher clean
 
 all: glquake quake
 
@@ -167,10 +167,21 @@ $(BUILDDIR)/sw $(BUILDDIR)/gl:
 # Generated fixtures, with no game data, SDL or renderer. CI adds sanitizers
 # through CHECK_FLAGS.
 CHECK_FLAGS ?=
+CHECK_CC = $(CC) -std=gnu99 -Wall -Wextra -Wno-missing-field-initializers -g $(CHECK_FLAGS)
+PYTHON ?= python3
 
 check: | $(BUILDDIR)/tests
-	$(CC) -std=gnu99 -Wall -Wextra -Wno-missing-field-initializers -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/mapinspect$(EXE) tests/mapinspect.c mapinspect.c
+	$(CHECK_CC) -o $(BUILDDIR)/tests/mapinspect$(EXE) tests/mapinspect.c mapinspect.c
 	$(BUILDDIR)/tests/mapinspect$(EXE)
+	$(CHECK_CC) -o $(BUILDDIR)/tests/archive$(EXE) tests/archive.c archive.c
+	$(PYTHON) tests/archive.py $(BUILDDIR)/tests/archive$(EXE)
+	$(CHECK_CC) -o $(BUILDDIR)/tests/gamedata$(EXE) tests/gamedata.c gamedata.c archive.c
+	$(PYTHON) tests/gamedata.py $(BUILDDIR)/tests/gamedata$(EXE)
+
+# The launcher too, which needs SDL but no window
+check-launcher: | $(BUILDDIR)/tests
+	$(CHECK_CC) $(SDL_CFLAGS) -o $(BUILDDIR)/tests/launcher$(EXE) tests/launcher.c launcher.c gamedata.c archive.c mapinspect.c $(SDL_LIBS)
+	$(PYTHON) tests/launcher.py $(BUILDDIR)/tests/launcher$(EXE)
 
 $(BUILDDIR)/tests:
 	mkdir -p $@
