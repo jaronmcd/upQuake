@@ -178,6 +178,7 @@ extern	char	com_writedir[MAX_OSPATH];	// the user's folder for it: settings, sav
 extern	char	com_basedir[MAX_OSPATH];	// what the game's folders are in
 
 void COM_FindBaseDir (void);
+extern	qboolean	com_quake3alone;		// there's only Quake III: it's run by q3native.c, with nothing of Quake's
 extern	qboolean	com_quake2alone;		// there's only Quake II: stand-ins are used for what's Quake's (standin.c)
 const char *COM_UserRoot (void);		// what com_writedir is in, for every game
 const char *COM_GameFolder (void);		// the game's folder, as the game started: id1, or another

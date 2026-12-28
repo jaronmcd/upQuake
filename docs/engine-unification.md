@@ -305,6 +305,39 @@ scoreboards and tier progression. Use Q3 botlib and its
 for native bots. Reserve upQuake navigation for Q1 rules. Report missing
 or incompatible `.aas` files before offering a bot match.
 
+**Done:** `glquake` plays Quake III Arena by itself, from `baseq3` alone. See
+[Quake III Arena by itself](console.md#quake-iii-arena-by-itself).
+
+It runs id's own engine, not upQuake's: the client, server, renderer and botlib
+are one library, and the game, client game and menus are three more. That keeps
+MD3 animation, movement, weapon timing, items, scoreboards and tiers exactly as
+id wrote them, but upQuake's graphics enhancements don't reach it. The interface
+is [q3game.h](../WinQuake/q3game.h). upQuake's side is
+[q3native.c](../WinQuake/q3native.c): the window, input, sound, files and
+launcher. The source's revision, licences and every change are in
+[README.quake](../WinQuake/thirdparty/quake3/README.quake).
+
+- **Addresses:** calls between the engine and modules carry pointer-sized
+  values. [A test](../WinQuake/tests/quake3_calls.py) makes all 360 calls the
+  modules can, with values that a 32-bit argument would cut. It runs in
+  `make check`.
+- **Matches:** [the game test](../WinQuake/tests/quake3_native_smoke.py) plays
+  bots to the end of a free-for-all, tournament, team and capture-the-flag
+  match. It covers a tied match's overtime, a flag brought home, an arena won
+  and still won after a restart, and the return to the launcher.
+- **Maps:** bots have played for a few seconds on each of the installation's
+  other arenas, under the address and undefined-behavior sanitizers.
+- **Bot files:** a missing, damaged or mismatched `.aas` file is explained before
+  a match, and bots are refused.
+
+The [package check](../.github/check-package-gameplay.py) loads the four
+libraries and starts them from a nearly empty `baseq3`, since there's no free
+Quake III data. A Linux package made by hand passed the whole game test. The
+workflows' own builds haven't run with this yet.
+
+Still to do: those builds, Windows and macOS included, and a person playing it through
+with a mouse, a controller and sound.
+
 **Pass when** a packaged build starts with `baseq3` alone. Complete local
 free-for-all, tournament, team and capture-the-flag matches. Test overtime,
 bot objectives, saved tier progress and returning to the launcher.

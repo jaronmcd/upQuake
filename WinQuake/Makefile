@@ -120,7 +120,7 @@ SW_SRCS := $(COMMON_SRCS) \
 
 # OpenGL renderer
 GL_SRCS := $(COMMON_SRCS) \
-	cl_q2film.c cl_q2native.c cl_quake2.c q2_film.c standin.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
+	cl_q2film.c q3native.c q3keys.c cl_q2native.c cl_quake2.c q2_film.c standin.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
 	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c gl_quake3.c q3_image.c \
 	gl_shader.c gl_enhance.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
 
@@ -136,6 +136,25 @@ Q2GAME_SRCS   := $(wildcard $(Q2GAME_DIR)/*.c)
 Q2GAME_OBJS   := $(BUILDDIR)/q2game/q2game.o $(BUILDDIR)/q2game/q2save.o $(BUILDDIR)/q2game/q2names.o \
                  $(Q2GAME_SRCS:$(Q2GAME_DIR)/%.c=$(BUILDDIR)/q2game/%.o)
 
+# Quake III, vendored in thirdparty/: its engine is a library that glquake
+# loads in place of its own (q3game.c and q3video.c are what it's given for a
+# system), and its game, client game and menus are one each, loaded by that.
+Q3_DIR     := thirdparty/quake3
+Q3_CFLAGS  := -std=gnu99 $(OPTFLAGS) -fno-strict-aliasing -fwrapv $(FPIC) -fvisibility=hidden -DC_ONLY -DNDEBUG \
+              -w -Wint-to-pointer-cast -Wpointer-to-int-cast -Wimplicit-function-declaration -Wint-conversion -MMD -MP
+Q3_SHARED  := game/q_math.c game/q_shared.c
+Q3_ARENA   := $(patsubst $(Q3_DIR)/%,%,$(foreach d,qcommon server client renderer botlib,$(wildcard $(Q3_DIR)/$(d)/*.c)))
+Q3_QAGAME  := $(patsubst $(Q3_DIR)/%,%,$(wildcard $(Q3_DIR)/game/*.c))
+Q3_CGAME   := $(patsubst $(Q3_DIR)/%,%,$(wildcard $(Q3_DIR)/cgame/*.c)) game/bg_misc.c game/bg_pmove.c game/bg_slidemove.c $(Q3_SHARED)
+Q3_UI      := $(patsubst $(Q3_DIR)/%,%,$(wildcard $(Q3_DIR)/q3_ui/*.c)) game/bg_misc.c $(Q3_SHARED)
+Q3_LIBS    := q3arena q3qagame q3cgame q3ui
+q3objs      = $(patsubst %.c,$(BUILDDIR)/$(1)/%.o,$(2))
+Q3_ARENA_OBJS  := $(call q3objs,q3arena,$(Q3_ARENA) $(Q3_SHARED)) $(BUILDDIR)/q3arena/q3game.o $(BUILDDIR)/q3arena/q3video.o
+Q3_QAGAME_OBJS := $(call q3objs,q3qagame,$(Q3_QAGAME))
+Q3_CGAME_OBJS  := $(call q3objs,q3cgame,$(Q3_CGAME))
+Q3_UI_OBJS     := $(call q3objs,q3ui,$(Q3_UI))
+Q3_OBJS        := $(Q3_ARENA_OBJS) $(Q3_QAGAME_OBJS) $(Q3_CGAME_OBJS) $(Q3_UI_OBJS)
+
 SW_OBJS := $(SW_SRCS:%.c=$(BUILDDIR)/sw/%.o)
 GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/%.o)
 JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
@@ -146,7 +165,7 @@ BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 all: glquake quake
 
 quake: $(BUILDDIR)/quake$(EXE) $(WIN_DLLS)
-glquake: $(BUILDDIR)/glquake$(EXE) $(BUILDDIR)/q2game$(LIB) $(WIN_DLLS)
+glquake: $(BUILDDIR)/glquake$(EXE) $(BUILDDIR)/q2game$(LIB) $(Q3_LIBS:%=$(BUILDDIR)/%$(LIB)) $(WIN_DLLS)
 
 $(BUILDDIR)/quake$(EXE): $(SW_OBJS) $(BOT_OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $(SW_OBJS) $(BOT_OBJS) $(LDLIBS) $(BOT_LIBS)
@@ -164,6 +183,39 @@ $(BUILDDIR)/q2game/q2%.o: q2%.c
 $(BUILDDIR)/q2game/%.o: $(Q2GAME_DIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(Q2GAME_CFLAGS) -c -o $@ $<
+
+$(BUILDDIR)/q3arena$(LIB): $(Q3_ARENA_OBJS)
+	$(CC) -shared $(filter -static-libgcc,$(LDFLAGS)) -o $@ $(Q3_ARENA_OBJS) $(GL_LIBS) -lm
+
+$(BUILDDIR)/q3qagame$(LIB): $(Q3_QAGAME_OBJS)
+	$(CC) -shared $(filter -static-libgcc,$(LDFLAGS)) -o $@ $(Q3_QAGAME_OBJS) -lm
+
+$(BUILDDIR)/q3cgame$(LIB): $(Q3_CGAME_OBJS)
+	$(CC) -shared $(filter -static-libgcc,$(LDFLAGS)) -o $@ $(Q3_CGAME_OBJS) -lm
+
+$(BUILDDIR)/q3ui$(LIB): $(Q3_UI_OBJS)
+	$(CC) -shared $(filter -static-libgcc,$(LDFLAGS)) -o $@ $(Q3_UI_OBJS) -lm
+
+$(BUILDDIR)/q3arena/q3%.o: q3%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q3_CFLAGS) -Wall -Wno-comment -c -o $@ $<
+
+$(BUILDDIR)/q3arena/botlib/%.o: Q3_CFLAGS += -DBOTLIB
+$(BUILDDIR)/q3arena/%.o: $(Q3_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q3_CFLAGS) -c -o $@ $<
+
+$(BUILDDIR)/q3qagame/%.o: $(Q3_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q3_CFLAGS) -DQAGAME -c -o $@ $<
+
+$(BUILDDIR)/q3cgame/%.o: $(Q3_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q3_CFLAGS) -DCGAME -c -o $@ $<
+
+$(BUILDDIR)/q3ui/%.o: $(Q3_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q3_CFLAGS) -DUI -c -o $@ $<
 
 $(BUILDDIR)/%.dll: $(SDL_BINDIR)/%.dll | $(BUILDDIR)/gl
 	cp $< $@
@@ -215,6 +267,7 @@ check: | $(BUILDDIR)/tests
 	$(BUILDDIR)/tests/q2_art$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_film$(EXE) tests/q2_film.c q2_film.c
 	$(BUILDDIR)/tests/q2_film$(EXE)
+	$(PYTHON) tests/quake3_calls.py "$(CC)" $(BUILDDIR)/tests $(CHECK_FLAGS)
 
 # Given Quake II and III maps' files, build/tests/collide checks those instead
 COLLIDE_CHECK = -pthread -o $(BUILDDIR)/tests/collide$(EXE) tests/collide.c collide.c collide_map.c collide_patch.c -lm
@@ -234,4 +287,4 @@ $(BUILDDIR)/tests:
 clean:
 	rm -rf $(BUILDDIR)
 
--include $(SW_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(JOLT_OBJS:.o=.d) $(BOT_OBJS:.o=.d) $(Q2GAME_OBJS:.o=.d)
+-include $(SW_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(JOLT_OBJS:.o=.d) $(BOT_OBJS:.o=.d) $(Q2GAME_OBJS:.o=.d) $(Q3_OBJS:.o=.d)

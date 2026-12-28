@@ -23,6 +23,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // host.c -- coordinates spawning and killing of local servers
 
 #include "quakedef.h"
+#include "gamedata.h"
+#include "q3native.h"
 #include "q2native.h"
 #include "gameplay.h"
 #include "r_local.h"
@@ -973,6 +975,10 @@ void Host_Init (quakeparms_t *parms)
 	Chase_Init ();
 	Host_InitVCR (parms);
 	Host_ChooseGame ();		// before anything of Quake's own is asked for
+#ifdef GLQUAKE
+	if (com_quake3alone)
+		Sys_Error ("%s", Q3N_Run (MapSource_Root (GAME_QUAKE3)));
+#endif
 	COM_Init (parms->basedir);
 	Host_InitLocal ();
 	RR_Init ();		// the rerelease's text and settings, if its data is loaded

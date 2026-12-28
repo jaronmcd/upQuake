@@ -42,19 +42,24 @@ def main():
             shutil.copy2(args.build / (renderer + suffix), package)
             for renderer in ("quake", "glquake")
         ]
-        library = "q2game" + (".dll" if windows else ".dylib" if macos else ".so")
-        shutil.copy2(args.build / library, package)
+        extension = ".dll" if windows else ".dylib" if macos else ".so"
+        libraries = [
+            shutil.copy2(args.build / (library + extension), package)
+            for library in ("q2game", "q3arena", "q3qagame", "q3cgame", "q3ui")
+        ]
         if macos:
-            for executable in [*executables, package / library]:
+            for executable in [*executables, *libraries]:
                 subprocess.run(["lipo", executable, "-verify_arch", "arm64"], check=True)
         shutil.copy2(ROOT / "LICENSE", package)
         (package / "licenses").mkdir()
         shutil.copy2(ROOT / "WinQuake/thirdparty/JoltPhysics/LICENSE", package / "licenses/Jolt.txt")
         shutil.copy2(ROOT / "WinQuake/thirdparty/quake2/gnu.txt", package / "licenses/Quake II.txt")
-        for name in ("stb_vorbis.c", "stb_image.h"):
-            stb = (ROOT / "WinQuake/thirdparty/stb" / name).read_text(encoding="utf-8")
+        shutil.copy2(ROOT / "WinQuake/thirdparty/quake3/COPYING.txt", package / "licenses/Quake III.txt")
+        shutil.copy2(ROOT / "WinQuake/thirdparty/quake3/notices.txt", package / "licenses/Quake III notices.txt")
+        for source in ("stb_vorbis.c", "stb_image.h"):
+            stb = (ROOT / "WinQuake/thirdparty/stb" / source).read_text(encoding="utf-8")
             stb_license = stb.rsplit("/*", 1)[1].rsplit("*/", 1)[0].strip()
-            (package / "licenses" / name).with_suffix(".txt").write_text(stb_license + "\n", encoding="utf-8")
+            (package / "licenses" / source).with_suffix(".txt").write_text(stb_license + "\n", encoding="utf-8")
 
         if windows:
             for dll in (args.runtime / "bin").glob("*.dll"):
@@ -82,11 +87,13 @@ def main():
             "with either id1/pak0.pak or rerelease/id1/pak0.pak inside it.\n\n"
             f"    {launch}\n\n"
             "If both editions are installed, pass the rerelease folder to -basedir\n"
-            "to play the 2021 edition. For Quake II's campaign, pass the folder that\n"
-            "holds baseq2 to glquake. Without a path, or if there is no Quake there,\n"
-            "a launcher opens to choose one. Your game folders are only read.\n"
+            "to play the 2021 edition. For Quake II's campaign or Quake III Arena, pass\n"
+            "the folder that holds baseq2 or baseq3 to glquake. Without a path, or if\n"
+            "there is no game there, a launcher opens to choose one. Your game folders\n"
+            "are only read.\n"
             "README.md says where settings and saves are kept.\n\n"
-            f"Keep {library} beside glquake{suffix}: it plays Quake II's campaign.\n"
+            f"Keep the {extension} files beside glquake{suffix}: they play Quake II's campaign\n"
+            "and Quake III Arena.\n"
             f"Use quake{suffix} for the software renderer. The matching engine source\n"
             "and README.md are in source.tar.gz.\n",
             encoding="utf-8",

@@ -333,6 +333,7 @@ to find the separate yaw and pitch sensitivity and dead-zone settings.
 | `-game <folder>` | A mod's folder inside it. |
 | `-userdir <folder>` | Where settings, saves and everything else upQuake writes go. |
 | `-rules quake2` | Play [Quake II by itself](#without-quake), in `glquake`. |
+| `-rules quake3` | Play [Quake III Arena by itself](#quake-iii-arena-by-itself), in `glquake`. |
 | `-quake2dir <folder>` / `-quake3dir <folder>` | The folders that hold `baseq2` and `baseq3`. Without these, upQuake uses the ones added in the launcher, then looks beside Quake. |
 | `-launcher` | Open the launcher even when Quake is found. |
 
@@ -506,6 +507,33 @@ Armor shards, small health, the ammo pack, bandolier, adrenaline, silencer,
 rebreather, power screen and power shield appear only with Quake II's
 gameplay. Everything else is left out. Where Quake II takes turns between several items in one
 place, only the first appears. `mapinfo` lists what a map loses.
+
+## Quake III Arena by itself
+
+`glquake` plays Quake III Arena by its own rules, with or without Quake
+installed. You get its single player tiers, skirmishes, bots, menus, films and
+settings, from id's released source and your installed copy. Choose it in the
+launcher, or start it with `-rules quake3`. If only `baseq3` is in the folder
+`-basedir` names, it starts without that.
+
+| Command | What it does |
+| --- | --- |
+| `glquake -rules quake3 +map q3dm17` | Start on a map. Anything after a `+` is a Quake III command. |
+| `addbot sarge 3` | Add a bot, at a skill of 1 to 5. In a team game, add `red` or `blue`. |
+| `launcher` | Go back to upQuake's list of games. **Other Games** in the main menu does the same. |
+| `r_mode -2` | Keep the window as it is. **Setup > System** has sizes to choose from. |
+
+- Settings, progress, demos and screenshots go in `quake3/baseq3` in
+  [your own folder](../README.md#settings-and-saves). An existing `q3config.cfg`
+  isn't read. To bring yours over, copy it there.
+- `-width`, `-height`, `-window`, `-fullscreen`, `-novsync` and `-nosound` work
+  as for Quake. Alt+Enter switches to full screen and back.
+- Quake III draws itself. upQuake's lighting, ragdolls and other enhancements,
+  its console commands and its bots aren't used.
+- You play against bots only. There's no network play, and no Team Arena or
+  other mods.
+- Bots find their way by a map's `.aas` file. If it's missing, or was made for
+  another version of the map, the menus say so and offer no bots.
 
 ## Quake III's arenas
 

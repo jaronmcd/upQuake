@@ -1,0 +1,62 @@
+Quake III Arena's source, https://github.com/id-Software/Quake-III-Arena at revision
+dbe4ddb10315479fc00086f08e25d968b4b43c49, under GPL version 2 or later (COPYING.txt).
+notices.txt has the licences of the parts that came to id from others: zlib's unzip.c,
+RSA's md4.c and the ADPCM coder snd_adpcm.c. It holds no game data.
+
+It's built as four libraries, which glquake loads to play Quake III by itself:
+
+- q3arena: qcommon, server, client, renderer and botlib, with q3game.c and q3video.c
+  from upQuake as its system. It shows one name, Q3Game_Open (q3game.h), and is run by
+  q3native.c.
+- q3qagame, q3cgame and q3ui: the game, the client game and the menus. They show
+  vmMain and dllEntry, and are loaded afresh whenever a level or the menus start.
+
+What's here is code/'s botlib, cgame, client, game, q3_ui, qcommon, renderer and
+server, with ui_public.h and what it needs from code/ui, and menudef.h from ui/.
+
+Changed from id's:
+
+Left out
+- The virtual machine and its compilers (vm_*.c, bg_lib.*): modules are native.
+- PunkBuster, the CD key and its server, rankings, id's message of the day, automatic
+  updates, the list of servers and all networking but the loopback: net_chan.c.
+- Team Arena, the choice of mods (fs_game) and the demo's restrictions on files.
+- cg_newdraw.c, and cg_particles.c, whose code is also the end of cg_marks.c.
+- The renderer's second thread and its image readers: upQuake's read them (q3video.c).
+  Screenshots are Targas.
+- Assembly.
+
+64-bit addresses
+- Calls between the engine and the modules pass arrays of intptr_t (vmSyscall_t and
+  vmMain_t in q_shared.h). tests/quake3_calls.py tries every one.
+- long, which is 32 bits wide in every file and message, is int.
+- Structures laid out in one block of memory are aligned for pointers: zone, hunk,
+  the renderer's commands, botlib's memory, chats and routing tables.
+- Offsets are taken with offsetof. pak names are sorted by a pointer's size.
+- botlib's numbers are double, not long double.
+
+Mistakes of id's that mattered here
+- Overlapping strcpy in q_shared.c, l_script.c and l_precomp.c.
+- Reads or writes past an array's end or before its start: snd_dma.c, cl_cin.c,
+  tr_world.c, q_shared.c (COM_DefaultExtension), g_team.c, ai_cmd.c, ai_team.c,
+  be_ai_move.c, g_main.c, ui_startserver.c, snd_mix.c.
+- trap_BotMutateGoalFuzzyLogic passed its fraction as a whole number.
+- botlib's log was written in every team match, wherever the program started from: it's
+  now for bot_developer alone, in the user's folder.
+- spdevmap didn't allow cheats. Skirmish's limits weren't all remembered.
+- Com_Milliseconds and the clock past 24 days.
+
+Fitted to upQuake
+- Paths come from the program, and only the user's folder is written to (files.c).
+  baseq3 and loose files are found however their names are spelled, as the launcher
+  finds them.
+- Memory: 256 MB hunk, 48 MB zone. The process sleeps between frames.
+- Video: r_mode -2 is the window as it is, and larger modes were added. Gamma and
+  overbright light are drawn, not set for the display, so they work in a window too.
+  Textures are 32-bit, unreduced and trilinear at first.
+- Bots aren't offered, nor added, where a map's .aas file is missing, damaged or made
+  for another map or version: Q3_BotsKnowMap, sv_bot.c, g_bot.c, ui_confirm.c.
+- Menus: Skirmish in place of Multiplayer, Other Games in place of Mods.
+- Two sticks for a controller (cl_input.c).
+- `launcher` goes back to upQuake's list of games. With `developer 1`, `press` works
+  the menus from a script.

@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 the upQuake developers
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the Free
+# Software Foundation; either version 2 of the License, or (at your option)
+# any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
+
+"""Check that glquake starts from Quake III's folder alone, and plays it by its
+own rules. The first part makes a baseq3 with nothing in it to look at, so it
+needs no game: the menus' library starts, settings are kept in the user's
+folder, and a map without a file for bots says so. Given an installation of
+Quake III's with --quake3, plays matches of every kind to their end."""
+
+import argparse
+import concurrent.futures
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+
+sys.path.insert (0, str (Path (__file__).resolve ().parent.parent))
+import smoke
+
+FAILED = ("Signal caught", "Sys_Error", "VM_Create", "AddressSanitizer", "runtime error")
+
+
+class Game:
+	"""glquake with a pipe to its console"""
+
+	def __init__ (self, exe, root, user, *args, more=()):
+		env = dict (os.environ, SDL_AUDIODRIVER="dummy")
+		if not (smoke.WINDOWS or smoke.MACOS):
+			env["SDL_VIDEODRIVER"] = smoke.RENDERERS["glquake"]
+		self.log = user / "quake3" / "baseq3" / "games.log"
+		self.output = ""
+		self.process = subprocess.Popen ([str (exe), "-basedir", str (root), "-userdir", str (user), "-window", "-novsync", "-width", "640", "-height", "480",
+			*more, "+set", "g_logSync", "1", "+set", "bot_nochat", "1", "+set", "sv_maxclients", "12", *args],
+			stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=user)
+		self.reader = threading.Thread (target=self.read, daemon=True)
+		self.reader.start ()
+
+	def read (self):
+		for line in self.process.stdout:
+			self.output += line.decode ("latin-1")
+
+	def say (self, *commands):
+		for command in commands:
+			self.process.stdin.write (command.encode () + b"\n")
+			self.process.stdin.flush ()
+
+	def matches (self):
+		return self.log.read_text ("latin-1") if self.log.exists () else ""
+
+	def wait (self, what, timeout, where=None):
+		"""Until the output, or the game's own log, has it"""
+		where = where or (lambda: self.output)
+		end = time.monotonic () + timeout
+		while time.monotonic () < end:
+			if found := re.search (what, where (), re.M | re.S):
+				return found
+			if self.process.poll () is not None:
+				time.sleep (0.2)
+				if found := re.search (what, where (), re.M | re.S):
+					return found
+				raise SystemExit (f"glquake ended ({self.process.returncode}) before {what!r}:\n{self.output[-3000:]}")
+			time.sleep (0.1)
+		raise SystemExit (f"No {what!r} in {timeout} seconds:\n{self.output[-3000:]}\n{self.matches ()[-2000:]}")
+
+	def quit (self, timeout=30):
+		self.say ("quit")
+		code = self.process.wait (timeout)
+		self.reader.join (5)
+		wrong = "\n".join (sorted ({line for line in self.output.split ("\n") if any (word in line for word in FAILED)}))
+		if code or wrong:
+			raise SystemExit (f"glquake returned {code}:\n{wrong or self.output[-3000:]}")
+
+	def __enter__ (self):
+		return self
+
+	def __exit__ (self, *_):
+		if self.process.poll () is None:
+			self.process.kill ()
+			self.process.wait ()
+
+
+def config (user):
+	return (user / "quake3" / "baseq3" / "q3config.cfg").read_text ("latin-1")
+
+
+# ---- matches, each a user of its own
+
+def deathmatch (exe, root, user, timeout):
+	"""Free for all with a player in it, to the limit and on into the next"""
+	with Game (exe, root, user, "+set", "fraglimit", "5", "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("addbot sarge 4", "addbot major 4", "addbot visor 4", "timescale 6")
+		game.wait (r"Exit: Fraglimit hit\..*score: 5 ", timeout, game.matches)
+		if not re.search (r"Item: [1-9]\d* weapon_\w+.*Item: [1-9]\d* ammo_|Item: [1-9]\d* item_", game.matches (), re.S):
+			raise SystemExit ("The bots picked nothing up")
+		end = time.monotonic () + timeout
+		while not re.search (r"Exit: Fraglimit.*InitGame", game.matches (), re.S):
+			if time.monotonic () > end:
+				raise SystemExit ("The next match didn't start")
+			game.say ("+attack")				# seen only once the scores are up
+			time.sleep (0.3)
+			game.say ("-attack")
+			time.sleep (0.3)
+		game.quit ()
+
+
+def tournament (exe, root, user, timeout):
+	"""Two bots duel, a third waits and takes the loser's place"""
+	with Game (exe, root, user, "+set", "g_gametype", "1", "+set", "fraglimit", "3", "+set", "g_doWarmup", "0", "+devmap", "q3tourney2") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("team s", "addbot sarge 4", "addbot major 4", "timescale 6")
+		game.wait (r"Exit: Fraglimit hit\.", timeout, game.matches)
+		game.wait (r"score: 3 ", 5, game.matches)
+		game.quit ()
+
+
+def teams (exe, root, user, timeout):
+	"""A team match, won by the team's frags"""
+	with Game (exe, root, user, "+set", "g_gametype", "3", "+set", "fraglimit", "6", "+devmap", "q3dm7") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("team s", "addbot sarge 4 red", "addbot major 4 blue", "addbot visor 4 red", "addbot doom 4 blue", "timescale 6")
+		game.wait (r"Exit: Fraglimit hit\.\n[^\n]*red:(6  blue:[0-5]|[0-5]  blue:6)\n", timeout, game.matches)
+		game.quit ()
+
+
+def flags (exe, root, user, timeout):
+	"""Bots go for the flags, and win by bringing one home"""
+	with Game (exe, root, user, "+set", "g_gametype", "4", "+set", "capturelimit", "1", "+devmap", "q3ctf1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		# uneven sides: even ones can hold each other off for many minutes
+		game.say ("team s", *(f"addbot {name} 5 red" for name in ("sarge", "visor", "keel", "xaero")), "addbot major 1 blue", "addbot doom 1 blue", "timescale 6")
+		game.wait (r"Item: \d+ team_CTF_(red|blue)flag", timeout, game.matches)
+		game.wait (r"Exit: Capturelimit hit\.\n[^\n]*red:(1  blue:0|0  blue:1)\n", timeout * 2, game.matches)
+		game.quit ()
+
+
+def overtime (exe, root, user, timeout):
+	"""Level scores at the time limit play on, until one's ahead"""
+	with Game (exe, root, user, "+set", "timelimit", "1", "+set", "fraglimit", "0", "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("bot_pause 1", "addbot sarge 5", "timescale 10")
+		time.sleep (10)
+		if "Exit:" in game.matches ():
+			raise SystemExit (f"A tied match ended:\n{game.matches ()}")
+		game.say ("bot_pause 0", "timescale 4")
+		found = game.wait (r"(\d+):(\d+) Exit: Timelimit hit\.", timeout, game.matches)
+		if int (found[1]) * 60 + int (found[2]) < 75 or "Kill:" not in game.matches ():
+			raise SystemExit (f"The time limit ended it before a frag did:\n{game.matches ()}")
+		game.quit ()
+
+
+def starts (root, map):
+	"""Where a map's players come in"""
+	for pack in sorted ((root / "baseq3").glob ("*.pk3"), reverse=True):
+		with zipfile.ZipFile (pack) as files:
+			if f"maps/{map}.bsp" in files.namelist ():
+				bsp = files.read (f"maps/{map}.bsp")
+				at, length = struct.unpack_from ("<2i", bsp, 8)
+				entities = re.findall (r"\{(.*?)\}", bsp[at:at + length].decode ("latin-1"), re.S)
+				return [re.search (r'"origin" "([^"]+)"', entity)[1] for entity in entities if '"info_player_deathmatch"' in entity]
+	raise SystemExit (f"There's no {map}")
+
+
+def tier (exe, root, user, timeout):
+	"""The first arena won is kept, and is still won at the next start"""
+	alone = ("+set", "g_spSkill", "1", "+set", "ui_singlePlayerActive", "1", "+set", "ui_spSelection", "0")
+	with Game (exe, root, user, *alone, "+spdevmap", "q3dm1") as game:
+		game.wait (r"entered the game.*entered the game", timeout)
+		game.say ("bot_pause 1", "fraglimit 1", "god")		# where it came in is where it stands
+		time.sleep (1)
+		for start in starts (root, "q3dm1"):
+			game.say (f"setviewpos {start} 0")				# onto it
+		game.say ("bot_pause 0")
+		end = time.monotonic () + timeout
+		while not re.search (r'"g_spScores1" is:"\\l0\\1', game.output):
+			if time.monotonic () > end:
+				raise SystemExit (f"The first arena wasn't won:\n{game.output[-3000:]}")
+			time.sleep (1)
+			game.say ("g_spScores1")
+		game.quit ()
+	if not re.search (r'^seta g_spScores1 "\\l0\\1"', config (user), re.M):
+		raise SystemExit ("The won arena isn't in the settings")
+	with Game (exe, root, user) as game:
+		game.wait ("Common Initialization Complete", timeout)
+		game.say ("g_spScores1")
+		game.wait (r'"g_spScores1" is:"\\l0\\1', timeout)
+		game.quit ()
+
+
+def launcher (exe, root, user, timeout):
+	"""Leaving for the launcher starts it in this process's place"""
+	if smoke.WINDOWS:
+		return
+	with Game (exe, root, user, "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("launcher")
+		game.wait ("CL_Shutdown", timeout)
+		time.sleep (2)
+		line = Path (f"/proc/{game.process.pid}/cmdline")
+		if game.process.poll () is not None or (line.exists () and b"-launcher" not in line.read_bytes ()):
+			raise SystemExit (f"The launcher didn't open:\n{game.output[-2000:]}")
+
+
+def lost (exe, root, user, timeout):
+	"""A map whose bot file is another version's says so, and gets no bots"""
+	with Game (exe, root, user, "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("addbot sarge 3")
+		game.wait (r"ClientBegin: 1", timeout, game.matches)
+		game.quit ()
+	own = user / "quake3" / "baseq3" / "maps"
+	own.mkdir (exist_ok=True)
+	(own / "q3dm1.aas").write_bytes (b"EAAS\x03\0\0\0" + bytes (200))
+	for name in (user / "quake3" / "baseq3").glob ("games.log"):
+		name.unlink ()
+	with Game (exe, root, user, "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("addbot sarge 3")
+		game.wait (r"can't play.*q3dm1", timeout)
+		if "ClientConnect: 1" in game.matches ():
+			raise SystemExit ("A bot joined where it can't find its way")
+		game.quit ()
+
+
+def empty (exe, _, user, timeout, folder="baseq3", loose="scripts/extra.cfg"):
+	"""No data but the settings: the libraries load, the menus run, the settings are kept"""
+	root = user / "game"
+	(root / folder / loose).parent.mkdir (parents=True)
+	(root / folder / loose).write_text ("seta sensitivity 7\n")
+	with zipfile.ZipFile (root / folder / "Pak0.PK3", "w") as pack:
+		pack.writestr ("default.cfg", "bind ESCAPE togglemenu\n")
+	command = [str (exe), "-basedir", str (root), "-userdir", str (user), "-window", "-width", "640", "-height", "480",
+		"+exec", "scripts/extra.cfg", "+wait", "20", "+quit"]
+	env = dict (os.environ, SDL_AUDIODRIVER="dummy")
+	if not (smoke.WINDOWS or smoke.MACOS):
+		env["SDL_VIDEODRIVER"] = smoke.RENDERERS["glquake"]
+	result = subprocess.run (command, env=env, cwd=user, timeout=timeout, capture_output=True)
+	output = (result.stdout + result.stderr).decode ("latin-1")
+	if result.returncode or any (word in output for word in FAILED) or "Common Initialization Complete" not in output:
+		raise SystemExit (f"glquake returned {result.returncode}:\n{output[-3000:]}")
+	if 'seta sensitivity "7"' not in config (user) or sorted (path.name for path in (root / folder).iterdir ()) != sorted (("Pak0.PK3", loose.split ("/")[0])):
+		raise SystemExit (f"What {folder}/{loose} set wasn't kept in the user's folder")
+
+
+def capitals (exe, _, user, timeout):
+	"""The same from a folder and files whose names are in other case, as the launcher finds them"""
+	empty (exe, _, user, timeout, "BaseQ3", "Scripts/Extra.Cfg")
+
+
+MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost)
+
+
+def main ():
+	parser = argparse.ArgumentParser (description=__doc__)
+	parser.add_argument ("--build-dir", type=Path, default=Path (__file__).resolve ().parent.parent / "build")
+	parser.add_argument ("--quake3", type=Path, help="a folder with baseq3 in it, to play matches from")
+	parser.add_argument ("--only", choices=[test.__name__ for test in MATCHES + (empty, capitals)])
+	parser.add_argument ("--jobs", type=int, default=4)
+	parser.add_argument ("--timeout", type=float, default=90)
+	args = parser.parse_args ()
+	exe = (args.build_dir / ("glquake" + (".exe" if smoke.WINDOWS else ""))).resolve ()
+
+	tests = (empty, capitals) + (MATCHES if args.quake3 else ())
+	if args.only:
+		tests = [test for test in tests if test.__name__ == args.only]
+	with tempfile.TemporaryDirectory (prefix="upquake arena ") as temp:
+		base = Path (temp)
+		root = base / "root"
+		root.mkdir ()
+		before = None
+		if args.quake3:
+			game = args.quake3.resolve () / "baseq3"
+			if (args.quake3 / "id1").exists ():		# only baseq3 is to be found
+				(root / "baseq3").symlink_to (game, target_is_directory=True)
+			else:
+				root = args.quake3.resolve ()
+			before = sorted ((path.name, path.stat ().st_size, path.stat ().st_mtime_ns) for path in game.iterdir ())
+
+		def run (test):
+			user = base / test.__name__
+			user.mkdir ()
+			start = time.monotonic ()
+			try:
+				test (exe, root, user, args.timeout)
+			except (SystemExit, subprocess.TimeoutExpired) as error:
+				return f"{test.__name__}: {error}"
+			print (f"PASS {test.__name__} ({time.monotonic () - start:.0f} s)", flush=True)
+			return None
+
+		with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:
+			errors = [error for error in pool.map (run, tests) if error]
+		if before and before != sorted ((path.name, path.stat ().st_size, path.stat ().st_mtime_ns) for path in game.iterdir ()):
+			errors.append ("The installation was changed")
+	if errors:
+		raise SystemExit ("\n\n".join (errors))
+
+
+if __name__ == "__main__":
+	main ()

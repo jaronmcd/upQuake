@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "q2native.h"
+#include "q3native.h"
 #include "gameplay.h"
 #include "launcher.h"
 
@@ -65,10 +66,11 @@ with (NULL for none) in place of those it was given.  Doesn't return.
 static void Host_Relaunch (game_t rules, const char *root, const char *folder, const char *then, qboolean launcher)
 {
 	static char	*argv[MAX_NUM_ARGVS + 12];
-	static char	base[MAX_OSPATH], name[MAX_OSPATH], command[MAX_QPATH + 32];
+	static char	base[MAX_OSPATH], name[MAX_OSPATH], command[MAX_QPATH + 32], rootswitch[16];
 	int			i, n = 0;
 	qboolean	skipping = false;
 
+	snprintf (rootswitch, sizeof(rootswitch), rules == GAME_QUAKE ? "-basedir" : "-%sdir", Game_Key (rules));
 	Q_strncpy (name, (char *)folder, sizeof(name) - 1);
 	argv[n++] = com_argv[0];
 	for (i=1 ; i<com_argc && n < MAX_NUM_ARGVS ; i++)
@@ -83,7 +85,7 @@ static void Host_Relaunch (game_t rules, const char *root, const char *folder, c
 			|| !Q_strcasecmp (com_argv[i], "-launcher"))
 			continue;
 		if (!Q_strcasecmp (com_argv[i], "-game") || !Q_strcasecmp (com_argv[i], "-rules")
-			|| (root && !Q_strcasecmp (com_argv[i], rules == GAME_QUAKE ? "-basedir" : "-quake2dir")))
+			|| (root && !Q_strcasecmp (com_argv[i], rootswitch)))
 		{
 			i++;
 			continue;
@@ -93,7 +95,7 @@ static void Host_Relaunch (game_t rules, const char *root, const char *folder, c
 	if (root)
 	{
 		Q_strncpy (base, (char *)root, sizeof(base) - 1);
-		argv[n++] = rules == GAME_QUAKE ? "-basedir" : "-quake2dir";
+		argv[n++] = rootswitch;
 		argv[n++] = base;
 	}
 	if (rules != GAME_QUAKE)
@@ -140,8 +142,8 @@ void Host_RestartIn (const char *folder, const char *then)
 	Host_Relaunch (GAME_QUAKE, NULL, folder, then, false);
 }
 
-// Quake II's campaign can be played by itself, in glquake
-static qboolean Host_PlaysQuake2 (void)
+// Quake II's campaign and Quake III can be played by themselves, in glquake
+static qboolean Host_PlaysAlone (void)
 {
 #ifdef GLQUAKE
 	return true;
@@ -150,10 +152,9 @@ static qboolean Host_PlaysQuake2 (void)
 #endif
 }
 
-static const char *Host_CantPlay (int rules)
-{
-	return rules == GAME_QUAKE2 ? "%s by itself needs glquake" : "%s's own rules can't be played yet";
-}
+#define	CANT_PLAY	"%s by itself needs glquake"
+
+qboolean	com_quake3alone;
 
 /*
 ==================
@@ -173,16 +174,23 @@ const char *Host_RestartGame (game_t rules, const char *root, const char *folder
 	void		*bsp;
 	int			length;
 
-	if (rules == GAME_QUAKE2 && Host_PlaysQuake2 ())
+	if (rules != GAME_QUAKE && Host_PlaysAlone ())
 	{
 		if (!GameData_Find (rules, root ? root : MapSource_Root (rules), NULL, NULL, 0))
 		{
-			snprintf (why, sizeof(why), "Quake II isn't in %s", root ? root : "any folder looked in");
+			snprintf (why, sizeof(why), "%s isn't in %s", Game_Title (rules), root ? root : "any folder looked in");
 			return why;
 		}
 		if (root)
 			MapSource_SetRoot (rules, root);
-		if (map)
+		if (map && rules == GAME_QUAKE3)
+		{
+			if (strlen (map) >= MAX_QPATH - 12)
+				return "That map has too long a name";
+			snprintf (command, sizeof(command), "map \"%s\"", map);
+			then = command;
+		}
+		else if (map)
 		{
 			snprintf (command, sizeof(command), "q2:%s", map);
 			if (strlen (map) >= MAX_QPATH - 12 || !Q2N_IsCampaign (command))
@@ -198,12 +206,7 @@ const char *Host_RestartGame (game_t rules, const char *root, const char *folder
 	}
 	if (rules != GAME_QUAKE)
 	{
-#ifdef GLQUAKE
-		if (rules == GAME_QUAKE3 && map)
-			snprintf (why, sizeof(why), "Arenas need Quake: start it, then map q3:%.64s", map);
-		else
-#endif
-		snprintf (why, sizeof(why), Host_CantPlay (rules), Game_Title (rules));
+		snprintf (why, sizeof(why), CANT_PLAY, Game_Title (rules));
 		return why;
 	}
 	if (!GameData_Find (rules, root ? root : com_basedir, folder, NULL, 0))
@@ -270,6 +273,17 @@ void Host_FindGames (void)
 	}
 }
 
+// the game by itself, if it's found
+static qboolean Host_PlayAlone (game_t rules)
+{
+	Host_FindGames ();
+	if (!GameData_Find (rules, MapSource_Root (rules), NULL, NULL, 0))
+		return false;
+	com_quake2alone = rules == GAME_QUAKE2;
+	com_quake3alone = rules == GAME_QUAKE3;
+	return true;
+}
+
 /*
 ==================
 Host_ChooseGame
@@ -293,23 +307,21 @@ void Host_ChooseGame (void)
 	message[0] = 0;
 	if (rules < 0)
 		snprintf (message, sizeof(message), "-rules takes quake, quake2 or quake3");
-	else if (rules != GAME_QUAKE && (rules != GAME_QUAKE2 || !Host_PlaysQuake2 ()))
-		snprintf (message, sizeof(message), Host_CantPlay (rules), Game_Title (rules));
+	else if (rules != GAME_QUAKE && !Host_PlaysAlone ())
+		snprintf (message, sizeof(message), CANT_PLAY, Game_Title (rules));
 	if (COM_CheckParm ("-dedicated"))
 	{
 		if (message[0])
 			Sys_Error ("%s", message);
-		if (rules == GAME_QUAKE2)
-			Sys_Error ("A dedicated server can't host Quake II's campaign");
+		if (rules != GAME_QUAKE)
+			Sys_Error ("A dedicated server can't host %s", rules == GAME_QUAKE2 ? "Quake II's campaign" : "Quake III by itself");
 		return;
 	}
-	if (!message[0] && !COM_CheckParm ("-launcher") && rules == GAME_QUAKE2)
+	if (!message[0] && !COM_CheckParm ("-launcher") && rules != GAME_QUAKE)
 	{
-		Host_FindGames ();
-		com_quake2alone = GameData_Find (GAME_QUAKE2, MapSource_Root (GAME_QUAKE2), NULL, NULL, 0);
-		if (com_quake2alone)
+		if (Host_PlayAlone (rules))
 			return;
-		snprintf (message, sizeof(message), "Quake II isn't found: add its folder here");
+		snprintf (message, sizeof(message), "%s isn't found: add its folder here", Game_Title (rules));
 	}
 	else if (!message[0] && !COM_CheckParm ("-launcher"))
 	{
@@ -317,13 +329,15 @@ void Host_ChooseGame (void)
 		if (COM_CheckParm ("-path") || COM_CheckParm ("-playback") || GameData_Find (GAME_QUAKE, com_basedir, NULL, NULL, 0)
 			|| (i && i < com_argc-1 && GameData_Find (GAME_QUAKE, com_basedir, com_argv[i+1], NULL, 0)))
 			return;
-		if (Host_PlaysQuake2 () && (COM_CheckParm ("-quake2dir") || GameData_Find (GAME_QUAKE2, com_basedir, NULL, NULL, 0)))
-		{	// nor is one wanted beside Quake II
+		for (rules=GAME_QUAKE2 ; Host_PlaysAlone () && rules<NUM_GAMES ; rules++)
+		{	// nor is one wanted beside Quake II or III
+			i = COM_CheckParm (va("-%sdir", Game_Key (rules)));
+			if (!i && !GameData_Find (rules, com_basedir, NULL, NULL, 0))
+				continue;
 			Host_FindGames ();
-			if (!COM_CheckParm ("-quake2dir"))
-				MapSource_SetRoot (GAME_QUAKE2, com_basedir);
-			com_quake2alone = GameData_Find (GAME_QUAKE2, MapSource_Root (GAME_QUAKE2), NULL, NULL, 0);
-			if (com_quake2alone)
+			if (!i)
+				MapSource_SetRoot (rules, com_basedir);
+			if (Host_PlayAlone (rules))
 				return;
 		}
 		if (COM_CheckParm ("-basedir"))
@@ -353,6 +367,8 @@ void Host_ChooseGame (void)
 
 void Host_Launcher_f (void)
 {
+	if (com_quake3alone)
+		Host_Relaunch (GAME_QUAKE3, NULL, Game_Folder (GAME_QUAKE3), NULL, true);
 	if (cls.state == ca_dedicated)
 	{
 		Con_Printf ("A dedicated server has no launcher\n");

@@ -46,11 +46,13 @@ def main():
             shutil.unpack_archive(archive, work, filter="data")
             build = work / archive.name.removesuffix(".tar.gz")
 
-        # Quake II's game must be there and load
+        # Quake II's game and Quake III's libraries must be there and load
         extension = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
-        # (in a process of its own: Windows can't delete a library that's in use)
-        subprocess.run([sys.executable, "-c", "import ctypes, sys; ctypes.CDLL(sys.argv[1]).Q2Game_Open",
-                        str(build / ("q2game" + extension))], check=True)
+        # (in processes of their own: Windows can't delete a library that's in use)
+        for library, entry in (("q2game", "Q2Game_Open"), ("q3arena", "Q3Game_Open"),
+                               ("q3qagame", "vmMain"), ("q3cgame", "vmMain"), ("q3ui", "vmMain")):
+            subprocess.run([sys.executable, "-c", "import ctypes, sys; getattr(ctypes.CDLL(sys.argv[1]), sys.argv[2])",
+                            str(build / (library + extension)), entry], check=True)
 
         download = work / "librequake.zip"
         download_verified(DATA_URL, download, DATA_SHA256)
@@ -83,6 +85,9 @@ def main():
                         "--base-map", "lq_e0m1", "--gameplay-only"], env=env, check=True)
         # There's no free Quake II data: a campaign of two small levels is made for this
         subprocess.run([sys.executable, str(ROOT / "WinQuake/tests/quake2_alone_smoke.py"),
+                        "--build-dir", str(build), "--timeout", "180"], env=env, check=True)
+        # Nor any free Quake III data: its engine and menus start from a baseq3 that's nearly empty
+        subprocess.run([sys.executable, str(ROOT / "WinQuake/tests/quake3_native_smoke.py"),
                         "--build-dir", str(build), "--timeout", "180"], env=env, check=True)
 
 

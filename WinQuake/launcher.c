@@ -492,7 +492,7 @@ static launchstate_t Choose (int maps, launchchoice_t *choice)
 		l.typed[0] = 0;
 		return LAUNCHER_OPEN;
 	}
-	if (!maps && l.entries[l.cursor].game == GAME_QUAKE)
+	if (!maps)
 		return Start (&l.entries[l.cursor], "", choice);
 	OpenMaps (l.cursor);
 	return LAUNCHER_OPEN;
@@ -744,7 +744,6 @@ void Launcher_Draw (SDL_Surface *out)
 	Text (out, 16, 238, 1, ACCENT, l.message);
 	help = l.page == PAGE_FOLDER ? "Type or paste its path, or drop it here.  Enter adds it.  Esc goes back"
 		: l.page == PAGE_MAPS ? "Enter plays the map.  Left or Esc goes back"
-		: l.cursor < l.numentries && l.entries[l.cursor].game != GAME_QUAKE ? "Not playable yet.  Enter lists its maps.  Esc quits"
 		: l.cursor < l.numentries ? "Enter starts.  Right lists the maps.  Esc quits" : "Enter adds a folder.  Esc quits";
 	Text (out, 16, 254, 1, DIM, help);
 }

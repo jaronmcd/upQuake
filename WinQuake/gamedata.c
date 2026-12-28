@@ -68,8 +68,7 @@ INSTALLATIONS
 ==============================================================================
 */
 
-// dir/name, by whatever case each part of name has there. 0 if it isn't there.
-static int FindPath (const char *dir, const char *name, char *path, int size)
+int GameData_FindPath (const char *dir, const char *name, char *path, int size)
 {
 	char			part[256];
 	struct stat		st;
@@ -135,12 +134,12 @@ static int FindFolder (game_t game, const char *root, const char *folder, char *
 
 	if (!*root || !*folder || strlen (folder) > 255 || strpbrk (folder, "/\\:") || strchr (".-+", folder[0]))
 		return 0;		// a dash or plus would be read as a switch or command
-	if (FindPath (root, folder, path, size) && HoldsGame (game, path))
+	if (GameData_FindPath (root, folder, path, size) && HoldsGame (game, path))
 		return 1;
 	if (game != GAME_QUAKE)
 		return 0;
 	snprintf (inside, sizeof(inside), "rerelease/%s", folder);
-	return FindPath (root, inside, path, size) && HoldsGame (game, path) ? 2 : 0;
+	return GameData_FindPath (root, inside, path, size) && HoldsGame (game, path) ? 2 : 0;
 }
 
 int GameData_Find (game_t game, const char *root, const char *folder, char *path, int size)
@@ -169,7 +168,7 @@ int GameData_Search (game_t game, const char *from, char *root, int size)
 		if (GameData_Find (game, dir, NULL, NULL, 0))
 			return snprintf (root, size, "%s", dir) < size;
 		for (j=0 ; j<6 && games[game].installs[j] ; j++)
-			if (FindPath (dir, games[game].installs[j], path, sizeof(path)) && GameData_Find (game, path, NULL, NULL, 0))
+			if (GameData_FindPath (dir, games[game].installs[j], path, sizeof(path)) && GameData_Find (game, path, NULL, NULL, 0))
 				return snprintf (root, size, "%s", path) < size;
 	}
 	return 0;
@@ -254,7 +253,7 @@ static void AddFolder (gamedata_t *data, const char *dir)
 		for (i=0 ; data->game == GAME_QUAKE || i < 10 ; i++)
 		{
 			snprintf (name, sizeof(name), "pak%i.pak", i);
-			if (FindPath (dir, name, path, sizeof(path)))
+			if (GameData_FindPath (dir, name, path, sizeof(path)))
 				AddLayer (data, path, 0);
 			else if (data->game == GAME_QUAKE)
 				break;
@@ -309,7 +308,7 @@ gamedata_t *GameData_Mount (game_t game, const char *root, const char *folder)
 		return NULL;
 	data->game = game;
 	AddFolder (data, base);
-	if (where == 2 && FindPath (root, "rerelease/id1", inner, sizeof(inner)) && strcmp (inner, base))
+	if (where == 2 && GameData_FindPath (root, "rerelease/id1", inner, sizeof(inner)) && strcmp (inner, base))
 		AddFolder (data, inner);		// what the rerelease's own expansions build on
 	if (where)
 		AddFolder (data, path);
@@ -374,7 +373,7 @@ void *GameData_Load (gamedata_t *data, const char *name, int *length)
 			if (i >= 0)
 				return Archive_Read (layer->archive, i, GAMEDATA_FILE, length);
 		}
-		else if (FindPath (layer->path, clean, path, sizeof(path)))
+		else if (GameData_FindPath (layer->path, clean, path, sizeof(path)))
 			return LoadLoose (path, length);
 	}
 	return NULL;
@@ -396,7 +395,7 @@ FILE *GameData_Open (gamedata_t *data, const char *name, int *length)
 	{
 		if (!layer->archive)
 		{
-			if (!FindPath (layer->path, clean, path, sizeof(path)))
+			if (!GameData_FindPath (layer->path, clean, path, sizeof(path)))
 				continue;
 			if (stat (path, &st) || !S_ISREG (st.st_mode) || st.st_size > 0x7fffffff)
 				return NULL;
@@ -430,7 +429,7 @@ static int ListedBefore (gamedata_t *data, layer_t *upto, const char *name)
 	char	path[GAMEDATA_PATH];
 
 	for (layer = data->layers ; layer != upto ; layer = layer->next)
-		if (layer->archive ? Archive_Find (layer->archive, name) >= 0 : FindPath (layer->path, name, path, sizeof(path)))
+		if (layer->archive ? Archive_Find (layer->archive, name) >= 0 : GameData_FindPath (layer->path, name, path, sizeof(path)))
 			return 1;
 	return 0;
 }
@@ -458,7 +457,7 @@ void GameData_List (gamedata_t *data, const char *prefix, const char *suffix,
 			}
 			continue;
 		}
-		if (!FindPath (layer->path, prefix, path, sizeof(path)) || !(dir = opendir (path)))
+		if (!GameData_FindPath (layer->path, prefix, path, sizeof(path)) || !(dir = opendir (path)))
 			continue;
 		while ((de = readdir (dir)) != NULL)
 			if (EndsIn (de->d_name, suffix)

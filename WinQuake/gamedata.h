@@ -40,6 +40,8 @@ const char	*Game_Title (game_t game);
 const char	*Game_Folder (game_t game);		// id1, baseq2, baseq3
 int			Game_Named (const char *name);	// by its key, or q1, q2, q3; -1 for none
 
+// dir/name, by whatever case each part of name has there. 0 if it isn't there.
+int			GameData_FindPath (const char *dir, const char *name, char *path, int size);
 // Whether root holds the game, its own folder or the one named; where that is
 // goes in path if there's one. Quake's is looked for in the 2021 rerelease's
 // folder inside root too.
