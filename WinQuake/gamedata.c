@@ -380,6 +380,50 @@ void *GameData_Load (gamedata_t *data, const char *name, int *length)
 	return NULL;
 }
 
+FILE *GameData_Open (gamedata_t *data, const char *name, int *length)
+{
+	layer_t			*layer;
+	archivefile_t	*file;
+	struct stat		st;
+	FILE			*f;
+	char			clean[ARCHIVE_NAME], path[GAMEDATA_PATH];
+	int				i;
+
+	*length = 0;
+	if (!Archive_CleanName (name, clean, sizeof(clean)))
+		return NULL;
+	for (layer = data->layers ; layer ; layer = layer->next)
+	{
+		if (!layer->archive)
+		{
+			if (!FindPath (layer->path, clean, path, sizeof(path)))
+				continue;
+			if (stat (path, &st) || !S_ISREG (st.st_mode) || st.st_size > 0x7fffffff)
+				return NULL;
+			f = fopen (path, "rb");
+			if (f)
+				*length = (int)st.st_size;
+			return f;
+		}
+		i = Archive_Find (layer->archive, clean);
+		if (i < 0)
+			continue;
+		file = &layer->archive->files[i];
+		if (layer->archive->pk3 || file->size > 0x7fffffff)
+			return NULL;
+		f = fopen (layer->path, "rb");
+		if (f && fseek (f, file->offset, SEEK_SET))
+		{
+			fclose (f);
+			f = NULL;
+		}
+		if (f)
+			*length = (int)file->size;
+		return f;
+	}
+	return NULL;
+}
+
 static int ListedBefore (gamedata_t *data, layer_t *upto, const char *name)
 {
 	layer_t	*layer;

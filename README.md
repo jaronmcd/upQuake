@@ -40,7 +40,9 @@ are present, upQuake starts with the original game data. Point `-basedir` at
 `Quake/rerelease` to choose the 2021 edition. If there is no Quake there, a
 launcher opens. Add the folder a game is installed in by typing its path or
 dropping it on the window. The launcher also finds Quake II and Quake III
-Arena and lists their maps, which it can't start yet. In `glquake`,
+Arena. `glquake` plays Quake II's campaign, with or without Quake installed: see
+[Quake II's campaign](docs/console.md#quake-iis-campaign). Quake III can't be
+started yet. With Quake installed,
 **Multiplayer > Bot Match** lists Quake II's arenas too. You play them with
 Quake II's own movement, weapons and status bar, or with Quake's if you change
 **Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
@@ -156,10 +158,18 @@ python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path
 ```
 
 Check Quake II's campaign: a fight, level changes, saves, damaged saves and a
-restart. `--maps` also plays and saves a little of all 39 levels.
+restart. `--maps` also plays and saves a little of all 39 levels, and `--walk`
+goes through every exit of every level.
 
 ```sh
-python3 WinQuake/tests/native_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --maps
+python3 WinQuake/tests/native_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --maps --walk
+```
+
+Check that `glquake` starts from Quake II's folder alone. This needs no game
+data. Add `--quake2` to try your own copy too.
+
+```sh
+python3 WinQuake/tests/quake2_alone_smoke.py
 ```
 
 On Linux, after building `glquake`, run the lighting checks with registered

@@ -33,8 +33,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // decoded as it plays, a little ahead of the mix, and changes track, stops
 // and pauses with a fade of a fiftieth of a second rather than a click.
 // A map with no track keeps what's playing, as the CD did.
+//
+// Quake II's maps have its own CD's tracks, named the same way.
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 #define	STB_VORBIS_HEADER_ONLY
 #include "thirdparty/stb/stb_vorbis.c"
@@ -53,6 +56,7 @@ typedef struct
 {
 	stb_vorbis	*vorbis;
 	int			track;
+	qboolean	quake2;				// one of Quake II's
 	qboolean	looping;
 	int			rate;				// the file's frames a second
 } stream_t;
@@ -96,11 +100,42 @@ static void Close (stream_t *s)
 	memset (s, 0, sizeof(*s));
 }
 
+// Quake II's maps are named after their game, and their tracks' numbers are its CD's
+static qboolean MapIsQuake2 (void)
+{
+	return cls.state == ca_connected && cl.worldmodel && strstr (cl.worldmodel->name, "q2:");
+}
+
+// one of Quake II's: in its files, in a folder beside baseq2, or among its rerelease's
+static int OpenQuake2 (char *name, FILE **f)
+{
+	static const char	*const beside[] = {"", "rerelease/baseq2/", "../rerelease/baseq2/"};
+	char	path[GAMEDATA_PATH + 64];
+	int		i, length;
+
+	*f = Quake2_OpenFile (name, &length);
+	for (i=0 ; !*f && i<(int)(sizeof(beside)/sizeof(beside[0])) && MapSource_Root (GAME_QUAKE2)[0] ; i++)
+	{
+		snprintf (path, sizeof(path), "%s/%s%s", MapSource_Root (GAME_QUAKE2), beside[i], name);
+		COM_FixPathCase (path);
+		*f = fopen (path, "rb");
+		if (!*f)
+			continue;
+		fseek (*f, 0, SEEK_END);
+		length = ftell (*f);
+		fseek (*f, 0, SEEK_SET);
+	}
+	return *f ? length : -1;
+}
+
 // a track's file: in the game's folders, or else the rerelease's beside
 // them (Steam keeps the music there, which the original data hasn't)
-static int OpenTrack (char *name, FILE **f)
+static int OpenTrack (char *name, qboolean quake2, FILE **f)
 {
 	int		length;
+
+	if (quake2)
+		return OpenQuake2 (name, f);
 
 	length = COM_FOpenFile (name, f);
 	if (!*f)
@@ -118,7 +153,7 @@ static char *TrackName (int track)
 
 // opens a track's file, quietly when the game asked (a map may have no
 // track), saying why not when someone typed it
-static qboolean Open (stream_t *s, int track, qboolean looping, qboolean typed)
+static qboolean Open (stream_t *s, int track, qboolean quake2, qboolean looping, qboolean typed)
 {
 	char			*name;
 	FILE			*f;
@@ -127,11 +162,11 @@ static qboolean Open (stream_t *s, int track, qboolean looping, qboolean typed)
 	stb_vorbis_info	info;
 
 	name = TrackName (track);
-	length = OpenTrack (name, &f);
+	length = OpenTrack (name, quake2, &f);
 	if (!f)
 	{
 		if (typed)
-			Con_Printf ("No %s in the game's folders\n", name);
+			Con_Printf ("No %s in %s folders\n", name, quake2 ? "Quake II's" : "the game's");
 		else
 			Con_DPrintf ("No %s for track %i\n", name, track);
 		return false;
@@ -154,6 +189,7 @@ static qboolean Open (stream_t *s, int track, qboolean looping, qboolean typed)
 
 	s->vorbis = v;
 	s->track = track;
+	s->quake2 = quake2;
 	s->looping = looping;
 	s->rate = info.sample_rate;
 	return true;
@@ -312,14 +348,14 @@ static void MakeRoom (int count)
 
 /*
 =================
-S_Music_Paint
+PaintMusic
 
 The music's next count samples at the mix's rate, for S_TransferPaintBuffer
 to add after the sound volume, under the sounds already in paintbuffer;
 NULL when there's none.
 =================
 */
-portable_samplepair_t *S_Music_Paint (int count)
+static portable_samplepair_t *PaintMusic (int count)
 {
 	int		i;
 	float	target, ease;
@@ -379,10 +415,73 @@ portable_samplepair_t *S_Music_Paint (int count)
 }
 
 
+/*
+A film's sound comes as its pictures do, a fourteenth of a second at a time,
+and waits here until it's mixed.  Where it's late there's a silence, and where
+there's no more room the newest is left out.
+*/
+#define	FILM_ROOM	65536		// pairs of samples
+
+static short	filmring[FILM_ROOM][2];
+static unsigned	filmhead, filmtail;		// written, and played
+static int		filmrate;				// 0 while there's none
+static double	filmfrac;
+
+void S_FilmStart (int rate)
+{
+	filmhead = filmtail = 0;
+	filmfrac = 0;
+	filmrate = rate;
+}
+
+void S_FilmStop (void)
+{
+	filmrate = 0;
+}
+
+void S_FilmSamples (const short *samples, int count)
+{
+	for ( ; count && filmhead - filmtail < FILM_ROOM ; count--, filmhead++, samples+=2)
+	{
+		filmring[filmhead % FILM_ROOM][0] = samples[0];
+		filmring[filmhead % FILM_ROOM][1] = samples[1];
+	}
+}
+
+portable_samplepair_t *S_Music_Paint (int count)
+{
+	portable_samplepair_t	*music = PaintMusic (count);
+	const short	*a, *b;
+	double		step;
+	float		vol;
+	int			i;
+
+	if (!filmrate || !shm)
+		return music;
+	if (count > PAINTBUFFER_SIZE)
+		count = PAINTBUFFER_SIZE;
+	if (!music)
+		memset (musicbuffer, 0, count * sizeof(portable_samplepair_t));
+	step = (double)filmrate / shm->speed;
+	vol = volume.value < 0 ? 0 : volume.value > 1 ? 1 : volume.value;
+	for (i=0 ; i<count && filmhead - filmtail > 1 ; i++)
+	{
+		a = filmring[filmtail % FILM_ROOM];
+		b = filmring[(filmtail + 1) % FILM_ROOM];
+		musicbuffer[i].left += (int)((a[0] + (b[0] - a[0]) * filmfrac) * vol);
+		musicbuffer[i].right += (int)((a[1] + (b[1] - a[1]) * filmfrac) * vol);
+		for (filmfrac += step ; filmfrac >= 1 && filmhead - filmtail > 1 ; filmfrac -= 1)
+			filmtail++;
+	}
+	return musicbuffer;
+}
+
+
 // typed says why a track can't be played; the game's asking is quiet
 static void Play (int track, qboolean looping, qboolean typed)
 {
 	stream_t	s;
+	qboolean	quake2 = MapIsQuake2 ();
 
 	if (!initialized || !enabled || !shm)
 		return;
@@ -394,21 +493,25 @@ static void Play (int track, qboolean looping, qboolean typed)
 	track = remap[track];
 
 	// the track already playing goes on (from where it is, as the CD did)
-	if (cur.vorbis && cur.track == track && !stopping && !next.vorbis)
+	if (cur.vorbis && cur.track == track && cur.quake2 == quake2 && !stopping && !next.vorbis)
 	{
 		cur.looping = looping;
 		paused = false;
 		return;
 	}
-	if (next.vorbis && next.track == track)
+	if (next.vorbis && next.track == track && next.quake2 == quake2)
 	{
 		next.looping = looping;
 		return;
 	}
 
 	memset (&s, 0, sizeof(s));
-	if (!Open (&s, track, looping, typed))
-		return;				// a track that isn't there leaves the music as it is
+	if (!Open (&s, track, quake2, looping, typed))
+	{	// a track that isn't there leaves the music as it is, but for the other game's
+		if (!typed && (cur.vorbis || next.vorbis) && (next.vorbis ? next.quake2 : cur.quake2) != quake2)
+			CDAudio_Stop ();
+		return;
+	}
 	Close (&next);
 	next = s;				// started by S_Music_Paint once what's playing has faded out
 }
@@ -449,11 +552,13 @@ static void Info (void)
 	{
 		FILE	*f;
 
-		OpenTrack (TrackName (t), &f);
+		OpenTrack (TrackName (t), MapIsQuake2 (), &f);
 		if (!f)
 			break;
 		fclose (f);
 	}
+	if (MapIsQuake2 ())
+		Con_Printf ("Quake II's: ");
 	if (found)
 		Con_Printf ("Tracks 2 to %i: music/track02.ogg to %s\n", found + 1, TrackName (found + 1) + 6);
 	else

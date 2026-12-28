@@ -1954,7 +1954,8 @@ void SV_CreateBaseline (void)
 		if (entnum > 0 && entnum <= svs.maxclients)
 		{
 			svent->baseline.colormap = entnum;
-			svent->baseline.modelindex = SV_ModelIndex("progs/player.mdl");
+			svent->baseline.modelindex = sv_gameplay == GAMEPLAY_NATIVE ? 0		// Quake II's game has its own body for it
+				: SV_ModelIndex("progs/player.mdl");
 		}
 		else
 		{
@@ -2189,6 +2190,7 @@ void SV_SpawnServer (char *server)
 
 	Con_DPrintf ("SpawnServer: %s\n",server);
 	svs.changelevel_issued = false;		// now safe to issue another
+	CL_FilmStop ();
 
 //
 // tell all connected clients that we are going to a new level

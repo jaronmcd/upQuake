@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1087,6 +1087,8 @@ void COM_CheckRegistered (void)
 	unsigned short  check[128];
 	int                     i;
 
+	if (com_quake2alone)
+		return;
 	COM_OpenFile("gfx/pop.lmp", &h);
 	static_registered = 0;
 
@@ -2468,6 +2470,46 @@ void COM_FindBaseDir (void)
 
 /*
 ================
+COM_AddStandIns
+
+The search path where there's only Quake II: the user's folder for it, and
+the pak of stand-ins for what the engine wants of Quake's.  Quake II's own
+files are had through gameplay.c, as they are beside Quake's
+================
+*/
+qboolean	com_quake2alone;
+
+#ifdef GLQUAKE
+extern const char	*StandIn_Make (void);
+
+static void COM_AddStandIns (void)
+{
+	searchpath_t	*search;
+	const char		*path;
+	qboolean		damaged;
+
+	path = StandIn_Make ();
+	if (!path)
+		Sys_Error ("Quake II can't start: its files can't be read in %s, or %s can't be written",
+			MapSource_Root (GAME_QUAKE2), COM_UserRoot ());
+	search = Hunk_Alloc (sizeof(searchpath_t));
+	search->pack = COM_LoadPackFile ((char *)path, &damaged);
+	if (!search->pack)
+		Sys_Error ("Couldn't load %s", path);
+	com_searchpaths = search;
+	snprintf (com_writedir, sizeof(com_writedir), "%s/quake2/%s", COM_UserRoot (), Game_Folder (GAME_QUAKE2));
+	strcpy (com_gamedir, com_writedir);
+	COM_CreatePath (va ("%s/", com_writedir));
+	search = Hunk_Alloc (sizeof(searchpath_t));
+	strcpy (search->filename, com_writedir);
+	search->next = com_searchpaths;
+	com_searchpaths = search;
+	Con_Printf ("Playing Quake II by itself. Settings and saves are in %s\n", com_writedir);
+}
+#endif
+
+/*
+================
 COM_InitFilesystem
 ================
 */
@@ -2478,6 +2520,13 @@ void COM_InitFilesystem (void)
 	qboolean        damaged;
 
 	COM_FindBaseDir ();
+#ifdef GLQUAKE
+	if (com_quake2alone)
+	{
+		COM_AddStandIns ();
+		return;
+	}
+#endif
 
 //
 // -cachedir <path>

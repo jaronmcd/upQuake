@@ -12,9 +12,11 @@ level of it plays, saves and loads. Needs both games' installations."""
 
 import argparse
 import concurrent.futures
+import math
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 import tempfile
 
@@ -37,8 +39,8 @@ def fight ():
 	return ("skill 1\nmap q2:base1\nsave toosoon\n" + wait (100) + "echo BEGUN\ngameplay_info\nsv_setpos -904 780 -24 0 90\n" + wait (170)
 		+ "echo HURT\ngameplay_info\ngive Health\ngive Machinegun\ngive Bullets\n" + wait (10) + "use Machinegun\n" + wait (90)
 		+ "+attack\n" + wait (30) + "save fight\n" + wait (100) + "-attack\nsv_setpos -1776 1540 0\n" + wait (15)
-		+ "changelevel q2:base2\n" + wait (100) + "echo NEXT\ngameplay_info\nsave next\nsv_setpos 840 2292 -40\n" + wait (15)
-		+ "changelevel q2:base1\n" + wait (100) + "echo BACK\ngameplay_info\nsave back\n" + wait (400) + "kill\n" + wait (60)
+		+ wait (100) + "echo NEXT\ngameplay_info\nsave next\nsv_setpos 840 2292 -40\n" + wait (15)
+		+ wait (100) + "echo BACK\ngameplay_info\nsave back\n" + wait (400) + "kill\n" + wait (60)
 		+ "echo DEAD\ngameplay_info\nsave dead\nrestart\n" + wait (100) + "echo AGAIN\ngameplay_info\n")
 
 
@@ -133,7 +135,7 @@ def loads ():
 		text += f"echo TRYING {name}\nload {name}\n" + wait (3)
 	return (text + "echo STILL\ngameplay_info\nsave still\nload otherorder\n" + wait (60) + "echo REORDERED\ngameplay_info\nsave reordered\nload unsummed\n"
 		+ wait (60) + "echo OLDER\ngameplay_info\ngameplay authentic\nload next\n" + wait (60) + "sv_setpos 840 2292 -40\n" + wait (15)
-		+ "changelevel q2:base1\n" + wait (100) + "echo RETURNED\ngameplay_info\nsave returned\nmap start\n" + wait (40) + "load mapname\nload models\n" + wait (20) + "echo QUAKE\ngameplay_info\n"
+		+ wait (100) + "echo RETURNED\ngameplay_info\nsave returned\nmap start\n" + wait (40) + "load mapname\nload models\n" + wait (20) + "echo QUAKE\ngameplay_info\n"
 		+ "map q2:q2dm1\n" + wait (40) + "echo ARENA\ngameplay_info\n")
 
 
@@ -143,6 +145,159 @@ def tour (maps):
 		text += (f"map q2:{name}\n" + wait (40) + "give all\ngod\n+attack\n" + wait (300) + f"-attack\nsave {name}\nload {name}\n" + wait (100)
 			+ f"echo TOUR {name}\ngameplay_info\nsave {name}\n")
 	return text
+
+
+UNITS = [("base1", "bunk1"), ("bunk1", "jail1"), ("jail1", "mintro"), ("mintro", "fact1"), ("fact1", "power1"), ("power1", "biggun"),
+	("biggun", "hangar1"), ("hangar1", "city1"), ("city1", "boss1"), ("boss1", None)]
+WALKS = [UNITS[0:2], UNITS[2:3], UNITS[3:5], UNITS[5:6], UNITS[6:8], UNITS[8:10]]
+# nothing but both bosses' deaths opens it
+CLOSED = {("boss1", "boss2")}
+
+
+def levels (quake2):
+	"""The entities of each of the campaign's levels, with their brush models' bounds"""
+	found = {}
+	with open (quake2 / "baseq2" / "pak0.pak", "rb") as pak:
+		_, at, size = struct.unpack ("<4sii", pak.read (12))
+		pak.seek (at)
+		directory = pak.read (size)
+		for i in range (0, size, 64):
+			name, at, length = struct.unpack_from ("<56sii", directory, i)
+			name = name.split (b"\0")[0].decode ("latin-1").lower ()
+			if not name.startswith ("maps/") or name[5:-4] not in MAPS:
+				continue
+			pak.seek (at)
+			data = pak.read (length)
+			lump = lambda n: data[(start := struct.unpack_from ("<ii", data, 8 + 8*n))[0]:start[0] + start[1]]
+			models = lump (13)
+			entities = [dict (re.findall (r'"([^"]*)" "([^"]*)"', text)) for text in re.findall (r"\{([^}]*)\}", lump (0).decode ("latin-1"))]
+			for entity in entities:
+				if entity.get ("model", "")[:1] == "*":
+					box = struct.unpack_from ("<6f", models, 48 * int (entity["model"][1:]))
+					entity["box"] = (box[:3], box[3:])
+			found[name[5:-4]] = entities
+	return found
+
+
+def ways (entities):
+	"""Each way out: what it asks for, and what the player touches for it"""
+	out = []
+	for exit in entities:
+		if exit.get ("classname") != "target_changelevel":
+			continue
+		names = [exit.get ("targetname")]
+		first = None
+		while names and not first:
+			by = [e for e in entities if e.get ("target") in names and not int (e.get ("spawnflags", 0)) & 256]		# not in easy
+			first = next ((e for e in by if "box" in e or e["classname"] == "func_timer"), None)
+			names = [e["targetname"] for e in by if "targetname" in e]
+		if first:
+			asked = "fact3$secret1" if exit["map"] == "fact3" else exit["map"]		# as id's game mends it
+			out.append ((asked, first))
+	return out
+
+
+def touch (entity):
+	"""Stands the player in a trigger, or by a button and into it"""
+	if "box" not in entity:
+		return ""
+	low, high = entity["box"]
+	at = [(a + b) / 2 for a, b in zip (low, high)]
+	yaw = float (entity.get ("angle", 0))
+	if entity["classname"] == "func_button":
+		way = (math.cos (math.radians (yaw)), math.sin (math.radians (yaw)), 0) if yaw >= 0 else (0, 0, 1 if yaw == -1 else -1)
+		for i in range (3):
+			at[i] -= way[i] * ((high[i] - low[i]) / 2 + (20 if i < 2 else 34 if way[2] > 0 else 26))
+	else:
+		at[2] = low[2] + 25
+	return (f"sv_setpos {at[0]:.0f} {at[1]:.0f} {at[2]:.0f} 0 {max (yaw, 0):.0f}\n+forward\n" + wait (20) + "-forward\n")
+
+
+def route (maps, unit):
+	"""Through every way out of a unit's levels, and lastly out of it"""
+	start, after = unit
+	left = {(name, i) for name in maps for i, way in enumerate (maps[name]) if "*" not in way[0] and ".cin" not in way[0]}
+	last = lambda way: "*" in way[0] or ".cin" in way[0]
+	at, steps = start, []
+	reach = {start}
+	while True:
+		grown = reach | {leads (way[0])[0] for name in reach for way in maps[name] if not last (way)}
+		if grown == reach:
+			break
+		reach = grown
+	left = {step for step in left if step[0] in reach}
+
+	def path (done):
+		seen, queue = {at}, [(at, [])]
+		while queue:
+			name, sofar = queue.pop (0)
+			for i, way in enumerate (maps[name]):
+				if done (name, i, way):
+					return sofar + [(name, way)]
+				to = leads (way[0])[0]
+				if not last (way) and to not in seen:
+					seen.add (to)
+					queue.append ((to, sofar + [(name, way)]))
+		return None
+	while True:
+		part = path (lambda name, i, way: (name, i) in left)
+		if not part:
+			break
+		steps += part
+		for name, way in part:
+			left.discard ((name, maps[name].index (way)))
+		at = leads (part[-1][1][0])[0]
+	return steps + path (lambda name, i, way: last (way))
+
+
+def leads (text):
+	"""The level and the place in it that an exit asks for"""
+	name, _, spot = text.split ("+")[-1].lstrip ("*").partition ("$")
+	return name, spot
+
+
+def walk (maps, units):
+	text, steps = FAST + f"skill 0\nmap q2:{units[0][0]}\n" + wait (60) + "god\n", []
+	for unit in units:
+		steps += route (maps, unit)
+	for i, (name, (asked, by)) in enumerate (steps):
+		text += "notarget\n" * (i == 0)
+		if (name, leads (asked)[0]) in CLOSED:
+			text += f"changelevel q2:{leads (asked)[0]}\n"
+		else:
+			text += touch (by) + wait ({"trigger_multiple": 60, "func_timer": 2200}.get (by["classname"], 480))
+		if "*" in asked or ".cin" in asked:			# what's been done is shown till a button's pressed
+			text += wait (360) + "+attack\n" + wait (20) + "-attack\n"
+			text += (f"echo FILM {i}\nfilm\n" + wait (5)) * (asked.count (".cin") + asked.count (".pcx"))
+		text += wait (40) + f"echo STEP {i}\ngameplay_info\n"
+		if i % 5 == 4:
+			text += f"save step\nload step\n" + wait (60) + f"echo LOADED {i}\ngameplay_info\n"
+	return text, steps
+
+
+def check_walk (maps, entities, steps):
+	def check (output, saves):
+		wrong = []
+		for i, (name, (asked, _)) in enumerate (steps):
+			said = output.partition (f"STEP {i} \n")[2][:300]
+			to, spot = leads (asked)
+			if asked.startswith ("end.cin"):
+				if "You've finished Quake II's campaign" not in output:
+					wrong.append (f"{name}: the campaign didn't end")
+				continue
+			if not re.search (f"in q2:{to}(, from {re.escape (spot)})?\n", said):
+				wrong.append (f"{name} -> {asked}: {said.splitlines ()[:1]}")
+				continue
+			found = re.search (r"at (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)", said)
+			starts = [e for e in entities[to] if e["classname"] == "info_player_start" and e.get ("targetname", "").lower () == spot.lower ()]
+			if starts and found and not any (math.dist ([float (v) for v in start["origin"].split ()][:2],
+					[float (v) for v in found.groups ()][:2]) < 200 for start in starts):
+				wrong.append (f"{name} -> {asked}: arrived at {found[0]}")
+		print (f"     {len (steps)} level changes")
+		if "Can't" in output or "FINISHED" not in output:
+			wrong.append ("something couldn't be done")
+		return "; ".join (wrong) or None
+	return check
 
 
 def run (exe, args, packs, commands, second=None):
@@ -245,6 +400,7 @@ def main ():
 	parser.add_argument ("--quake2", type=Path, required=True, help="Quake II installation, with baseq2/pak0.pak")
 	parser.add_argument ("--build-dir", type=Path, default=smoke.HERE / "build")
 	parser.add_argument ("--maps", action="store_true", help="play a little of every level too")
+	parser.add_argument ("--walk", action="store_true", help="go through every way out of every level too")
 	parser.add_argument ("--timeout", type=float, default=90)
 	args = parser.parse_args ()
 	packs = smoke.content (args.data.resolve ())
@@ -254,6 +410,12 @@ def main ():
 	games = [("the campaign's first levels, and saves", fight (), check_campaign, loads ())]
 	if args.maps:
 		games += [(f"levels, part {i + 1}", tour (MAPS[i::SESSIONS]), check_tour (MAPS[i::SESSIONS]), None) for i in range (SESSIONS)]
+	if args.walk:
+		entities = levels (args.quake2.resolve ())
+		maps = {name: ways (entities[name]) for name in entities}
+		for units in WALKS:
+			text, steps = walk (maps, units)
+			games.append ((f"the ways out from {units[0][0]}", text, check_walk (maps, entities, steps), None))
 	with concurrent.futures.ThreadPoolExecutor (SESSIONS + 1) as pool:
 		played = list (pool.map (lambda game: run (exe, args, packs["id1"], game[1], game[3]), games))
 	failed = False

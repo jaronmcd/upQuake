@@ -137,12 +137,12 @@ static void HostCenterPrint (const char *text)
 
 /*
 The game asks for commands as if it typed them.  It has two:
-gamemap "[<film>+][*]<level>[$<where>]", and menu_loadgame once the player's
+gamemap "[<film>+...][*]<level>[$<where>]", and menu_loadgame once the player's
 dead.  A star begins a unit, which forgets the levels of the last.
 */
 static void HostCommand (const char *text)
 {
-	char	arg[256], *at, *to;
+	char	arg[256], films[256] = "", then[MAX_QPATH + 32], *at, *to;
 
 	if (!strncmp (text, "menu_loadgame", 13))
 	{
@@ -161,17 +161,16 @@ static void HostCommand (const char *text)
 		to = strchr (at, '+');
 		if (to)
 			*to++ = 0;
-		if (!strstr (at, ".cin"))
+		if (!strstr (at, ".cin") && !strstr (at, ".pcx"))
 			break;
+		snprintf (films + strlen (films), sizeof(films) - strlen (films), "%s%s", films[0] ? "+" : "", at + (*at == '*'));
 		if (!to)
-			break;
-		at = to;				// the film isn't shown
-	}
-	if (strstr (at, ".pcx") || strstr (at, ".cin"))
-	{
-		Con_Printf ("You've finished Quake II's campaign.\n");
-		Cbuf_AddText ("disconnect\ntogglemenu\n");
-		return;
+		{	// there's nothing after: it's over
+			Con_Printf ("You've finished Quake II's campaign.\n");
+			CL_FilmStart (films, "disconnect\ntogglemenu");
+			return;
+		}
+		at = to;
 	}
 	if (*at == '*')
 	{
@@ -190,7 +189,8 @@ static void HostCommand (const char *text)
 		Con_Printf ("Quake II's game asked for a level named \"%s\"\n", at);
 		return;
 	}
-	Cbuf_AddText (va ("changelevel \"q2:%s\"\n", going.map));
+	snprintf (then, sizeof(then), "changelevel \"q2:%s\"", going.map);
+	CL_FilmStart (films, then);
 }
 
 // The few that are the same in both games
@@ -520,6 +520,59 @@ static char *CampaignMap (const char *name, int *nummodels)
 	}
 	free (bsp);
 	return text;
+}
+
+qboolean Q2N_IsCampaign (const char *name)
+{
+	int		nummodels;
+	char	*text = Q2_NAME (name) ? CampaignMap (name, &nummodels) : NULL;
+
+	free (text);
+	return text != NULL;
+}
+
+qboolean Q2N_Alone (const char *name)
+{
+	if (!Q2_NAME (name))
+		Con_Printf ("There's no Quake here to find %s in. Quake II's levels are named q2:base1\n", name);
+	else if (svs.maxclients != 1 || deathmatch.value || coop.value)
+		Con_Printf ("Playing with others needs Quake's own files beside Quake II's\n");
+	else if (!Q2N_IsCampaign (name))
+		Con_Printf ("%s isn't a level of the campaign that can be found. Arenas need Quake's own files beside Quake II's\n", name);
+	else
+		return Load ();
+	return false;
+}
+
+/*
+campaign [skill]: from its beginning, with the film it opens with
+*/
+static void Campaign_f (void)
+{
+	int		was = skill.value;
+
+	if (cmd_source != src_command || cls.state == ca_dedicated)
+		return;
+	Host_FindGames ();
+	if (!Q2N_IsCampaign ("q2:base1"))
+	{
+		Con_Printf ("Quake II's campaign isn't found: name its folder with -quake2dir\n");
+		return;
+	}
+	if (!Load ())
+		return;
+	CL_Disconnect ();
+	Host_ShutdownServer (false);
+	Cvar_SetValue ("deathmatch", 0);
+	Cvar_SetValue ("coop", 0);
+	if (!Q_strcasecmp (gameplay.string, "quake"))
+	{
+		Con_Printf ("gameplay is authentic again: the campaign's Quake II's own\n");
+		Cvar_Set ("gameplay", "authentic");
+	}
+	Cvar_SetValue ("skill", Cmd_Argc () > 1 ? Q_atoi (Cmd_Argv (1)) : was);
+	Cbuf_InsertText ("maxplayers 1\n");
+	CL_FilmStart ("ntro.cin", "map q2:base1");
 }
 
 qboolean Q2N_Wanted (void)
@@ -1269,6 +1322,8 @@ void Q2N_Init (void)
 		"invprevp", "invuse", "invdrop", "weapprev", "weapnext", "weaplast", "putaway", "wave"};
 	int		i;
 
+	CL_FilmInit ();
+	Cmd_AddCommand ("campaign", Campaign_f);
 	for (i=0 ; i<(int)(sizeof(names)/sizeof(names[0])) ; i++)
 		Cmd_AddCommand (names[i], Cmd_ForwardToServer);
 }

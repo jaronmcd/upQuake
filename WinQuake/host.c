@@ -680,7 +680,7 @@ void _Host_Frame (float time)
 	static double		time3 = 0;
 	static double		lastmove, average = SERVER_FRAMETIME;
 	int			pass1, pass2, pass3;
-	qboolean	runserver, sendmove;
+	qboolean	runserver, sendmove, stopped;
 	double		clientframetime;
 
 	if (setjmp (host_abortserver) )
@@ -710,20 +710,22 @@ void _Host_Frame (float time)
 
 	NET_Poll();
 
-// frozen (freeze): no time passes in the world
-	if (v_frozen)
+// frozen (freeze), or behind a film: no time passes in the world
+	CL_FilmFrame ();
+	stopped = v_frozen || CL_FilmShowing ();
+	if (stopped)
 		host_frametime = 0;
 
 // is the server due?  judged on frames that are steadily faster than it,
 // with room either way so a frame rate near its own doesn't flicker
-	if (!v_frozen)
+	if (!stopped)
 		average += (host_frametime - average) * 0.1;
 	if (average < 0.8 * SERVER_FRAMETIME)
 		host_tween = true;
 	else if (average > 0.95 * SERVER_FRAMETIME)
 		host_tween = false;
 	runserver = false;
-	if (sv.active && !v_frozen)
+	if (sv.active && !stopped)
 	{
 		host_serverowed += host_frametime;
 		runserver = !host_tween || host_framerate.value > 0 || cls.timedemo
@@ -812,7 +814,7 @@ void _Host_Frame (float time)
 
 // update audio
 	CPU_Begin (CPU_SOUND);
-	if (cls.signon == SIGNONS)
+	if (cls.signon == SIGNONS && !CL_FilmShowing ())
 	{
 		S_Update (r_origin, vpn, vright, vup);
 		CL_DecayLights ();

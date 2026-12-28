@@ -1216,16 +1216,6 @@ void R_AliasLighting (entity_t *e, vec3_t enhlight)
 		r_modelcubed = false;
 		enhlight[0] = enhlight[1] = enhlight[2] = 1;
 	}
-	if (e->q2draw & (Q2DRAW_RED|Q2DRAW_GREEN|Q2DRAW_BLUE))
-		for (i=0 ; i<3 ; i++)
-		{
-			float	by = e->q2draw & (Q2DRAW_RED << i) ? 1.6f : 0.35f;
-
-			shadetint[i] *= by;
-			enhlight[i] = enhlight[i] * by + (by > 1 ? 0.1f : 0);
-			for (lnum=0 ; lnum<6 && r_modelcubed ; lnum++)
-				r_modelcube[lnum*3 + i] = r_modelcube[lnum*3 + i] * by + (by > 1 ? 0.1f : 0);
-		}
 
 	shadedots = r_avertexnormal_dots[((int)(e->angles[1] * (SHADEDOT_QUANT / 360.0))) & (SHADEDOT_QUANT - 1)];
 	shadelight = shadelight / 200.0;
@@ -1263,6 +1253,8 @@ void R_DrawAliasModel (entity_t *e)
 	qboolean	held;
 
 	clmodel = currententity->model;
+	if (e->q2draw & Q2DRAW_SHELL)
+		return;
 
 	VectorAdd (currententity->origin, clmodel->mins, mins);
 	VectorAdd (currententity->origin, clmodel->maxs, maxs);
@@ -1379,6 +1371,80 @@ void R_DrawAliasModel (entity_t *e)
 		glPopMatrix ();
 	}
 
+}
+
+/*
+=============
+R_DrawShells
+
+Quake II's light around what's powered up: the model again, four units out
+from itself, in plain color
+=============
+*/
+#define	SHELL_OUT	4.0f
+
+void R_DrawShells (void)
+{
+	entity_t	*e;
+	aliashdr_t	*hdr;
+	trivertx_t	*v0, *v1;
+	vec3_t		mins, maxs, at;
+	const float	*n;
+	float		blend;
+	int			i, k, count, pose0, pose1, *order;
+	qboolean	any = false;
+
+	if (!r_drawentities.value)
+		return;
+	for (i=0 ; i<cl_numvisedicts ; i++)
+	{
+		e = cl_visedicts[i];
+		if (!(e->q2draw & (Q2DRAW_RED|Q2DRAW_GREEN|Q2DRAW_BLUE)) || e->model->type != mod_alias)
+			continue;
+		for (k=0 ; k<3 ; k++)
+		{
+			mins[k] = e->origin[k] + e->model->mins[k] - SHELL_OUT;
+			maxs[k] = e->origin[k] + e->model->maxs[k] + SHELL_OUT;
+		}
+		if (R_CullBox (mins, maxs))
+			continue;
+		if (!any)
+		{
+			any = true;
+			GL_DisableMultitexture ();
+			glDisable (GL_TEXTURE_2D);
+			glEnable (GL_BLEND);
+			glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+			glDepthMask (GL_FALSE);
+		}
+		hdr = (aliashdr_t *)Mod_Extradata (e->model);
+		R_AliasLerp (e, hdr, &pose0, &pose1, &blend);
+		v0 = v1 = (trivertx_t *)((byte *)hdr + hdr->posedata);
+		v0 += pose0 * hdr->poseverts;
+		v1 += pose1 * hdr->poseverts;
+		glColor4f (e->q2draw & Q2DRAW_RED ? 1 : 0, e->q2draw & Q2DRAW_GREEN ? 1 : 0, e->q2draw & Q2DRAW_BLUE ? 1 : 0, 0.3);
+		glPushMatrix ();
+		R_RotateForEntity (e);
+		for (order=(int *)((byte *)hdr + hdr->commands) ; (count = *order++) != 0 ; )
+		{
+			glBegin (count < 0 ? GL_TRIANGLE_FAN : GL_TRIANGLE_STRIP);
+			for (count=abs (count) ; count ; count--, order+=2, v0++, v1++)
+			{
+				n = r_avertexnormals[v1->lightnormalindex % NUMVERTEXNORMALS];
+				for (k=0 ; k<3 ; k++)
+					at[k] = (v0->v[k] + (v1->v[k] - v0->v[k]) * blend) * hdr->scale[k] + hdr->scale_origin[k] + n[k] * SHELL_OUT;
+				glVertex3fv (at);
+			}
+			glEnd ();
+		}
+		glPopMatrix ();
+	}
+	if (!any)
+		return;
+	glColor4f (1, 1, 1, 1);
+	glDepthMask (GL_TRUE);
+	glDisable (GL_BLEND);
+	glEnable (GL_TEXTURE_2D);
 }
 
 //==================================================================================
@@ -2179,6 +2245,7 @@ void R_RenderView (void)
 		R_DrawLiquids ();		// before the gun, which they'd otherwise show in them
 		R_DrawGlass ();
 		R_DrawTranslucentEntities ();
+		R_DrawShells ();
 	}
 	GpuStamp (GPU_LIQUIDS);
 	R_DrawAtmosphere ();		// sunlight in the air, before the gun too
@@ -2191,6 +2258,7 @@ void R_RenderView (void)
 		R_DrawWaterSurfaces ();
 		R_DrawGlass ();
 		R_DrawTranslucentEntities ();
+		R_DrawShells ();
 	}
 
 //  More fog right here :)

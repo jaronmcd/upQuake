@@ -863,6 +863,15 @@ void SCR_UpdateScreen (void)
 
 
 	GL_BeginRendering (&glx, &gly, &glwidth, &glheight);
+
+	if (CL_FilmShowing ())
+	{
+		GL_Set2D ();
+		CL_FilmDraw ();
+		V_UpdatePalette ();
+		GL_EndRendering ();
+		return;
+	}
 	
 	//
 	// determine size of refresh window

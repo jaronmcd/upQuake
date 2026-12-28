@@ -1754,6 +1754,8 @@ static int PutAll (convert_t *c, entities_t *list, byte *placed)
 	PutClass (out, "worldspawn", 0);
 	PutPair (out, "message", e->message);
 	PutPair (out, "_sky", text);		// which Quake's code passes over
+	if (atoi (e->sounds) > 0)
+		PutNumber (out, "sounds", atoi (e->sounds));	// its CD's track, in both games
 	PutText (out, "}\n");
 	Count (report, e->classname, Q2ENT_USED);
 

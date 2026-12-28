@@ -678,6 +678,7 @@ THE THINGS IN THE LEVEL
 */
 
 static entity_t	things[Q2G_MAXENTITIES][Q2G_MODELS];
+static entity_t	screens[Q2G_MAXENTITIES];
 static vec3_t	trailfrom[Q2G_MAXENTITIES];
 static int		trailtick[Q2G_MAXENTITIES];
 static int		eventtick;
@@ -865,6 +866,23 @@ static int Frame (const q2gentity_t *e, const model_t *m, int *from)
 	return f;
 }
 
+// A power screen's another model, seen only as a shell
+static void Screen (const q2gentity_t *e, const vec3_t org, const vec3_t angles)
+{
+	entity_t	*ent = &screens[e->number];
+
+	memset (ent, 0, sizeof(*ent));
+	ent->model = FileModel ("models/items/armor/effect/tris.md2");
+	if (!ent->model || ent->model->type != mod_alias)
+		return;
+	ent->colormap = vid.colormap;
+	ent->q2draw = Q2DRAW_NATIVE | Q2DRAW_SHELL | Q2DRAW_GREEN;
+	ent->alpha = Alpha (0.3);
+	VectorCopy (org, ent->origin);
+	VectorSet (ent->angles, -angles[0], angles[1], -angles[2]);
+	Show (ent);
+}
+
 static void Thing (const q2nentity_t *p, float blend)
 {
 	const q2gentity_t	*e = &p->now;
@@ -910,8 +928,6 @@ static void Thing (const q2nentity_t *p, float blend)
 		draw |= Q2DRAW_RED;
 	if (e->effects & EF_Q2QUAD)
 		draw |= Q2DRAW_BLUE;
-	if (e->effects & EF_Q2POWERSCREEN)
-		draw |= Q2DRAW_GREEN;
 	if (renderfx & RF_TRANSLUCENT)
 		alpha = 0.7;
 	if (e->effects & EF_Q2BFG)
@@ -949,6 +965,8 @@ static void Thing (const q2nentity_t *p, float blend)
 		}
 		Show (ent);
 	}
+	if (e->effects & EF_Q2POWERSCREEN)
+		Screen (e, org, angles);
 }
 
 static void ShowBlasts (void)

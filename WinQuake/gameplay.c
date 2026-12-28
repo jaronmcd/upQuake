@@ -173,6 +173,12 @@ void *Quake2_LoadFile (const char *name, int *length)
 	return OpenQuake2 () ? GameData_Load (q2data, name, length) : NULL;
 }
 
+FILE *Quake2_OpenFile (const char *name, int *length)
+{
+	*length = 0;
+	return OpenQuake2 () ? GameData_Open (q2data, name, length) : NULL;
+}
+
 byte *Quake2_LoadPicture (const char *name, int *width, int *height)
 {
 	int		length;
@@ -408,7 +414,7 @@ void Gameplay_Choose (void)
 	MapSource_Split (sv.name, &game);
 	if (forced != GAMEPLAY_ASKED && forced != GAMEPLAY_NATIVE)
 		asked = forced == GAMEPLAY_QUAKE2 ? "quake2" : "quake";
-	if (!Q_strcasecmp (asked, "quake") && forced != GAMEPLAY_NATIVE)
+	if (!Q_strcasecmp (asked, "quake") && forced != GAMEPLAY_NATIVE && !com_quake2alone)
 		return;
 	if (game == GAME_QUAKE2 && (forced == GAMEPLAY_ASKED || forced == GAMEPLAY_NATIVE) && Q2N_Wanted ())
 	{
@@ -433,6 +439,11 @@ static void Gameplay_f (void)
 	if (sv.active && sv_gameplay == GAMEPLAY_NATIVE)
 	{
 		Q2N_Describe ();
+		return;
+	}
+	if (com_quake2alone)
+	{
+		Con_Printf ("Quake II's campaign isn't being played\n");
 		return;
 	}
 	Con_Printf ("Playing %s gameplay\n", sv_gameplay == GAMEPLAY_QUAKE2 ? "Quake II's" : "Quake's");

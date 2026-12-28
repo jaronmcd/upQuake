@@ -1,4 +1,5 @@
-"""Play, save and reload a LibreQuake map using both engines in a release archive."""
+"""Play, save and reload a LibreQuake map using both engines in a release archive, and start
+its glquake from a Quake II folder alone."""
 
 import argparse
 import hashlib
@@ -45,7 +46,7 @@ def main():
             shutil.unpack_archive(archive, work, filter="data")
             build = work / archive.name.removesuffix(".tar.gz")
 
-        # No free Quake II data to play here, but its game must be there and load
+        # Quake II's game must be there and load
         extension = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
         # (in a process of its own: Windows can't delete a library that's in use)
         subprocess.run([sys.executable, "-c", "import ctypes, sys; ctypes.CDLL(sys.argv[1]).Q2Game_Open",
@@ -80,6 +81,9 @@ def main():
         subprocess.run([sys.executable, str(ROOT / "WinQuake/smoke.py"),
                         "--data", str(game), "--build-dir", str(build),
                         "--base-map", "lq_e0m1", "--gameplay-only"], env=env, check=True)
+        # There's no free Quake II data: a campaign of two small levels is made for this
+        subprocess.run([sys.executable, str(ROOT / "WinQuake/tests/quake2_alone_smoke.py"),
+                        "--build-dir", str(build), "--timeout", "180"], env=env, check=True)
 
 
 if __name__ == "__main__":

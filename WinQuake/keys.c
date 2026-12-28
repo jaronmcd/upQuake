@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "quakedef.h"
+#include "q2native.h"
 #include "gameplay.h"
 
 /*
@@ -968,6 +969,8 @@ static void Key_EventInternal (int key, qboolean down, qboolean controller)
 			return;	// ignore most autorepeats
 		}
 			
+		if (CL_FilmKey ())
+			return;
 		if (CL_SpectateKey (key))
 			return;		// spectating a botmatch: F6, F7 and the wheel are the spectator's
 #ifdef GLQUAKE

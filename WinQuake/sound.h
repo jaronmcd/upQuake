@@ -174,6 +174,9 @@ void S_Rockets_Frame (void);				// once a frame, before S_World_Frame
 sfxcache_t *S_MakeSound (sfx_t *s);		// the data of a sound made here, not read ('#' names)
 
 // snd_music.c: the CD's tracks played from files
+void S_FilmStart (int rate);						// a film's sound begins, in stereo at that rate
+void S_FilmSamples (const short *samples, int count);	// more of it
+void S_FilmStop (void);
 portable_samplepair_t *S_Music_Paint (int count);	// the music's next samples, or NULL
 
 //

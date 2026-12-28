@@ -28,6 +28,8 @@ renderer.  Nothing here writes.
 #ifndef GAMEDATA_H
 #define GAMEDATA_H
 
+#include <stdio.h>
+
 typedef enum {GAME_QUAKE, GAME_QUAKE2, GAME_QUAKE3, NUM_GAMES} game_t;
 
 #define	GAMEDATA_PATH	1024
@@ -53,6 +55,8 @@ gamedata_t	*GameData_Mount (game_t game, const char *root, const char *folder);	
 void		GameData_Unmount (gamedata_t *data);
 // The file in memory, a zero after it; free() it. NULL if there's none or it can't be read.
 void		*GameData_Load (gamedata_t *data, const char *name, int *length);
+// The same as a stream at its start, for what's too long to load. NULL if there's none or it's compressed.
+FILE		*GameData_Open (gamedata_t *data, const char *name, int *length);
 int			GameData_Quake2Palette (gamedata_t *data, unsigned char *out); // 768 bytes, or NULL to validate only
 // As COM_ListFiles: names in prefix, a folder such as "maps/", ending in suffix
 void		GameData_List (gamedata_t *data, const char *prefix, const char *suffix,

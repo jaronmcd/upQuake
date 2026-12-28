@@ -51,6 +51,8 @@ const char	*Q2N_Save (FILE *f);				// first with NULL, which says why it can't b
 const char	*Q2N_ReadSave (FILE *f, char *problem, int size);	// the map to spawn once it's taken, or NULL and why not
 void	Q2N_TakeSave (void);
 void	Q2N_DropSave (void);
+qboolean	Q2N_IsCampaign (const char *name);	// "q2:base1": it can be asked before the switch to it
+qboolean	Q2N_Alone (const char *name);	// whether it can be played without Quake's files, saying why not
 void	Q2N_Init (void);
 void	Q2N_Describe (void);
 
@@ -91,8 +93,23 @@ void	CL_Q2NDrawBeams (void);
 int		CL_Q2NLightLevel (const float eyes[3]);
 qboolean	CL_Q2NBlend (float blend[4]);	// the screen's color
 
+/*
+cl_q2film.c.  While one shows, the server, the client and their time stand still.
+*/
+void	CL_FilmInit (void);
+void	CL_FilmStart (const char *names, const char *then);	// "one.cin+two.pcx", and a command for when they've been seen
+void	CL_FilmStop (void);					// without that
+qboolean	CL_FilmShowing (void);
+qboolean	CL_FilmKey (void);				// one was pressed: true if it's the film's
+void	CL_FilmFrame (void);
+void	CL_FilmDraw (void);
+
 #else
 
+#define	CL_FilmStop()
+#define	CL_FilmShowing()	false
+#define	CL_FilmKey()		false
+#define	CL_FilmFrame()
 #define	q2n_active			false
 #define	Q2N_Wanted()		false
 #define	Q2N_MapEntities()	NULL
@@ -107,6 +124,8 @@ qboolean	CL_Q2NBlend (float blend[4]);	// the screen's color
 #define	Q2N_ReadSave(f, problem, size)	(snprintf (problem, size, "Quake II's campaign needs glquake"), (const char *)NULL)
 #define	Q2N_TakeSave()
 #define	Q2N_DropSave()
+#define	Q2N_IsCampaign(name)	false
+#define	Q2N_Alone(name)		true
 #define	Q2N_Init()
 #define	Q2N_Describe()
 

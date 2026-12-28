@@ -120,7 +120,7 @@ SW_SRCS := $(COMMON_SRCS) \
 
 # OpenGL renderer
 GL_SRCS := $(COMMON_SRCS) \
-	cl_q2native.c cl_quake2.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
+	cl_q2film.c cl_q2native.c cl_quake2.c q2_film.c standin.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
 	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c \
 	gl_shader.c gl_enhance.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
 
@@ -211,6 +211,8 @@ check: | $(BUILDDIR)/tests
 	$(BUILDDIR)/tests/q2_pmove$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_art$(EXE) tests/q2_art.c q2_art.c -lm
 	$(BUILDDIR)/tests/q2_art$(EXE)
+	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_film$(EXE) tests/q2_film.c q2_film.c
+	$(BUILDDIR)/tests/q2_film$(EXE)
 
 # Given Quake II and III maps' files, build/tests/collide checks those instead
 COLLIDE_CHECK = -pthread -o $(BUILDDIR)/tests/collide$(EXE) tests/collide.c collide.c collide_map.c collide_patch.c -lm

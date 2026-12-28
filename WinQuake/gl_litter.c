@@ -334,7 +334,8 @@ static qboolean Ready (void)
 	if (!LoadNail ("progs/spike.mdl", &pieces[LIT_NAIL], atlas, 0)
 		|| !LoadNail ("progs/s_spike.mdl", &pieces[LIT_SUPERNAIL], atlas, 24))
 	{
-		Con_Printf ("No litter: the nails' models won't load\n");
+		if (!com_quake2alone)
+			Con_Printf ("No litter: the nails' models won't load\n");
 		return false;
 	}
 	MakeShell (&pieces[LIT_SHELL], atlas, 48);

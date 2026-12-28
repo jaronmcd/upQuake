@@ -13,7 +13,9 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `map e1m1` | Start a new game on the named map. |
 | `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. For a Quake II map, also list what it holds and what is left out. |
 | `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Campaign levels play with [Quake II's own game](#quake-iis-campaign), enemies and all. |
-| `map q2:base1` | Start Quake II's campaign. |
+| `campaign` / `campaign 2` | Start Quake II's campaign with its opening film (`glquake` only), at the current skill or one from 0 to 3. |
+| `map q2:base1` | Start the campaign without the film. |
+| `film ntro` | Show one of Quake II's films. `film` alone passes over the one that's on, as any key does. |
 | `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` plays Quake II everywhere. See [Quake II's gameplay](#quake-iis-gameplay). |
 | `gameplay_info` | Say which gameplay the current map is using and, for Quake II's, what you carry. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
@@ -25,7 +27,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `botmatch 4 dm4 spectate` | Watch the same match. |
 | `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
 | `spectate 0` | Rejoin the match with the normal spawn loadout. |
-| `cd info` / `cd play 2` | Check which music tracks are available or play track 2. Use `cd stop` to stop playback. |
+| `cd info` / `cd play 2` | Check which music tracks are available or play track 2. On a Quake II map these are Quake II's tracks. Use `cd stop` to stop playback. |
 
 In free camera, press **F8** to arm or disarm. Armed shots can kill bots and change the score. Fire shoots, the wheel cycles weapons, and the usual weapon keys select them directly. F7 flies to another player. F6 or Jump changes camera and disarms. Once disarmed, release Fire and press it again to rejoin. During training, F8 still marks issues and the armed camera is unavailable.
 
@@ -329,6 +331,7 @@ to find the separate yaw and pitch sensitivity and dead-zone settings.
 | `-basedir <folder>` | The folder that holds `id1` or `rerelease`. |
 | `-game <folder>` | A mod's folder inside it. |
 | `-userdir <folder>` | Where settings, saves and everything else upQuake writes go. |
+| `-rules quake2` | Play [Quake II by itself](#without-quake), in `glquake`. |
 | `-quake2dir <folder>` / `-quake3dir <folder>` | The folders that hold `baseq2` and `baseq3`. Without these, upQuake uses the ones added in the launcher, then looks beside Quake. |
 | `-launcher` | Open the launcher even when Quake is found. |
 
@@ -390,9 +393,13 @@ Not there yet:
 
 ## Quake II's campaign
 
-`map q2:base1` starts it, in `glquake`. Quake II's own game code runs the
-level: enemies, weapons, items, objectives, secrets and level changes. The
-weapon and item keys are those above.
+In `glquake`, choose **Single Player > Quake II** and a skill, or type
+`campaign`. Quake II's own game code runs the levels: enemies, weapons, items,
+objectives, secrets and level changes. The weapon and item keys are those above.
+
+Its films play at the start, between units and at the end. Press any key to
+skip one. Music comes from `track02.ogg` to `track21.ogg` in a `music` folder:
+the one the 2023 rerelease installs is found by itself.
 
 | Key | What it does |
 | --- | --- |
@@ -414,12 +421,26 @@ With `gameplay quake`, more than one player, or `q2game` missing from beside
 
 Not there yet:
 
-- Films between units, the end sequence and music.
 - Demos, cooperative play and the software renderer.
-- Shells of light around powered-up players and enemies. They're tinted instead.
-- Playing without Quake's own files. upQuake still needs `id1`.
-- Anyone having finished it. Every level loads, plays and saves in tests, but
-  the campaign hasn't been played through.
+- A playthrough from start to finish. In tests every level plays and saves, and
+  every way out of every level leads where it should, but nobody has played the
+  whole campaign.
+
+### Without Quake
+
+Quake II's campaign needs none of Quake's files. Point `-basedir` at the folder
+that holds `baseq2`, or choose Quake II in the launcher.
+
+```sh
+./glquake -basedir "/path/to/Quake II"
+```
+
+With both games installed, `-rules quake2` starts Quake II by itself. Its
+settings and saves are kept apart, in `quake2/baseq2` in
+[your own folder](../README.md#settings-and-saves). To load a campaign save made
+with Quake there too, copy the `.sav` file across.
+
+Arenas, bots and playing with others still need Quake beside it.
 
 ## Quake II's gameplay on Quake maps
 

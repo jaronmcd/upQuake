@@ -23,12 +23,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #include "quakedef.h"
 #include "gameplay.h"
+#include "q2native.h"
 #include "sv_bots.h"
 
 void (*vid_menudrawfn)(void);
 void (*vid_menukeyfn)(int key);
 
-enum {m_none, m_main, m_singleplayer, m_load, m_save, m_multiplayer, m_setup, m_net, m_options, m_video, m_keys, m_help, m_quit, m_serialconfig, m_modemconfig, m_lanconfig, m_gameoptions, m_search, m_slist, m_enhanced, m_training, m_controller} m_state;
+enum {m_none, m_main, m_quake2, m_singleplayer, m_load, m_save, m_multiplayer, m_setup, m_net, m_options, m_video, m_keys, m_help, m_quit, m_serialconfig, m_modemconfig, m_lanconfig, m_gameoptions, m_search, m_slist, m_enhanced, m_training, m_controller} m_state;
 
 void M_Menu_Main_f (void);
 	void M_Menu_SinglePlayer_f (void);
@@ -292,10 +293,118 @@ void M_Menu_Main_f (void)
 }
 
 
+#ifdef GLQUAKE
+/*
+Quake II's own, in its pictures, where there's no Quake.  And what to begin
+its campaign with, which Quake's Single Player menu leads to as well
+*/
+static const char	*const q2main[] = {"game", "options", "quit"};
+#define	Q2MAIN_ITEMS	3
+#define	Q2MAIN_X		110
+
+static void M_Quake2Main_Draw (void)
+{
+	int		i, left = ((int)vid.width - 320) >> 1;
+
+	CL_Q2Picture (left + 40, 14, "m_main_plaque");
+	CL_Q2Picture (left + 41, 184, "m_main_logo");
+	for (i=0 ; i<Q2MAIN_ITEMS ; i++)
+		CL_Q2Picture (left + Q2MAIN_X, 27 + i*40, va ("m_main_%s%s", q2main[i], i == m_main_cursor ? "_sel" : ""));
+	CL_Q2Picture (left + Q2MAIN_X - 25, 25 + m_main_cursor*40, va ("m_cursor%i", (int)(realtime * 10) % 15));
+}
+
+static const char	*const q2levels[] = {"Easy", "Medium", "Hard", "Nightmare"};
+#define	Q2LEVELS		4
+#define	QUAKE2_ITEMS	(com_quake2alone ? Q2LEVELS + 2 : Q2LEVELS)		// Quake's menu has the other two itself
+static int	m_quake2_cursor = 1;
+
+void M_Menu_Quake2_f (void)
+{
+	key_dest = key_menu;
+	m_state = m_quake2;
+	m_entersound = true;
+}
+
+static void M_Quake2_Draw (void)
+{
+	int		i;
+
+	CL_Q2Picture ((int)(vid.width - 275) / 2, 4, "m_banner_game");
+	M_PrintWhite (104, 48, "New campaign");
+	for (i=0 ; i<Q2LEVELS ; i++)
+		M_Print (120, 62 + i*10, (char *)q2levels[i]);
+	if (com_quake2alone)
+	{
+		M_PrintWhite (104, 112, "Load game");
+		M_PrintWhite (104, 126, "Save game");
+	}
+	M_DrawCharacter (m_quake2_cursor < Q2LEVELS ? 106 : 90, m_quake2_cursor < Q2LEVELS ? 62 + m_quake2_cursor*10
+		: 112 + (m_quake2_cursor - Q2LEVELS)*14, 12+((int)(realtime*4)&1));
+}
+
+static void M_Quake2_Key (int key)
+{
+	switch (key)
+	{
+	case K_ESCAPE:
+		if (com_quake2alone)
+			M_Menu_Main_f ();
+		else
+			M_Menu_SinglePlayer_f ();
+		break;
+
+	case K_DOWNARROW:
+		S_LocalSound ("misc/menu1.wav");
+		m_quake2_cursor = (m_quake2_cursor + 1) % QUAKE2_ITEMS;
+		break;
+
+	case K_UPARROW:
+		S_LocalSound ("misc/menu1.wav");
+		m_quake2_cursor = (m_quake2_cursor + QUAKE2_ITEMS - 1) % QUAKE2_ITEMS;
+		break;
+
+	case K_ENTER:
+		m_entersound = true;
+		if (m_quake2_cursor == Q2LEVELS)
+			M_Menu_Load_f ();
+		else if (m_quake2_cursor == Q2LEVELS + 1)
+			M_Menu_Save_f ();
+		else
+		{
+			if (sv.active && !SCR_ModalMessage ("Are you sure you want to\nstart a new game?\n"))
+				break;
+			Cbuf_AddText (va ("campaign %i\n", m_quake2_cursor));
+		}
+		break;
+	}
+}
+
+// Where nothing's been begun by the time the configs and the command line have been read
+static void M_First_f (void)
+{
+	if (!sv.active && cls.state == ca_disconnected && !CL_FilmShowing ())
+		M_Menu_Main_f ();
+}
+#endif
+
+#ifdef GLQUAKE
+#define	NUM_MAIN	(com_quake2alone ? Q2MAIN_ITEMS : MAIN_ITEMS)
+#else
+#define	NUM_MAIN	MAIN_ITEMS
+#endif
+
 void M_Main_Draw (void)
 {
 	int		f;
 	qpic_t	*p;
+
+#ifdef GLQUAKE
+	if (com_quake2alone)
+	{
+		M_Quake2Main_Draw ();
+		return;
+	}
+#endif
 
 	M_DrawTransPic (16, 4, Draw_CachePic ("gfx/qplaque.lmp") );
 	p = Draw_CachePic ("gfx/ttl_main.lmp");
@@ -322,19 +431,31 @@ void M_Main_Key (int key)
 
 	case K_DOWNARROW:
 		S_LocalSound ("misc/menu1.wav");
-		if (++m_main_cursor >= MAIN_ITEMS)
+		if (++m_main_cursor >= NUM_MAIN)
 			m_main_cursor = 0;
 		break;
 
 	case K_UPARROW:
 		S_LocalSound ("misc/menu1.wav");
 		if (--m_main_cursor < 0)
-			m_main_cursor = MAIN_ITEMS - 1;
+			m_main_cursor = NUM_MAIN - 1;
 		break;
 
 	case K_ENTER:
 		m_entersound = true;
 
+#ifdef GLQUAKE
+		if (com_quake2alone)
+		{
+			if (!m_main_cursor)
+				M_Menu_Quake2_f ();
+			else if (m_main_cursor == 1)
+				M_Menu_Options_f ();
+			else
+				M_Menu_Quit_f ();
+			break;
+		}
+#endif
 		switch (m_main_cursor)
 		{
 		case 0:
@@ -381,7 +502,15 @@ static int	numpacks;
 #else
 #define	HAVE_GAMEPLAY	0
 #endif
-#define	GAMEPLAY_ROW	numpacks
+#define	GAMEPLAY_ROW	(numpacks + (havecampaign ? 1 : 0))
+
+// Quake II's campaign, if it's here, comes after the packs
+#ifdef GLQUAKE
+static qboolean	havecampaign;
+#else
+#define	havecampaign	false
+#endif
+#define	CAMPAIGN_ROW	numpacks
 
 static char *M_GameplayTitle (void)
 {
@@ -449,12 +578,23 @@ static void M_FoundPack (const char *name, void *context)
 
 void M_Menu_SinglePlayer_f (void)
 {
+#ifdef GLQUAKE
+	if (com_quake2alone)
+	{	// Quake's, and there's none
+		M_Menu_Quake2_f ();
+		return;
+	}
+#endif
 	key_dest = key_menu;
 	m_state = m_singleplayer;
 	m_entersound = true;
 
 	numpacks = 0;
 	COM_ListGameFolders (M_FoundPack, NULL);
+#ifdef GLQUAKE
+	Host_FindGames ();
+	havecampaign = Q2N_IsCampaign ("q2:base1");
+#endif
 	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS + GAMEPLAY_ROW + HAVE_GAMEPLAY)
 		m_singleplayer_cursor = 0;
 }
@@ -472,6 +612,8 @@ void M_SinglePlayer_Draw (void)
 
 	for (i=0 ; i<numpacks ; i++)
 		M_Print (74, PACKS_Y + i*10, (char *)M_PackTitle (packs[i]));
+	if (havecampaign)
+		M_Print (74, PACKS_Y + CAMPAIGN_ROW*10, "Quake II");
 
 	if (HAVE_GAMEPLAY)
 	{
@@ -527,6 +669,13 @@ void M_SinglePlayer_Key (int key)
 			Cvar_Set ("gameplay", (char *)Gameplay_Next (gameplay.string, 1));
 			break;
 		}
+#ifdef GLQUAKE
+		if (havecampaign && m_singleplayer_cursor == SINGLEPLAYER_ITEMS + CAMPAIGN_ROW)
+		{
+			M_Menu_Quake2_f ();
+			break;
+		}
+#endif
 		if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
 		{
 			if (sv.active)
@@ -735,6 +884,13 @@ int	m_multiplayer_cursor;
 
 void M_Menu_MultiPlayer_f (void)
 {
+#ifdef GLQUAKE
+	if (com_quake2alone)
+	{	// Quake's, and there's none
+		M_Menu_Quake2_f ();
+		return;
+	}
+#endif
 	key_dest = key_menu;
 	m_state = m_multiplayer;
 	m_entersound = true;
@@ -4507,6 +4663,10 @@ void M_Init (void)
 {
 	Cmd_AddCommand ("togglemenu", M_ToggleMenu_f);
 
+#ifdef GLQUAKE
+	Cmd_AddCommand ("menu_first", M_First_f);
+	Cmd_AddCommand ("menu_campaign", M_Menu_Quake2_f);
+#endif
 	Cmd_AddCommand ("menu_main", M_Menu_Main_f);
 	Cmd_AddCommand ("menu_singleplayer", M_Menu_SinglePlayer_f);
 	Cmd_AddCommand ("menu_load", M_Menu_Load_f);
@@ -4558,6 +4718,12 @@ void M_Draw (void)
 
 	case m_main:
 		M_Main_Draw ();
+		break;
+
+	case m_quake2:
+#ifdef GLQUAKE
+		M_Quake2_Draw ();
+#endif
 		break;
 
 	case m_singleplayer:
@@ -4683,6 +4849,12 @@ void M_Keydown (int key, qboolean controller)
 
 	case m_main:
 		M_Main_Key (key);
+		return;
+
+	case m_quake2:
+#ifdef GLQUAKE
+		M_Quake2_Key (key);
+#endif
 		return;
 
 	case m_singleplayer:

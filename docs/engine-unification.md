@@ -218,9 +218,29 @@ sanitizer build. [Tests](../WinQuake/tests/native_smoke.py)
 cover a fight, a level change and revisit, death, restart, refused saves, and
 playing and saving briefly on all 39 levels.
 
-Still to do: starting with `baseq2` alone, films, music, powerup shells, a check
-of the packages on Windows and macOS, and completing the campaign. Per-map issues
-can be recorded only once it's played through.
+**Second part done:** [films](../WinQuake/q2_film.c), music, powerup shells and
+the ending play. `glquake` starts from `baseq2` alone, making
+[stand-ins](../WinQuake/standin.c) for what the engine wants of Quake's: menu
+pictures from Quake II's own, and game code that does nothing.
+
+`native_smoke.py --walk` goes through every way out of every level: it stands
+the player at each exit and lets the game change level, with the films, unit
+changes and revisits. All work. Only `boss1` to `boss2` is changed by command,
+as both bosses have to die first.
+
+[A second test](../WinQuake/tests/quake2_alone_smoke.py) starts from a small
+generated `baseq2`, with no Quake there. The
+[package check](../.github/check-package-gameplay.py) runs it, so the next
+package builds will test this on Linux, Windows and macOS. It has passed only on
+Linux so far.
+
+Still to do: those package runs, and a person playing the campaign through.
+
+| Level | Outstanding issue |
+| --- | --- |
+| All | Fights, puzzles and keys haven't been played in full. Tests move the player to each exit |
+| `boss1` | Its exit hasn't been opened by killing both bosses |
+| `boss2` | The ending has been reached by its button, not by killing the Makron |
 
 **Pass when** a packaged build runs from `baseq2` alone, loads a compatible
 save from another build, handles unit transitions and revisits, and completes

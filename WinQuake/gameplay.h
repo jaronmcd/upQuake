@@ -51,6 +51,7 @@ const char	*Gameplay_Next (const char *now, int dir);	// for the menus
 #define	Q2_PLAIN		"q2:="				// before a model's or a sound's: as its own game has it
 void	*Quake2_LoadModel (const char *name);		// as an .mdl; free() it
 void	*Quake2_LoadFile (const char *name, int *length);	// free() it
+FILE	*Quake2_OpenFile (const char *name, int *length);	// as a stream, named without "q2:"
 byte	*Quake2_LoadPicture (const char *name, int *width, int *height);	// free() it
 const byte	*Quake2_Colors (void);				// 768 bytes; NULL if they can't be had
 qboolean	Quake2_SoundLoops (const char *name);

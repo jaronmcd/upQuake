@@ -106,7 +106,8 @@ typedef struct entity_s
 #define	Q2DRAW_NATIVE		1		// its frames blend as q2from and q2back say
 #define	Q2DRAW_FULLBRIGHT	2
 #define	Q2DRAW_GLOW			4		// as the pickups do
-#define	Q2DRAW_RED			8		// the colors of what's around it
+#define	Q2DRAW_SHELL		64		// only what's around it is drawn
+#define	Q2DRAW_RED			8		// a shell of light around it: these together are its color
 #define	Q2DRAW_GREEN		16
 #define	Q2DRAW_BLUE			32
 
