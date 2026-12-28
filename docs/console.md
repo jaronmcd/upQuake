@@ -11,6 +11,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | --- | --- |
 | `sv_aim 1` | Disable auto-aim (default). Use `sv_aim 0.93` for classic aim assistance. The server controls this setting. |
 | `map e1m1` | Start a new game on the named map. |
+| `mapinfo q2dm1` | Show a map's format and whether upQuake can play it. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `save mysave` / `load mysave` | Save or load a single-player game. |
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |

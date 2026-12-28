@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -314,6 +315,18 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 		break;
 	
 	default:
+		{
+			mapinfo_t	info;
+
+			if (Map_InspectMemory (buf, com_filesize, &info) != MAP_PLAYABLE)
+			{
+				mod->needload = NL_NEEDS_LOADED;		// not loaded, so ask again next time
+				if (crash)
+					Host_Error ("%s is no map or model upQuake can load", mod->name);
+				Con_Printf ("%s is no map or model upQuake can load\n", mod->name);
+				return NULL;
+			}
+		}
 		Mod_LoadBrushModel (mod, buf);
 		break;
 	}
@@ -347,6 +360,7 @@ model_t *Mod_ForName (char *name, qboolean crash)
 */
 
 byte	*mod_base;
+static int	mod_lightlen, mod_vislen;	// what the map being loaded has of each
 static int	mod_bspversion;		// BSPVERSION, BSP2VERSION or BSP2VERSION_2PSB, as it's loaded
 
 
@@ -545,6 +559,7 @@ Mod_LoadLighting
 */
 void Mod_LoadLighting (lump_t *l)
 {
+	mod_lightlen = l->filelen;
 	if (!l->filelen)
 	{
 		loadmodel->lightdata = NULL;
@@ -562,6 +577,7 @@ Mod_LoadVisibility
 */
 void Mod_LoadVisibility (lump_t *l)
 {
+	mod_vislen = l->filelen;
 	if (!l->filelen)
 	{
 		loadmodel->visdata = NULL;
@@ -892,8 +908,8 @@ void Mod_LoadFaces (lump_t *l)
 	// lighting info
 
 		memcpy (out->styles, styles, MAXLIGHTMAPS);
-		if (i == -1)
-			out->samples = NULL;
+		if (i < 0 || i >= mod_lightlen)
+			out->samples = NULL;	// unlit, or its light isn't in the map
 		else
 			out->samples = loadmodel->lightdata + i;
 		
@@ -1100,8 +1116,8 @@ void Mod_LoadLeafs (lump_t *l)
 		out->firstmarksurface = loadmodel->marksurfaces + first;
 		out->nummarksurfaces = num;
 		
-		if (p == -1)
-			out->compressed_vis = NULL;
+		if (p < 0 || p >= mod_vislen)
+			out->compressed_vis = NULL;	// sees everything
 		else
 			out->compressed_vis = loadmodel->visdata + p;
 		out->efrags = NULL;
@@ -1357,9 +1373,7 @@ void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	
 	header = (dheader_t *)buffer;
 
-	i = LittleLong (header->version);
-	if (i != BSPVERSION && i != BSP2VERSION && i != BSP2VERSION_2PSB)
-		Sys_Error ("Mod_LoadBrushModel: %s has wrong version number (%i should be %i or BSP2)", mod->name, i, BSPVERSION);
+	i = LittleLong (header->version);	// one of Quake's: Mod_LoadModel has checked
 	mod_bspversion = i;
 	mod->bspversion = i;
 

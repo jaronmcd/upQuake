@@ -568,48 +568,35 @@ void *BotSV_LoadFile (const char *path, int *length)
 	return buf;
 }
 
+// The entity text of a map the bots can play: 0 for any other, or for none.
 int BotSV_MapEntityRange (const void *data, int length, int *offset, int *size)
 {
-	dheader_t	header;
-	int		i, version, start, count;
+	mapinfo_t	info;
 
-	if (length < (int)sizeof(header))
+	if (length < 0 || Map_InspectMemory (data, length, &info) != MAP_PLAYABLE)
 		return false;
-	memcpy (&header, data, sizeof(header));
-	version = LittleLong (header.version);
-	if (version != BSPVERSION && version != BSP2VERSION && version != BSP2VERSION_2PSB)
-		return false;
-	for (i = 0 ; i < HEADER_LUMPS ; i++)
-	{
-		start = LittleLong (header.lumps[i].fileofs);
-		count = LittleLong (header.lumps[i].filelen);
-		if (start < 0 || start > length || count < 0 || count > length - start
-			|| (count && start < (int)sizeof(header)))
-			return false;
-	}
-	*offset = LittleLong (header.lumps[LUMP_ENTITIES].fileofs);
-	*size = LittleLong (header.lumps[LUMP_ENTITIES].filelen);
+	*offset = info.entityofs;
+	*size = info.entitylen;
 	return *size > 0;
 }
 
 char *BotSV_LoadMapEntities (const char *path)
 {
 	FILE		*file;
-	dheader_t	header;
-	int		length, offset, size;
+	mapinfo_t	info;
+	int			length;
 	char		*entities = NULL;
 
 	length = COM_FOpenFile ((char *)path, &file);
 	if (!file)
 		return NULL;
 	// Relative seek also works when the BSP starts inside a PAK.
-	if (length >= (int)sizeof(header) && fread (&header, sizeof(header), 1, file) == 1
-		&& BotSV_MapEntityRange (&header, length, &offset, &size)
-		&& fseek (file, offset - (long)sizeof(header), SEEK_CUR) == 0)
+	if (length >= 0 && Map_InspectStream (file, length, &info) == MAP_PLAYABLE && info.entitylen
+		&& fseek (file, (long)info.entityofs, SEEK_CUR) == 0)
 	{
-		entities = malloc ((size_t)size + 1);
-		if (entities && fread (entities, 1, size, file) == (size_t)size)
-			entities[size] = 0;
+		entities = malloc ((size_t)info.entitylen + 1);
+		if (entities && fread (entities, 1, info.entitylen, file) == info.entitylen)
+			entities[info.entitylen] = 0;
 		else
 		{
 			free (entities);

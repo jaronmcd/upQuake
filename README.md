@@ -113,6 +113,14 @@ Run from the repository root. On Windows use `python` and your Windows game
 path. To test a download, add `--build-dir` with the extracted folder's path.
 The suite opens a window on macOS and Windows and runs headlessly on Linux.
 
+Run `make -C WinQuake check` for the map format tests, which need no game
+data or SDL. With Quake data, check that both engines refuse maps they can't
+play without ending the current game.
+
+```sh
+python3 WinQuake/tests/map_rejection_smoke.py --data "/path/to/Quake"
+```
+
 On Linux, after building `glquake`, run the lighting checks with registered
 Quake data. They test panel timing and bounce color, check animated lights
 in E2M1 and render above and below the water in DM3.

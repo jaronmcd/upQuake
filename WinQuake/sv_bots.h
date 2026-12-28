@@ -137,7 +137,7 @@ void		BotSV_CvarSet (const char *name, const char *value);
 void		BotSV_InsertCommands (const char *text);	// run before anything else waiting
 void		BotSV_SetMaxClients (int n);	// only with no server running
 void		*BotSV_LoadFile (const char *path, int *length);	// from the game's search path; free() it
-int		BotSV_MapEntityRange (const void *header, int length, int *offset, int *size);
+int		BotSV_MapEntityRange (const void *map, int length, int *offset, int *size);
 char		*BotSV_LoadMapEntities (const char *path);	// NUL-terminated BSP entity lump; free() it
 void		*BotSV_LoadRereleaseFile (const char *path, int *length);	// from the rerelease installed beside the game; free() it
 void		BotSV_ListFiles (const char *prefix, const char *suffix, void (*found) (const char *name, void *context), void *context);
@@ -180,6 +180,7 @@ void		Bot_MapSpawned (void);				// a new map is running
 void		Bot_MapEnding (int transition);		// before the world goes; transition keeps the bots for the next
 void		Bot_ServerStopped (void);
 void		Bot_MapCommand (void);				// a map or saved game is starting by command, not by the game, and the last server is gone
+void		Bot_MapRejected (void);			// that map can't be played, so whatever is running goes on
 void		Bot_Command (int argc, const char **argv);
 int			Bot_MapHasDeathmatchStart (const char *map, char *title, int titlesize);	// title is optional
 

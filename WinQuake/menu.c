@@ -2,7 +2,8 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
-2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19, 2026-12-20.
+2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19, 2026-12-20,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -3850,8 +3851,10 @@ back here, as the levels are that game's
 */
 static void M_GameOptions_Start (void)
 {
-	static char	nostart[32];	// drawn for a while, so kept
+	static char	nostart[32], format[32];	// drawn for a while, so kept
 	char		*map;
+	mapinfo_t	info;
+	mapstatus_t	status;
 
 	if (M_OtherGameFolder ())
 	{
@@ -3862,6 +3865,19 @@ static void M_GameOptions_Start (void)
 	if (!map)
 	{
 		M_GameOptionsMessage ("", " No level in this game", " has a deathmatch start", "");
+		return;
+	}
+	status = Host_InspectMap (map, &info);
+	if (status != MAP_PLAYABLE)
+	{
+		snprintf (nostart, sizeof(nostart), " %s", map);
+		if (status == MAP_UNSUPPORTED)
+			snprintf (format, sizeof(format), " is a %s", Map_FormatName (info.format));
+		M_GameOptionsMessage (nostart,
+			status == MAP_UNSUPPORTED ? format : status == MAP_MISSING ? " isn't in this game:" :
+				status == MAP_MALFORMED ? " is damaged or cut short:" : " is in no known format:",
+			status == MAP_UNSUPPORTED ? " map, not playable yet:" : " choose another level",
+			status == MAP_UNSUPPORTED ? " choose another level" : "");
 		return;
 	}
 	if (!M_IsCTF () && startbots && !Bot_MapHasDeathmatchStart (map, NULL, 0))

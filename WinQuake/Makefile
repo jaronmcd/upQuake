@@ -11,6 +11,7 @@
 #   make glquake      just the OpenGL renderer
 #   make quake        just the software renderer
 #   make DEBUG=1      unoptimized build with full debug info
+#   make check        tests that need no game data
 #   make clean
 #
 # Run with the directory that holds id1/ (any capitalization):
@@ -94,7 +95,7 @@ BOT_SRCS     := $(wildcard bots/*.cpp bots/core/*.cpp)
 COMMON_SRCS := \
 	cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
 	cmd.c common.c console.c cputime.c crc.c cvar.c \
-	host.c host_cmd.c keys.c liquid.c menu.c mathlib.c \
+	host.c host_cmd.c keys.c liquid.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
 	pr_cmds.c pr_edict.c pr_exec.c rerelease.c \
 	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_user.c sv_botglue.c sv_spectate.c \
@@ -125,7 +126,7 @@ GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/
 JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
 BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 
-.PHONY: all quake glquake clean
+.PHONY: all quake glquake check clean
 
 all: glquake quake
 
@@ -161,6 +162,17 @@ $(BUILDDIR)/bots/%.o: bots/%.cpp
 $(BUILDDIR)/bots/core/CoreWindows.o: BOT_PCH :=
 
 $(BUILDDIR)/sw $(BUILDDIR)/gl:
+	mkdir -p $@
+
+# Generated fixtures, with no game data, SDL or renderer. CI adds sanitizers
+# through CHECK_FLAGS.
+CHECK_FLAGS ?=
+
+check: | $(BUILDDIR)/tests
+	$(CC) -std=gnu99 -Wall -Wextra -Wno-missing-field-initializers -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/mapinspect$(EXE) tests/mapinspect.c mapinspect.c
+	$(BUILDDIR)/tests/mapinspect$(EXE)
+
+$(BUILDDIR)/tests:
 	mkdir -p $@
 
 clean:

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-16.
+2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -387,6 +387,88 @@ SERVER TRANSITIONS
 
 /*
 ======================
+Host_InspectMap
+
+What the map of that name is, from its header alone
+======================
+*/
+mapstatus_t Host_InspectMap (const char *name, mapinfo_t *info)
+{
+	char		path[MAX_QPATH];
+	FILE		*file;
+	int			length;
+	mapstatus_t	status;
+
+	memset (info, 0, sizeof(*info));
+	if (!*name || snprintf (path, sizeof(path), "maps/%s.bsp", name) >= (int)sizeof(path))
+		return MAP_MISSING;
+	length = COM_FOpenFile (path, &file);
+	if (!file)
+		return MAP_MISSING;
+	status = Map_InspectStream (file, length < 0 ? 0 : length, info);
+	fclose (file);
+	if (status == MAP_PLAYABLE && !info->entitylen)
+		return MAP_MALFORMED;		// a brush model can do without entities, a level can't
+	return status;
+}
+
+/*
+======================
+Host_MapReady
+
+Whether a map can be played, saying why if not.  Asked before anything of
+the game that's running is given up for it.
+======================
+*/
+static qboolean Host_MapReady (const char *name)
+{
+	mapinfo_t	info;
+
+	switch (Host_InspectMap (name, &info))
+	{
+	case MAP_PLAYABLE:
+		return true;
+	case MAP_UNSUPPORTED:
+		Con_Printf ("%s is a %s map, which upQuake can't play yet\n", name, Map_FormatName (info.format));
+		break;
+	case MAP_UNRECOGNIZED:
+		Con_Printf ("%s isn't in a map format upQuake knows\n", name);
+		break;
+	case MAP_MALFORMED:
+		Con_Printf ("%s is damaged or incomplete\n", name);
+		break;
+	case MAP_MISSING:
+		Con_Printf ("Couldn't find a map named \"%s\"\n", name);
+		break;
+	}
+	SCR_EndLoadingPlaque ();	// the menu puts it up before it asks
+	return false;
+}
+
+/*
+======================
+Host_MapInfo_f
+
+mapinfo <map>: its format, and whether it can be played
+======================
+*/
+void Host_MapInfo_f (void)
+{
+	static const char	*says[] = {"playable", "unsupported", "unrecognized", "malformed", "missing"};
+	mapinfo_t			info;
+	mapstatus_t			status;
+
+	if (Cmd_Argc () != 2)
+	{
+		Con_Printf ("mapinfo <map> : what format a map is in\n");
+		return;
+	}
+	status = Host_InspectMap (Cmd_Argv (1), &info);
+	Con_Printf ("%s: %s, %s\n", Cmd_Argv (1), Map_FormatName (info.format), says[status]);
+}
+
+/*
+======================
 Host_Map_f
 
 handle a 
@@ -401,6 +483,11 @@ void Host_Map_f (void)
 
 	if (cmd_source != src_command)
 		return;
+	if (!Host_MapReady (Cmd_Argv(1)))
+	{
+		Bot_MapRejected ();
+		return;
+	}
 
 	cls.demonum = -1;		// stop demo loop in case this fails
 
@@ -492,6 +579,11 @@ void Host_Changelevel_f (void)
 		Con_Printf ("Only the server may changelevel\n");
 		return;
 	}
+	if (!Host_MapReady (Cmd_Argv(1)))
+	{
+		svs.changelevel_issued = false;		// QuakeC may ask again, or for another
+		return;
+	}
 	SV_SaveSpawnparms ();
 	strcpy (level, Cmd_Argv(1));
 	SV_SpawnServer (level);
@@ -519,6 +611,8 @@ void Host_Restart_f (void)
 		return;
 	strcpy (mapname, sv.name);	// must copy out, because it gets cleared
 								// in sv_spawnserver
+	if (!Host_MapReady (mapname))
+		return;
 #ifdef QUAKE2
 	strcpy(startspot, sv.startspot);
 	SV_SpawnServer (mapname, startspot);
@@ -742,8 +836,6 @@ void Host_Loadgame_f (void)
 		return;
 	}
 
-	cls.demonum = -1;		// stop demo loop in case this fails
-
 	sprintf (name, "%s/%s", com_gamedir, Cmd_Argv(1));
 	COM_DefaultExtension (name, ".sav");
 	
@@ -771,6 +863,15 @@ void Host_Loadgame_f (void)
 		fscanf (f, "%f\n", &spawn_parms[i]);
 // this silliness is so we can load 1.06 save files, which have float skill values
 	fscanf (f, "%f\n", &tfloat);
+	mapname[0] = 0;
+	fscanf (f, "%63s\n",mapname);
+	fscanf (f, "%f\n",&time);
+	if (!Host_MapReady (mapname))
+	{
+		fclose (f);
+		return;
+	}
+	cls.demonum = -1;		// stop demo loop in case this fails
 	current_skill = (int)(tfloat + 0.1);
 	Cvar_SetValue ("skill", (float)current_skill);
 
@@ -779,9 +880,6 @@ void Host_Loadgame_f (void)
 	Cvar_SetValue ("coop", 0);
 	Cvar_SetValue ("teamplay", 0);
 #endif
-
-	fscanf (f, "%s\n",mapname);
-	fscanf (f, "%f\n",&time);
 
 	CL_Disconnect_f ();
 	Bot_MapCommand ();		// a saved game ends a botmatch, as a map started by command does
@@ -793,6 +891,7 @@ void Host_Loadgame_f (void)
 #endif
 	if (!sv.active)
 	{
+		fclose (f);
 		Con_Printf ("Couldn't load map\n");
 		return;
 	}
@@ -2149,6 +2248,7 @@ void Host_InitCommands (void)
 	Cmd_AddCommand ("notarget", Host_Notarget_f);
 	Cmd_AddCommand ("fly", Host_Fly_f);
 	Cmd_AddCommand ("map", Host_Map_f);
+	Cmd_AddCommand ("mapinfo", Host_MapInfo_f);
 	Cmd_AddCommand ("restart", Host_Restart_f);
 	Cmd_AddCommand ("changelevel", Host_Changelevel_f);
 #ifdef QUAKE2

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13.
+2026-12-09, 2026-12-13, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -257,6 +257,7 @@ extern cvar_t	r_enhanced;
 
 #include "input.h"
 #include "world.h"
+#include "mapinspect.h"
 #include "keys.h"
 #include "console.h"
 #include "view.h"
@@ -325,6 +326,7 @@ void Host_EndGame (char *message, ...);
 void Host_Frame (float time);
 void Host_Quit_f (void);
 void Host_WriteConfiguration (void);
+mapstatus_t Host_InspectMap (const char *name, mapinfo_t *info);	// maps/<name>.bsp, from the game's search path
 void Host_RestartIn (const char *folder, const char *then);	// the game started again in another folder
 void Host_ShutdownServer (qboolean crash);
 

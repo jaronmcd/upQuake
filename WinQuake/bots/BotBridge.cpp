@@ -2013,6 +2013,14 @@ extern "C" void Bot_MapCommand(void)
     StopTraining();
 }
 
+// A botmatch waiting for the map is over before it starts.
+extern "C" void Bot_MapRejected(void)
+{
+    if (!GMatch.bPendingMap) return;
+    GMatch.bPendingMap = false;
+    Bot_MapCommand();
+}
+
 // The level QuakeC changes to, or in training the one training goes to:
 // QuakeC can ask before the winning score has been seen, so it's seen here.
 extern "C" const char* Bot_LevelChange(const char* map)
