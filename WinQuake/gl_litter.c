@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-20 for underwater blast pressure.
+Modified 2026-12-20 for underwater blast pressure, 2026-12-27 for Quake II's guns.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -35,6 +35,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <SDL.h>
 #include "quakedef.h"
+#include "gameplay.h"
 
 cvar_t	r_nails = {"r_nails", "1", true};			// nails stay where they strike
 cvar_t	r_shells = {"r_shells", "1", true};			// the shotguns throw out their shells
@@ -1349,6 +1350,8 @@ static int ShellsFor (int i, entity_t *ent)
 {
 	aliashdr_t	*hdr;
 
+	if (i == CL_ViewBody () && CL_Q2Active ())
+		return 0;		// Quake II's guns throw none out
 	if (i == CL_ViewBody ())
 		return cl.stats[STAT_ACTIVEWEAPON] == IT_SHOTGUN ? 1 : cl.stats[STAT_ACTIVEWEAPON] == IT_SUPER_SHOTGUN ? 2 : 0;
 	if (!strcmp (ent->model->name, "progs/soldier.mdl"))

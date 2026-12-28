@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <SDL.h>
 #include "quakedef.h"
+#include "gameplay.h"
 
 entity_t	r_worldentity;
 
@@ -447,6 +448,8 @@ static qboolean R_AliasSnaps (entity_t *e, aliashdr_t *hdr, int frompose, int to
 	from = R_PoseFrame (hdr, frompose);
 	if (from < 0)
 		return true;
+	if (e == &cl.viewent && Q2_NAME (e->model->name))
+		return false;		// id's draws all of them between
 	if (e == &cl.viewent)
 		return (cl_entities[CL_ViewBody ()].effects & EF_MUZZLEFLASH)
 			|| !R_ViewWeaponBlends (e->model, hdr, from, to);
@@ -1111,6 +1114,20 @@ qboolean R_ModelCube (uintptr_t key, vec3_t p, float *cube)
 	return true;
 }
 
+// As id's ref_gl does it: a tenth more light and less, but never less than 0.8 of what there is
+static float Pulsed (float light, float by)
+{
+	return light + by < light * 0.8f ? light * 0.8f : light + by;
+}
+
+static void PulseLinear (float *light, int count)
+{
+	float	by = 0.2 * sin (cl.time * 7);		// 128 is all of it here
+
+	for ( ; count ; count--, light++)
+		*light = pow (Pulsed (pow (*light > 0 ? *light : 0, 1 / 2.2), by), 2.2);
+}
+
 void R_AliasLighting (entity_t *e, vec3_t enhlight)
 {
 	int			i, lnum;
@@ -1186,7 +1203,14 @@ void R_AliasLighting (entity_t *e, vec3_t enhlight)
 
 	shadedots = r_avertexnormal_dots[((int)(e->angles[1] * (SHADEDOT_QUANT / 360.0))) & (SHADEDOT_QUANT - 1)];
 	shadelight = shadelight / 200.0;
-	
+	if (!strncmp (clmodel->name, "q2:models/items/", 16) || !strncmp (clmodel->name, "q2:models/weapons/g_", 20))
+	{	// Quake II's pickups glow
+		shadelight = Pulsed (shadelight, 0.1 * sin (cl.time * 7));
+		PulseLinear (enhlight, 3);
+		if (r_modelcubed)
+			PulseLinear (r_modelcube, 18);
+	}
+
 	an = e->angles[1]/180*M_PI;
 	shadevector[0] = cos(-an);
 	shadevector[1] = sin(-an);

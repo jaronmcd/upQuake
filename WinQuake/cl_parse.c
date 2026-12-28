@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // cl_parse.c  -- parse a message received from the server
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 char *svc_strings[] =
 {
@@ -374,6 +376,9 @@ void CL_ParseServerInfo (void)
 // local state
 	cl_entities[0].model = cl.worldmodel = cl.model_precache[1];
 	
+#ifdef GLQUAKE
+	CL_Q2NewMap ();
+#endif
 	R_NewMap ();
 
 	Hunk_Check ();		// make sure nothing is hurt

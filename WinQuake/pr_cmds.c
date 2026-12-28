@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 #define	RETURN_EDICT(e) (((int *)pr_globals)[OFS_RETURN] = EDICT_TO_PROG(e))
 
@@ -278,7 +279,7 @@ void PF_bprint (void)
 	char		*s;
 
 	s = PF_VarString(0);
-	SV_BroadcastPrintf ("%s", s);
+	SV_BroadcastPrintf ("%s", SV_Q2Obituary (s));
 	Bot_Broadcast (s);		// a bot keeps score by the obituaries
 	if (cls.state == ca_dedicated)
 		Con_Printf ("%s", s);	// and a dedicated server's console shows them
@@ -624,7 +625,7 @@ void PF_sound (void)
 	if (channel < 0 || channel > 7)
 		Sys_Error ("SV_StartSound: channel = %i", channel);
 
-	SV_StartSound (entity, channel, sample, volume, attenuation);
+	SV_StartSound (entity, channel, SV_Q2Sound (entity, sample), volume, attenuation);
 }
 
 /*

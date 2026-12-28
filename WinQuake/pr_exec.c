@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-20.
+2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 
 /*
@@ -322,6 +323,10 @@ int PR_EnterFunction (dfunction_t *f)
 		&& G_INT (OFS_PARM0) < sv.num_edicts * pr_edict_size
 		&& G_INT (OFS_PARM0) % pr_edict_size == 0)
 		SV_WaterBlast (G_EDICT (OFS_PARM0), G_FLOAT (OFS_PARM2));
+
+	if (sv.active && pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER]
+		&& f == pr_functions + pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER])
+		SV_Q2Spawned (PROG_TO_EDICT (pr_global_struct->self));
 
 	if (pr_functionhook)
 	{

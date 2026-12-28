@@ -1,0 +1,271 @@
+/*
+Copyright (C) 1997-2001 Id Software, Inc.
+Copyright (C) 2026 the upQuake developers
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+// gameplay.c -- whose game the player plays, and Quake II's own files for it
+
+#include "quakedef.h"
+#include "gameplay.h"
+#include "gamedata.h"
+#include "map_quake2.h"
+#include "q2_art.h"
+
+cvar_t		gameplay = {"gameplay", "authentic", true};
+gameplay_t	sv_gameplay;
+
+static qboolean		forcequake;
+static gamedata_t	*q2data;
+static char			q2root[GAMEDATA_PATH];
+static byte			q2colors[768];
+
+#define	ROTATE		8				// EF_ROTATE
+#define	CORNER		{16, 16, 15}	// Quake's box begins at its corner
+#define	FLOOR		{0, 0, 15}		// at the middle of its base
+#define	RAISED		{0, 0, -9}		// 24 above that
+
+// id's itemlist (game/g_items.c)
+const q2item_t	q2_items[] =
+{
+	{"weapon_shotgun", Q2I_WEAPON, Q2W_SHOTGUN, 0, 30, "q2:models/weapons/g_shotg/tris.md2", "q2:misc/w_pkup.wav", "w_shotgun", "Shotgun", FLOOR, ROTATE},
+	{"weapon_supershotgun", Q2I_WEAPON, Q2W_SUPERSHOTGUN, 0, 30, "q2:models/weapons/g_shotg2/tris.md2", "q2:misc/w_pkup.wav", "w_sshotgun", "Super Shotgun", FLOOR, ROTATE},
+	{"weapon_machinegun", Q2I_WEAPON, Q2W_MACHINEGUN, 0, 30, "q2:models/weapons/g_machn/tris.md2", "q2:misc/w_pkup.wav", "w_machinegun", "Machinegun", FLOOR, ROTATE},
+	{"weapon_chaingun", Q2I_WEAPON, Q2W_CHAINGUN, 0, 30, "q2:models/weapons/g_chain/tris.md2", "q2:misc/w_pkup.wav", "w_chaingun", "Chaingun", FLOOR, ROTATE},
+	{"weapon_grenadelauncher", Q2I_WEAPON, Q2W_GRENADELAUNCHER, 0, 30, "q2:models/weapons/g_launch/tris.md2", "q2:misc/w_pkup.wav", "w_glauncher", "Grenade Launcher", FLOOR, ROTATE},
+	{"weapon_rocketlauncher", Q2I_WEAPON, Q2W_ROCKETLAUNCHER, 0, 30, "q2:models/weapons/g_rocket/tris.md2", "q2:misc/w_pkup.wav", "w_rlauncher", "Rocket Launcher", FLOOR, ROTATE},
+	{"weapon_hyperblaster", Q2I_WEAPON, Q2W_HYPERBLASTER, 0, 30, "q2:models/weapons/g_hyperb/tris.md2", "q2:misc/w_pkup.wav", "w_hyperblaster", "HyperBlaster", FLOOR, ROTATE},
+	{"weapon_railgun", Q2I_WEAPON, Q2W_RAILGUN, 0, 30, "q2:models/weapons/g_rail/tris.md2", "q2:misc/w_pkup.wav", "w_railgun", "Railgun", FLOOR, ROTATE},
+	{"ammo_shells", Q2I_AMMO, Q2A_SHELLS, 10, 30, "q2:models/items/ammo/shells/medium/tris.md2", "q2:misc/am_pkup.wav", "a_shells", "Shells", CORNER, 0},
+	{"ammo_bullets", Q2I_AMMO, Q2A_BULLETS, 50, 30, "q2:models/items/ammo/bullets/medium/tris.md2", "q2:misc/am_pkup.wav", "a_bullets", "Bullets", CORNER, 0},
+	{"ammo_cells", Q2I_AMMO, Q2A_CELLS, 50, 30, "q2:models/items/ammo/cells/medium/tris.md2", "q2:misc/am_pkup.wav", "a_cells", "Cells", CORNER, 0},
+	{"ammo_grenades", Q2I_AMMO, Q2A_GRENADES, 5, 30, "q2:models/items/ammo/grenades/medium/tris.md2", "q2:misc/am_pkup.wav", "a_grenades", "Grenades", CORNER, 0},
+	{"ammo_rockets", Q2I_AMMO, Q2A_ROCKETS, 5, 30, "q2:models/items/ammo/rockets/medium/tris.md2", "q2:misc/am_pkup.wav", "a_rockets", "Rockets", CORNER, 0},
+	{"ammo_slugs", Q2I_AMMO, Q2A_SLUGS, 10, 30, "q2:models/items/ammo/slugs/medium/tris.md2", "q2:misc/am_pkup.wav", "a_slugs", "Slugs", CORNER, 0},
+	{"item_health_small", Q2I_HEALTH, 1, 2, 30, "q2:models/items/healing/stimpack/tris.md2", "q2:items/s_health.wav", "i_health", "Health", FLOOR, 0},
+	{"item_health", Q2I_HEALTH, 0, 10, 30, "q2:models/items/healing/medium/tris.md2", "q2:items/n_health.wav", "i_health", "Health", CORNER, 0},
+	{"item_health_large", Q2I_HEALTH, 0, 25, 30, "q2:models/items/healing/large/tris.md2", "q2:items/l_health.wav", "i_health", "Health", CORNER, 0},
+	{"item_health_mega", Q2I_MEGA, 0, 100, 20, "q2:models/items/mega_h/tris.md2", "q2:items/m_health.wav", "i_health", "Health", CORNER, 0},
+	{"item_armor_jacket", Q2I_ARMOR, 1, 0, 20, "q2:models/items/armor/jacket/tris.md2", "q2:misc/ar1_pkup.wav", "i_jacketarmor", "Jacket Armor", FLOOR, ROTATE},
+	{"item_armor_combat", Q2I_ARMOR, 2, 0, 20, "q2:models/items/armor/combat/tris.md2", "q2:misc/ar1_pkup.wav", "i_combatarmor", "Combat Armor", FLOOR, ROTATE},
+	{"item_armor_body", Q2I_ARMOR, 3, 0, 20, "q2:models/items/armor/body/tris.md2", "q2:misc/ar1_pkup.wav", "i_bodyarmor", "Body Armor", FLOOR, ROTATE},
+	{"item_armor_shard", Q2I_SHARD, 0, 2, 20, "q2:models/items/armor/shard/tris.md2", "q2:misc/ar2_pkup.wav", "i_jacketarmor", "Armor Shard", FLOOR, ROTATE},
+	{"item_pack", Q2I_PACK, 0, 0, 180, "q2:models/items/pack/tris.md2", "q2:items/pkup.wav", "i_pack", "Ammo Pack", FLOOR, ROTATE},
+	{"item_bandolier", Q2I_BANDOLIER, 0, 0, 60, "q2:models/items/band/tris.md2", "q2:items/pkup.wav", "p_bandolier", "Bandolier", FLOOR, ROTATE},
+	{"item_adrenaline", Q2I_ADRENALINE, 0, 0, 60, "q2:models/items/adrenal/tris.md2", "q2:items/pkup.wav", "p_adrenaline", "Adrenaline", FLOOR, ROTATE},
+	{"item_silencer", Q2I_SILENCER, 0, 30, 30, "q2:models/items/silencer/tris.md2", "q2:items/pkup.wav", "p_silencer", "Silencer", FLOOR, ROTATE},
+	{"item_quad", Q2I_POWERUP, 1, 0, 60, "q2:models/items/quaddama/tris.md2", "q2:items/pkup.wav", "p_quad", "Quad Damage", RAISED, ROTATE},
+	{"item_invulnerability", Q2I_POWERUP, 2, 0, 300, "q2:models/items/invulner/tris.md2", "q2:items/pkup.wav", "p_invulnerability", "Invulnerability", RAISED, ROTATE},
+	{"item_enviro", Q2I_POWERUP, 3, 0, 60, "q2:models/items/enviro/tris.md2", "q2:items/pkup.wav", "p_envirosuit", "Environment Suit", RAISED, ROTATE},
+};
+const int	num_q2items = sizeof(q2_items) / sizeof(q2_items[0]);
+
+static const struct {const char *name; int flags;} thrown[] =
+{
+	{"q2:models/objects/rocket/tris.md2", 1},		// EF_ROCKET: its smoke, and its motor's sound
+	{"q2:models/objects/grenade/tris.md2", 2},		// EF_GRENADE
+	{"q2:models/objects/grenade2/tris.md2", 2},
+	{"q2:models/objects/laser/tris.md2", 64},		// EF_TRACER2: orange sparks
+};
+
+static qboolean OpenQuake2 (void)
+{
+	const char	*root = MapSource_Root (GAME_QUAKE2);
+
+	if (q2data && !strcmp (root, q2root))
+		return true;
+	GameData_Unmount (q2data);
+	q2data = NULL;
+	if (!root[0] || strlen (root) >= sizeof(q2root))
+		return false;
+	q2data = GameData_Mount (GAME_QUAKE2, root, NULL);
+	if (!q2data)
+		return false;
+	if (!GameData_Quake2Palette (q2data, q2colors))
+	{
+		GameData_Unmount (q2data);
+		q2data = NULL;
+		return false;
+	}
+	strcpy (q2root, root);
+	return true;
+}
+
+const byte *Quake2_Colors (void)
+{
+	return OpenQuake2 () ? q2colors : NULL;
+}
+
+void *Quake2_LoadFile (const char *name, int *length)
+{
+	*length = 0;
+	if (Q2_NAME (name))
+		name += 3;
+	return OpenQuake2 () ? GameData_Load (q2data, name, length) : NULL;
+}
+
+byte *Quake2_LoadPicture (const char *name, int *width, int *height)
+{
+	int		length;
+	void	*file = Quake2_LoadFile (name, &length);
+	byte	*pic = file ? Q2Art_Picture (file, length, width, height) : NULL;
+
+	free (file);
+	return pic;
+}
+
+void *Quake2_LoadModel (const char *name)
+{
+	static const float	none[3];
+	const float	*offset = none;
+	char	skinname[Q2ART_SKINNAME];
+	void	*file, *model = NULL;
+	byte	*skin;
+	int		i, x, y, length, width, height, wide, flags = 0;
+
+	file = Quake2_LoadFile (name, &length);
+	if (!file)
+		return NULL;
+	if (Q2Art_SkinName (file, length, skinname) && (skin = Quake2_LoadPicture (skinname, &width, &height)) != NULL)
+	{
+		for (i=0 ; i<num_q2items ; i++)
+			if (!strcmp (q2_items[i].model, name))
+			{
+				offset = q2_items[i].offset;
+				flags = q2_items[i].flags;
+			}
+		for (i=0 ; i<(int)(sizeof(thrown)/sizeof(thrown[0])) ; i++)
+			if (!strcmp (thrown[i].name, name))
+				flags = thrown[i].flags;
+		wide = width & ~3;			// what the renderer takes
+		if (wide)
+		{
+			if (wide != width)
+				for (y=0 ; y<height ; y++)
+					for (x=0 ; x<wide ; x++)
+						skin[y*wide + x] = skin[y*width + x*width/wide];
+			model = Q2Art_Model (file, length, skin, wide, height, offset, flags, &length);
+		}
+		free (skin);
+	}
+	free (file);
+	return model;
+}
+
+// id's game says which of its sounds go round; the files don't
+qboolean Quake2_SoundLoops (const char *name)
+{
+	static const char	*const loops[] = {"q2:weapons/chngnl1a.wav", "q2:weapons/hyprbl1a.wav", "q2:weapons/rg_hum.wav", "q2:weapons/hgrenc1b.wav"};
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(loops)/sizeof(loops[0])) ; i++)
+		if (!strcmp (name, loops[i]))
+			return true;
+	return false;
+}
+
+/*
+==============================================================================
+
+THE CHOICE
+
+==============================================================================
+*/
+
+static const char	*const choices[] = {"authentic", "quake", "quake2"};
+#define	NUM_CHOICES	3
+
+const char *Gameplay_Next (const char *now, int dir)
+{
+	int		i;
+
+	for (i=0 ; i<NUM_CHOICES-1 ; i++)
+		if (!Q_strcasecmp ((char *)now, (char *)choices[i]))
+			break;
+	if (i == NUM_CHOICES-1 && Q_strcasecmp ((char *)now, (char *)choices[i]))
+		i = 0;
+	return choices[(i + dir + NUM_CHOICES) % NUM_CHOICES];
+}
+
+void Gameplay_ForceQuake (qboolean on)
+{
+	forcequake = on;
+}
+
+#ifdef GLQUAKE
+static qboolean HaveFile (const char *name)
+{
+	int		length;
+	void	*file = Quake2_LoadFile (name, &length);
+
+	if (!file)
+		return false;
+	free (file);
+	return true;
+}
+#endif
+
+void Gameplay_Choose (void)
+{
+	game_t	game;
+	char	*asked = gameplay.string;
+
+	sv_gameplay = GAMEPLAY_QUAKE;
+	MapSource_Split (sv.name, &game);
+	if (forcequake || !Q_strcasecmp (asked, "quake"))
+		return;
+	if (Q_strcasecmp (asked, "quake2"))
+	{
+		if (Q_strcasecmp (asked, "authentic"))
+			Con_Printf ("gameplay %s is none of authentic, quake and quake2. Playing authentic.\n", asked);
+		if (game != GAME_QUAKE2)
+			return;
+	}
+	else if (game != GAME_QUAKE2)
+	{
+		Con_Printf ("Quake II's gameplay is only for Quake II's maps so far. Playing Quake's.\n");
+		return;
+	}
+#ifdef GLQUAKE
+	if (standard_quake && Quake2_Colors () && HaveFile ("q2:models/weapons/v_blast/tris.md2") && HaveFile ("q2:pics/num_0.pcx"))
+		sv_gameplay = GAMEPLAY_QUAKE2;
+	else
+		Con_Printf ("Quake II's gameplay needs %s. Playing Quake's.\n",
+			standard_quake ? "Quake II's own files" : "Quake without a mission pack");
+#else
+	Con_Printf ("Quake II's gameplay needs glquake. Playing Quake's.\n");
+#endif
+}
+
+static void Gameplay_f (void)
+{
+	Con_Printf ("Playing %s gameplay\n", sv_gameplay == GAMEPLAY_QUAKE2 ? "Quake II's" : "Quake's");
+}
+
+void Gameplay_Init (void)
+{
+	Cvar_RegisterVariable (&gameplay);
+	Cmd_AddCommand ("gameplay_info", Gameplay_f);
+}
+
+// Quake's config has nothing on the keys of its last two weapons
+int CL_Q2KeyImpulse (int key)
+{
+	if (cls.state != ca_connected || !cl.stats[STAT_Q2MODE])
+		return 0;
+	return key == '9' ? 9 : key == 'g' ? 14 : 0;
+}

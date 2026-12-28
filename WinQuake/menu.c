@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "quakedef.h"
+#include "gameplay.h"
 #include "sv_bots.h"
 
 void (*vid_menudrawfn)(void);
@@ -3313,7 +3314,8 @@ static void M_GameOptionsMessage (const char *a, const char *b, const char *c, c
 
 // the page's rows, in New Game's order
 enum {GO_BEGIN, GO_MAXPLAYERS, GO_GAMETYPE, GO_TEAMPLAY, GO_SKILL, GO_FRAGLIMIT,
-	GO_TIMELIMIT, GO_BOTS, GO_EPISODE, GO_LEVEL, GO_FOLDER, GO_SPECTATE, GO_TRAINING};
+	GO_TIMELIMIT, GO_BOTS, GO_EPISODE, GO_LEVEL, GO_FOLDER, GO_SPECTATE, GO_TRAINING,
+	GO_GAMEPLAY};
 
 typedef struct
 {
@@ -3350,7 +3352,7 @@ static const gameoption_t ctf_options[] =
 static const gameoption_t botmatch_options[] =
 {
 	{GO_BEGIN, 40}, {GO_BOTS, 56}, {GO_SPECTATE, 64}, {GO_SKILL, 72},
-	{GO_FRAGLIMIT, 80}, {GO_TIMELIMIT, 88}, {GO_LEVEL, 104},
+	{GO_FRAGLIMIT, 80}, {GO_TIMELIMIT, 88}, {GO_GAMEPLAY, 96}, {GO_LEVEL, 104},
 	{GO_FOLDER, 120}, {GO_TRAINING, 144}
 };
 
@@ -3644,6 +3646,12 @@ static void M_DrawGameOption (int row, int y)
 		M_Print (160, y, startspectate ? "yes, fire to play" : "no, play");
 		break;
 
+	case GO_GAMEPLAY:
+		M_Print (0, y, "         Gameplay");
+		M_Print (160, y, !Q_strcasecmp (gameplay.string, "quake") ? "Quake"
+			: !Q_strcasecmp (gameplay.string, "quake2") ? "Quake II" : "as each map's own");
+		break;
+
 	case GO_TRAINING:
 		M_DrawTextBox (152, y - 8, 12, 1);
 		M_Print (160, y, "bot training");
@@ -3831,6 +3839,10 @@ void M_NetStart_Change (int dir)
 
 	case GO_SPECTATE:
 		startspectate = !startspectate;
+		break;
+
+	case GO_GAMEPLAY:
+		Cvar_Set ("gameplay", (char *)Gameplay_Next (gameplay.string, dir));
 		break;
 
 	case GO_FOLDER:

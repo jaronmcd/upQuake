@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "gameplay.h"
 #include "launcher.h"
 
 extern cvar_t	pausable;
@@ -1228,6 +1229,11 @@ void Host_Savegame_f (void)
 		Con_Printf ("Can't save multiplayer games.\n");
 		return;
 	}
+	if (sv_gameplay != GAMEPLAY_QUAKE)
+	{
+		Con_Printf ("Can't save with Quake II's gameplay yet. \"gameplay quake\" and a new game can.\n");
+		return;
+	}
 
 	if (Cmd_Argc() != 2)
 	{
@@ -1370,7 +1376,9 @@ void Host_Loadgame_f (void)
 #ifdef QUAKE2
 	SV_SpawnServer (mapname, NULL);
 #else
+	Gameplay_ForceQuake (true);		// it's what was saved
 	SV_SpawnServer (mapname);
+	Gameplay_ForceQuake (false);
 #endif
 	if (!sv.active)
 	{
@@ -2132,6 +2140,7 @@ void Host_Spawn_f (void)
 		MSG_WriteAngle (&host_client->message, ent->v.angles[i], sv.protocolflags);
 	MSG_WriteAngle (&host_client->message, 0, sv.protocolflags);
 
+	SV_Q2SendStats (host_client, true);
 	SV_WriteClientdataToMessage (sv_player, &host_client->message);
 
 	MSG_WriteByte (&host_client->message, svc_signonnum);
@@ -2274,6 +2283,8 @@ void Host_Give_f (void)
 
 	t = Cmd_Argv(1);
 	v = atoi (Cmd_Argv(2));
+	if (SV_Q2Give (sv_player, t, v))
+		return;
 	
 	switch (t[0])
 	{
@@ -2686,7 +2697,7 @@ void Host_DebugLoadout (void)
 			continue;
 		e = c->edict;
 		e->v.flags = (int)e->v.flags | FL_GODMODE;
-		if (e->v.health <= 0)
+		if (e->v.health <= 0 || SV_Q2Loadout (e))
 			continue;
 
 		// the weapon in hand comes back once the cheat has run

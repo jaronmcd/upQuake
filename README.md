@@ -41,8 +41,10 @@ are present, upQuake starts with the original game data. Point `-basedir` at
 launcher opens. Add the folder a game is installed in by typing its path or
 dropping it on the window. The launcher also finds Quake II and Quake III
 Arena and lists their maps, which it can't start yet. In `glquake`,
-**Multiplayer > Bot Match** lists Quake II's arenas too, to play against bots
-with Quake's weapons and rules. Or type `botmatch 4 q2:q2dm1` in the console.
+**Multiplayer > Bot Match** lists Quake II's arenas too. You play them with
+Quake II's own movement, weapons and status bar, or with Quake's if you change
+**Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
+[Quake II's gameplay](docs/console.md#quake-iis-gameplay).
 
 ## Settings and saves
 
@@ -142,6 +144,13 @@ play without ending the current game.
 
 ```sh
 python3 WinQuake/tests/map_rejection_smoke.py --data "/path/to/Quake"
+```
+
+With Quake II data as well, check that both games' gameplay runs in `glquake`,
+alone and with bots.
+
+```sh
+python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II"
 ```
 
 On Linux, after building `glquake`, run the lighting checks with registered

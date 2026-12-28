@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // host.c -- coordinates spawning and killing of local servers
 
 #include "quakedef.h"
+#include "gameplay.h"
 #include "r_local.h"
 
 /*
@@ -237,6 +238,7 @@ void Host_InitLocal (void)
 	Cvar_RegisterVariable (&samelevel);
 	Cvar_RegisterVariable (&noexit);
 	Cvar_RegisterVariable (&skill);
+	Gameplay_Init ();
 	Cvar_RegisterVariable (&developer);
 	Cvar_RegisterVariable (&deathmatch);
 	Cvar_RegisterVariable (&coop);
@@ -680,7 +682,10 @@ void _Host_Frame (float time)
 	double		clientframetime;
 
 	if (setjmp (host_abortserver) )
-		return;			// something bad happened, or the server disconnected
+	{
+		Gameplay_ForceQuake (false);	// a failed load can skip Host_Loadgame_f's cleanup
+		return;
+	}
 
 // keep the random time dependent
 	rand ();

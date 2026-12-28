@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // screen.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 /*
 
@@ -296,6 +297,9 @@ static void SCR_CalcRefdef (void)
 		sb_lines = 24;		// no inventory
 	else
 		sb_lines = 24+16+8;
+
+	if (CL_Q2Active () && size >= 100)
+		sb_lines = 0;		// its status bar's drawn over the view
 
 	if (scr_viewsize.value >= 100.0) {
 		full = true;

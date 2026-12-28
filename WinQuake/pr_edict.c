@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-16.
+2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_edict.c -- entity dictionary
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 dprograms_t		*progs;
 dfunction_t		*pr_functions;
@@ -134,6 +135,7 @@ void ED_ClearEdict (edict_t *e)
 	memset (&e->v, 0, progs->entityfields * 4);
 	e->free = false;
 	SV_NewEdictGeneration (e);
+	SV_Q2EdictCleared (e);
 }
 
 /*
@@ -919,6 +921,8 @@ if (!strcmp(com_token, "light"))
 
 // keynames with a leading underscore are used for utility comments,
 // and are immediately discarded by quake
+		if (!strcmp (keyname, "_q2"))
+			SV_Q2EdictKey (ent, com_token);
 		if (keyname[0] == '_')
 			continue;
 
@@ -1022,6 +1026,13 @@ void ED_LoadFromFile (char *data)
 			continue;
 		}
 
+		if (!strcmp (PR_GetString (ent->v.classname), "q2_pickup"))
+		{	// QuakeC has nothing like it
+			if (!SV_Q2SpawnPickup (ent))
+				ED_Free (ent);
+			continue;
+		}
+
 	// look for the spawn function
 		func = ED_FindFunction ( PR_GetString(ent->v.classname) );
 
@@ -1036,6 +1047,7 @@ void ED_LoadFromFile (char *data)
 		pr_global_struct->self = EDICT_TO_PROG(ent);
 		SV_SignonRoom (512);	// what it writes to the signon goes in one part
 		PR_ExecuteProgram (func - pr_functions);
+		SV_Q2DressPickup (ent);
 	}	
 
 	Con_DPrintf ("%i entities inhibited\n", inhibit);

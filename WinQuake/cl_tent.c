@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // cl_tent.c -- client side temporary entities
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 int			num_temp_entities;
 entity_t	cl_temp_entities[MAX_TEMP_ENTITIES];
@@ -178,6 +180,10 @@ void CL_ParseTEnt (void)
 #endif
 
 	type = MSG_ReadByte ();
+#ifdef GLQUAKE
+	if (CL_Q2TempEntity (type))
+		return;
+#endif
 	switch (type)
 	{
 	case TE_WIZSPIKE:			// spike hitting wall
@@ -264,6 +270,8 @@ void CL_ParseTEnt (void)
 		break;
 		
 	case TE_EXPLOSION:			// rocket explosion
+	case TE_Q2ROCKET:
+	case TE_Q2GRENADE:
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
@@ -300,7 +308,8 @@ void CL_ParseTEnt (void)
 			VectorCopy (blast, pos);	// sound starts on the water side of a floor hit
 		}
 #endif
-		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
+		S_StartSound (-1, 0, type == TE_Q2ROCKET ? S_PrecacheSound ("q2:weapons/rocklx1a.wav")
+			: type == TE_Q2GRENADE ? S_PrecacheSound ("q2:weapons/grenlx1a.wav") : cl_sfx_r_exp3, pos, 1, 1);
 		break;
 
 	case TE_TAREXPLOSION:			// tarbaby explosion

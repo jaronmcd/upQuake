@@ -328,6 +328,10 @@ void SV_ClientPrintf (char *fmt, ...);
 void SV_BroadcastPrintf (char *fmt, ...);
 
 void SV_Physics (void);
+qboolean SV_RunThink (edict_t *ent);
+void SV_Impact (edict_t *e1, edict_t *e2);
+void SV_CheckVelocity (edict_t *ent);
+void SV_CheckStuck (edict_t *ent);
 void SV_WaterBlast (edict_t *source, float damage);
 
 qboolean SV_CheckBottom (edict_t *ent);

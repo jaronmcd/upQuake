@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "quakedef.h"
+#include "gameplay.h"
 
 /*
 
@@ -1066,6 +1067,8 @@ static void Key_EventInternal (int key, qboolean down, qboolean controller)
 				Cbuf_AddText ("\n");
 			}
 		}
+		else if (down && CL_Q2KeyImpulse (key))
+			Cbuf_AddText (va ("impulse %i\n", CL_Q2KeyImpulse (key)));
 		return;
 	}
 

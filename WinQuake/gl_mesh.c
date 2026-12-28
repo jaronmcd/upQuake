@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gl_mesh.c: triangle model functions
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 /*
 =================================================================
@@ -310,7 +311,9 @@ void GL_MakeAliasModelDisplayLists (model_t *m, aliashdr_t *hdr)
 	COM_StripExtension (m->name+strlen("progs/"), cache+strlen("glquake/"));
 	strcat (cache, ".ms2");
 
-	COM_FOpenFile (cache, &f);	
+	f = NULL;
+	if (!Q2_NAME (m->name))		// it's made as it's needed: another file may have its name
+		COM_FOpenFile (cache, &f);
 	if (f)
 	{
 		fread (&numcommands, 4, 1, f);
@@ -324,7 +327,8 @@ void GL_MakeAliasModelDisplayLists (model_t *m, aliashdr_t *hdr)
 		//
 		// build it from scratch
 		//
-		Con_Printf ("meshing %s...\n",m->name);
+		if (!Q2_NAME (m->name))
+			Con_Printf ("meshing %s...\n",m->name);
 
 		BuildTris ();		// trifans or lists
 
@@ -332,7 +336,7 @@ void GL_MakeAliasModelDisplayLists (model_t *m, aliashdr_t *hdr)
 		// save out the cached version
 		//
 		sprintf (fullpath, "%s/%s", com_writedir, cache);
-		f = fopen (fullpath, "wb");
+		f = Q2_NAME (m->name) ? NULL : fopen (fullpath, "wb");
 		if (f)
 		{
 			fwrite (&numcommands, 4, 1, f);

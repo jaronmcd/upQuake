@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_main.c -- server main program
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 server_t		sv;
 server_static_t	svs;
@@ -756,7 +757,7 @@ void SV_StartSound (edict_t *entity, int channel, char *sample, int volume,
 
 		for (i=0 ; i<3 ; i++)
 			org[i] = entity->v.origin[i]+0.5*(entity->v.mins[i]+entity->v.maxs[i]);
-		Bot_HeardSound (ent, sample, volume / 255.0f, attenuation, org);
+		Bot_HeardSound (ent, SV_Q2HeardAs (sample), volume / 255.0f, attenuation, org);
 	}
 
 	if (sv.datagram.cursize > SV_DatagramRoom()-24)
@@ -943,6 +944,7 @@ void SV_ConnectClient (int clientnum)
 	memset (client, 0, sizeof(*client));
 	client->netconnection = netconnection;
 
+	SV_Q2Connected (clientnum);
 	strcpy (client->name, "unconnected");
 	client->active = true;
 	client->spawned = false;
@@ -1720,6 +1722,8 @@ void SV_UpdateToReliableMessages (void)
 	{
 		if (!client->active)
 			continue;
+		if (client->spawned)
+			SV_Q2SendStats (client, false);
 		SZ_Write (&client->message, sv.reliable_datagram.data, sv.reliable_datagram.cursize);
 	}
 
@@ -2050,6 +2054,7 @@ void SV_SaveSpawnparms (void)
 	int		i, j;
 
 	svs.serverflags = pr_global_struct->serverflags;
+	SV_Q2Leaving ();
 
 	for (i=0, host_client = svs.clients ; i<svs.maxclients ; i++, host_client++)
 	{
@@ -2268,7 +2273,11 @@ void SV_SpawnServer (char *server)
 	}
 	sv.models[1] = sv.worldmodel;
 
+	Gameplay_Choose ();
+	SV_Q2NewMap ();
 	sv.protocol = SV_ChooseProtocol (sv.worldmodel, &automatic);
+	if (automatic && sv_gameplay == GAMEPLAY_QUAKE2)
+		sv.protocol = PROTOCOL_RMQ;		// a railgun's aim wants the finer angles
 	sv.protocolflags = 0;
 	if (sv.protocol == PROTOCOL_RMQ)
 		sv.protocolflags = SV_RMQ_FLAGS;
@@ -2315,6 +2324,7 @@ void SV_SpawnServer (char *server)
 // serverflags are for cross level information (sigils)
 	pr_global_struct->serverflags = svs.serverflags;
 	
+	SV_Q2Precache ();
 	ED_LoadFromFile (sv.worldmodel->entities);
 #ifdef GLQUAKE
 	RagRev_MapLoading ();	// cl_ragreview: its subjects precached while that's allowed

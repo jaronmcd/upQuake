@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // on the same machine.
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 model_t	*loadmodel;
 char	loadname[32];	// for hunk tags
@@ -349,6 +350,7 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 	unsigned *buf;
 	byte	stackbuf[1024];		// avoid dirtying the cache heap
 	game_t	game;
+	void	*own;
 
 	if (!mod->needload)
 	{
@@ -375,7 +377,8 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 //
 	if (!strncmp (mod->name, "maps/", 5) && (MapSource_Split (mod->name + 5, &game), game == GAME_QUAKE2))
 		return Mod_LoadQuake2 (mod, crash);
-	buf = (unsigned *)COM_LoadStackFile (mod->name, stackbuf, sizeof(stackbuf));
+	own = Q2_NAME (mod->name) ? Quake2_LoadModel (mod->name) : NULL;
+	buf = own ? own : (unsigned *)COM_LoadStackFile (mod->name, stackbuf, sizeof(stackbuf));
 	if (!buf)
 	{
 		if (crash)
@@ -423,6 +426,7 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 		Mod_LoadBrushModel (mod, buf);
 		break;
 	}
+	free (own);
 
 	return mod;
 }
@@ -1873,6 +1877,9 @@ void Mod_FloodFillSkin( byte *skin, int skinwidth, int skinheight )
 	int					filledcolor = -1;
 	int					i;
 
+	if (Q2_NAME (loadmodel->name))
+		return;			// id's drew them as they are
+
 	if (filledcolor == -1)
 	{
 		filledcolor = 0;
@@ -1922,6 +1929,13 @@ static int Mod_LoadSkinTexture (char *name, int width, int height, byte *data)
 {
 	int		texnum;
 
+	if (Q2_NAME (name))
+	{	// no color of its glows by itself
+		GL_SetTexturePalette (Quake2_Colors ());
+		texnum = GL_LoadTexture (name, width, height, data, true, false);
+		GL_SetTexturePalette (NULL);
+		return texnum;
+	}
 	gl_fullbright_mask = true;
 	texnum = GL_LoadTexture (name, width, height, data, true, false);
 	gl_fullbright_mask = false;

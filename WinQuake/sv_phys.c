@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13, 2026-12-20.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13, 2026-12-20,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_phys.c
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 /*
 
@@ -157,6 +159,8 @@ void SV_Impact (edict_t *e1, edict_t *e2)
 {
 	int		old_self, old_other;
 	
+	if (SV_Q2Impact (e1, e2))
+		return;
 	old_self = pr_global_struct->self;
 	old_other = pr_global_struct->other;
 	
@@ -1139,6 +1143,8 @@ void SV_Physics_Client (edict_t	*ent, int num)
 {
 	if ( ! svs.clients[num-1].active )
 		return;		// unconnected slot
+	if (SV_Q2ClientPhysics (ent))
+		return;		// they play Quake II's game
 
 //
 // call standard client pre-think
@@ -1826,6 +1832,7 @@ void SV_Physics (void)
 	
 	if (pr_global_struct->force_retouch)
 		pr_global_struct->force_retouch--;	
+	SV_Q2Frame ();
 
 	sv.time += host_frametime;
 }

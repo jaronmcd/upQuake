@@ -12,13 +12,15 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `sv_aim 1` | Disable auto-aim (default). Use `sv_aim 0.93` for classic aim assistance. The server controls this setting. |
 | `map e1m1` | Start a new game on the named map. |
 | `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. For a Quake II map, also list what it holds and what is left out. |
-| `map q2:q2dm1` | Play a Quake II map with Quake's rules (`glquake` only). Lifts, trains, doors, buttons, triggers and teleporters work. Pickups become [Quake's nearest](#pickups-in-quake-ii-maps). There are no enemies yet. |
+| `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Lifts, trains, doors, buttons, triggers and teleporters work. There are no enemies yet. |
+| `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` asks for Quake II. See [Quake II's gameplay](#quake-iis-gameplay). |
+| `gameplay_info` | Say which gameplay the current map is using. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `launcher` | Restart into the launcher to choose another installation, game or map. |
 | `path` | List the folders and archives in use, and where settings and saves are written. |
 | `save mysave` / `load mysave` | Save or load a single-player game. |
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
-| `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena with Quake's rules (`glquake` only). When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. |
+| `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena (`glquake` only). You play as `gameplay` says, and the bots always play as in Quake. When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
 | `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
 | `spectate 0` | Rejoin the match with the normal spawn loadout. |
@@ -329,10 +331,44 @@ to find the separate yaw and pitch sensitivity and dead-zone settings.
 | `-quake2dir <folder>` / `-quake3dir <folder>` | The folders that hold `baseq2` and `baseq3`. Without these, upQuake uses the ones added in the launcher, then looks beside Quake. |
 | `-launcher` | Open the launcher even when Quake is found. |
 
+## Quake II's gameplay
+
+On Quake II maps you get Quake II's own movement, weapons, armor, pickups,
+sounds and status bar, taken from id's released source and your installed
+copy of the game. Set **Gameplay** in Multiplayer > Bot Match, or `gameplay`
+in the console, to play them as Quake instead.
+
+| Key | Weapon |
+| --- | --- |
+| 1 | Blaster |
+| 2, 3 | Shotgun, super shotgun |
+| 4, 5 | Machinegun, chaingun |
+| 6 | Grenade launcher |
+| 7 | Rocket launcher |
+| 8 | Hyperblaster |
+| 9 | Railgun |
+| G | Hand grenades: hold Fire to cook one, release to throw |
+
+G and 9 pick these weapons only if they aren't bound to something else. You
+can also bind `impulse 14` and `impulse 9`.
+
+In single player, `give a` hands out every weapon and full ammo. `give 1` to
+`give 9` hand out one weapon. `give s 50` sets shells, and `b`, `r`, `g`, `c`
+and `l` set bullets, rockets, grenades, cells and slugs.
+
+Not there yet:
+
+- The BFG10K. A hyperblaster lies where it would.
+- Power armor and the rebreather.
+- Carrying powerups to use later. They start when you pick them up.
+- Saved games. `save` says so and does nothing.
+- Quake II's player models. Others see Quake's.
+- Quake II's gameplay on Quake maps, or in the software renderer.
+
 ## Pickups in Quake II maps
 
-Quake's own weapons and items stand in for Quake II's, matched by the ammo
-they use:
+With `gameplay quake`, and for bots always, Quake's own weapons and items
+stand in for Quake II's, matched by the ammo they use:
 
 | Quake II | Quake |
 | --- | --- |
@@ -354,6 +390,7 @@ they use:
 | Invulnerability | Pentagram of Protection |
 | Environment suit | Biosuit |
 
-Everything else is left out, such as armor shards, small health, the ammo
-pack and power armor. Where Quake II takes turns between several items in one
+Armor shards, small health, the ammo pack, bandolier, adrenaline and silencer
+appear only with Quake II's gameplay. Everything else is left out, such as
+power armor. Where Quake II takes turns between several items in one
 place, only the first appears. `mapinfo` lists what a map loses.

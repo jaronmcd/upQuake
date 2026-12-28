@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-01, 2026-12-09.
+Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // snd_mem.c: sound caching
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 int			cache_full_cycle;
 
@@ -99,9 +100,9 @@ S_LoadSound
 sfxcache_t *S_LoadSound (sfx_t *s)
 {
     char	namebuffer[256];
-	byte	*data;
+	byte	*data, *own = NULL;
 	wavinfo_t	info;
-	int		len;
+	int		len, length;
 	float	stepscale;
 	sfxcache_t	*sc;
 	byte	stackbuf[1*1024];		// avoid dirtying the cache heap
@@ -120,7 +121,13 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 
 //	Con_Printf ("loading %s\n",namebuffer);
 
-	data = COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf));
+	if (Q2_NAME (s->name))
+		data = own = Quake2_LoadFile (va ("q2:sound/%s", s->name + 3), &length);
+	else
+	{
+		data = COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf));
+		length = com_filesize;
+	}
 
 	if (!data)
 	{
@@ -128,10 +135,13 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 		return NULL;
 	}
 
-	info = GetWavinfo (s->name, data, com_filesize);
+	info = GetWavinfo (s->name, data, length);
+	if (own && Quake2_SoundLoops (s->name))
+		info.loopstart = 0;
 	if (info.channels != 1)
 	{
 		Con_Printf ("%s is a stereo sample\n",s->name);
+		free (own);
 		return NULL;
 	}
 
@@ -142,7 +152,10 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 
 	sc = Cache_Alloc ( &s->cache, len + sizeof(sfxcache_t), s->name);
 	if (!sc)
+	{
+		free (own);
 		return NULL;
+	}
 	
 	sc->length = info.samples;
 	sc->loopstart = info.loopstart;
@@ -151,6 +164,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	sc->stereo = info.channels;
 
 	ResampleSfx (s, sc->speed, sc->width, data + info.dataofs);
+	free (own);
 
 	return sc;
 }

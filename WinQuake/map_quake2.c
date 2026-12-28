@@ -1020,7 +1020,15 @@ static const struct {const char *name, *quake; int flags; float mins[3];} pickup
 	{"item_quad", "item_artifact_super_damage", 0, {-16, -16, -24}},
 	{"item_invulnerability", "item_artifact_invulnerability", 0, {-16, -16, -24}},
 	{"item_enviro", "item_artifact_envirosuit", 0, {-16, -16, -24}},
+	// Quake has nothing like these: they're there for who plays Quake II's game
+	{"item_health_small", NULL, 0, {-16, -16, 0}},
+	{"item_armor_shard", NULL, 0, {-16, -16, 0}},
+	{"item_pack", NULL, 0, {-16, -16, 0}},
+	{"item_bandolier", NULL, 0, {-16, -16, 0}},
+	{"item_adrenaline", NULL, 0, {-16, -16, 0}},
+	{"item_silencer", NULL, 0, {-16, -16, 0}},
 };
+#define	NUM_PICKUPS	(sizeof(pickups) / sizeof(pickups[0]))
 
 // The next word or quoted value: 0 at the end, or where one's never closed
 static int Token (const char **at, const char *end, char out[MAX_VALUE])
@@ -1601,28 +1609,58 @@ static int FitPickup (const convert_t *c, const float mins[3], float origin[3])
 	return 0;
 }
 
-// 0 for one Quake has nothing like, or that takes turns with one that's there already
+static size_t PickupLike (const entity_t *e)
+{
+	size_t	k;
+
+	for (k=0 ; k<NUM_PICKUPS && strcmp (e->classname, pickups[k].name) ; k++)
+		;
+	return k;
+}
+
+// 0 for one that takes turns with one that's there already, or has no room
 static int PutPickup (const convert_t *c, const entities_t *list, int num, byte *placed, buf_t *out)
 {
 	const entity_t	*e = &list->e[num];
+	cquery_t		fall;
+	ctrace_t		trace;
 	float			origin[3];
-	size_t			k;
+	size_t			k = PickupLike (e), like;
 	int				i;
 
-	for (k=0 ; k<sizeof(pickups)/sizeof(pickups[0]) ; k++)
-		if (!strcmp (e->classname, pickups[k].name))
-			break;
-	if (k == sizeof(pickups)/sizeof(pickups[0]) || (e->flags & 3) || !Vector (e->origin, origin))
+	if (k == NUM_PICKUPS || (e->flags & 3) || !Vector (e->origin, origin))
 		return 0;			// 1 and 2 are for one that isn't there yet, or can't be taken
 	if (e->team[0])
-		for (i=0 ; i<num ; i++)
-			if (placed[i] && !strcmp (list->e[i].team, e->team))
+		for (i=0 ; i<list->num ; i++)
+		{
+			if (i == num || strcmp (list->e[i].team, e->team))
+				continue;
+			if (i < num && placed[i])
 				return 0;
+			like = pickups[k].quake ? NUM_PICKUPS : PickupLike (&list->e[i]);
+			if (like < NUM_PICKUPS && pickups[like].quake)
+				return 0;	// the turn goes to one that both games have
+		}
 	if (!FitPickup (c, pickups[k].mins, origin))
 		return 0;
 	placed[num] = 1;
-	PutClass (out, pickups[k].quake, (e->flags & SKILLS) | pickups[k].flags);
+	PutClass (out, pickups[k].quake ? pickups[k].quake : "q2_pickup", (e->flags & SKILLS) | pickups[k].flags);
+	if (!pickups[k].quake)
+	{	// QuakeC won't drop it to the floor
+		memset (&fall, 0, sizeof(fall));
+		fall.mask = Collide_Mask (COLLIDE_QUAKE2, CLIP_PROJECTILE);
+		memcpy (fall.mins, pickups[k].mins, sizeof(fall.mins));
+		for (i=0 ; i<3 ; i++)
+			fall.maxs[i] = fall.mins[i] + 32;
+		memcpy (fall.start, origin, sizeof(fall.start));
+		memcpy (fall.end, origin, sizeof(fall.end));
+		fall.end[2] -= 256;
+		if (Collide_TraceWorld (c->out->world, &fall, &trace) && !trace.startsolid)
+			memcpy (origin, trace.endpos, sizeof(origin));
+	}
 	PutVector (out, "origin", origin);
+	// what it is in Quake II's game, where the BFG isn't to be had yet
+	PutPair (out, "_q2", !strcmp (e->classname, "weapon_bfg") ? "weapon_hyperblaster" : e->classname);
 	PutPair (out, "target", e->target);
 	PutText (out, "}\n");
 	return 1;

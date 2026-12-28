@@ -16,6 +16,9 @@
 #define	MONSTERCLIP	0x20000
 #define	DETAIL		0x8000000
 #define	LADDER		0x20000000		// Quake II's bit
+#ifndef LADDER_BRUSH
+#define	LADDER_BRUSH	(LADDER|DETAIL)
+#endif
 #define	Q3GLASS		0x20000001		// Quake III's translucent, and solid as its glass is
 #define	SURF_SLICK	2
 #define	SURF_Q3LADDER	8
@@ -56,8 +59,8 @@ static const block_t room[] = {
 	{PLAYERCLIP, 0, {300, 384, 0}, {308, 448, 128}},
 	{MONSTERCLIP, 0, {300, 448, 0}, {308, 512, 128}},
 	// one ladder past Quake's jump, and one within it
-	{LADDER|DETAIL, 0, {1000, 200, 0}, {1008, 232, 200}},
-	{LADDER|DETAIL, 0, {1000, 300, 0}, {1008, 332, 40}}
+	{LADDER_BRUSH, 0, {1000, 200, 0}, {1008, 232, 200}},
+	{LADDER_BRUSH, 0, {1000, 300, 0}, {1008, 332, 40}}
 };
 // a door around its hinge's height, and a lift's plate
 static const block_t door[] = {{SOLID, 0, {-8, -32, 0}, {8, 32, 96}}};

@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // view.c -- player eye positioning
 
 #include "quakedef.h"
+#include "gameplay.h"
 #include "r_local.h"
 
 /*
@@ -856,7 +858,8 @@ void V_CalcViewRoll (void)
 	float		side;
 		
 	side = V_CalcRoll (cl_entities[cl.viewentity].angles, cl.velocity);
-	r_refdef.viewangles[ROLL] += side;
+	if (!CL_Q2Active ())
+		r_refdef.viewangles[ROLL] += side;
 
 	if (v_dmg_time > 0)
 	{
@@ -969,7 +972,7 @@ void V_CalcRefdef (void)
 										// the view dir
 										
 	
-	bob = V_CalcBob ();
+	bob = CL_Q2Active () ? 0 : V_CalcBob ();
 	
 // refresh position
 	VectorCopy (ent->origin, r_refdef.vieworg);
@@ -1063,6 +1066,11 @@ if (cl.onground && ent->origin[2] - oldz > 0)
 }
 else
 	oldz = ent->origin[2];
+
+#ifdef GLQUAKE
+	if (CL_Q2Active ())
+		CL_Q2View (view);
+#endif
 
 	if (chase_active.value)
 		Chase_Update ();

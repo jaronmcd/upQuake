@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-20.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-20,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_user.c -- server code for moving users
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 edict_t	*sv_player;
 
@@ -460,6 +462,8 @@ void SV_ClientThink (void)
 		angles[PITCH] = -v_angle[PITCH]/3;
 		angles[YAW] = v_angle[YAW];
 	}
+	if (sv_player->v.movetype == MOVETYPE_WALK && SV_Q2Plays (sv_player))
+		return;			// they move as Quake II has it, with everything else (sv_quake2.c)
 
 	if ( (int)sv_player->v.flags & FL_WATERJUMP )
 	{

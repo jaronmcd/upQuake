@@ -243,10 +243,15 @@ bot objectives, saved tier progress and returning to the launcher.
 
 ## 8. Let the player choose the gameplay
 
-Add a **Gameplay** choice (Quake, Quake II or Quake III) beside the level in
-single player. Default to the level's own game. Offer only combinations whose
-data is installed and whose translation is tested, and say why others are
-unavailable. Save the choice with the game and change it only between levels.
+Add a **Gameplay** choice beside the level in single player:
+
+- **Authentic** (default): each level plays as its own game. In a rotation that
+  mixes games, movement, weapons and HUD change with the level.
+- **Quake**, **Quake II** or **Quake III**: that gameplay on every level.
+
+Offer only combinations whose data is installed and whose translation is
+tested, and say why others are unavailable. Save the choice with the game and
+change it only between levels.
 
 | Levels | Under another game's gameplay | Main work |
 | --- | --- | --- |
@@ -272,14 +277,34 @@ unavailable. Save the choice with the game and change it only between levels.
   the chosen movement. Provide a tested route or refuse the pairing.
 - Keep keys, objectives and messages visible in every HUD. Q3's has no place
   for keys, so add one.
-- For multiplayer, announce the server's gameplay when a client joins and
-  refuse a client that lacks its data. Ignore the client's own choice.
+- Under Authentic, start each level with its own game's normal loadout when
+  the game changes. Carry weapons and health over only within one game.
+- For multiplayer, let the server choose from the same list. Announce the
+  gameplay when a client joins and at each level change, and refuse a client
+  that lacks its data. Ignore the client's own choice.
 
 Start with Q2 gameplay on The Edge, then Q1 gameplay on `base1`, then Q2
 gameplay on `e1m1`. Add Q3 gameplay to arenas before either campaign.
 
+**First part done:** Q2 gameplay on Q2 maps in `glquake`, chosen with
+`gameplay` or in the Bot Match menu. Authentic is the default. Bots keep Q1
+movement and weapons. Still missing are the BFG10K, power armor, the rebreather,
+held powerups, saves, Q2 player models and Q2 gameplay on Q1 maps.
+[The console guide](console.md#quake-iis-gameplay) lists the limits.
+
+It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)
+at revision `372afde`, under GPL version 2 or later:
+
+| upQuake | From |
+| --- | --- |
+| [q2_pmove.c](../WinQuake/q2_pmove.c) | `qcommon/pmove.c` |
+| [sv_quake2.c](../WinQuake/sv_quake2.c) | `game/p_weapon.c`, `g_weapon.c`, `g_combat.c`, `g_items.c`, `p_view.c` and `p_client.c` |
+| [cl_quake2.c](../WinQuake/cl_quake2.c) | `client/cl_scrn.c`, `client/cl_fx.c`, `game/p_view.c` and `g_spawn.c` |
+
 **Pass when** each offered pairing completes its test level, a save restores
-the same gameplay, and choosing the level's own game behaves exactly as before.
+the same gameplay, and Authentic behaves exactly as each game does alone.
+Rotate Q1 → Q2 → Q3 → Q1 levels under Authentic without stale weapons, HUD,
+movement or sounds.
 
 ## Bring graphics improvements back to Q1 throughout
 

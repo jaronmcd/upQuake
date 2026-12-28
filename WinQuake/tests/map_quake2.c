@@ -450,14 +450,18 @@ static void CheckEntities (void)
 	assert (strstr (e, "\"trigger_teleport\"\n\"target\" \"t\"\n\"origin\" \"100 100 106\""));
 	assert (strstr (e, "\"angles\" \"0 45 0\"\n\"origin\" \"50 60 73\""));
 
-	// pickups: by corner or middle, in from a wall, one of those that take turns, none that Quake hasn't
+	// pickups: by corner or middle, in from a wall, one of those that take turns, and what only Quake II has
 	e = Entities ("{classname ammo_bullets origin \"100 100 90\" }{classname weapon_railgun origin \"100 100 90\" team x }"
 		"{classname weapon_bfg origin \"100 100 90\" team x }{classname item_health origin \"100 100 90\" spawnflags 2048 }"
 		"{classname item_armor_shard origin \"100 100 90\" }{classname weapon_chaingun origin \"8 100 90\" }");
 	assert (strstr (e, "\"item_spikes\"\n\"origin\" \"84 84 75\""));
 	assert (strstr (e, "\"weapon_lightning\"\n\"origin\" \"100 100 75\"") && Used ("weapon_bfg", Q2ENT_LEFT) == 1);
-	assert (strstr (e, "\"item_health\"\n\"spawnflags\" \"2049\"") && Used ("item_armor_shard", Q2ENT_LEFT) == 1);
+	assert (strstr (e, "\"item_health\"\n\"spawnflags\" \"2049\"") && Used ("item_armor_shard", Q2ENT_USED) == 1);
+	assert (strstr (e, "\"q2_pickup\"\n\"origin\" \"100 100 ") && strstr (e, "\"_q2\" \"item_armor_shard\"") && strstr (e, "\"_q2\" \"weapon_railgun\""));
 	assert (strstr (e, "\"weapon_supernailgun\"\n\"origin\" \"16 "));
+	// a turn that only one game could take goes to what both have, and the BFG is a hyperblaster
+	e = Entities ("{classname item_adrenaline origin \"100 100 90\" team y }{classname weapon_bfg origin \"100 100 90\" team y }");
+	assert (!strstr (e, "q2_pickup") && Used ("item_adrenaline", Q2ENT_LEFT) == 1 && strstr (e, "\"_q2\" \"weapon_hyperblaster\""));
 	// further down than Quake looks for a floor
 	assert (strstr (Entities ("{classname ammo_shells origin \"100 100 250\" }"), "\"84 84 1.0"));
 	e = Entities ("{classname item_quad origin \"100 100 -60\" }{classname item_health_mega origin \"nan 1 2\" }");

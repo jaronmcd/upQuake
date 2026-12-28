@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // world.c -- world query functions
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 /*
 
@@ -287,6 +288,26 @@ void SV_UnlinkEdict (edict_t *ent)
 
 
 /*
+What follows l in list, where next did before a touch: that may have taken
+either of them out, or put it in another node's list
+*/
+static link_t *StillNext (link_t *list, link_t *l, link_t *next)
+{
+	link_t	*at, *after = list;
+
+	if (next == list)
+		return next;
+	for (at = list->next ; at != list ; at = at->next)
+	{
+		if (at == next)
+			return next;
+		if (at == l)
+			after = l->next;
+	}
+	return after;		// or the end: what's left is touched when it next moves
+}
+
+/*
 ====================
 SV_TouchLinks
 ====================
@@ -316,6 +337,11 @@ void SV_TouchLinks ( edict_t *ent, areanode_t *node )
 		|| ent->v.absmax[1] < touch->v.absmin[1]
 		|| ent->v.absmax[2] < touch->v.absmin[2] )
 			continue;
+		if (SV_Q2Touch (touch, ent))
+		{
+			next = StillNext (&node->trigger_edicts, l, next);
+			continue;
+		}
 		old_self = pr_global_struct->self;
 		old_other = pr_global_struct->other;
 
@@ -338,6 +364,7 @@ void SV_TouchLinks ( edict_t *ent, areanode_t *node )
 
 		if (receipt)
 			SV_BotTouch (ent, touch, entgen, touchgen, before);
+		next = StillNext (&node->trigger_edicts, l, next);
 	}
 	
 // recurse down both sides

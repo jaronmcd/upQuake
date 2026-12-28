@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-19.
+Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-19,
+2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sbar.c -- status bar code
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 
 int			sb_updates;		// if >= vid.numpages, no update needed
@@ -1057,6 +1059,15 @@ void Sbar_Draw (void)
 	scr_copyeverything = 1;
 
 	sb_updates++;
+
+#ifdef GLQUAKE
+	if (CL_Q2Active () && !sb_showscores && cl.stats[STAT_HEALTH] > 0)
+	{
+		CL_Q2DrawHud ();
+		sb_updates = 0;
+		return;
+	}
+#endif
 
 	if (sb_lines && vid.width > 320) 
 		Draw_TileClear (0, vid.height - sb_lines, vid.width, sb_lines);
