@@ -13,7 +13,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `map e1m1` | Start a new game on the named map. |
 | `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. For a Quake II map, also list what it holds and what is left out. |
 | `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Lifts, trains, doors, buttons, triggers and teleporters work. There are no enemies yet. |
-| `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` asks for Quake II. See [Quake II's gameplay](#quake-iis-gameplay). |
+| `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` plays Quake II everywhere. See [Quake II's gameplay](#quake-iis-gameplay). |
 | `gameplay_info` | Say which gameplay the current map is using and, for Quake II's, what you carry. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `launcher` | Restart into the launcher to choose another installation, game or map. |
@@ -335,8 +335,9 @@ to find the separate yaw and pitch sensitivity and dead-zone settings.
 
 On Quake II maps you get Quake II's own movement, weapons, armor, pickups,
 sounds and status bar, taken from id's released source and your installed
-copy of the game. Set **Gameplay** in Multiplayer > Bot Match, or `gameplay`
-in the console, to play them as Quake instead.
+copy of the game. Set **Gameplay** in Single Player or in Multiplayer > Bot
+Match, or `gameplay` in the console, to play them as Quake instead, or to
+[play Quake's maps as Quake II](#quake-iis-gameplay-on-quake-maps).
 
 | Key | Weapon |
 | --- | --- |
@@ -384,7 +385,41 @@ Not there yet:
 
 - A choice of player. Others see Quake II's male grunt with the weapon in hand,
   or Quake's player in team games, where its colors tell the teams apart.
-- Quake II's gameplay on Quake maps, or in the software renderer.
+- Quake II's gameplay in the software renderer, or in Quake's mission packs.
+
+## Quake II's gameplay on Quake maps
+
+Set **Gameplay** to Quake II in Single Player, or `gameplay quake2` in the
+console, and start a new game. The levels, monsters, doors, keys and secrets
+stay Quake's. You move, shoot and carry as in Quake II.
+
+You begin with the shotgun, 25 shells and the blaster. What you find becomes:
+
+| Quake | Quake II |
+| --- | --- |
+| Double-barrelled shotgun | Super shotgun |
+| Nailgun | Machinegun |
+| Super nailgun | Chaingun |
+| Grenade launcher, rocket launcher | The same |
+| Thunderbolt | Hyperblaster |
+| Shells (20, 40) | Shells (10, 20) |
+| Nails (25, 50) | Bullets (25, 50) |
+| Rockets (5, 10) | As many rockets and as many grenades |
+| Cells (6, 12) | Cells (10, 20) |
+| Health (15, 25), megahealth | The same amount |
+| Green, yellow and red armor | Jacket, combat and body armor |
+| Quad damage, pentagram, biosuit | Quad damage, invulnerability, environment suit, to use when you like |
+
+- Ammo is worth about as much damage as Quake's was.
+- Keys, runes and the Ring of Shadows work as in Quake. Your status bar shows
+  them.
+- Quake's own rules for its monsters hold: explosives do half damage to
+  shamblers, and only 60 damage at once finishes a zombie.
+- Firing wakes monsters. With the silencer it doesn't.
+- The railgun, BFG10K and power armor aren't in Quake's levels. `give` has them.
+- Crouching doesn't fit you into lower places than standing does.
+- You run a little slower than in Quake, 300 units a second against 320, and
+  can't bunny-hop as far. A few of the longest jumps may be out of reach.
 
 ## Pickups in Quake II maps
 

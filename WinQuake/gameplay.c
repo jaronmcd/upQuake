@@ -78,6 +78,54 @@ const q2item_t	q2_items[] =
 };
 const int	num_q2items = sizeof(q2_items) / sizeof(q2_items[0]);
 
+/*
+Quake's things as Quake II's.  Ammo is worth about the damage Quake's is, and
+health is as much, so that a level is as hard.  Keys, runes and the Ring of
+Shadows aren't here: QuakeC keeps those.
+*/
+static const q2pair_t	pairs[] =
+{
+	{"weapon_supershotgun", 0, 0, "weapon_supershotgun"},
+	{"weapon_nailgun", 0, 0, "weapon_machinegun"},
+	{"weapon_supernailgun", 0, 0, "weapon_chaingun"},
+	{"weapon_grenadelauncher", 0, 0, "weapon_grenadelauncher"},
+	{"weapon_rocketlauncher", 0, 0, "weapon_rocketlauncher"},
+	{"weapon_lightning", 0, 0, "weapon_hyperblaster"},
+	{"item_shells", 1, 0, "ammo_shells", 10},
+	{"item_shells", 1, 1, "ammo_shells", 20},
+	{"item_spikes", 1, 0, "ammo_bullets", 25},
+	{"item_spikes", 1, 1, "ammo_bullets", 50},
+	{"item_rockets", 1, 0, "ammo_rockets", 5, Q2A_GRENADES},
+	{"item_rockets", 1, 1, "ammo_rockets", 10, Q2A_GRENADES},
+	{"item_cells", 1, 0, "ammo_cells", 10},
+	{"item_cells", 1, 1, "ammo_cells", 20},
+	{"item_weapon", 9, 1, "ammo_shells", 10},		// an old way to say the same
+	{"item_weapon", 9, 9, "ammo_shells", 20},
+	{"item_weapon", 12, 4, "ammo_bullets", 25},
+	{"item_weapon", 12, 12, "ammo_bullets", 50},
+	{"item_weapon", 10, 2, "ammo_rockets", 5, Q2A_GRENADES},
+	{"item_weapon", 10, 10, "ammo_rockets", 10, Q2A_GRENADES},
+	{"item_health", 3, 0, "item_health_large", 25},
+	{"item_health", 1, 1, "item_health", 15},
+	{"item_health", 3, 2, "item_health_mega", 100},
+	{"item_armor1", 0, 0, "item_armor_jacket"},
+	{"item_armor2", 0, 0, "item_armor_combat"},
+	{"item_armorInv", 0, 0, "item_armor_body"},
+	{"item_artifact_super_damage", 0, 0, "item_quad"},
+	{"item_artifact_invulnerability", 0, 0, "item_invulnerability"},
+	{"item_artifact_envirosuit", 0, 0, "item_enviro"},
+};
+
+const q2pair_t *Gameplay_Pair (const char *classname, int spawnflags)
+{
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(pairs)/sizeof(pairs[0])) ; i++)
+		if (!strcmp (pairs[i].quake, classname) && (spawnflags & pairs[i].mask) == pairs[i].flags)
+			return &pairs[i];
+	return NULL;
+}
+
 static const struct {const char *name; int flags;} thrown[] =
 {
 	{"q2:models/objects/rocket/tris.md2", 1},		// EF_ROCKET: its smoke, and its motor's sound
@@ -294,6 +342,7 @@ static qboolean HaveFile (const char *name)
 qboolean Gameplay_HaveQuake2 (void)
 {
 #ifdef GLQUAKE
+	Host_FindGames ();
 	if (standard_quake && Quake2_Colors () && HaveFile ("q2:models/weapons/v_blast/tris.md2") && HaveFile ("q2:pics/num_0.pcx"))
 		return true;
 	Con_Printf ("Quake II's gameplay needs %s.\n", standard_quake ? "Quake II's own files" : "Quake without a mission pack");
@@ -320,11 +369,6 @@ void Gameplay_Choose (void)
 			Con_Printf ("gameplay %s is none of authentic, quake and quake2. Playing authentic.\n", asked);
 		if (game != GAME_QUAKE2)
 			return;
-	}
-	else if (game != GAME_QUAKE2)
-	{
-		Con_Printf ("Quake II's gameplay is only for Quake II's maps so far. Playing Quake's.\n");
-		return;
 	}
 	if (Gameplay_HaveQuake2 ())
 		sv_gameplay = GAMEPLAY_QUAKE2;

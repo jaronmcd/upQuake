@@ -45,6 +45,8 @@ Arena and lists their maps, which it can't start yet. In `glquake`,
 Quake II's own movement, weapons and status bar, or with Quake's if you change
 **Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
 [Quake II's gameplay](docs/console.md#quake-iis-gameplay).
+Set **Gameplay** to Quake II in **Single Player** to play Quake's own levels
+that way too.
 
 ## Settings and saves
 

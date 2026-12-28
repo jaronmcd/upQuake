@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
-Modified by the upQuake developers on 2026-12-13.
+Modified by the upQuake developers on 2026-12-13, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -32,6 +32,7 @@ void Sbar_Changed (void);
 // call whenever any of the client stats represented on the sbar changes
 
 void Sbar_Draw (void);
+void Sbar_DrawCarried (int x, int y);	// keys, the Ring of Shadows and runes, for another game's status bar
 void Sbar_DrawCTF (void);		// the rerelease CTF's team scores and flags
 void Sbar_ResetCTFScores (void);
 // called every frame by screen

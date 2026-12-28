@@ -3,7 +3,7 @@ Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
 2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19, 2026-12-20,
-2026-12-27.
+2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -375,6 +375,20 @@ int	m_singleplayer_cursor;
 static char	packs[MAX_PACKS][32];
 static int	numpacks;
 
+// whose the next game is, under them.  Only glquake has more than one, and only for Quake itself
+#ifdef GLQUAKE
+#define	HAVE_GAMEPLAY	(standard_quake ? 1 : 0)
+#else
+#define	HAVE_GAMEPLAY	0
+#endif
+#define	GAMEPLAY_ROW	numpacks
+
+static char *M_GameplayTitle (void)
+{
+	return !Q_strcasecmp (gameplay.string, "quake") ? "Quake"
+		: !Q_strcasecmp (gameplay.string, "quake2") ? "Quake II" : "as each map's own";
+}
+
 static const struct
 {
 	const char	*folder, *title;
@@ -441,7 +455,7 @@ void M_Menu_SinglePlayer_f (void)
 
 	numpacks = 0;
 	COM_ListGameFolders (M_FoundPack, NULL);
-	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS + numpacks)
+	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS + GAMEPLAY_ROW + HAVE_GAMEPLAY)
 		m_singleplayer_cursor = 0;
 }
 
@@ -458,6 +472,12 @@ void M_SinglePlayer_Draw (void)
 
 	for (i=0 ; i<numpacks ; i++)
 		M_Print (74, PACKS_Y + i*10, (char *)M_PackTitle (packs[i]));
+
+	if (HAVE_GAMEPLAY)
+	{
+		M_Print (74, PACKS_Y + GAMEPLAY_ROW*10, "Gameplay");
+		M_PrintWhite (154, PACKS_Y + GAMEPLAY_ROW*10, M_GameplayTitle ());
+	}
 
 	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
 	{
@@ -481,19 +501,32 @@ void M_SinglePlayer_Key (int key)
 
 	case K_DOWNARROW:
 		S_LocalSound ("misc/menu1.wav");
-		if (++m_singleplayer_cursor >= SINGLEPLAYER_ITEMS + numpacks)
+		if (++m_singleplayer_cursor >= SINGLEPLAYER_ITEMS + GAMEPLAY_ROW + HAVE_GAMEPLAY)
 			m_singleplayer_cursor = 0;
 		break;
 
 	case K_UPARROW:
 		S_LocalSound ("misc/menu1.wav");
 		if (--m_singleplayer_cursor < 0)
-			m_singleplayer_cursor = SINGLEPLAYER_ITEMS + numpacks - 1;
+			m_singleplayer_cursor = SINGLEPLAYER_ITEMS + GAMEPLAY_ROW + HAVE_GAMEPLAY - 1;
+		break;
+
+	case K_LEFTARROW:
+	case K_RIGHTARROW:
+		if (!HAVE_GAMEPLAY || m_singleplayer_cursor != SINGLEPLAYER_ITEMS + GAMEPLAY_ROW)
+			break;
+		S_LocalSound ("misc/menu3.wav");
+		Cvar_Set ("gameplay", (char *)Gameplay_Next (gameplay.string, key == K_LEFTARROW ? -1 : 1));
 		break;
 
 	case K_ENTER:
 		m_entersound = true;
 
+		if (HAVE_GAMEPLAY && m_singleplayer_cursor == SINGLEPLAYER_ITEMS + GAMEPLAY_ROW)
+		{
+			Cvar_Set ("gameplay", (char *)Gameplay_Next (gameplay.string, 1));
+			break;
+		}
 		if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
 		{
 			if (sv.active)
@@ -3648,8 +3681,7 @@ static void M_DrawGameOption (int row, int y)
 
 	case GO_GAMEPLAY:
 		M_Print (0, y, "         Gameplay");
-		M_Print (160, y, !Q_strcasecmp (gameplay.string, "quake") ? "Quake"
-			: !Q_strcasecmp (gameplay.string, "quake2") ? "Quake II" : "as each map's own");
+		M_Print (160, y, M_GameplayTitle ());
 		break;
 
 	case GO_TRAINING:

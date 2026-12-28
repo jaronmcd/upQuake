@@ -65,6 +65,15 @@ def odd_moments ():
 	return text + "load flying\nwait\nchangelevel q2:q2dm8\n" + wait (40) + "echo KEPT onward\ngameplay_info\n"
 
 
+def on_quake ():
+	"""Quake II's gameplay on Quake's own maps, with no Quake II map played first: half a minute of dry land, a save, the next levels."""
+	text = "deathmatch 0\nskill 1\ngameplay quake2\nhost_framerate 0.05\nmap e1m1\n" + wait (40) + "echo KIT\ngameplay_info\n"
+	text += "+forward\n" + wait (600) + "-forward\necho DRY\nhost_framerate 0\ngive r 7\ngive 7\ngive p\n" + wait (5) + "impulse 7\n" + wait (100)
+	text += "save level\ngameplay quake\nload level\n" + wait (40) + "echo LOADED\ngameplay_info\ngameplay quake2\n"
+	text += "changelevel e1m2\n" + wait (40) + "echo NEXT\ngameplay_info\n"
+	return text + "gameplay authentic\nmap e1m1\n" + wait (40) + "echo OWN\ngameplay_info\n"
+
+
 def saved_again ():
 	"""The next time upQuake runs: that save before any Quake II map, then one that breaks once its map is up."""
 	return ("deathmatch 0\nmap start\n" + wait (20) + "save plain\nload held\n" + wait (20) + "echo FRESH\ngameplay_info\nload lost\n" + wait (40) + "echo LOST\ngameplay_info\nload halfway\n" + wait (60) + "echo HALFWAY\ngameplay_info\nload broken\n" + wait (5)
@@ -81,7 +90,8 @@ BAD_SAVES = {
 
 
 def with_bots (gameplay):
-	return f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nhost_framerate 0.03\nbotmatch 5 q2:q2dm1\n" + wait (60) + \
+	# they find their way round the map in real time, before the clock runs fast
+	return f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nbotmatch 5 q2:q2dm1\n" + wait (720) + "host_framerate 0.03\n" + \
 		"+left\n+forward\n+attack\n" + wait (1500) + "echo MATCH\ngameplay_info\n"
 
 
@@ -186,6 +196,23 @@ def check_saved (output):
 	return None
 
 
+def check_on_quake (output):
+	at = [output.find (mark) for mark in ("KIT", "DRY", "LOADED", "NEXT", "OWN", "FINISHED")]
+	if -1 in at:
+		return "the commands didn't all run"
+	kit, _, loaded, onward, own = (output[a:b] for a, b in zip (at, at[1:]))
+	if "Weapon: Shotgun" not in kit or "25 Shells" not in kit:
+		return "the player didn't begin with a shotgun"
+	if re.search (r"^player (sank|melted|does|was|killed)", output, re.M):
+		return "the player died in an empty room"
+	for name, block in (("a load", loaded), ("a level change", onward)):
+		if "Weapon: Rocket Launcher" not in block or " 7 Rockets" not in block or "1 Power Shield" not in block:
+			return f"what was carried didn't last through {name}"
+	if "Playing Quake's gameplay" not in own:
+		return "a Quake map didn't play as Quake"
+	return None
+
+
 def check_odd (output):
 	if "FINISHED" not in output:
 		return "the commands didn't all run"
@@ -228,6 +255,7 @@ def main ():
 	failed = False
 	games = (("alone", alone (), check_alone, {}, ()),
 		("saved games", saved (), check_saved, BAD_SAVES, ("held", "again", "plain", "plainer")),
+		("Quake's maps", on_quake (), check_on_quake, {}, ()),
 		("saves at odd moments", odd_moments (), check_odd, {}, ()),
 		("bots, each map as its own game", with_bots ("authentic"), check_bots ("Quake II's"), {}, ()),
 		("bots, Quake everywhere", with_bots ("quake"), check_bots ("Quake's"), {}, ()))

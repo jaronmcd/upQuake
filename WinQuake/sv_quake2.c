@@ -37,6 +37,7 @@ Modified by the upQuake developers on 2026-12-27, 2026-12-28.
 
 #include "quakedef.h"
 #include "gameplay.h"
+#include "gamedata.h"
 #include "q2_pmove.h"
 #include "sv_bots.h"
 
@@ -142,6 +143,7 @@ static signed char	itemof[MAX_EDICTS];		// which of q2_items an entity is, plus 
 static struct {edict_t *owner; double next;} mega[MAX_EDICTS];	// whose health a megahealth waits for
 static struct {int model, frame;} queued[MAX_EDICTS];	// how a body that's been left behind looks
 static int			bodymodels[NUM_Q2WEAPONS], quakebody;
+static qboolean		quakemap;			// the level's Quake's own: its things are paired (gameplay.c)
 static func_t		f_damage, f_regen, f_null, f_shot, f_rocket, f_targets, f_backpack;
 
 static struct {qboolean active, self; mod_t mod; int piece;} obituary;
@@ -223,6 +225,11 @@ static int ArmorKind (const edict_t *ent)
 			if (ent->v.armortype > armors[i].normal - 0.05f)
 				return i;
 	return 0;
+}
+
+static const q2pair_t *PairOf (edict_t *ent)
+{
+	return quakemap ? Gameplay_Pair (PR_GetString (ent->v.classname), (int)ent->v.spawnflags) : NULL;
 }
 
 static int LoadedIndex (char **list, int max, const char *name)
@@ -427,14 +434,28 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 		return;
 	if (!deathmatch.value && !skill.value && (int)targ->v.flags & FL_CLIENT)
 		damage = damage > 1 ? damage / 2 : 1;
+	if (mod >= MOD_GRENADE && mod <= MOD_HELD_GRENADE && mod != MOD_HYPERBLASTER && mod != MOD_RAILGUN
+		&& !strcmp (PR_GetString (targ->v.classname), "monster_shambler"))
+		damage = damage > 1 ? damage / 2 : 1;		// QuakeC's rule for whatever explodes
 
 	if (knockback && (movetype == MOVETYPE_WALK || movetype == MOVETYPE_STEP))
 	{
+		vec3_t	pushed;
+
+		// id's monsters have a mass each: a tank's for Quake's big ones
 		VectorCopy (dir, way);
 		VectorNormalize (way);
-		VectorMA (targ->v.velocity, (targ == attacker ? 1600.0 : 500.0) * knockback / 200, way, targ->v.velocity);
-		if (targ->v.velocity[2] > 0 && movetype == MOVETYPE_STEP)
+		VectorMA (targ->v.velocity, (targ == attacker ? 1600.0 : 500.0) * knockback
+			/ (movetype == MOVETYPE_STEP && targ->v.size[0] > 32 ? 500 : 200), way, pushed);
+		if (movetype == MOVETYPE_WALK)
+		{
+			VectorCopy (pushed, targ->v.velocity);
+		}
+		else if (!((int)targ->v.flags & (FL_FLY|FL_SWIM)) && (pushed[2] > 0 || !((int)targ->v.flags & FL_ONGROUND)))
+		{	// one that stays on its feet would keep the speed for its next jump
+			VectorCopy (pushed, targ->v.velocity);
 			targ->v.flags = (int)targ->v.flags & ~FL_ONGROUND;
+		}
 	}
 	if ((int)targ->v.flags & (FL_CLIENT|FL_MONSTER) && point)
 	{
@@ -613,7 +634,11 @@ static void Flash (edict_t *ent)
 	player_t	*p = PlayerOf (ent);
 	func_t		f = p->c.weapon == Q2W_ROCKETLAUNCHER || p->c.weapon == Q2W_GRENADELAUNCHER ? f_rocket : f_shot;
 
+	eval_t		*heard = GetEdictFieldValue (ent, "show_hostile");
+
 	ent->v.effects = (int)ent->v.effects | EF_MUZZLEFLASH;
+	if (heard && !p->silenced)
+		heard->_float = sv.time + 1;		// it wakes Quake's monsters
 	if (sv.time >= p->nextbody && f)
 	{	// Quake's body plays its own shot
 		CallProgs (f, ent, sv.edicts);
@@ -1908,7 +1933,10 @@ static void TakeBackpack (edict_t *pack, edict_t *ent, player_t *p)
 	AddAmmo (c, Q2A_SHELLS, pack->v.ammo_shells);
 	AddAmmo (c, Q2A_BULLETS, pack->v.ammo_nails);
 	AddAmmo (c, Q2A_CELLS, pack->v.ammo_cells);
-	AddAmmo (c, pack->v.items == IT_GRENADE_LAUNCHER ? Q2A_GRENADES : Q2A_ROCKETS, pack->v.ammo_rockets);
+	if (quakemap || pack->v.items == IT_GRENADE_LAUNCHER)
+		AddAmmo (c, Q2A_GRENADES, pack->v.ammo_rockets);
+	if (quakemap || pack->v.items != IT_GRENADE_LAUNCHER)
+		AddAmmo (c, Q2A_ROCKETS, pack->v.ammo_rockets);
 	Sound (ent, 3, "q2:misc/am_pkup.wav", 1);
 	Show (ent, p, 0);
 	ED_Free (pack);
@@ -1917,9 +1945,11 @@ static void TakeBackpack (edict_t *pack, edict_t *ent, player_t *p)
 qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 {
 	int			num = NUM_FOR_EDICT (thing);
-	const q2item_t	*item;
+	q2item_t	item;
+	const q2pair_t	*pair;
 	player_t	*p;
 	ddef_t		*activator;
+	qboolean	took;
 
 	if (sv_gameplay != GAMEPLAY_QUAKE2 || !SV_Q2Plays (ent) || ent->v.health <= 0)
 		return false;
@@ -1932,15 +1962,33 @@ qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 	}
 	if (!itemof[num])
 		return false;
-	item = &q2_items[itemof[num] - 1];
-	if (!p->alive || !Take (ent, p, item))
+	if (!p->alive)
+		return true;
+	item = q2_items[itemof[num] - 1];
+	pair = PairOf (thing);
+	if (pair && pair->count)
+		item.count = pair->count;
+	took = Take (ent, p, &item);
+	if (pair && pair->also && AddAmmo (&p->c, pair->also, item.count))
+		took = true;
+	if (!took)
 		return true;
 	Show (ent, p, itemof[num]);
-	Sound (ent, 3, item->sound, 1);
+	Sound (ent, 3, item.sound, 1);
 
+	if (item.kind == Q2I_WEAPON && coop.value && !deathmatch.value)
+	{	// it stays for the others, and sets off what it does once
+		activator = ED_FindGlobal ("activator");
+		if (activator)
+			G_INT (activator->ofs) = EDICT_TO_PROG (ent);
+		CallProgs (f_targets, thing, ent);
+		if (!thing->free)
+			thing->v.target = 0;
+		return true;
+	}
 	thing->v.model = 0;
 	thing->v.solid = SOLID_NOT;
-	if (item->kind == Q2I_MEGA)
+	if (item.kind == Q2I_MEGA)
 	{
 		mega[num].owner = ent;
 		mega[num].next = sv.time + 5;
@@ -1949,7 +1997,7 @@ qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 	else if (deathmatch.value)
 	{
 		thing->v.think = f_regen;
-		thing->v.nextthink = sv.time + item->respawn;
+		thing->v.nextthink = sv.time + item.respawn;
 	}
 	else
 		thing->v.nextthink = 0;
@@ -2036,10 +2084,15 @@ static void Precache (char **list, int max, char *name)
 // Right after its spawn function, before it falls to the floor and keeps its model to come back with
 void SV_Q2DressPickup (edict_t *ent)
 {
-	int		num = NUM_FOR_EDICT (ent);
-	model_t	*model;
+	int			num = NUM_FOR_EDICT (ent);
+	model_t		*model;
+	const q2pair_t	*pair;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || ent->free || !itemof[num])
+	if (sv_gameplay != GAMEPLAY_QUAKE2 || ent->free)
+		return;
+	if (!itemof[num] && (pair = PairOf (ent)) != NULL)
+		SV_Q2EdictKey (ent, pair->quake2);
+	if (!itemof[num])
 		return;
 	model = Mod_ForName (q2_items[itemof[num] - 1].model, false);
 	if (!model)
@@ -2225,11 +2278,24 @@ static void BeginLife (edict_t *ent, player_t *p)
 	p->kept = kept;
 	p->carry = carry;
 	p->alive = true;
+	if (quakemap && svs.serverflags && !strcmp (sv.name, "start"))
+		kept = false;		// QuakeC takes it all away for the next episode
 	if (kept && !deathmatch.value)
+	{
 		p->c = carry;
+		if (quakemap && p->c.have & 1u<<Q2W_SHOTGUN && p->c.ammo[Q2A_SHELLS] < 25)
+			p->c.ammo[Q2A_SHELLS] = 25;		// its least on a new level
+	}
 	else
 	{
 		Fresh (&p->c);
+		if (quakemap)
+		{	// what Quake begins with, which its levels count on and don't have lying about
+			p->c.have |= 1u<<Q2W_SHOTGUN;
+			p->c.ammo[Q2A_SHELLS] = 25;
+			if (!deathmatch.value)
+				p->c.weapon = Q2W_SHOTGUN;
+		}
 		if (ent->v.armorvalue <= 0)
 			ent->v.armortype = 0;
 	}
@@ -2272,7 +2338,7 @@ static void PmTrace (void *context, const float start[3], const float mins[3], c
 		return;
 	out->ent = t.ent ? NUM_FOR_EDICT (t.ent) : 0;
 	out->contents = Q2_CONTENTS_SOLID;
-	if (out->ent == 0 && SV_Collision ())
+	if (out->ent == 0 && !quakemap && SV_Collision ())
 	{	// a ladder, or ice
 		VectorCopy (s, query.start);
 		VectorCopy (e, query.end);
@@ -2290,11 +2356,23 @@ static void PmTrace (void *context, const float start[3], const float mins[3], c
 static int PmContents (void *context, const float point[3])
 {
 	int		contents = 0;
+	vec3_t	at;
 
 	(void)context;
-	if (SV_Collision ())
+	if (!quakemap && SV_Collision ())
+	{
 		Collide_WorldContents (SV_Collision (), point, &contents);
-	return contents;
+		return contents;
+	}
+	VectorCopy (point, at);
+	switch (SV_PointContents (at))		// a Quake map's are numbers, not bits
+	{
+	case CONTENTS_SOLID:	return Q2_CONTENTS_SOLID;
+	case CONTENTS_WATER:	return Q2_CONTENTS_WATER;
+	case CONTENTS_SLIME:	return Q2_CONTENTS_SLIME;
+	case CONTENTS_LAVA:		return Q2_CONTENTS_LAVA;
+	default:				return 0;
+	}
 }
 
 static void Move (edict_t *ent, player_t *p, client_t *cl, qboolean jump)
@@ -2710,7 +2788,10 @@ static func_t Function (char *name)
 void SV_Q2NewMap (void)
 {
 	int		i;
+	game_t	game;
 
+	MapSource_Split (sv.name, &game);
+	quakemap = game == GAME_QUAKE;
 	numnames = 0;			// they went with the last map's memory
 	memset (missiles, 0, sizeof(missiles));
 	memset (itemof, 0, sizeof(itemof));

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-19,
-2026-12-27.
+2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1011,6 +1011,23 @@ void Sbar_DrawFace (void)
 Sbar_Draw
 ===============
 */
+/*
+===============
+Sbar_DrawCarried
+===============
+*/
+void Sbar_DrawCarried (int x, int y)
+{
+	int		i;
+
+	for (i=0 ; i<3 ; i++)
+		if (cl.items & (IT_KEY1<<i))
+			Draw_TransPic (x + i*16, y, sb_items[i]);
+	for (i=0 ; i<4 ; i++)
+		if (cl.items & (1<<(28+i)))
+			Draw_TransPic (x + 50 + i*8, y, sb_sigil[i]);
+}
+
 /*
 ===============
 Sbar_DrawSpectating

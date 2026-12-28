@@ -286,10 +286,14 @@ change it only between levels.
 Start with Q2 gameplay on The Edge, then Q1 gameplay on `base1`, then Q2
 gameplay on `e1m1`. Add Q3 gameplay to arenas before either campaign.
 
-**First part done:** Q2 gameplay on Q2 maps in `glquake`, chosen with
-`gameplay` or in the Bot Match menu. Authentic is the default. Bots keep Q1
-movement and weapons. It has all of Q2's weapons, held powerups, power armor,
-player models and saves. Still missing is Q2 gameplay on Q1 maps.
+**First two parts done:** Q2 gameplay on Q2 maps and on Q1 maps in `glquake`,
+chosen with `gameplay` or in the Single Player and Bot Match menus. Authentic
+is the default. Bots keep Q1 movement and weapons. It has all of Q2's weapons,
+held powerups, power armor, player models and saves. On Q1 maps, one table in
+[gameplay.c](../WinQuake/gameplay.c) pairs Quake's pickups with Q2's, and
+QuakeC keeps the level, monsters, keys and runes. An automatic player has
+finished `e1m1`; nobody has played the campaign through. Still missing are the
+mission packs and Q1 gameplay on `base1`, which needs step 5.
 [The console guide](console.md#quake-iis-gameplay) lists the limits.
 
 It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)

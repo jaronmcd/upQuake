@@ -94,6 +94,18 @@ typedef struct
 extern const q2item_t	q2_items[];
 extern const int		num_q2items;
 
+// one of Quake's things on its own maps, and which of those it is to a player of Quake II's
+typedef struct
+{
+	const char		*quake;
+	int				mask, flags;	// its spawnflags & mask
+	const char		*quake2;
+	int				count;			// 0: as many as id's has
+	q2ammo_t		also;			// as many again: Quake's launchers share theirs
+} q2pair_t;
+
+const q2pair_t	*Gameplay_Pair (const char *classname, int spawnflags);	// NULL: it stays Quake's
+
 /*
 What the client's told, in cl.stats
 */
