@@ -97,7 +97,7 @@ namespace
             const FString Name=Server.GetRuntime().GetString(static_cast<int32>(Word));
             if (!QuakeBotDevices::IsDoor(Name) && Name!=TEXT("trigger_once") &&
                 Name!=TEXT("trigger_multiple") && !QuakeBotDevices::IsPlat(Name) && Name!=TEXT("plat_trigger") &&
-                Name!=TEXT("trigger_teleport") && Name!=TEXT("info_teleport_destination"))
+                Name!=TEXT("trigger_teleport") && Name!=TEXT("trigger_push") && Name!=TEXT("info_teleport_destination"))
             {
                 // A named non-door can turn a formerly safe multi_touch into
                 // a mixed action. Its identity and name matter even though

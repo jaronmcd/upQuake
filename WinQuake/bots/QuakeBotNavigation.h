@@ -42,6 +42,9 @@ public:
         int32 Trigger=INDEX_NONE,ModelIndex=INDEX_NONE;
         FBox TriggerBounds=FBox(ForceInit);
     };
+    using FJumpPad=FQuakeBotGeneratedNav::FPad;
+    // A type-2 link by way of a jump pad instead of a teleporter.
+    struct FPadLink { int32 Link=INDEX_NONE,Pad=INDEX_NONE; FVector Landing=FVector::ZeroVector; };
     struct FPath { TArray<int32> Nodes, Links; double Cost=0; };
     struct FSecretDoorLink
     {
@@ -202,6 +205,13 @@ public:
     const TArray<FLink>& GetLinks() const { return Links; }
     const TArray<FTraversal>& GetTraversals() const { return Traversals; }
     const TArray<FEntityLink>& GetEntityLinks() const { return EntityLinks; }
+    const TArray<FJumpPad>& GetPads() const { return Pads; }
+    const TArray<FPadLink>& GetPadLinks() const { return PadLinks; }
+    const FPadLink* FindPadLink(int32 Link) const { return PadLinks.FindByPredicate([Link](const FPadLink& Pad) { return Pad.Link==Link; }); }
+    // What a link counts for in a route: a teleporter next to nothing, all
+    // others the way they go, a pad's flight too.
+    double GetLinkCost(int32 From,int32 Link) const
+    { return Links[Link].Type==2 && !FindPadLink(Link) ? 32.0 : FVector::Distance(Nodes[From].Origin,Nodes[Links[Link].Target].Origin); }
     // A drop's traversal is optional in the rerelease's files: an unset one
     // means "step off this node and land on the target", with no intermediate
     // path to follow. Screening and following must fall back to the nodes
@@ -227,4 +237,6 @@ private:
     TArray<FLink> Links;
     TArray<FTraversal> Traversals;
     TArray<FEntityLink> EntityLinks;
+    TArray<FJumpPad> Pads;
+    TArray<FPadLink> PadLinks;
 };

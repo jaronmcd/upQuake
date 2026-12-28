@@ -20,24 +20,18 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 // map_quake2.c -- a Quake II map as one of Quake's, and what's in it
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "map_quake2.h"
-
-typedef unsigned char byte;
+#include "map_convert.h"
 
 // Quake II's lumps, in its order
 enum {L_ENTITIES, L_PLANES, L_VERTEXES, L_VISIBILITY, L_NODES, L_TEXINFO, L_FACES, L_LIGHTING, L_LEAFS,
 	L_LEAFFACES, L_LEAFBRUSHES, L_EDGES, L_SURFEDGES, L_MODELS, L_BRUSHES, L_BRUSHSIDES, L_POP, L_AREAS,
 	L_AREAPORTALS, NUM_LUMPS};
 static const int records[NUM_LUMPS] = {1, 20, 12, 1, 28, 76, 20, 1, 28, 2, 2, 4, 4, 48, 12, 4, 1, 8, 8};
-
-// BSP2's, in Quake's
-enum {O_ENTITIES, O_PLANES, O_TEXTURES, O_VERTEXES, O_VISIBILITY, O_NODES, O_TEXINFO, O_FACES, O_LIGHTING,
-	O_CLIPNODES, O_LEAFS, O_MARKSURFACES, O_EDGES, O_SURFEDGES, O_MODELS, NUM_OUTPUT};
 
 #define	SURF_SKY		4
 #define	SURF_WARP		8
@@ -65,13 +59,6 @@ enum {O_ENTITIES, O_PLANES, O_TEXTURES, O_VERTEXES, O_VISIBILITY, O_NODES, O_TEX
 
 typedef struct
 {
-	byte	*data;
-	size_t	size, room;
-	int		failed;
-} buf_t;
-
-typedef struct
-{
 	char	path[33];			// "" for the sky
 	int		kind;				// KIND_
 	int		next;				// texinfo its animation goes on with, or 0
@@ -87,6 +74,7 @@ typedef struct
 	q2load_t	load;
 	void		*context;
 	q2map_t		*out;
+	models_t	models;
 	texture_t	*textures;
 	int			*texof;			// each texinfo's
 	int			*newface;		// each face's number once those not drawn are gone, and the total last
@@ -109,85 +97,10 @@ BYTES
 ==============================================================================
 */
 
-static int Int (const byte *p)
-{
-	return (int)(p[0] | (unsigned)p[1]<<8 | (unsigned)p[2]<<16 | (unsigned)p[3]<<24);
-}
-
-static int UShort (const byte *p)
-{
-	return p[0] | p[1]<<8;
-}
-
-static int Short (const byte *p)
-{
-	return (short)UShort (p);
-}
-
-static float Float (const byte *p)
-{
-	int		i = Int (p);
-	float	f;
-
-	memcpy (&f, &i, 4);
-	return f;
-}
-
-static void Put (buf_t *b, const void *data, size_t size)
-{
-	size_t	room;
-	byte	*grown;
-
-	if (b->failed || !size)
-		return;
-	if (size > b->room - b->size)
-	{
-		room = b->room * 2 + size + 1024;
-		grown = realloc (b->data, room);
-		if (!grown)
-		{
-			b->failed = 1;
-			return;
-		}
-		b->data = grown;
-		b->room = room;
-	}
-	if (data)
-		memcpy (b->data + b->size, data, size);
-	else
-		memset (b->data + b->size, 0, size);
-	b->size += size;
-}
-
-static void PutInt (buf_t *b, int v)
-{
-	byte	out[4] = {v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255};
-
-	Put (b, out, 4);
-}
-
-static void PutFloat (buf_t *b, float f)
-{
-	int		i;
-
-	memcpy (&i, &f, 4);
-	PutInt (b, i);
-}
-
-static void PutText (buf_t *b, const char *text)
-{
-	Put (b, text, strlen (text));
-}
-
 static int Fail (convert_t *c, const char *why)
 {
 	snprintf (c->error, c->errorsize, "%s", why);
 	return 0;
-}
-
-static int Within (int first, int count, int total)
-{
-	return first >= 0 && count >= 0 && first <= total && count <= total - first;
 }
 
 static const byte *Record (const convert_t *c, int lump, int i)
@@ -965,34 +878,6 @@ those are followed first.
 ==============================================================================
 */
 
-#define	MAX_VALUE		256
-#define	MAX_ENTITIES	8192
-#define	SKILLS			0xf00		// the flags for who sees it are the same in both
-
-// each points to "" where there's none
-typedef struct
-{
-	const char	*classname, *model, *origin, *angle, *angles, *message, *sky, *nextmap, *noise, *target, *targetname, *killtarget,
-				*team, *height, *lip, *speed, *wait, *delay, *dmg, *health, *count, *sounds, *spawnflags;
-	int			flags;
-	int			linked;				// a door's group, or the next corner on a train's way: -1 for none
-} entity_t;
-
-#define	KEY(name)	{#name, offsetof (entity_t, name)}
-static const struct {const char *key; size_t at;} keys[] = {
-	KEY(classname), KEY(model), KEY(origin), KEY(angle), KEY(angles), KEY(message), KEY(sky), KEY(nextmap), KEY(noise), KEY(target),
-	KEY(targetname), KEY(killtarget), KEY(team), KEY(height), KEY(lip), KEY(speed), KEY(wait), KEY(delay),
-	KEY(dmg), KEY(health), KEY(count), KEY(sounds), KEY(spawnflags),
-};
-#define	NUM_KEYS	(sizeof(keys) / sizeof(keys[0]))
-
-typedef struct
-{
-	entity_t	*e;
-	int			num;
-	char		*text;				// what they point to
-} entities_t;
-
 // Quake's nearest to each pickup, by the ammo it takes.  Its box is its own
 // too: Quake's has a corner or the middle of its base at the origin.
 static const struct {const char *name, *quake; int flags; float mins[3];} pickups[] = {
@@ -1033,329 +918,10 @@ static const struct {const char *name, *quake; int flags; float mins[3];} pickup
 };
 #define	NUM_PICKUPS	(sizeof(pickups) / sizeof(pickups[0]))
 
-// The next word or quoted value: 0 at the end, or where one's never closed
-static int Token (const char **at, const char *end, char out[MAX_VALUE])
-{
-	const char	*p = *at;
-	int			n = 0, quoted;
-
-	while (p < end && *p && (byte)*p <= ' ')
-		p++;
-	if (p == end || !*p)
-		return 0;
-	quoted = *p == '"';
-	if (quoted)
-		p++;
-	while (p < end && *p && (quoted ? *p != '"' : (byte)*p > ' '))
-	{
-		if (n < MAX_VALUE - 1)
-			out[n++] = *p;
-		p++;
-		if (!quoted && (out[0] == '{' || out[0] == '}'))
-			break;
-	}
-	out[n] = 0;
-	if (quoted)
-	{
-		if (p == end || !*p)
-			return 0;
-		p++;
-	}
-	*at = p;
-	return 1;
-}
-
-static const char **Field (entity_t *e, int key)
-{
-	return (const char **)((char *)e + keys[key].at);
-}
-
-// 1 for an entity, 0 at the end, -1 for what isn't one.  Values go to text, which moves on.
-static int NextEntity (const char **at, const char *end, entity_t *e, char **text)
-{
-	char	key[MAX_VALUE], value[MAX_VALUE];
-	size_t	i;
-
-	memset (e, 0, sizeof(*e));
-	for (i=0 ; i<NUM_KEYS ; i++)
-		*Field (e, i) = "";
-	e->linked = -1;
-	if (!Token (at, end, key))
-	{
-		while (*at < end && **at && (byte)**at <= ' ')
-			(*at)++;
-		return *at == end || !**at ? 0 : -1;
-	}
-	if (strcmp (key, "{"))
-		return -1;
-	for ( ; ; )
-	{
-		if (!Token (at, end, key))
-			return -1;
-		if (!strcmp (key, "}"))
-		{
-			e->flags = (int)strtol (e->spawnflags, NULL, 10);
-			return 1;
-		}
-		if (!Token (at, end, value))
-			return -1;
-		for (i=0 ; i<NUM_KEYS ; i++)
-			if (!strcmp (key, keys[i].key))
-			{
-				*Field (e, i) = strcpy (*text, value);
-				*text += strlen (value) + 1;
-			}
-	}
-}
-
-static int ReadEntities (convert_t *c, entities_t *list)
-{
-	const char	*at = (const char *)c->lump[L_ENTITIES], *end = at + c->count[L_ENTITIES];
-	char		*text;
-	int			status;
-
-	list->e = malloc (MAX_ENTITIES * sizeof(entity_t));
-	text = list->text = malloc ((size_t)c->count[L_ENTITIES] + 2);	// a value's end takes no more room than its quotes did
-	if (!list->e || !text)
-		return Fail (c, "not enough memory");
-	while ((status = NextEntity (&at, end, &list->e[list->num], &text)) > 0)
-		if (++list->num == MAX_ENTITIES)
-			return Fail (c, "too many entities");
-	if (status < 0)
-		return Fail (c, "broken entities");
-	if (!list->num || strcmp (list->e[0].classname, "worldspawn"))
-		return Fail (c, "no worldspawn");
-	return 1;
-}
-
-static int Vector (const char *text, float out[3])
-{
-	int		i;
-
-	out[0] = out[1] = out[2] = 0;
-	if (sscanf (text, "%f %f %f", &out[0], &out[1], &out[2]) != 3)
-		return 0;
-	for (i=0 ; i<3 ; i++)
-		if (!(fabsf (out[i]) < 65536))
-			return 0;
-	return 1;
-}
-
-// Quake II reads 0 as none given, as Quake does
-static float Number (const char *text, float none)
-{
-	float	f = atof (text);
-
-	return f && fabsf (f) < 1e6 ? f : none;
-}
-
-// Whoever Quake's find would come to first, or -1
-static int Named (const entities_t *list, const char *name)
-{
-	int		i;
-
-	if (name[0])
-		for (i=0 ; i<list->num ; i++)
-			if (!strcmp (list->e[i].targetname, name))
-				return i;
-	return -1;
-}
-
-static int Killed (const entities_t *list, const entity_t *e)
-{
-	int		i;
-
-	if (e->targetname[0])
-		for (i=0 ; i<list->num ; i++)
-			if (!strcmp (list->e[i].killtarget, e->targetname))
-				return 1;
-	return 0;
-}
-
-static int BrushModel (const convert_t *c, const entity_t *e)
-{
-	char	*end;
-	long	model;
-
-	// Quake looks up the exact precached name, including the '*'.
-	if (e->model[0] != '*' || e->model[1] < '1' || e->model[1] > '9')
-		return 0;
-	model = strtol (e->model + 1, &end, 10);
-	if (*end)
-		return 0;
-
-	return model > 0 && model < c->count[L_MODELS] ? model : 0;
-}
-
-static int IsCorner (const entity_t *e)
-{
-	float	origin[3];
-
-	return !strcmp (e->classname, "path_corner") && e->targetname[0] && Vector (e->origin, origin);
-}
-
-/*
-Which corner each corner goes on to.  Quake's trains can't jump from one to
-the next, nor stop for good where there's none.
-*/
-static void LinkCorners (entities_t *list)
-{
-	int		i, next;
-
-	for (i=0 ; i<list->num ; i++)
-	{
-		if (!IsCorner (&list->e[i]) || Killed (list, &list->e[i]))
-			continue;
-		next = Named (list, list->e[i].target);
-		if (next >= 0 && IsCorner (&list->e[next]) && !(list->e[next].flags & 1))
-			list->e[i].linked = next;
-	}
-}
-
-static int TrainRuns (const entities_t *list, const entity_t *e)
-{
-	int		i, at = Named (list, e->target);
-
-	for (i=0 ; i<=list->num && at >= 0 ; i++)
-		at = list->e[at].linked;
-	return at >= 0;			// round and round
-}
-
-/*
-Quake's doors that touch open as one, and it ends the game over a group whose
-doors don't each touch all the others.  A group that's all worked from
-elsewhere needn't be one: each has the name that's called.  -2 for doors that
-can't be Quake's.
-*/
-static void LinkDoors (const convert_t *c, entities_t *list)
-{
-	const byte	*a, *b;
-	int			*doors, *group;
-	int			i, j, axis, num = 0, first, size, named, touches;
-
-	doors = malloc (list->num * 2 * sizeof(int));
-	if (!doors)
-		return;				// and they all stand still
-	group = doors + list->num;
-	for (i=0 ; i<list->num ; i++)
-		if (!strcmp (list->e[i].classname, "func_door") && BrushModel (c, &list->e[i]))
-		{
-			list->e[i].linked = -2;
-			doors[num++] = i;
-		}
-	for (first=0 ; first<num ; first++)
-	{
-		if (list->e[doors[first]].linked != -2)
-			continue;
-		size = 1;
-		group[0] = doors[first];
-		list->e[group[0]].linked = first;
-		named = touches = 0;
-		for (i=0 ; i<size ; i++)
-		{
-			named += list->e[group[i]].targetname[0] != 0;
-			a = Record (c, L_MODELS, BrushModel (c, &list->e[group[i]]));
-			for (j=0 ; j<num ; j++)
-			{
-				if (doors[j] == group[i])
-					continue;
-				b = Record (c, L_MODELS, BrushModel (c, &list->e[doors[j]]));
-				for (axis=0 ; axis<3 ; axis++)		// each a unit wider all round than the file says
-					if (Float (a + axis*4) - 1 > Float (b + 12 + axis*4) + 1 || Float (b + axis*4) - 1 > Float (a + 12 + axis*4) + 1)
-						break;
-				if (axis < 3)
-					continue;
-				touches++;
-				if (list->e[doors[j]].linked == -2)
-				{
-					list->e[doors[j]].linked = first;
-					group[size++] = doors[j];
-				}
-			}
-		}
-		if (named != size && (named || touches != size * (size - 1)))
-			for (i=0 ; i<size ; i++)
-				list->e[group[i]].linked = -1;
-	}
-	free (doors);
-}
-
-static void PutPair (buf_t *b, const char *key, const char *value)
-{
-	if (!value[0])
-		return;
-	PutText (b, "\"");
-	PutText (b, key);
-	PutText (b, "\" \"");
-	PutText (b, value);
-	PutText (b, "\"\n");
-}
-
-static void PutNumber (buf_t *b, const char *key, float f)
-{
-	char	text[32];
-
-	snprintf (text, sizeof(text), "%g", f);
-	PutPair (b, key, text);
-}
-
-static void PutVector (buf_t *b, const char *key, const float v[3])
-{
-	char	text[96];
-
-	snprintf (text, sizeof(text), "%g %g %g", v[0], v[1], v[2]);
-	PutPair (b, key, text);
-}
-
-// Opens one: whoever does closes it
-static void PutClass (buf_t *b, const char *name, int flags)
-{
-	PutText (b, "{\n");
-	PutPair (b, "classname", name);
-	if (flags)
-		PutNumber (b, "spawnflags", flags);
-}
-
-// What it's worked by and what it works, and which way it faces
-static void PutLinks (buf_t *b, const entity_t *e)
-{
-	float	angles[3];
-
-	PutPair (b, "target", e->target);
-	PutPair (b, "targetname", e->targetname);
-	PutPair (b, "killtarget", e->killtarget);
-	PutPair (b, "message", e->message);
-	if (Number (e->delay, 0) > 0)
-		PutNumber (b, "delay", Number (e->delay, 0));
-	if (Vector (e->angles, angles))
-		PutVector (b, "angles", angles);
-	else if (Number (e->angle, 0))
-		PutNumber (b, "angle", Number (e->angle, 0));
-}
-
-static void Count (q2report_t *report, const char *name, q2use_t use)
-{
-	q2class_t	*k;
-	int			i;
-
-	for (i=0, k=report->classes ; i<report->numclasses ; i++, k++)
-		if (k->use == use && !strncmp (k->name, name, sizeof(k->name) - 1))
-			break;
-	if (i == report->numclasses)
-	{
-		if (i == Q2_CLASSES)
-			return;
-		snprintf (k->name, sizeof(k->name), "%.31s", name);
-		k->use = use;
-		report->numclasses++;
-	}
-	k->count++;
-}
-
 // How far down a lift goes.  It's built at the top.
 static float PlatHeight (const convert_t *c, const entity_t *e)
 {
-	const byte	*in = Record (c, L_MODELS, BrushModel (c, e));
+	const byte	*in = Record (c, L_MODELS, BrushModel (&c->models, e));
 
 	// its bounds are a unit wider all round than the file says
 	return Number (e->height, Float (in + 20) - Float (in + 8) + 2 - Number (e->lip, 8));
@@ -1438,7 +1004,7 @@ static int PutStill (const convert_t *c, const entities_t *list, const entity_t 
 {
 	static const char	*movers[] = {"func_plat", "func_train", "func_door", "func_door_rotating", "func_door_secret",
 		"func_button", "func_wall", "func_object", "func_explosive", "func_rotating", "func_conveyor", NULL};
-	const byte	*in = Record (c, L_MODELS, BrushModel (c, e));
+	const byte	*in = Record (c, L_MODELS, BrushModel (&c->models, e));
 	float		origin[3];
 	int			i;
 
@@ -1481,7 +1047,7 @@ static int PutTrigger (const convert_t *c, const entity_t *e, buf_t *out)
 		PutClass (out, "trigger_counter", skills | (e->flags & 1));
 		PutNumber (out, "count", Number (e->count, 2));
 	}
-	else if (!BrushModel (c, e))
+	else if (!BrushModel (&c->models, e))
 		return 0;
 	else if (!strcmp (e->classname, "trigger_multiple") && !(e->flags & (2|4)))
 	{
@@ -1508,7 +1074,7 @@ static int PutTrigger (const convert_t *c, const entity_t *e, buf_t *out)
 	}
 	else
 		return 0;
-	if (BrushModel (c, e))
+	if (BrushModel (&c->models, e))
 		PutPair (out, "model", e->model);
 	PutLinks (out, e);
 	PutText (out, "}\n");
@@ -1521,18 +1087,6 @@ static int IsArrival (const entity_t *e)
 
 	return (!strcmp (e->classname, "misc_teleporter_dest") || !strcmp (e->classname, "info_teleport_destination"))
 		&& e->targetname[0] && Vector (e->origin, origin);
-}
-
-static void PutFacing (buf_t *b, const char *key, const entity_t *e)
-{
-	float	angles[3];
-
-	if (!Vector (e->angles, angles))
-	{
-		angles[0] = angles[2] = 0;
-		angles[1] = Number (e->angle, 0);
-	}
-	PutVector (b, key, angles);
 }
 
 // Neither game has a model for these in its map: Quake's trigger is a point where Quake II's was a small box
@@ -1564,52 +1118,6 @@ static int PutTeleporter (const entities_t *list, const entity_t *e, buf_t *out)
 	PutVector (out, "origin", origin);
 	PutText (out, "}\n");
 	return 1;
-}
-
-/*
-Room for one of Quake's pickups, which are larger, as near as can be to where
-Quake II's was: its box from mins, 32 wide and 56 high, whose middle is meant
-to be over origin.  Comes back as Quake's origin.
-*/
-static int FitPickup (const convert_t *c, const float mins[3], float origin[3])
-{
-	cquery_t	line, box;
-	ctrace_t	trace;
-	int			away, x, y, up, i;
-
-	memset (&line, 0, sizeof(line));
-	line.mask = box.mask = Collide_Mask (COLLIDE_QUAKE2, CLIP_PROJECTILE);
-	memcpy (line.start, origin, sizeof(line.start));
-	memcpy (box.mins, mins, sizeof(box.mins));
-	for (i=0 ; i<3 ; i++)
-		box.maxs[i] = mins[i] + (i < 2 ? 32 : 56);
-	for (away=0 ; away<=24 ; away+=4)
-		for (up=0 ; up<=16 ; up+=8)
-			for (x=-1 ; x<=1 ; x++)
-				for (y=-1 ; y<=1 ; y++)
-				{
-					if (!away && (x || y))
-						continue;
-					line.end[0] = line.start[0] + x*away;
-					line.end[1] = line.start[1] + y*away;
-					line.end[2] = line.start[2];
-					box.start[0] = line.end[0] - (mins[0] + 16);
-					box.start[1] = line.end[1] - (mins[1] + 16);
-					box.start[2] = line.end[2] - 15 - mins[2] + up;		// from as low as Quake II's reached
-					memcpy (box.end, box.start, sizeof(box.end));
-					box.start[2] += 6;									// Quake lifts it, then lets it fall
-					if (!Collide_TraceWorld (c->out->world, &line, &trace) || trace.startsolid || trace.fraction < 1)
-						continue;
-					if (!Collide_TraceWorld (c->out->world, &box, &trace) || trace.startsolid)
-						continue;
-					memcpy (origin, box.end, sizeof(box.end));
-					// Quake takes away what has no floor within 256.  In Quake II it falls the whole way.
-					box.end[2] -= 65536;
-					if (Collide_TraceWorld (c->out->world, &box, &trace) && trace.fraction < 1 && origin[2] - trace.endpos[2] > 200)
-						origin[2] = trace.endpos[2] + 1;
-					return 1;
-				}
-	return 0;
 }
 
 static size_t PickupLike (const entity_t *e)
@@ -1644,7 +1152,7 @@ static int PutPickup (const convert_t *c, const entities_t *list, int num, byte 
 			if (like < NUM_PICKUPS && pickups[like].quake)
 				return 0;	// the turn goes to one that both games have
 		}
-	if (!FitPickup (c, pickups[k].mins, origin))
+	if (!FitPickup (c->out->world, pickups[k].mins, origin, 0))
 		return 0;
 	placed[num] = 1;
 	PutClass (out, pickups[k].quake ? pickups[k].quake : "q2_pickup", (e->flags & SKILLS) | pickups[k].flags);
@@ -1743,7 +1251,7 @@ static int PutAll (convert_t *c, entities_t *list, byte *placed)
 	buf_t		*out = &c->lumps[O_ENTITIES];
 	q2report_t	*report = &c->out->report;
 	entity_t	*e = list->e;
-	q2use_t		use;
+	mapuse_t		use;
 	char		text[40];
 	int			i, starts = 0;
 
@@ -1757,18 +1265,18 @@ static int PutAll (convert_t *c, entities_t *list, byte *placed)
 	if (atoi (e->sounds) > 0)
 		PutNumber (out, "sounds", atoi (e->sounds));	// its CD's track, in both games
 	PutText (out, "}\n");
-	Count (report, e->classname, Q2ENT_USED);
+	Count (&report->entities, e->classname, MAPENT_USED);
 
 	LinkCorners (list);
-	LinkDoors (c, list);
+	LinkDoors (&c->models, list);
 	for (i=1, e++ ; i<list->num ; i++, e++)
 	{
 		if (PutPoint (e, out) || PutPickup (c, list, i, placed, out) || PutTrigger (c, e, out) || PutTeleporter (list, e, out)
-			|| (BrushModel (c, e) && PutMover (c, list, e, out)))
-			use = Q2ENT_USED;
+			|| (BrushModel (&c->models, e) && PutMover (c, list, e, out)))
+			use = MAPENT_USED;
 		else
-			use = BrushModel (c, e) && PutStill (c, list, e, out) ? Q2ENT_STILL : Q2ENT_LEFT;
-		Count (report, e->classname[0] ? e->classname : "(no name)", use);
+			use = BrushModel (&c->models, e) && PutStill (c, list, e, out) ? MAPENT_STILL : MAPENT_LEFT;
+		Count (&report->entities, e->classname[0] ? e->classname : "(no name)", use);
 		starts += !strcmp (e->classname, "info_player_start") || !strcmp (e->classname, "info_player_deathmatch");
 	}
 	if (!starts)
@@ -1781,9 +1289,11 @@ static int PutEntities (convert_t *c)
 {
 	entities_t	list = {0};
 	byte		*placed = calloc (MAX_ENTITIES, 1);
+	const char	*why;
 	int			ok;
 
-	ok = placed ? ReadEntities (c, &list) && PutAll (c, &list, placed) : Fail (c, "not enough memory");
+	why = placed ? ReadEntities ((const char *)c->lump[L_ENTITIES], c->count[L_ENTITIES], &list) : "not enough memory";
+	ok = why ? Fail (c, why) : PutAll (c, &list, placed);
 	free (placed);
 	free (list.e);
 	free (list.text);
@@ -1823,6 +1333,9 @@ static int ReadLumps (convert_t *c, const byte *data, size_t size)
 			return Fail (c, "broken visibility");
 		c->out->report.clusters = i;
 	}
+	c->models.data = c->lump[L_MODELS];
+	c->models.size = records[L_MODELS];
+	c->models.count = c->count[L_MODELS];
 	c->out->report.models = c->count[L_MODELS];
 	c->out->report.portals = c->count[L_AREAPORTALS] ? c->count[L_AREAPORTALS] - 1 : 0;		// the first's a blank
 	return 1;
@@ -1830,32 +1343,12 @@ static int ReadLumps (convert_t *c, const byte *data, size_t size)
 
 static int Finish (convert_t *c)
 {
-	buf_t	file = {0};
-	size_t	at = 4 + NUM_OUTPUT*8;
-	int		i;
+	int		ok = PutFile (c->lumps, &c->out->bsp, &c->out->bsplen);
 
-	Put (&file, "BSP2", 4);
-	for (i=0 ; i<NUM_OUTPUT ; i++)
-	{
-		if (c->lumps[i].failed || c->lumps[i].size > 0x7fffffff - at - 4)
-			file.failed = 1;
-		PutInt (&file, (int)at);
-		PutInt (&file, (int)c->lumps[i].size);
-		at += (c->lumps[i].size + 3) & ~(size_t)3;
-	}
-	for (i=0 ; i<NUM_OUTPUT ; i++)
-	{
-		Put (&file, c->lumps[i].data, c->lumps[i].size);
-		Put (&file, NULL, (4 - (c->lumps[i].size & 3)) & 3);
-	}
-	c->out->bsp = file.data;
-	c->out->bsplen = (int)file.size;
 	c->out->rgb = c->rgb.data;
 	c->out->rgblen = (int)c->rgb.size;
 	c->rgb.data = NULL;
-	if (file.failed || c->rgb.failed)
-		return Fail (c, "not enough memory");
-	return 1;
+	return ok && !c->rgb.failed ? 1 : Fail (c, "not enough memory");
 }
 
 int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context, q2map_t *out, char *error, size_t errorsize)
@@ -1909,13 +1402,7 @@ int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context,
 
 char *Quake2_Entities (const q2map_t *map)
 {
-	const byte	*bsp = map->bsp;
-	int			length = Int (bsp + 8 + O_ENTITIES*8);
-	char		*text = malloc (length);
-
-	if (text)
-		memcpy (text, bsp + Int (bsp + 4 + O_ENTITIES*8), length);		// closed already
-	return text;
+	return CopyEntities (map->bsp);
 }
 
 void Quake2_Free (q2map_t *map)

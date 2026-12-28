@@ -42,8 +42,10 @@ launcher opens. Add the folder a game is installed in by typing its path or
 dropping it on the window. The launcher also finds Quake II and Quake III
 Arena. `glquake` plays Quake II's campaign, with or without Quake installed: see
 [Quake II's campaign](docs/console.md#quake-iis-campaign). Quake III can't be
-started yet. With Quake installed,
-**Multiplayer > Bot Match** lists Quake II's arenas too. You play them with
+started by itself yet. With Quake installed,
+**Multiplayer > Bot Match** lists Quake II's and
+[Quake III's arenas](docs/console.md#quake-iiis-arenas) too. You play Quake III's
+with Quake's movement and weapons, and Quake II's with
 Quake II's own movement, weapons and status bar, or with Quake's if you change
 **Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
 [Quake II's gameplay](docs/console.md#quake-iis-gameplay).
@@ -199,8 +201,8 @@ inside it.
   code (GPL version 2 or later, `WinQuake/thirdparty/quake2/gnu.txt`).
 - [Jolt Physics](https://github.com/jrouwe/JoltPhysics), by Jorrit Rouwé (MIT
   licence, `WinQuake/thirdparty/JoltPhysics/LICENSE`).
-- [stb_vorbis](https://github.com/nothings/stb), by Sean Barrett (public
-  domain or MIT licence).
+- [stb_vorbis and stb_image](https://github.com/nothings/stb), by Sean Barrett
+  (public domain or MIT licence).
 
 ## Licence
 

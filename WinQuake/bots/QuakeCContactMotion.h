@@ -20,12 +20,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma once
 
 #include "CoreMinimal.h"
+#include <atomic>
 
 namespace QuakeCContactMotion
 {
     inline constexpr int32 MaxSlideSweeps = 4;
     inline constexpr double FloorNormalZ = .7;
     inline constexpr double StepHeight = 18.0;
+    // Whether the map is Quake III's, where meeting one plane twice in a frame
+    // pushes off it, as SV_FlyMove has it. Set as a map loads, read by workers.
+    inline std::atomic<bool> bNudgesOffPlanes{false};
 
     inline FVector ClipVelocity(const FVector& Velocity, const FVector& PlaneNormal, double Restitution = 0.0)
     {
@@ -64,6 +68,11 @@ namespace QuakeCContactMotion
         bool ResolveImpact(float Fraction, const FVector& Normal, FVector& Velocity)
         {
             RemainingSeconds -= RemainingSeconds * Fraction;
+            if (bNudgesOffPlanes && Planes.ContainsByPredicate([&](const FVector& Plane) { return FVector::DotProduct(Plane, Normal) > .99; }))
+            {
+                Velocity += Normal;
+                return true;
+            }
             Planes.Add(Normal);
 
             FVector Candidate;

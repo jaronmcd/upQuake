@@ -247,6 +247,7 @@ int SV_FlyMove (edict_t *ent, float time, trace_t *steptrace)
 	vec3_t		end;
 	float		time_left;
 	int			blocked;
+	qboolean	nudges = sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3;
 	
 	numbumps = 4;
 	
@@ -317,6 +318,20 @@ int SV_FlyMove (edict_t *ent, float time, trace_t *steptrace)
 		{	// this shouldn't really happen
 			VectorCopy (vec3_origin, ent->v.velocity);
 			return 3;
+		}
+
+	// A Quake III map keeps players further off its slopes than Quake's hulls
+	// do, and the way along one can meet it again at once.  Two of the same
+	// plane have no crease to go along: a push off it instead, as Quake III does.
+		if (nudges)
+		{
+			for (i=0 ; i<numplanes && DotProduct (trace.plane.normal, planes[i]) <= 0.99 ; i++)
+				;
+			if (i < numplanes)
+			{
+				VectorAdd (ent->v.velocity, trace.plane.normal, ent->v.velocity);
+				continue;
+			}
 		}
 
 		VectorCopy (trace.plane.normal, planes[numplanes]);
@@ -454,6 +469,18 @@ static msurface_t *FaceOnLine (mnode_t *node, vec3_t start, vec3_t end)
 	return FaceOnLine (node->children[!side], mid, end);
 }
 
+static qboolean SV_Quake3Sky (vec3_t start, vec3_t end)
+{
+	cquery_t	line;
+	ctrace_t	hit;
+
+	memset (&line, 0, sizeof(line));
+	VectorCopy (start, line.start);
+	VectorCopy (end, line.end);
+	line.mask = Collide_Mask (COLLIDE_QUAKE3, CLIP_PROJECTILE);
+	return Collide_TraceWorld (sv.worldmodel->brushes, &line, &hit) && hit.fraction < 1 && (hit.surfaceflags & 4);
+}
+
 static qboolean SkyStruck (edict_t *ent, trace_t *trace)
 {
 	msurface_t	*face;
@@ -469,6 +496,8 @@ static qboolean SkyStruck (edict_t *ent, trace_t *trace)
 		reach -= trace->plane.normal[i] * (trace->plane.normal[i] < 0 ? ent->v.maxs[i] : ent->v.mins[i]);
 	VectorMA (trace->endpos, 1, trace->plane.normal, start);
 	VectorMA (trace->endpos, -(reach + 2), trace->plane.normal, end);
+	if (sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3)
+		return SV_Quake3Sky (start, end);		// it has no faces: its brushes say
 	face = FaceOnLine (sv.worldmodel->nodes, start, end);
 	return face && (face->flags & SURF_DRAWSKY);
 }

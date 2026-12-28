@@ -260,6 +260,33 @@ including off-center starts. Add directed jump links for upQuake bots, then
 test missed launches, void deaths and respawns. Use `q3dm6` for indoor
 visibility, multi-level routes and curved surfaces.
 
+**Done:** Quake III's arenas play in `glquake` with Quake's rules and bots.
+[map_quake3.c](../WinQuake/map_quake3.c) converts a map,
+[q3_shader.c](../WinQuake/q3_shader.c) reads its materials and
+[gl_quake3.c](../WinQuake/gl_quake3.c) draws it. All 36 maps in the test
+installation convert, and `mapinfo` reports what each loses.
+
+- **Curves:** on every solid curve in those maps, what's drawn is within 16
+  units of what's solid. That is as near as Quake III's own collision comes.
+- **Jump pads:** a pad's speed carries a player from its middle to its target
+  under Quake's gravity. Quake's air control cancelled throws when a player held
+  forward, so a thrown player has Quake III's until they land. On both test
+  maps, throws from the middle reach their targets, and so do nearly all from
+  16 units off it. One start on `q3dm6` catches on the ledge above.
+- **Bots:** routes include the pads: 11 of 13 on `q3dm17` and all 3 on `q3dm6`.
+  The other two throw straight up or catch a player in mid-flight.
+- **Matches:** matches run to a frag limit on `q3dm17` and to a time limit on
+  `q3dm6`, and the next arena follows. Deaths in the void and respawns work.
+
+[Generated maps](../WinQuake/tests/map_quake3.c) check the converter, damaged
+files included, in `make check`. Given real maps, the same program compares
+their curves. [The game test](../WinQuake/tests/quake3_smoke.py) covers pads, the
+void, whole matches and the rotation below, with and without bots.
+
+Not drawn or played: fog, mirrors, portals' views, flares, shots' marks on
+walls, the maps' sounds and music, and items with no like in Quake. A person
+hasn't played a whole match against the bots yet, and it has run only on Linux.
+
 **Pass when** both maps support complete local matches. Rotate Q1 → Q2 → Q3
 → Q1 maps under Q1 rules in one process without stale assets, lighting,
 collision, trigger state or routes.

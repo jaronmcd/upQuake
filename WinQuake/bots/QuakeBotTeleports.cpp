@@ -22,7 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 bool FQuakeBotTeleports::Build(const FQuakeBotNavigation& Graph,FQuakeCServer& InServer,FString& Error)
 {
-    Error.Reset(); Entries.Reset(); Server=&InServer; SolidOffset=TouchOffset=INDEX_NONE;
+    Error.Reset(); Entries.Reset(); Pads.Reset(); Server=&InServer; SolidOffset=TouchOffset=INDEX_NONE;
     const FQuakeCProgram& Program=Server->GetProgram(); auto& Host=Server->GetHost();
     FQuakeCDefinition Class,Target,TargetName,Origin,Min,Max,Solid,Touch;
     if (!Program.FindField(TEXT("classname"),Class) || !Program.FindField(TEXT("target"),Target) ||
@@ -62,12 +62,33 @@ bool FQuakeBotTeleports::Build(const FQuakeBotNavigation& Graph,FQuakeCServer& I
         }
     }
     const auto& Nodes=Graph.GetNodes(); const auto& Links=Graph.GetLinks();
+    // A pad's own bounds and throw say which it is.
+    TArray<FEntry> Live; Live.SetNum(Graph.GetPads().Num());
+    if (!Live.IsEmpty())
+        for (int32 Entity=Server->GetMaxClients()+1; Entity<Host.GetEntityCount(); ++Entity)
+        {
+            if (!Host.IsAlive(Entity)) continue;
+            FQuakeBotGeneratedNav::FPad Found; bool bPad=false;
+            if (!FQuakeBotGeneratedNav::ReadPad(*Server,Entity,Found,bPad,Error)) return false;
+            if (!bPad) continue;
+            for (int32 I=0; I<Live.Num(); ++I)
+            {
+                const auto& Pad=Graph.GetPads()[I];
+                if (Live[I].bPad || !Pad.Same(Found)) continue;
+                FEntry& Entry=Live[I]; Entry.bPad=true; Entry.Trigger=Entity; Entry.TriggerGeneration=Host.GetEntityGeneration(Entity);
+                Entry.Min=Found.Bounds.Min; Entry.Max=Found.Bounds.Max; Entry.Center=Found.Bounds.GetCenter(); Entry.Pad=Pad;
+                Pads.Add({Entity,Entry.TriggerGeneration,Pad}); break;
+            }
+        }
+    for (const auto& Link : Graph.GetPadLinks())
+        if (Live.IsValidIndex(Link.Pad) && Live[Link.Pad].bPad)
+        { FEntry Entry=Live[Link.Pad]; Entry.DestinationOrigin=Link.Landing; Entries.Add(Link.Link,Entry); }
     const double EntryPadding=Graph.GetVersion()==0 ? FQuakeBotGeneratedNav::TeleportApproachPadding : 32.0;
     for (int32 Node=0; Node<Nodes.Num(); ++Node)
         for (int32 I=0; I<Nodes[Node].LinkCount; ++I)
         {
             const int32 Edge=Nodes[Node].FirstLink+I; const auto& Link=Links[Edge];
-            if (Link.Type!=2) continue;
+            if (Link.Type!=2 || Graph.FindPadLink(Edge)) continue;
             const FVector Start=Nodes[Node].Origin+FVector(0,0,24),End=Nodes[Link.Target].Origin;
             FEntry Match; int32 Matches=0;
             for (const FTrigger& Trigger : Triggers)
@@ -91,6 +112,18 @@ bool FQuakeBotTeleports::GetEntry(int32 Link,FVector& Center,FVector* OutDestina
     const FEntry* Entry=Entries.Find(Link);
     if (!Server || !Entry || SolidOffset==INDEX_NONE || TouchOffset==INDEX_NONE) return false;
     auto& Host=Server->GetHost();
+    if (Entry->bPad)
+    {
+        FString PadError; FQuakeBotGeneratedNav::FPad Found; bool bPad=false;
+        // Under another gravity one throws a player somewhere else.
+        if (!Host.IsAlive(Entry->Trigger) || Host.GetEntityGeneration(Entry->Trigger)!=Entry->TriggerGeneration ||
+            !FQuakeBotGeneratedNav::ReadPad(*Server,Entry->Trigger,Found,bPad,PadError) || !bPad || !Found.Same(Entry->Pad) ||
+            FMath::Abs(Found.Gravity-Entry->Pad.Gravity)>.5) return false;
+        Center=Entry->Center; if (OutDestination) *OutDestination=Entry->DestinationOrigin;
+        if (OutTriggerBounds) *OutTriggerBounds=FBox(Entry->Min,Entry->Max);
+        if (OutTriggerEntity) *OutTriggerEntity=Entry->Trigger;
+        return true;
+    }
     if (!Host.IsAlive(Entry->Trigger) || !Host.IsAlive(Entry->Destination) ||
         Host.GetEntityGeneration(Entry->Trigger)!=Entry->TriggerGeneration ||
         Host.GetEntityGeneration(Entry->Destination)!=Entry->DestinationGeneration) return false;
@@ -123,6 +156,28 @@ bool FQuakeBotTeleports::GetEntry(int32 Link,FVector& Center,FVector* OutDestina
 bool FQuakeBotTeleports::WasTriggeredSince(int32 Link,int32 Client,uint64 Sequence) const
 {
     const FEntry* Entry=Entries.Find(Link); FVector Center,Destination;
+    if (Entry && Entry->bPad)
+    {
+        return Server->HasClientTouched(Client,Entry->Trigger,Entry->TriggerGeneration,Sequence);
+    }
     return Entry && GetEntry(Link,Center,&Destination) &&
         Server->HasClientTriggerReceipt(Client,Entry->Trigger,Entry->TriggerGeneration,Sequence,Destination,true);
+}
+
+bool FQuakeBotTeleports::IsPad(int32 Link) const
+{
+    const FEntry* Entry=Entries.Find(Link);
+    return Entry && Entry->bPad;
+}
+
+bool FQuakeBotTeleports::GetFlight(int32 Client,uint64 Sequence,FQuakeBotGeneratedNav::FPad& Out) const
+{
+    if (!Server) return false;
+    uint64 Latest=0;
+    for (const FLivePad& Pad : Pads)
+    {
+        uint64 At=0;
+        if (Server->HasClientTouched(Client,Pad.Entity,Pad.Generation,Sequence,&At) && At>Latest) { Latest=At; Out=Pad.Pad; }
+    }
+    return Latest>0;
 }

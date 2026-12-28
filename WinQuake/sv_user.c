@@ -376,6 +376,23 @@ SV_AirMove
 
 ===================
 */
+/*
+===================
+SV_FlightAccelerate
+
+Quake III's, for the flight off one of its jump pads: gentle, but at any speed.
+Its maps count on players steering these.  Quake's stops a player who only
+holds forward against the throw, and can't help one who's going that way.
+===================
+*/
+static void SV_FlightAccelerate (void)
+{
+	float	add = wishspeed - DotProduct (velocity, wishdir), speed = wishspeed * host_frametime;
+
+	if (add > 0)
+		VectorMA (velocity, add < speed ? add : speed, wishdir, velocity);
+}
+
 void SV_AirMove (void)
 {
 	int			i;
@@ -413,9 +430,12 @@ void SV_AirMove (void)
 	}
 	else if ( onground )
 	{
+		sv_player->thrown = false;
 		SV_UserFriction ();
 		SV_Accelerate ();
 	}
+	else if (sv_player->thrown)
+		SV_FlightAccelerate ();
 	else
 	{	// not on ground, so little effect on velocity
 		SV_AirAccelerate (wishvel);

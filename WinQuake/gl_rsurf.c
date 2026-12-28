@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1750,6 +1750,11 @@ void R_DrawBrushModel (entity_t *e)
 		modelorg[2] = DotProduct (temp, up);
 	}
 
+	if (clmodel->quake3)
+	{
+		R_Quake3DrawMover (e);
+		return;
+	}
 	psurf = &clmodel->surfaces[clmodel->firstmodelsurface];
 
 // calculate dynamic lighting for bmodel if it's not an
@@ -2771,6 +2776,11 @@ void R_DrawWorld (void)
 	int			i;
 	qboolean	texel;
 
+	if (R_Quake3World ())
+	{
+		R_Quake3DrawWorld ();
+		return;
+	}
 	memset (&ent, 0, sizeof(ent));
 	ent.model = cl.worldmodel;
 

@@ -37,23 +37,9 @@ quakedef.h nor a renderer.
 
 #include <stddef.h>
 #include "collide.h"
+#include "map_report.h"
 
 #define	Q2_TRANSLATION	1			// goes up when a map comes out different to walk around: bots forget what they learned
-#define	Q2_CLASSES		96		// more kinds of entity than any map of id's has
-
-typedef enum
-{
-	Q2ENT_USED,				// it does what it did, or Quake's nearest to it
-	Q2ENT_STILL,			// a mover, solid and drawn where it starts, that doesn't move
-	Q2ENT_LEFT				// left out
-} q2use_t;
-
-typedef struct
-{
-	char	name[32];
-	int		count;
-	q2use_t	use;
-} q2class_t;
 
 typedef struct
 {
@@ -70,8 +56,7 @@ typedef struct
 	char	firstmissing[40];
 	char	skybox[32];
 	char	nextmap[52];
-	q2class_t	classes[Q2_CLASSES];
-	int		numclasses;
+	mapclasses_t	entities;
 } q2report_t;
 
 typedef struct

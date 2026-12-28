@@ -442,6 +442,7 @@ void R_NewMap (void)
 
 	E_NewMap ();			// the bake itself waits for the baselines (E_Signon)
 	GL_BuildLightmaps ();
+	R_Quake3NewMap ();
 	Rag_NewMap ();
 	R_ShadowNewMap ();
 	R_LiquidsNewMap ();

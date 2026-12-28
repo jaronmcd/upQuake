@@ -21,6 +21,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "QuakeBotPlatforms.h"
 #include "QuakeBotWalkProbe.h"
 #include "QuakeCServer.h"
+#include "../sv_bots.h"
+#include "QuakeCPlayerWalk.h"
+#include "QuakeCUserMove.h"
+#include "QuakeCvars.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -199,12 +203,196 @@ namespace
                 // them. The navigator requires the current trigger and solid
                 // bounds to be clear before it can use a generated link.
                 Node.TeleportLinks.Add(Goal); Node.TeleportBounds.Add(Bounds);
-                Node.TeleportTriggers.Add(Trigger.Bounds); Node.TeleportDestinations.Add(Destination->Origin); ++Added;
+                Node.TeleportTriggers.Add(Trigger.Bounds); Node.TeleportDestinations.Add(Destination->Origin);
+                Node.TeleportPads.Add(INDEX_NONE); ++Added;
                 if (bUnsafe) ++Conditional;
             }
         }
         UE_LOG(LogTemp,Display,TEXT("Generated teleport links: %d triggers, %d unique destinations, %d near graph, %d approaches, %d links (%d initially obstructed)"),
             Triggers.Num(),Matched,Near,Approaches,Added,Conditional);
+    }
+    // A pad's flight, played out as the server will: the pad sets the velocity on
+    // each frame the player meets it, and gravity has the rest.
+    struct FFlightWorld : IQuakeCPlayerWalkWorld
+    {
+        explicit FFlightWorld(const FQuakeCHullTrace::FStaticSnapshot& InTrace) : Trace(InTrace) {}
+        bool Sweep(const FQuakeCPlayerWalkState& State,const FVector& End,int32,FQuakeCTraceResult& Out,FString& Error) override
+        { return Trace.TraceWorldHull(State.Origin,End,State.Mins,State.Maxs,Out,Error); }
+        bool Impact(FQuakeCPlayerWalkState&,int32,FString&) override { return true; }
+        bool Relink(FQuakeCPlayerWalkState&,FString&) override { return true; }
+        bool IsBsp(int32 Hit,bool& Out,FString&) override { Out=Hit==0; return true; }
+        const FQuakeCHullTrace::FStaticSnapshot& Trace;
+    };
+    enum class EFlight { Lost,Landed,NextPad };
+    // From Start, touching Pad. To the floor, thrown on by any pad met on the way
+    // and steered as the navigator steers; or, not steered, to the first of either.
+    bool Fly(const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FQuakeBotGeneratedNav::FPad>& Pads,const TArray<FBox>& Exclusions,
+        const FVector& Start,int32 Pad,bool bSteer,float Frame,EFlight& Out,FVector& End,FString& Error)
+    {
+        constexpr double Longest=8.0;
+        Out=EFlight::Lost; FFlightWorld World(Trace); FQuakeCPlayerWalkState State; State.Origin=Start; State.Velocity=Pads[Pad].Velocity;
+        int32 Last=Pad;
+        for (int32 Index=0; Index<Longest/Frame; ++Index)
+        {
+            if (bSteer)
+            {
+                const FVector Wish=FQuakeBotGeneratedNav::SteerFall(State.Origin,State.Velocity,Pads[Last].Aim,Pads[Last].Gravity,Pads[Last].bFlight);
+                if (Pads[Last].bFlight)
+                {
+                    const FVector Way=Wish.GetSafeNormal2D(); const double Speed=Wish.Size2D(),Add=Speed-FVector::DotProduct(State.Velocity,Way);
+                    if (Add>0.0) State.Velocity+=Way*FMath::Min(Add,Speed*Frame);
+                }
+                else
+                {
+                    FQuakeCUserMoveInput Input; Input.Velocity=State.Velocity; Input.bOnGround=false;
+                    Input.BodyAngles=Input.ViewAngles=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Wish.Y,Wish.X)),0);
+                    Input.ForwardMove=static_cast<float>(Wish.Size2D());
+                    FQuakeCUserMoveConfig Config; Config.FrameTime=Frame; FVector Next;
+                    if (!FQuakeCUserMove::Accelerate(Input,Config,Next,Error)) return false;
+                    State.Velocity=Next;
+                }
+            }
+            State.Velocity.Z-=Pads[Last].Gravity*Frame;
+            if (!FQuakeCPlayerWalk::WalkMove(State,Frame,false,World,Error)) return false;
+            const FBox Hull(State.Origin+State.Mins,State.Origin+State.Maxs);
+            int32 Met=INDEX_NONE;
+            for (int32 I=0; I<Pads.Num(); ++I) if (Pads[I].Bounds.Intersect(Hull)) Met=I;
+            if (Met!=INDEX_NONE)
+            {
+                if (Met!=Pad && !bSteer) { Out=EFlight::NextPad; End=State.Origin; return true; }
+                Last=Met; State.Velocity=Pads[Met].Velocity; continue;
+            }
+            for (const FBox& Box : Exclusions)
+                if (Box.Intersect(Hull) && !Pads.ContainsByPredicate([&](const auto& Other) {
+                    return Box.Min.Equals(Other.Bounds.Min,.01) && Box.Max.Equals(Other.Bounds.Max,.01); })) return true;
+            int32 Contents=0;
+            if (!Trace.PointContents(State.Origin-FVector(0,0,23),Contents,Error)) return false;
+            if (Contents!=-1) return true;
+            if ((State.Flags&512)!=0) { Out=EFlight::Landed; End=State.Origin; return true; }
+        }
+        return true;
+    }
+    // A player in the middle of a pad: on its floor, which may be too steep to
+    // stand on, or in the air if it hangs there.
+    bool PlaceOnPad(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FBox& Bounds,FVector& Out,FString& Error)
+    {
+        const FVector Center=Bounds.GetCenter(),Mins(-16,-16,-24),Maxs(16,16,32);
+        for (double Z=Bounds.Max.Z+32.0; Z>=Bounds.Min.Z; Z-=8.0)
+        {
+            const FVector From(Center.X,Center.Y,Z); FQuakeCTraceResult Hit;
+            if (!Trace.TraceWorldHull(From,FVector(Center.X,Center.Y,FMath::Min(Z,Center.Z)),Mins,Maxs,Hit,Error)) return false;
+            if (Hit.bStartSolid || Hit.bAllSolid) continue;
+            Out=Hit.EndPosition; return Bounds.Intersect(FBox(Out+Mins-FVector(1,1,1),Out+Maxs+FVector(1,1,1)));
+        }
+        return false;
+    }
+    // Walks from Start at the middle of a pad until the player meets it.
+    bool WalkOntoPad(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FBox& Bounds,float Frame,
+        bool& bMeets,FVector& Out,FBox& Path,FString& Error)
+    {
+        bMeets=false; FFlightWorld World(Trace); FQuakeCPlayerWalkState State; State.Origin=Start; State.Flags=512;
+        const FVector Center=Bounds.GetCenter();
+        for (int32 Index=0; Index<2.f/Frame; ++Index)
+        {
+            const FBox Hull(State.Origin+State.Mins,State.Origin+State.Maxs); Path+=Hull;
+            if (Bounds.Intersect(Hull)) { bMeets=true; Out=State.Origin; return true; }
+            if ((State.Flags&512)==0 && State.Origin.Z<Start.Z-32.0) return true;
+            int32 Contents=0;
+            if (!Trace.PointContents(State.Origin-FVector(0,0,23),Contents,Error)) return false;
+            if (Contents!=-1) return true;
+            // As the navigator walks at a teleporter.
+            FQuakeCUserMoveInput Input; Input.Velocity=State.Velocity; Input.bOnGround=(State.Flags&512)!=0; Input.ForwardMove=220.f;
+            Input.BodyAngles=Input.ViewAngles=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Center.Y-State.Origin.Y,Center.X-State.Origin.X)),0);
+            FQuakeCUserMoveConfig Config; Config.FrameTime=Frame; FVector Next;
+            if (!FQuakeCUserMove::Accelerate(Input,Config,Next,Error)) return false;
+            State.Velocity=Next; State.Velocity.Z-=800.0*Frame;
+            if (!FQuakeCPlayerWalk::WalkMove(State,Frame,false,World,Error)) return false;
+        }
+        return true;
+    }
+    // Finds each pad's Aim, and the floors about both ends for the graph to grow from.
+    bool PreparePads(const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,FResult& Result,TArray<FVector>& Seeds)
+    {
+        for (int32 I=0; I<Result.Pads.Num(); ++I)
+        {
+            auto& Pad=Result.Pads[I]; FVector Start,End; EFlight Flight=EFlight::Lost;
+            if (!PlaceOnPad(Trace,Pad.Bounds,Start,Result.Error))
+            { if (!Result.Error.IsEmpty()) return false; Pad.Aim=Pad.Bounds.GetCenter(); continue; }
+            if (!Fly(Trace,Result.Pads,Exclusions,Start,I,false,1.f/72.f,Flight,End,Result.Error)) return false;
+            if (Flight==EFlight::Lost) { Pad.Aim=Start; continue; }
+            Pad.Aim=End;
+            if (Flight==EFlight::Landed) Seeds.Add(End);
+            const FVector Out=Pad.Bounds.GetExtent()+FVector(56,56,0);
+            for (const FVector& Side : {FVector(Out.X,0,0),FVector(-Out.X,0,0),FVector(0,Out.Y,0),FVector(0,-Out.Y,0)}) Seeds.Add(Start+Side);
+        }
+        return true;
+    }
+    void ConnectPads(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,
+        const FQuakeBotGeneratedNav::FCancelRef& Cancel)
+    {
+        int32 Used=0,Added=0;
+        for (int32 PadIndex=0; PadIndex<Result.Pads.Num(); ++PadIndex)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            const auto& Pad=Result.Pads[PadIndex]; FVector Middle,Landing; EFlight Flight=EFlight::Lost;
+            if (!PlaceOnPad(Trace,Pad.Bounds,Middle,Result.Error)) { if (!Result.Error.IsEmpty()) return; continue; }
+            if (!Fly(Trace,Result.Pads,Exclusions,Middle,PadIndex,true,1.f/72.f,Flight,Landing,Result.Error)) return;
+            if (Flight!=EFlight::Landed) continue;
+            // The nearest of the graph's nodes that can be walked to from there.
+            struct FNear { int32 Node; double Distance; };
+            TArray<FNear> Near;
+            for (int32 I=0; I<Result.Nodes.Num(); ++I)
+            {
+                const FVector Delta=Result.Nodes[I].Origin-Landing;
+                if (Delta.SizeSquared2D()<=128.0*128.0 && FMath::Abs(Delta.Z)<=40.0) Near.Add({I,Delta.SizeSquared()});
+            }
+            Near.Sort([](const FNear& A,const FNear& B) { return A.Distance==B.Distance ? A.Node<B.Node : A.Distance<B.Distance; });
+            int32 Goal=INDEX_NONE;
+            for (int32 I=0; I<FMath::Min(Near.Num(),12) && Goal==INDEX_NONE; ++I)
+            {
+                bool bArrived=false,bLiquid=false; FBox Bounds(ForceInit);
+                const FVector To=Result.Nodes[Near[I].Node].Origin;
+                if (!FQuakeBotWalkProbe::Simulate(Trace,Landing,To,bArrived,Result.Error,&bLiquid,&Bounds)) return;
+                if (bArrived && !bLiquid && !NearExclusion(Landing,To,Exclusions)) Goal=Near[I].Node;
+            }
+            if (Goal==INDEX_NONE) continue;
+            const int32 Before=Added;
+            for (int32 I=0; I<Result.Nodes.Num(); ++I)
+            {
+                if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+                auto& Node=Result.Nodes[I]; const FVector Start=Node.Origin;
+                constexpr double Padding=FQuakeBotGeneratedNav::TeleportApproachPadding;
+                if (I==Goal || Node.Links.Contains(Goal) || Node.TeleportLinks.Contains(Goal) ||
+                    Start.X<Pad.Bounds.Min.X-Padding || Start.X>Pad.Bounds.Max.X+Padding ||
+                    Start.Y<Pad.Bounds.Min.Y-Padding || Start.Y>Pad.Bounds.Max.Y+Padding ||
+                    Start.Z+32<Pad.Bounds.Min.Z || Start.Z-24>Pad.Bounds.Max.Z) continue;
+                // The pad throws whoever touches it, so where from depends on the
+                // way there. From this node and from beside it, at a fast frame
+                // rate and a slow one, all have to come down in the same place.
+                FBox Bounds(ForceInit); Bounds+=Start+FVector(-16,-16,-24); Bounds+=Start+FVector(16,16,32);
+                const FVector Ahead=(Pad.Bounds.GetCenter()-Start).GetSafeNormal2D(),Side(-Ahead.Y*12.0,Ahead.X*12.0,0);
+                bool bLands=true;
+                for (const double Aside : {0.0,-1.0,1.0})
+                {
+                    FVector From; if (!FindFloor(Trace,Start+Side*Aside,From,Result.Error,false)) { if (!Result.Error.IsEmpty()) return; continue; }
+                    if (FMath::Abs(From.Z-Start.Z)>16.0) continue;
+                    for (const float Frame : {1.f/72.f,1.f/30.f})
+                    {
+                        bool bMeets=false; FVector At,End;
+                        if (!WalkOntoPad(Trace,From,Pad.Bounds,Frame,bMeets,At,Bounds,Result.Error)) return;
+                        if (!bMeets) { bLands=false; break; }
+                        if (!Fly(Trace,Result.Pads,Exclusions,At,PadIndex,true,Frame,Flight,End,Result.Error)) return;
+                        if (Flight!=EFlight::Landed || FVector::DistSquared2D(End,Landing)>112.0*112.0 || FMath::Abs(End.Z-Landing.Z)>40.0) { bLands=false; break; }
+                    }
+                    if (!bLands) break;
+                }
+                if (!bLands) continue;
+                Node.TeleportLinks.Add(Goal); Node.TeleportBounds.Add(FBox(Bounds.Min+FVector(-8,-8,-8),Bounds.Max+FVector(8,8,0)));
+                Node.TeleportTriggers.Add(Pad.Bounds); Node.TeleportDestinations.Add(Landing); Node.TeleportPads.Add(PadIndex); ++Added;
+            }
+            if (Added>Before) ++Used;
+        }
+        UE_LOG(LogTemp,Display,TEXT("Generated jump-pad links: %d of %d pads, %d links"),Used,Result.Pads.Num(),Added);
     }
     void ConnectPlatforms(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,
         const TArray<FQuakeBotGeneratedNav::FPlatform>& Platforms,const FQuakeBotGeneratedNav::FCancelRef& Cancel)
@@ -591,7 +779,8 @@ namespace
     FResult Build(const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FVector>& Seeds,const TArray<FBox>& Exclusions,
         int32 MaxNodes,const FQuakeBotGeneratedNav::FCancelRef& Cancel,
         const TArray<FQuakeBotGeneratedNav::FTeleportTrigger>& Triggers,const TArray<FQuakeBotGeneratedNav::FTeleportDestination>& Destinations,
-        const TArray<FQuakeBotGeneratedNav::FPlatform>& Platforms,const TArray<FQuakeCHullTrace::FCapturedMapBrush>& Supports)
+        const TArray<FQuakeBotGeneratedNav::FPlatform>& Platforms,const TArray<FQuakeCHullTrace::FCapturedMapBrush>& Supports,
+        const TArray<FQuakeBotGeneratedNav::FPad>& Pads)
     {
         FResult Result;
         if (MaxNodes<1 || MaxNodes>4096 || Seeds.Num()>4096 || Exclusions.Num()>65536 || Triggers.Num()>65536 || Destinations.Num()>4096 || Supports.Num()>128)
@@ -628,7 +817,19 @@ namespace
             if (Result.Nodes.Num()>=MaxNodes) { Result.bLimited=true; return INDEX_NONE; }
             const int32 Index=Result.Nodes.Add({Position,{}}); Indices.Add(K,Index); return Index;
         };
-        for (const FVector& Seed : Seeds)
+        TArray<FVector> Starts=Seeds;
+        // As for the depth below: Quake's own maps keep the graph they have.
+        if (Trace.IsAnotherGames())
+        {
+            for (const auto& Pad : Pads)
+                if (!Pad.Bounds.IsValid || Pad.Bounds.Min.ContainsNaN() || Pad.Bounds.Max.ContainsNaN() || Pad.Bounds.Min.GetAbsMax()>1000000.0 ||
+                    Pad.Bounds.Max.GetAbsMax()>1000000.0 || Pad.Velocity.ContainsNaN() || Pad.Velocity.GetAbsMax()>1000000.0 ||
+                    !(Pad.Gravity>1.0 && Pad.Gravity<100000.0) || Pads.Num()>256)
+                { Result.Error=TEXT("Invalid generated jump pad"); return Result; }
+            Result.Pads=Pads;
+            if (!PreparePads(Trace,Exclusions,Result,Starts)) return Result;
+        }
+        for (const FVector& Seed : Starts)
         {
             if (Cancel->IsCanceled()) { Result.bCanceled=true; return Result; }
             if (Seed.ContainsNaN() || Seed.GetAbsMax()>1000000.0) { Result.Error=TEXT("Invalid generated navigation seed"); return Result; }
@@ -727,6 +928,7 @@ namespace
         }
         ConnectConditionalWalks(Result,Trace,Exclusions,Cancel);
         if (!Result.bCanceled && Result.Error.IsEmpty()) ConnectTeleports(Result,Trace,Exclusions,Triggers,Destinations,Cancel,bAllowWater);
+        if (!Result.bCanceled && Result.Error.IsEmpty() && !Result.Pads.IsEmpty()) ConnectPads(Result,Trace,Exclusions,Cancel);
         if (!Result.bCanceled && Result.Error.IsEmpty()) ConnectPlatforms(Result,Trace,Exclusions,Platforms,Cancel);
         if (!Result.bCanceled && Result.Error.IsEmpty() && !Supports.IsEmpty()) ConnectSupports(Result,Trace,Seeds,Exclusions,Supports,MaxNodes,Cancel);
         if (!Result.bCanceled && Result.Error.IsEmpty() && Trace.IsAnotherGames()) ConnectJumps(Result,Trace,Exclusions,Cancel);
@@ -840,9 +1042,54 @@ bool FQuakeBotGeneratedNav::CaptureInputs(FQuakeCServer& Server,FInputs& Out,FSt
                 FString TargetValue; if (!Text(Entity,Target,TargetValue)) return false;
                 if (!TargetValue.IsEmpty()) Inputs.Teleports.Add({MoveTemp(TargetValue),FBox(A,B)});
             }
+            bool bPad=false; FPad Pad;
+            if (Solidity==1.f && !ReadPad(Server,Entity,Pad,bPad,Error)) return false;
+            if (bPad && Inputs.Pads.Num()<256) Inputs.Pads.Add(Pad);
         }
     }
     Out=MoveTemp(Inputs); return true;
+}
+
+bool FQuakeBotGeneratedNav::ReadPad(FQuakeCServer& Server,int32 Entity,FPad& Out,bool& bPad,FString& Error)
+{
+    bPad=false; Out=FPad(); const auto& Program=Server.GetProgram(); auto& Host=Server.GetHost();
+    FQuakeCDefinition Class,Touch,Fields[6]; uint32 Name=0,Callback=0,Words[12]; float V[12]; int32 Count=0;
+    // Any other touch may throw a player some other way.
+    const int32 Push=Program.FindFunction(TEXT("trigger_push_touch"));
+    if (Push<=0 || !Program.FindField(TEXT("classname"),Class) || !Program.FindField(TEXT("touch"),Touch)) return true;
+    if (!Host.ReadEntityField(Entity,Class.Offset,1,&Name,Error) || !Host.ReadEntityField(Entity,Touch.Offset,1,&Callback,Error)) return false;
+    if (Callback!=static_cast<uint32>(Push) || Name>MAX_int32 || Server.GetRuntime().GetString(static_cast<int32>(Name))!=TEXT("trigger_push")) return true;
+    const TPair<const TCHAR*,int32> Wanted[]={{TEXT("solid"),1},{TEXT("speed"),1},{TEXT("spawnflags"),1},{TEXT("movedir"),3},
+        {TEXT("absmin"),3},{TEXT("absmax"),3}};
+    for (int32 I=0; I<6; ++I)
+    {
+        if (!Program.FindField(Wanted[I].Key,Fields[I])) return true;
+        if (!Host.ReadEntityField(Entity,Fields[I].Offset,Wanted[I].Value,Words+Count,Error)) return false;
+        Count+=Wanted[I].Value;
+    }
+    FMemory::Memcpy(V,Words,sizeof(V));
+    for (float Value : V) if (!FMath::IsFinite(Value) || FMath::Abs(Value)>1000000.f) return true;
+    Out.Velocity=FVector(V[3],V[4],V[5])*(V[1]*10.0); Out.Bounds=FBox(FVector(V[6],V[7],V[8]),FVector(V[9],V[10],V[11]));
+    Out.bFlight=BotSV_PadFlight()!=0;
+    Out.Gravity=FQuakeCvars::Get().GetFloat(TEXT("sv_gravity"),800.f);
+    // PUSH_ONCE goes when it's used.
+    bPad=V[0]==1.f && V[2]>=0.f && V[2]<16777216.f && (static_cast<int32>(V[2])&1)==0 && Out.Gravity>1.0 && Out.Gravity<100000.0 &&
+        Out.Velocity.Z>0.0 && Out.Velocity.GetAbsMax()<=100000.0;
+    return true;
+}
+
+FVector FQuakeBotGeneratedNav::SteerFall(const FVector& Origin,const FVector& Velocity,const FVector& Landing,double Gravity,bool bFlight)
+{
+    const FVector Flat(Landing.X-Origin.X,Landing.Y-Origin.Y,0);
+    const double Under=Velocity.Z*Velocity.Z+2.0*Gravity*(Origin.Z-Landing.Z);
+    if (Gravity<=0.0 || Under<0.0) return Flat.GetSafeNormal2D()*320.0;	// it won't get up there: as near as it can
+    // Air control goes on the difference between the velocity that gets there and
+    // the one it has. Pushing straight at the landing at speed would do nothing.
+    const double Seconds=(Velocity.Z+FMath::Sqrt(Under))/Gravity;
+    const FVector Miss=Flat/FMath::Max(Seconds,.05)-FVector(Velocity.X,Velocity.Y,0);
+    if (Miss.SizeSquared2D()<=8.0*8.0) return FVector::ZeroVector;
+    // Quake's takes hold so fast that a full push would go past it in a frame.
+    return Miss.GetSafeNormal2D()*(bFlight ? 320.0 : FMath::Min(320.0,Miss.Size2D()*3.0));
 }
 
 bool FQuakeBotGeneratedNav::CaptureSupports(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
@@ -903,12 +1150,12 @@ UE::Tasks::TTask<FQuakeBotGeneratedNav::FResult> FQuakeBotGeneratedNav::Begin(
     TUniquePtr<const FQuakeCHullTrace::FStaticSnapshot> Snapshot,
     TArray<FVector> Seeds,TArray<FBox> ExclusionBounds,int32 MaxNodes,FCancelRef Cancel,
     TArray<FTeleportTrigger> Teleports,TArray<FTeleportDestination> Destinations,TArray<FPlatform> Platforms,
-    TArray<FQuakeCHullTrace::FCapturedMapBrush> Supports)
+    TArray<FQuakeCHullTrace::FCapturedMapBrush> Supports,TArray<FPad> Pads)
 {
     return UE::Tasks::Launch(TEXT("QuakeBotGenerateNavigation"),[Trace=MoveTemp(Snapshot),Inputs=MoveTemp(Seeds),Exclusions=MoveTemp(ExclusionBounds),
-        Triggers=MoveTemp(Teleports),Destinations=MoveTemp(Destinations),Platforms=MoveTemp(Platforms),Supports=MoveTemp(Supports),MaxNodes,Cancel] {
+        Triggers=MoveTemp(Teleports),Destinations=MoveTemp(Destinations),Platforms=MoveTemp(Platforms),Supports=MoveTemp(Supports),Pads=MoveTemp(Pads),MaxNodes,Cancel] {
         if (Cancel->IsCanceled()) { FResult Result; Result.bCanceled=true; return Result; }
         if (!Trace) { FResult Result; Result.Error=TEXT("Generated navigation requires a BSP snapshot"); return Result; }
-        return Build(*Trace,Inputs,Exclusions,MaxNodes,Cancel,Triggers,Destinations,Platforms,Supports);
+        return Build(*Trace,Inputs,Exclusions,MaxNodes,Cancel,Triggers,Destinations,Platforms,Supports,Pads);
     }, UE::Tasks::ETaskPriority::BackgroundNormal);
 }

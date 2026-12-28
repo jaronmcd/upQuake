@@ -11,9 +11,10 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | --- | --- |
 | `sv_aim 1` | Disable auto-aim (default). Use `sv_aim 0.93` for classic aim assistance. The server controls this setting. |
 | `map e1m1` | Start a new game on the named map. |
-| `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. For a Quake II map, also list what it holds and what is left out. |
+| `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. Also list what an arena holds and what is left out. |
 | `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Campaign levels play with [Quake II's own game](#quake-iis-campaign), enemies and all. |
 | `campaign` / `campaign 2` | Start Quake II's campaign with its opening film (`glquake` only), at the current skill or one from 0 to 3. |
+| `map q3:q3dm17` | Play a [Quake III arena](#quake-iiis-arenas) (`glquake` only), with Quake's movement, weapons and status bar. |
 | `map q2:base1` | Start the campaign without the film. |
 | `film ntro` | Show one of Quake II's films. `film` alone passes over the one that's on, as any key does. |
 | `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` plays Quake II everywhere. See [Quake II's gameplay](#quake-iis-gameplay). |
@@ -23,7 +24,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `path` | List the folders and archives in use, and where settings and saves are written. |
 | `save mysave` / `load mysave` | Save or load a single-player game. |
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
-| `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena (`glquake` only). You play as `gameplay` says, and the bots always play as in Quake. When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. |
+| `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena (`glquake` only). You play as `gameplay` says, and the bots always play as in Quake. When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. Quake III's work the same way: `botmatch 4 q3:q3dm17`. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
 | `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
 | `spectate 0` | Rejoin the match with the normal spawn loadout. |
@@ -505,3 +506,38 @@ Armor shards, small health, the ammo pack, bandolier, adrenaline, silencer,
 rebreather, power screen and power shield appear only with Quake II's
 gameplay. Everything else is left out. Where Quake II takes turns between several items in one
 place, only the first appears. `mapinfo` lists what a map loses.
+
+## Quake III's arenas
+
+With Quake and Quake III Arena installed, `glquake` plays Quake III's maps with
+Quake's movement, weapons, status bar and bots: `map q3:q3dm17`, or
+`botmatch 4 q3:q3dm17` for a match. Multiplayer > Bot Match lists them after
+Quake's maps. When a match ends, the next arena by name follows. If Quake III
+isn't found, name its folder with `-quake3dir`.
+
+Jump pads throw you where they do in Quake III, though you fall as in Quake.
+Until you land you can steer as Quake III lets you. Bots use the pads too, and
+take a few seconds to find their way round a new arena.
+
+| Quake III | Quake |
+| --- | --- |
+| Shotgun | Double-barrelled shotgun |
+| Plasma gun | Super nailgun |
+| Grenade launcher, rocket launcher, lightning gun | The same |
+| Railgun, BFG10K | Thunderbolt |
+| Shells | Shells |
+| Bullets, plasma cells | Nails |
+| Grenades, rockets | Rockets |
+| Lightning, slugs, BFG ammo | Cells |
+| Health (25, 50) | Health (25) |
+| Mega health | Megahealth |
+| Combat and body armor | Yellow and red armor |
+| Quad damage | Quad damage |
+| Battle suit | Biosuit |
+| Invisibility | Ring of Shadows |
+
+Armor shards, small health, flags and the other powerups are left out, with the
+maps' own sounds and music. With `gameplay quake2` you play the arenas with
+Quake II's movement and weapons instead, and these pickups become Quake II's as
+they do [on Quake's maps](#quake-iis-gameplay-on-quake-maps). Fog, mirrors, portals' views and lamps' flares
+aren't drawn. `mapinfo` lists what a map loses.

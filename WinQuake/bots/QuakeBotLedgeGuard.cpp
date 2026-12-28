@@ -31,6 +31,8 @@ namespace
     // Two seconds see where a fall of fifteen hundred units comes down; a
     // bot stopped on floor ends the play sooner.
     constexpr int32 MostFrames=144;
+    // The void under Quake III's arenas is further down than that.
+    constexpr int32 VoidFrames=230;
 
     // A brush on the move, a train or a door, isn't where a forecast would
     // meet it: dm2's two trains over the lava swing a gap between their
@@ -116,7 +118,15 @@ namespace
         {
             if (!Host.IsAlive(Other)) continue;
             FString Kind; if (!Text(Other,Class,Kind)) return false;
-            if (Kind==TEXT("trigger_teleport"))
+            // The void under another game's map, where a player dies as surely as
+            // in lava. It's off for a moment after each death: that doesn't matter.
+            if (Kind==TEXT("trigger_hurt") && Trace.IsAnotherGames())
+            {
+                uint32 Word=0; FVector A,B;
+                if (!Host.ReadEntityField(Other,Touch.Offset,1,&Word,Error) || !Vector(Other,Min,A) || !Vector(Other,Max,B)) return false;
+                if (Word!=0 && !A.ContainsNaN() && !B.ContainsNaN()) Cache.Triggers.Add(FBox(A,B));
+            }
+            else if (Kind==TEXT("trigger_teleport"))
             {
                 uint32 Words[2]={}; float Solidity=0; FString To; FVector A,B;
                 if (!Host.ReadEntityField(Other,Solid.Offset,1,&Words[0],Error) || !Host.ReadEntityField(Other,Touch.Offset,1,&Words[1],Error) ||
@@ -163,7 +173,8 @@ namespace
         Out=FPlay();
         FWorld World(Trace,Entity,Movers);
         FQuakeCPlayerWalkState State; State.Entity=Entity; State.Origin=Origin; State.Velocity=Velocity; State.Flags=bGrounded ? OnGround : 0;
-        for (int32 Index=0; Index<MostFrames; ++Index)
+        const int32 Frames=Trace.IsAnotherGames() ? VoidFrames : MostFrames;
+        for (int32 Index=0; Index<Frames; ++Index)
         {
             int32 Contents=0;
             if (!Trace.PointContents(State.Origin+FVector(0,0,-23),Contents,Error)) return false;
@@ -233,7 +244,7 @@ bool FQuakeBotLedgeGuard::Check(FQuakeCServer& Server,const FQuakeCHullTrace& Tr
     {
         const double Speed=Velocity.Size2D(),Run=FMath::Max(Speed,320.0);
         const double Reach=32.0+Run*(Hold+1)/72.0+Speed*Speed/2000.0;
-        const FBox Box(Origin-FVector(Reach,Reach,2000.0),Origin+FVector(Reach,Reach,64.0));
+        const FBox Box(Origin-FVector(Reach,Reach,Trace.IsAnotherGames() ? 4000.0 : 2000.0),Origin+FVector(Reach,Reach,64.0));
         bool bNear=false;
         if (!Trace.IsBurningNear(Box,bNear,Error) || !BurningExits(Server,Trace,Entity,Teleports,Error)) return false;
         if (!bNear && !Teleports->ContainsByPredicate([&](const FBox& Trigger) { return Trigger.Intersect(Box); })) return true;

@@ -257,7 +257,7 @@ static void CheckRoom (void)
 	assert (!memcmp (m.bsp, "BSP2", 4));
 	assert (m.report.faces == 9 && m.report.hidden == 1 && m.report.lit == 6 && m.report.sky == 1 && m.report.liquid == 2);
 	assert (m.report.switched == 1 && m.report.animated == 2 && !m.report.glass && !m.report.missing);
-	assert (!strcmp (m.report.skybox, "unit9_") && m.report.models == 2 && m.report.numclasses == 5);
+	assert (!strcmp (m.report.skybox, "unit9_") && m.report.models == 2 && m.report.entities.num == 5);
 	assert (Collide_WorldContents (m.world, p, &contents) && !contents);
 
 	// the solid is all leaf 0 but the sky's, and the world's come first
@@ -366,13 +366,13 @@ static const char *Entities (const char *text)
 	return (const char *)Out (&made, 0, &n);
 }
 
-static int Used (const char *name, q2use_t use)
+static int Used (const char *name, mapuse_t use)
 {
 	int		i;
 
-	for (i=0 ; i<made.report.numclasses ; i++)
-		if (made.report.classes[i].use == use && !strcmp (made.report.classes[i].name, name))
-			return made.report.classes[i].count;
+	for (i=0 ; i<made.report.entities.num ; i++)
+		if (made.report.entities.kinds[i].use == use && !strcmp (made.report.entities.kinds[i].name, name))
+			return made.report.entities.kinds[i].count;
 	return 0;
 }
 
@@ -397,13 +397,13 @@ static void CheckEntities (void)
 
 	// a train goes round, from corners every skill has
 	e = Entities (TRAIN A "{classname path_corner targetname b target a origin \"1 2 3\" spawnflags 2048 }");
-	assert (Used ("func_train", Q2ENT_USED) == 1 && Used ("path_corner", Q2ENT_USED) == 2);
+	assert (Used ("func_train", MAPENT_USED) == 1 && Used ("path_corner", MAPENT_USED) == 2);
 	assert (strstr (e, "\"func_train\"\n\"model\" \"*1\"\n\"speed\" \"100\"\n\"target\" \"a\""));
 	assert (strstr (e, "\"wait\" \"2\"") && !strstr (e, "spawnflags"));
 	for (i=0 ; i<(int)(sizeof(stuck)/sizeof(stuck[0])) ; i++)
 	{
 		e = Entities (stuck[i]);
-		assert (Used ("func_train", Q2ENT_STILL) == 1 && strstr (e, "func_wall") && !strstr (e, "func_train"));
+		assert (Used ("func_train", MAPENT_STILL) == 1 && strstr (e, "func_wall") && !strstr (e, "func_train"));
 		assert (!i || strstr (e, "\"origin\" \"11 21 31\""));		// at its first, all the same
 	}
 	// named, it waits, unless it's to have started
@@ -413,40 +413,40 @@ static void CheckEntities (void)
 	// sounds Quake has one like, if they're looped and nothing starts them
 	e = Entities ("{classname target_speaker noise world/drip_amb.wav spawnflags 1 origin \"1 2 3\" }"
 		"{classname target_speaker noise world/wind2.wav spawnflags 1 origin \"4 5 6\" }");
-	assert (Used ("target_speaker", Q2ENT_USED) == 2 && strstr (e, "\"ambient_drip\"\n\"origin\" \"1 2 3\"") && strstr (e, "ambient_suck_wind"));
+	assert (Used ("target_speaker", MAPENT_USED) == 2 && strstr (e, "\"ambient_drip\"\n\"origin\" \"1 2 3\"") && strstr (e, "ambient_suck_wind"));
 	e = Entities ("{classname target_speaker noise world/drip_amb.wav origin \"1 2 3\" }"
 		"{classname target_speaker noise world/wind2.wav spawnflags 1 targetname x origin \"1 2 3\" }"
 		"{classname target_speaker noise world/amb7.wav spawnflags 1 origin \"1 2 3\" }");
-	assert (Used ("target_speaker", Q2ENT_LEFT) == 3 && !strstr (e, "ambient_"));
+	assert (Used ("target_speaker", MAPENT_LEFT) == 3 && !strstr (e, "ambient_"));
 
 	// Only exact inline model names are precached.
 	e = Entities ("{classname func_button model *1junk }{classname trigger_push model *01 }");
-	assert (Used ("func_button", Q2ENT_LEFT) && Used ("trigger_push", Q2ENT_LEFT));
+	assert (Used ("func_button", MAPENT_LEFT) && Used ("trigger_push", MAPENT_LEFT));
 
 	// a door's flags: Quake's 8 and 16 are keys
 	e = Entities ("{classname func_door model *1 angle -1 spawnflags 2361 }");
-	assert (Used ("func_door", Q2ENT_USED) == 1 && strstr (e, "\"spawnflags\" \"2337\"") && strstr (e, "\"angle\" \"-1\""));
+	assert (Used ("func_door", MAPENT_USED) == 1 && strstr (e, "\"spawnflags\" \"2337\"") && strstr (e, "\"angle\" \"-1\""));
 	// two in one place are one.  With one of them called from elsewhere, they can't be.
-	assert (Entities ("{classname func_door model *1 }{classname func_door model *1 }") && Used ("func_door", Q2ENT_USED) == 2);
+	assert (Entities ("{classname func_door model *1 }{classname func_door model *1 }") && Used ("func_door", MAPENT_USED) == 2);
 	assert (Entities ("{classname func_door model *1 }{classname func_door model *1 targetname x }")
-		&& Used ("func_door", Q2ENT_STILL) == 2);
+		&& Used ("func_door", MAPENT_STILL) == 2);
 	e = Entities ("{classname func_door model *1 targetname x }{classname func_door model *1 targetname x }");
-	assert (Used ("func_door", Q2ENT_USED) == 2 && strstr (e, "\"spawnflags\" \"4\""));
+	assert (Used ("func_door", MAPENT_USED) == 2 && strstr (e, "\"spawnflags\" \"4\""));
 	assert (strstr (Entities ("{classname func_button model *1 target x }"), "\"wait\" \"3\""));
 
 	// triggers, but not those that start off
 	e = Entities ("{classname trigger_multiple model *1 target x }{classname trigger_multiple model *1 spawnflags 4 }"
 		"{classname trigger_hurt model *1 dmg 7 }{classname trigger_hurt model *1 spawnflags 16 dmg 9 }{classname trigger_hurt model *1 spawnflags 1 }"
 		"{classname trigger_push model *1 angles \"-90 0 0\" speed 80 }{classname trigger_push }{classname trigger_relay target x delay 2 }");
-	assert (Used ("trigger_multiple", Q2ENT_USED) == 1 && Used ("trigger_multiple", Q2ENT_LEFT) == 1);
-	assert (Used ("trigger_hurt", Q2ENT_USED) == 2 && Used ("trigger_hurt", Q2ENT_LEFT) == 1);
-	assert (Used ("trigger_push", Q2ENT_USED) == 1 && Used ("trigger_push", Q2ENT_LEFT) == 1);
+	assert (Used ("trigger_multiple", MAPENT_USED) == 1 && Used ("trigger_multiple", MAPENT_LEFT) == 1);
+	assert (Used ("trigger_hurt", MAPENT_USED) == 2 && Used ("trigger_hurt", MAPENT_LEFT) == 1);
+	assert (Used ("trigger_push", MAPENT_USED) == 1 && Used ("trigger_push", MAPENT_LEFT) == 1);
 	assert (strstr (e, "\"dmg\" \"70\"") && strstr (e, "\"dmg\" \"9\"") && strstr (e, "\"angles\" \"-90 0 0\"") && strstr (e, "\"delay\" \"2\""));
 
 	// a teleporter with somewhere to go, and one without
 	e = Entities ("{classname misc_teleporter target t origin \"100 100 90\" }{classname misc_teleporter target u origin \"1 2 3\" }"
 		"{classname misc_teleporter_dest targetname t origin \"50 60 90\" angle 45 angles \"nan 3 4\" }");
-	assert (Used ("misc_teleporter", Q2ENT_USED) == 1 && Used ("misc_teleporter", Q2ENT_LEFT) == 1);
+	assert (Used ("misc_teleporter", MAPENT_USED) == 1 && Used ("misc_teleporter", MAPENT_LEFT) == 1);
 	assert (strstr (e, "\"trigger_teleport\"\n\"target\" \"t\"\n\"origin\" \"100 100 106\""));
 	assert (strstr (e, "\"angles\" \"0 45 0\"\n\"origin\" \"50 60 73\""));
 
@@ -455,19 +455,19 @@ static void CheckEntities (void)
 		"{classname weapon_bfg origin \"100 100 90\" team x }{classname item_health origin \"100 100 90\" spawnflags 2048 }"
 		"{classname item_armor_shard origin \"100 100 90\" }{classname weapon_chaingun origin \"8 100 90\" }");
 	assert (strstr (e, "\"item_spikes\"\n\"origin\" \"84 84 75\""));
-	assert (strstr (e, "\"weapon_lightning\"\n\"origin\" \"100 100 75\"") && Used ("weapon_bfg", Q2ENT_LEFT) == 1);
-	assert (strstr (e, "\"item_health\"\n\"spawnflags\" \"2049\"") && Used ("item_armor_shard", Q2ENT_USED) == 1);
+	assert (strstr (e, "\"weapon_lightning\"\n\"origin\" \"100 100 75\"") && Used ("weapon_bfg", MAPENT_LEFT) == 1);
+	assert (strstr (e, "\"item_health\"\n\"spawnflags\" \"2049\"") && Used ("item_armor_shard", MAPENT_USED) == 1);
 	assert (strstr (e, "\"q2_pickup\"\n\"origin\" \"100 100 ") && strstr (e, "\"_q2\" \"item_armor_shard\"") && strstr (e, "\"_q2\" \"weapon_railgun\""));
 	assert (strstr (e, "\"weapon_supernailgun\"\n\"origin\" \"16 "));
 	// a turn that only one game could take goes to what both have
 	e = Entities ("{classname item_adrenaline origin \"100 100 90\" team y }{classname weapon_bfg origin \"100 100 90\" team y }");
-	assert (!strstr (e, "q2_pickup") && Used ("item_adrenaline", Q2ENT_LEFT) == 1 && strstr (e, "\"_q2\" \"weapon_bfg\"") && strstr (e, "weapon_lightning"));
+	assert (!strstr (e, "q2_pickup") && Used ("item_adrenaline", MAPENT_LEFT) == 1 && strstr (e, "\"_q2\" \"weapon_bfg\"") && strstr (e, "weapon_lightning"));
 	e = Entities ("{classname item_power_shield origin \"100 100 90\" }{classname item_breather origin \"100 100 90\" }");
-	assert (strstr (e, "\"_q2\" \"item_power_shield\"") && Used ("item_breather", Q2ENT_USED) == 1);
+	assert (strstr (e, "\"_q2\" \"item_power_shield\"") && Used ("item_breather", MAPENT_USED) == 1);
 	// further down than Quake looks for a floor
 	assert (strstr (Entities ("{classname ammo_shells origin \"100 100 250\" }"), "\"84 84 1.0"));
 	e = Entities ("{classname item_quad origin \"100 100 -60\" }{classname item_health_mega origin \"nan 1 2\" }");
-	assert (Used ("item_quad", Q2ENT_LEFT) == 1 && Used ("item_health_mega", Q2ENT_LEFT) == 1);
+	assert (Used ("item_quad", MAPENT_LEFT) == 1 && Used ("item_health_mega", MAPENT_LEFT) == 1);
 
 	e = Entities ("{classname info_player_intermission origin \"1 2 3\" angles \"25 72 0\" }");
 	assert (strstr (e, "\"info_intermission\"\n\"origin\" \"1 2 3\"\n\"mangle\" \"25 72 0\""));

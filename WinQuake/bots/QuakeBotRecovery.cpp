@@ -153,7 +153,7 @@ bool FQuakeBotRecovery::IsWalking() const
     const int32 Link=Path.Links[Next-1];
     if (!Graph.GetLinks().IsValidIndex(Link)) return Link<-1;
     const int32 Type=Graph.GetLinks()[Link].Type;
-    return (Type==0 && !(Fit.TolerantWalkCandidate.IsValidIndex(Link) && Fit.TolerantWalkCandidate[Link]==5)) || Type==2;
+    return (Type==0 && !(Fit.TolerantWalkCandidate.IsValidIndex(Link) && Fit.TolerantWalkCandidate[Link]==5)) || (Type==2 && !Graph.FindPadLink(Link));
 }
 
 void FQuakeBotRecovery::LoseRoute(float Time,bool bFailed)
@@ -186,7 +186,7 @@ bool FQuakeBotRecovery::RouteAvoidsThreat(const FVector& Origin,const FVector& D
         if (!Graph.GetNodes().IsValidIndex(Node)) return false;
         const FVector Next=Graph.GetNodes()[Node].Origin+FVector(0,0,24);
         const int32 Link=I>0 && Path.Links.IsValidIndex(I-1) ? Path.Links[I-1] : INDEX_NONE;
-        const bool bTeleport=Graph.GetLinks().IsValidIndex(Link) && Graph.GetLinks()[Link].Type==2;
+        const bool bTeleport=Graph.GetLinks().IsValidIndex(Link) && Graph.GetLinks()[Link].Type==2 && !Graph.FindPadLink(Link);
         if ((bTeleport ? FVector::DistSquared(Threat,Next) : SegmentDistanceSquared(Threat,Previous,Next))<Minimum*Minimum) return false;
         Previous=Next;
     }
@@ -207,7 +207,7 @@ bool FQuakeBotRecovery::MeasureExposure(const FQuakeCHullTrace& Trace,const FVec
         if (Graph.GetNodes().IsValidIndex(Path.Nodes[I]))
         {
             const int32 Link=I>0 && Path.Links.IsValidIndex(I-1) ? Path.Links[I-1] : INDEX_NONE;
-            const bool bTeleport=Graph.GetLinks().IsValidIndex(Link) && Graph.GetLinks()[Link].Type==2;
+            const bool bTeleport=Graph.GetLinks().IsValidIndex(Link) && Graph.GetLinks()[Link].Type==2 && !Graph.FindPadLink(Link);
             Points.Add({Graph.GetNodes()[Path.Nodes[I]].Origin+FVector(0,0,24),bTeleport});
         }
     Points.Add({Destination,false});

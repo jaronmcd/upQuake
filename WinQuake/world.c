@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-27.
+Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -309,6 +309,43 @@ static link_t *StillNext (link_t *list, link_t *l, link_t *next)
 
 /*
 ====================
+SV_ThrownByPad
+
+Whether a player's on one of Quake III's jump pads, and is off the ground for it
+====================
+*/
+static void SV_ThrownByPad (edict_t *pad, edict_t *ent)
+{
+	if (NUM_FOR_EDICT(ent) > svs.maxclients || !sv.worldmodel->brushes
+	|| Collide_Format (sv.worldmodel->brushes) != COLLIDE_QUAKE3
+	|| strcmp (pr_strings + pad->v.classname, "trigger_push"))
+		return;
+	ent->thrown = true;
+	ent->v.flags = (int)ent->v.flags & ~FL_ONGROUND;	// or friction would have some of it first
+}
+
+/*
+====================
+SV_KeepVoid
+
+Quake's trigger_hurt goes off for a second once it has hurt someone.  Over the
+void of a Quake III arena, the next to fall would go through it and be left
+standing underneath.
+====================
+*/
+static void SV_KeepVoid (edict_t *trigger)
+{
+	eval_t	*damage;
+
+	if (!trigger->free && trigger->v.solid == SOLID_NOT && sv.worldmodel->brushes
+	&& Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3
+	&& !strcmp (pr_strings + trigger->v.classname, "trigger_hurt")
+	&& (damage = GetEdictFieldValue (trigger, "dmg")) && damage->_float >= 200)
+		trigger->v.solid = SOLID_TRIGGER;
+}
+
+/*
+====================
 SV_TouchLinks
 ====================
 */
@@ -354,6 +391,7 @@ void SV_TouchLinks ( edict_t *ent, areanode_t *node )
 			VectorCopy (ent->v.origin, before);
 		}
 
+		SV_ThrownByPad (touch, ent);
 		pr_global_struct->self = EDICT_TO_PROG(touch);
 		pr_global_struct->other = EDICT_TO_PROG(ent);
 		pr_global_struct->time = sv.time;
@@ -361,6 +399,7 @@ void SV_TouchLinks ( edict_t *ent, areanode_t *node )
 
 		pr_global_struct->self = old_self;
 		pr_global_struct->other = old_other;
+		SV_KeepVoid (touch);
 
 		if (receipt)
 			SV_BotTouch (ent, touch, entgen, touchgen, before);

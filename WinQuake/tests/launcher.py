@@ -65,13 +65,13 @@ def main ():
 		same (play (q1, "right", "esc", "enter"), f"start quake|{q1}|id1|")
 
 		# no Quake: it opens, takes the other games and remembers them.  Quake II can be started
-		# by itself (or what's asked to says why its arenas can't), and Quake III can't yet
+		# by itself, or what's asked to says why its arenas can't, as it does for Quake III's
 		empty = temp / "empty"
 		same (play (empty, "enter", "enter", "esc", "esc"), "quit")
 		same (play (empty, f"drop:{empty}"), "open")
 		assert not listfile.exists ()
 		same (play (empty, f"drop:{q2 / 'baseq2'}", "enter", "enter"), f"start quake2|{q2}|baseq2|q2dm1")
-		same (play (empty, f"drop:{q3}", f"drop:{q3}", "enter", "enter"), "open")
+		same (play (empty, f"drop:{q3}", f"drop:{q3}", "enter", "enter"), f"start quake3|{q3}|baseq3|q3dm17")
 		same (listfile.read_text ().splitlines (), [f"quake2 {q2}", f"quake3 {q3}"])
 		same (play (empty, "end", "enter", *[f"type:{str (q1)[i:i+20]}" for i in range (0, len (str (q1)), 20)], "type:xy", "back", "back", "enter", "enter"),
 			f"start quake|{q1}|id1|")

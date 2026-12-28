@@ -423,6 +423,8 @@ typedef struct model_s
 	int			bspversion;		// a brush model's: BSPVERSION, BSP2VERSION or BSP2VERSION_2PSB
 	cworld_t	*brushes;		// another game's map: its own collision, which the hulls but the first aren't; else NULL
 
+	struct q3scene_s	*quake3;	// what's drawn of Quake III's, which has no faces of Quake's; else NULL
+
 	int			nummarksurfaces;
 	msurface_t	**marksurfaces;
 

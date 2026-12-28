@@ -107,6 +107,7 @@ int			BotSV_PointContents (const float p[3]);		// currents read as water, as SV_
 const struct cworld_s	*BotSV_Collision (void);	// the map's, to be held (collide.h); null with none to trace
 int			BotSV_LineFreeOfHazards (const float start[3], const float end[3]);
 int			BotSV_BurningNear (const float mins[3], const float maxs[3]);	// a slime or lava leaf meets the box
+int			BotSV_PadFlight (void);			// players steer off this map's jump pads as in Quake III
 int			BotSV_LightPoint (const float p[3], int *light);	// 0 if no lit face lies below
 float		BotSV_SoundReach (const float eye[3], const float source[3], float *walls);	// as the mixer hears it: 1 all, less through walls and liquids
 const char	*BotSV_FaceOnLine (const float start[3], const float end[3]);	// its texture's name; null for none

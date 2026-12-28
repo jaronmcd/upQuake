@@ -431,7 +431,7 @@ bool FQuakeBotNavigator::SetRoute(int32 Start,int32 Goal,const FQuakeCHullTrace&
         bool bAllowed=false;
         if (!bTraceOk || !CheckLink(From,LinkIndex,Trace,bAllowed,TraceError)) { bTraceOk=false; return false; }
         if (!bAllowed) return false;
-        Out=(Link.Type==2 ? 32.0 : FVector::Distance(Nodes[From].Origin,Nodes[Link.Target].Origin))+
+        Out=Graph.GetLinkCost(From,LinkIndex)+
             RouteIntentMemory.Surcharge(LinkIndex,IntentTime); return true;
     };
     const bool bHasScouted=SharedNavigation && !SharedNavigation->GetScoutedWalks(Graph).IsEmpty();
@@ -442,7 +442,7 @@ bool FQuakeBotNavigator::SetRoute(int32 Start,int32 Goal,const FQuakeCHullTrace&
     // pickup detour, rocket-jump and progress thresholds.
     Candidate.Cost=0.0;
     for (int32 Step=0; Step<Candidate.Links.Num(); ++Step)
-        Candidate.Cost+=Graph.GetLinks().IsValidIndex(Candidate.Links[Step]) && Graph.GetLinks()[Candidate.Links[Step]].Type==2 ? 32.0 :
+        Candidate.Cost+=Graph.GetLinks().IsValidIndex(Candidate.Links[Step]) ? Graph.GetLinkCost(Candidate.Nodes[Step],Candidate.Links[Step]) :
             FVector::Distance(Nodes[Candidate.Nodes[Step]].Origin,Nodes[Candidate.Nodes[Step+1]].Origin);
     // Ordinary approaches may touch only the forced device at their endpoint.
     // Overlay edges must not turn that permission into an unintended teleport.
@@ -1337,7 +1337,7 @@ bool FQuakeBotNavigator::FindOverlayPath(int32 Start,int32 Goal,const FQuakeCHul
         {
             const int32 Edge=Node.FirstLink+I; bool Allowed=false;
             if (!CheckLink(Current.Node,Edge,Trace,Allowed,Error)) return false;
-            if (Allowed) Relax(Links[Edge].Target,Edge,(Links[Edge].Type==2 ? 32.0 : FVector::Distance(Node.Origin,Nodes[Links[Edge].Target].Origin))+
+            if (Allowed) Relax(Links[Edge].Target,Edge,Graph.GetLinkCost(Current.Node,Edge)+
                 RouteIntentMemory.Surcharge(Edge,Trace.GetServer().GetTime()));
         }
         int32 TransitEdge=INDEX_NONE,TransitTrigger=0;
@@ -2007,7 +2007,9 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
         const int32 Onward=Path.Links.IsValidIndex(NextNode) ? Path.Links[NextNode] : INDEX_NONE;
         const bool bTeleported=Graph.GetLinks().IsValidIndex(Onward) && Graph.GetLinks()[Onward].Type==2 && Teleports &&
             Teleports->WasTriggeredSince(Onward,ClientEntity,TeleportReceiptSequence);
-        if (Type!=6 && Type!=7 && !bTeleported)
+        // Thrown by a jump pad, it's where the flight takes it until it's down.
+        const bool bFlying=Type==2 && ArrivedTeleport==NextNode && Teleports && Teleports->IsPad(Edge);
+        if (Type!=6 && Type!=7 && !bTeleported && !bFlying)
         {
             FVector Velocity; int32 Flags=0,Water=0;
             if (!ReadSwimState(*StartRecoveryServer,ClientEntity,Velocity,Flags,Water,Error)) return false;
@@ -2015,7 +2017,7 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
             // A teleport's two ends are where its bot can be: at the trigger
             // still, or just set down at the exit.
             const FVector Along=To-From;
-            const double T=Type==2 ? (FVector::DistSquared2D(Origin,To)<FVector::DistSquared2D(Origin,From) ? 1.0 : 0.0) :
+            const double T=Type==2 && !Graph.FindPadLink(Edge) ? (FVector::DistSquared2D(Origin,To)<FVector::DistSquared2D(Origin,From) ? 1.0 : 0.0) :
                 Along.SizeSquared()<1.0 ? 0.0 : FMath::Clamp(FVector::DotProduct(Origin-From,Along)/Along.SizeSquared(),0.0,1.0);
             const FVector Near=From+Along*T;
             // A bot below both ends by more than a step, on the ground, has
@@ -2391,6 +2393,32 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
                         Command.ViewAngles=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Direction.Y,Direction.X)),0);
                         Command.ForwardMove=220.f; Command.SideMove=Command.UpMove=0.f; return true;
                     }
+                }
+                if (Teleports && Teleports->IsPad(Edge) && StartRecoveryServer && ClientEntity>0)
+                {
+                    FVector Velocity,Entry,Landing; int32 Flags=0,Water=0; FBox Pad(ForceInit); FQuakeBotGeneratedNav::FPad Thrown;
+                    if (!ReadSwimState(*StartRecoveryServer,ClientEntity,Velocity,Flags,Water,Error)) return false;
+                    if (!Teleports->GetEntry(Edge,Entry,&Landing,&Pad)) Landing=Destination;
+                    const bool bOnPad=Pad.IsValid && Pad.Intersect(FBox(Origin+FVector(-17,-17,-25),Origin+FVector(17,17,33)));
+                    Command.ForwardMove=Command.SideMove=Command.UpMove=0.f;
+                    const auto Push=[&](const FVector& Wish) {
+                        if (Wish.SizeSquared2D()<1.0) return;
+                        Command.ViewAngles=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Wish.Y,Wish.X)),0);
+                        Command.ForwardMove=static_cast<float>(FMath::Min(Wish.Size2D(),320.0));
+                    };
+                    if (Water==0 && (bOnPad || (Flags&512)==0))
+                    {
+                        if (Teleports->GetFlight(ClientEntity,TeleportReceiptSequence,Thrown))
+                            Push(FQuakeBotGeneratedNav::SteerFall(Origin,Velocity,Thrown.Aim,Thrown.Gravity,Thrown.bFlight));
+                        return true;
+                    }
+                    // Down somewhere else, short of it or knocked aside: another way from here.
+                    if (Water!=0 || FVector::Dist2D(Origin,Landing)>192.0 || FMath::Abs(Origin.Z-Landing.Z)>48.0)
+                    { bRouteBlocked=bRouteLost=true; return true; }
+                    // Down where it should be, at speed: brake, then walk to the node.
+                    if (FVector::Dist2D(Origin,Destination)>32.0 || Velocity.Size2D()>330.0)
+                    { Push(FVector(Destination.X-Origin.X,Destination.Y-Origin.Y,0)*5.0-FVector(Velocity.X,Velocity.Y,0)*.75); return true; }
+                    ++NextNode; continue;
                 }
                 if (FVector::Dist2D(Origin,Destination)<=48 && FMath::Abs(Origin.Z-Destination.Z)<=96)
                 { ++NextNode; continue; }

@@ -2055,6 +2055,7 @@ void R_RenderScene (void)
 
 	GLSL_DrawContacts ();
 	R_RenderDlights ();
+	R_Quake3DrawLater ();
 
 	R_DrawParticles ();
 	CL_Q2DrawBeams ();

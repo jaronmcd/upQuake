@@ -56,6 +56,22 @@ public:
         FVector Runup=FVector::ZeroVector,Takeoff=FVector::ZeroVector;
         FBox Bounds=FBox(ForceInit);
     };
+    // A trigger_push, thrown by which a player flies: Quake III's jump pads and
+    // Quake II's jumps. Aim is where that flight first comes down, on a floor or
+    // on the next pad, for a player who does nothing.
+    struct FPad
+    {
+        FBox Bounds=FBox(ForceInit);
+        FVector Velocity=FVector::ZeroVector,Aim=FVector::ZeroVector;
+        double Gravity=800.0;
+        // Quake III's own, off which players steer as in Quake III (SV_FlightAccelerate).
+        bool bFlight=false;
+        bool Same(const FPad& Other) const
+        {
+            return Bounds.Min.Equals(Other.Bounds.Min,.01) && Bounds.Max.Equals(Other.Bounds.Max,.01) &&
+                Velocity.Equals(Other.Velocity,1.0) && bFlight==Other.bFlight;
+        }
+    };
     struct FNode
     {
         FVector Origin=FVector::ZeroVector;
@@ -65,6 +81,9 @@ public:
         TArray<FBox> TeleportBounds;
         TArray<FBox> TeleportTriggers;
         TArray<FVector> TeleportDestinations;
+        // The pad in FResult::Pads a link of the four above is thrown by, its
+        // destination then being the landing. INDEX_NONE for a teleporter.
+        TArray<int32> TeleportPads;
         TArray<FPlatformLink> PlatformLinks;
         TArray<FJump> Jumps;
         // Optional parallel indices into FResult::Supports. A dependent link
@@ -79,6 +98,7 @@ public:
     {
         TArray<FNode> Nodes; FStats Stats; bool bCanceled=false,bLimited=false; FString Error;
         TArray<FQuakeCHullTrace::FCapturedMapBrush> Supports;
+        TArray<FPad> Pads;
     };
     using FCancel=UE::Tasks::FCancellationToken;
     using FCancelRef=TSharedRef<FCancel,ESPMode::ThreadSafe>;
@@ -90,6 +110,7 @@ public:
         TArray<FBox> ExclusionBounds;
         TArray<FTeleportTrigger> Teleports;
         TArray<FTeleportDestination> TeleportDestinations;
+        TArray<FPad> Pads;
     };
 
     // Capture immutable inputs on the game thread after map spawn thinks.
@@ -115,5 +136,10 @@ public:
     static UE::Tasks::TTask<FResult> Begin(TUniquePtr<const FQuakeCHullTrace::FStaticSnapshot> Snapshot,
         TArray<FVector> Seeds,TArray<FBox> ExclusionBounds,int32 MaxNodes,FCancelRef Cancel,
         TArray<FTeleportTrigger> Teleports={},TArray<FTeleportDestination> Destinations={},TArray<FPlatform> Platforms={},
-        TArray<FQuakeCHullTrace::FCapturedMapBrush> Supports={});
+        TArray<FQuakeCHullTrace::FCapturedMapBrush> Supports={},TArray<FPad> Pads={});
+    // Everything but its aim, if Entity is Quake's own trigger_push and one that lasts.
+    static bool ReadPad(FQuakeCServer& Server,int32 Entity,FPad& Out,bool& bPad,FString& Error);
+    // In the air at Origin, the way to push to come down at Landing: up to 320
+    // units a second, or none if the fall goes there by itself.
+    static FVector SteerFall(const FVector& Origin,const FVector& Velocity,const FVector& Landing,double Gravity,bool bFlight);
 };

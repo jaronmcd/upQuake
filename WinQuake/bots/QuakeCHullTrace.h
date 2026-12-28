@@ -68,6 +68,8 @@ public:
     bool PointContents(const FVector& Position,int32& OutContents,FString& Error) const;
     // Exact: false if any BSP leaf the segment crosses is slime, lava or sky.
     bool IsLineFreeOfHazards(const FVector& Start,const FVector& End,bool& bFree,FString& Error) const;
+    // As the snapshot's.
+    bool IsAnotherGames() const;
     // Whether any slime or lava BSP leaf meets the box.
     bool IsBurningNear(const FBox& Box,bool& bNear,FString& Error) const;
     // Static BSP only: callers must separately handle any dynamic ground objects.

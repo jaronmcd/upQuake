@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -345,6 +345,8 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 	return RecursiveLightPoint (node->children[!side], mid, end);
 }
 
+static vec3_t	quake3tint;		// what R_LightPoint last read from its light grid
+
 /*
 =============
 R_LightPointTint
@@ -359,6 +361,11 @@ void R_LightPointTint (vec3_t tint)
 	int		maps, size, scale, c;
 	float	sum[3], mean;
 
+	if (cl.worldmodel->quake3)
+	{
+		VectorCopy (quake3tint, tint);
+		return;
+	}
 	tint[0] = tint[1] = tint[2] = 1;
 	if (!lit_on || !r_lit.value || !lightsurf || !lightsurf->samplesrgb)
 		return;
@@ -383,6 +390,8 @@ int R_LightPoint (vec3_t p)
 	int			r;
 	
 	lightsurf = NULL;
+	if (cl.worldmodel->quake3)
+		return R_Quake3Light (p, quake3tint);
 	if (!cl.worldmodel->lightdata)
 		return 255;
 	

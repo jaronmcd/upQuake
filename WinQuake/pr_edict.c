@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -134,6 +134,8 @@ void ED_ClearEdict (edict_t *e)
 {
 	memset (&e->v, 0, progs->entityfields * 4);
 	e->free = false;
+	e->floats = false;
+	e->thrown = false;
 	SV_NewEdictGeneration (e);
 	SV_Q2EdictCleared (e);
 }
@@ -923,6 +925,8 @@ if (!strcmp(com_token, "light"))
 // and are immediately discarded by quake
 		if (!strcmp (keyname, "_q2"))
 			SV_Q2EdictKey (ent, com_token);
+		else if (!strcmp (keyname, "_floats"))
+			ent->floats = true;
 		if (keyname[0] == '_')
 			continue;
 

@@ -33,6 +33,10 @@ public:
     // TriggerEntity, if given, receives the validated live trigger's edict.
     bool GetEntry(int32 Link,FVector& Center,FVector* Destination=nullptr,FBox* TriggerBounds=nullptr,int32* TriggerEntity=nullptr) const;
     FQuakeCServer* GetServer() const { return Server; }
+    // A jump pad's link: thrown and flying, not set down at the far end.
+    bool IsPad(int32 Link) const;
+    // The last pad to throw the client since then.
+    bool GetFlight(int32 Client,uint64 Sequence,FQuakeBotGeneratedNav::FPad& Out) const;
     bool WasTriggeredSince(int32 Link,int32 Client,uint64 Sequence) const;
 private:
     struct FEntry
@@ -40,7 +44,10 @@ private:
         int32 Trigger=INDEX_NONE,Destination=INDEX_NONE; uint64 TriggerGeneration=0,DestinationGeneration=0; uint32 Touch=0;
         FVector Center=FVector::ZeroVector,Min=FVector::ZeroVector,Max=FVector::ZeroVector,DestinationOrigin=FVector::ZeroVector;
         FString TargetName;
+        bool bPad=false; FQuakeBotGeneratedNav::FPad Pad;
     };
+    struct FLivePad { int32 Entity=0; uint64 Generation=0; FQuakeBotGeneratedNav::FPad Pad; };
+    TArray<FLivePad> Pads;
     FQuakeCServer* Server=nullptr;
     int32 SolidOffset=INDEX_NONE,TouchOffset=INDEX_NONE;
     int32 ClassOffset=INDEX_NONE,TargetOffset=INDEX_NONE,TargetNameOffset=INDEX_NONE,MinOffset=INDEX_NONE,MaxOffset=INDEX_NONE,OriginOffset=INDEX_NONE;

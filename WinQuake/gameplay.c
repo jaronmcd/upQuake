@@ -81,7 +81,8 @@ const int	num_q2items = sizeof(q2_items) / sizeof(q2_items[0]);
 
 /*
 Quake's things as Quake II's.  Ammo is worth about the damage Quake's is, and
-health is as much, so that a level is as hard.  Keys, runes and the Ring of
+health is as much, so that a level is as hard.  Quake III's maps come with
+Quake's things too (map_quake3.c).  Keys, runes and the Ring of
 Shadows aren't here: QuakeC keeps those.
 */
 static const q2pair_t	pairs[] =

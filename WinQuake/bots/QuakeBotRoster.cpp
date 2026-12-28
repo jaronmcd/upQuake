@@ -685,7 +685,7 @@ bool FQuakeBotRoster::Think(FString& Error)
             GenerationCancel=MakeShared<FQuakeBotGeneratedNav::FCancel,ESPMode::ThreadSafe>();
             GenerationTask=FQuakeBotGeneratedNav::Begin(
                 MoveTemp(Snapshot),MoveTemp(Inputs.Seeds),MoveTemp(Inputs.ExclusionBounds),4096,GenerationCancel.ToSharedRef(),
-                MoveTemp(Inputs.Teleports),MoveTemp(Inputs.TeleportDestinations),MoveTemp(CapturedPlatforms),MoveTemp(CapturedSupports));
+                MoveTemp(Inputs.Teleports),MoveTemp(Inputs.TeleportDestinations),MoveTemp(CapturedPlatforms),MoveTemp(CapturedSupports),MoveTemp(Inputs.Pads));
             GenerationState=EGenerationState::Running; return true;
         }
         if (!GenerationTask.IsValid()) { Error=TEXT("Generated navigation worker is unavailable"); return false; }

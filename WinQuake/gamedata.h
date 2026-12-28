@@ -73,6 +73,8 @@ void		*MapSource_LoadMap (const char *name, int *length);	// to look at before t
 int			MapSource_Begin (const char *name);		// 0 if its game or palette can't be had
 void		MapSource_End (void);
 void		*MapSource_Load (const char *name, int *length);		// from the current map's game; NULL for Quake's own
+void		MapSource_List (const char *prefix, const char *suffix, void (*found) (const char *name, void *context), void *context);
+int			MapSource_Holds (game_t game);			// whether its files are the ones mounted
 const unsigned char *MapSource_Palette (void);		// 768 bytes, Quake II's for WAL textures; else NULL
 
 #endif

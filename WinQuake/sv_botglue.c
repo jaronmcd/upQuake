@@ -230,6 +230,11 @@ const struct cworld_s *BotSV_Collision (void)
 	return SV_Collision ();
 }
 
+int BotSV_PadFlight (void)
+{
+	return sv.worldmodel && sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3;
+}
+
 int BotSV_SubmodelOf (int e)
 {
 	edict_t	*ent;
@@ -426,6 +431,16 @@ int BotSV_LightPoint (const float p[3], int *light)
 	*light = 0;
 	if (!m)
 		return false;
+#ifdef GLQUAKE
+	if (m->quake3)
+	{	// as R_Quake3Light has it
+		float	ambient[3], directed[3], dir[3];
+
+		Quake3_Light (m->quake3, p, ambient, directed, dir);
+		*light = (int)((ambient[0] + ambient[1] + ambient[2] + (directed[0] + directed[1] + directed[2]) / 2) / 6);
+		return true;
+	}
+#endif
 	if (!m->lightdata)
 	{
 		*light = 255;
@@ -607,7 +622,14 @@ void BotSV_ListArenas (void (*found) (const char *name, void *context), void *co
 }
 
 int BotSV_MapReady (const char *map) { return Host_MapReady (map); }
-int BotSV_MapRevision (const char *map) { return strchr (map, ':') ? Q2_TRANSLATION : 0; }
+
+int BotSV_MapRevision (const char *map)
+{
+	game_t	game;
+
+	MapSource_Split (map, &game);
+	return game == GAME_QUAKE2 ? Q2_TRANSLATION : game == GAME_QUAKE3 ? Q3_TRANSLATION : 0;
+}
 
 void BotSV_Print (const char *text) { Con_Printf ("%s", text); }
 void BotSV_SpectateOnJoin (void) { cl_spectatejoin = true; }

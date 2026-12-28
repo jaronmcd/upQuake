@@ -213,13 +213,18 @@ void Mod_ClearAll (void)
 	model_t	*mod;
 	
 	GL_BeginMapTextures ();
+	R_Quake3Forget ();
 	for (i=0 , mod=mod_known ; i<mod_numknown ; i++, mod++)
 		if (mod->type != mod_alias)
 		{
 			mod->needload = true;
 			if (mod->name[0] != '*')
-				Collide_Release (mod->brushes);		// its own models only share it
+			{	// its own models only share them
+				Collide_Release (mod->brushes);
+				Quake3_FreeScene (mod->quake3);
+			}
 			mod->brushes = NULL;
+			mod->quake3 = NULL;
 		}
 }
 
@@ -339,6 +344,66 @@ static model_t *Mod_LoadQuake2 (model_t *mod, qboolean crash)
 
 /*
 ==================
+Mod_LoadQuake3
+
+maps/q3:<map>.bsp, the same way from Quake III's
+==================
+*/
+static void Mod_ListSource (void *context, const char *prefix, const char *suffix, void (*found) (const char *name, void *to), void *to)
+{
+	(void)context;
+	MapSource_List (prefix, suffix, found, to);
+}
+
+static model_t *Mod_LoadQuake3 (model_t *mod, qboolean crash)
+{
+	char		name[MAX_QPATH], why[160];
+	q3files_t	files = {Mod_LoadSource, Mod_ListSource, NULL};
+	q3map_t		map;
+	void		*data;
+	int			length;
+
+	COM_StripExtension (mod->name + strlen ("maps/"), name);
+	if (!MapSource_Holds (GAME_QUAKE3))
+	{
+		Host_FindGames ();
+		if (!MapSource_Begin (name))
+		{
+			Con_Printf ("%s needs Quake III's files: name their folder with -quake3dir\n", mod->name);
+			return NULL;
+		}
+	}
+	data = MapSource_LoadMap (name, &length);
+	if (!data)
+	{
+		if (crash)
+			Sys_Error ("Mod_LoadQuake3: %s not found", mod->name);
+		return NULL;
+	}
+	if (!Quake3_Convert (data, length, &files, &map, why, sizeof(why)))
+	{
+		Quake3_Free (&map);
+		free (data);
+		if (crash)
+			Host_Error ("%s can't be played: %s", mod->name, why);
+		Con_Printf ("%s can't be played: %s\n", mod->name, why);
+		return NULL;
+	}
+	free (data);
+
+	COM_FileBase (mod->name, loadname);
+	loadmodel = mod;
+	mod->needload = false;
+	mod->brushes = Collide_Retain (map.world);
+	mod->quake3 = map.scene;
+	map.scene = NULL;
+	Mod_LoadBrushModel (mod, map.bsp);
+	Quake3_Free (&map);
+	return mod;
+}
+
+/*
+==================
 Mod_LoadModel
 
 Loads a model into the cache
@@ -375,8 +440,14 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 //
 // load the file
 //
-	if (!strncmp (mod->name, "maps/", 5) && (MapSource_Split (mod->name + 5, &game), game == GAME_QUAKE2))
-		return Mod_LoadQuake2 (mod, crash);
+	if (!strncmp (mod->name, "maps/", 5))
+	{
+		MapSource_Split (mod->name + 5, &game);
+		if (game == GAME_QUAKE2)
+			return Mod_LoadQuake2 (mod, crash);
+		if (game == GAME_QUAKE3)
+			return Mod_LoadQuake3 (mod, crash);
+	}
 	own = Q2_NAME (mod->name) ? Quake2_LoadModel (mod->name) : NULL;
 	buf = own ? own : (unsigned *)COM_LoadStackFile (mod->name, stackbuf, sizeof(stackbuf));
 	if (!buf)
@@ -1694,7 +1765,7 @@ void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_MakeHull0 ();
 	Mod_LoadLiquidLinks ();
 
-	if (mod_quake2)
+	if (mod->brushes)
 		mod->bspversion = BSPVERSION;	// it's within what Quake's protocol holds, which this chooses
 	mod->numframes = 2;		// regular and alternate animation
 	

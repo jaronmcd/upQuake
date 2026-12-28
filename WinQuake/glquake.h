@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -699,6 +699,15 @@ void R_DlightOrigin (int index, vec3_t origin);
 void R_MarkLights (dlight_t *light, int bit, mnode_t *node);
 void R_RenderDlights (void);
 int R_LightPoint (vec3_t p);
+
+// gl_quake3.c
+void R_Quake3NewMap (void);
+void R_Quake3Forget (void);
+qboolean R_Quake3World (void);		// whether the map's one of Quake III's
+void R_Quake3DrawWorld (void);
+void R_Quake3DrawMover (entity_t *e);
+void R_Quake3DrawLater (void);
+int R_Quake3Light (vec3_t p, vec3_t tint);
 int R_LightPointBox (vec3_t mins, vec3_t maxs);	// for what lies on something: the floor nearest its underside
 void R_StoreEfrags (efrag_t **ppefrag);
 

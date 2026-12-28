@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13.
+2026-12-09, 2026-12-13, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -46,6 +46,8 @@ typedef struct edict_s
 	entity_state_t	baseline;
 	
 	float		freetime;			// sv.time when the object was freed
+	qboolean	thrown;				// a player in the air off one of Quake III's jump pads
+	qboolean	floats;				// one of another game's pickups that has no floor to drop to
 	unsigned	generation;			// which use of the edict this is, for the bots; 0 until asked
 	entvars_t	v;					// C exported fields from progs
 // other fields from progs come immediately after

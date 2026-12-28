@@ -143,7 +143,7 @@ static signed char	itemof[MAX_EDICTS];		// which of q2_items an entity is, plus 
 static struct {edict_t *owner; double next;} mega[MAX_EDICTS];	// whose health a megahealth waits for
 static struct {int model, frame;} queued[MAX_EDICTS];	// how a body that's been left behind looks
 static int			bodymodels[NUM_Q2WEAPONS], quakebody;
-static qboolean		quakemap;			// the level's Quake's own: its things are paired (gameplay.c)
+static qboolean		quakethings;		// the level's things are Quake's, as all but Quake II's own maps have them: they're paired (gameplay.c)
 static func_t		f_damage, f_regen, f_null, f_shot, f_rocket, f_targets, f_backpack;
 
 static struct {qboolean active, self; mod_t mod; int piece;} obituary;
@@ -229,7 +229,7 @@ static int ArmorKind (const edict_t *ent)
 
 static const q2pair_t *PairOf (edict_t *ent)
 {
-	return quakemap ? Gameplay_Pair (PR_GetString (ent->v.classname), (int)ent->v.spawnflags) : NULL;
+	return quakethings ? Gameplay_Pair (PR_GetString (ent->v.classname), (int)ent->v.spawnflags) : NULL;
 }
 
 static int LoadedIndex (char **list, int max, const char *name)
@@ -1933,9 +1933,9 @@ static void TakeBackpack (edict_t *pack, edict_t *ent, player_t *p)
 	AddAmmo (c, Q2A_SHELLS, pack->v.ammo_shells);
 	AddAmmo (c, Q2A_BULLETS, pack->v.ammo_nails);
 	AddAmmo (c, Q2A_CELLS, pack->v.ammo_cells);
-	if (quakemap || pack->v.items == IT_GRENADE_LAUNCHER)
+	if (quakethings || pack->v.items == IT_GRENADE_LAUNCHER)
 		AddAmmo (c, Q2A_GRENADES, pack->v.ammo_rockets);
-	if (quakemap || pack->v.items != IT_GRENADE_LAUNCHER)
+	if (quakethings || pack->v.items != IT_GRENADE_LAUNCHER)
 		AddAmmo (c, Q2A_ROCKETS, pack->v.ammo_rockets);
 	Sound (ent, 3, "q2:misc/am_pkup.wav", 1);
 	Show (ent, p, 0);
@@ -2278,18 +2278,18 @@ static void BeginLife (edict_t *ent, player_t *p)
 	p->kept = kept;
 	p->carry = carry;
 	p->alive = true;
-	if (quakemap && svs.serverflags && !strcmp (sv.name, "start"))
+	if (quakethings && svs.serverflags && !strcmp (sv.name, "start"))
 		kept = false;		// QuakeC takes it all away for the next episode
 	if (kept && !deathmatch.value)
 	{
 		p->c = carry;
-		if (quakemap && p->c.have & 1u<<Q2W_SHOTGUN && p->c.ammo[Q2A_SHELLS] < 25)
+		if (quakethings && p->c.have & 1u<<Q2W_SHOTGUN && p->c.ammo[Q2A_SHELLS] < 25)
 			p->c.ammo[Q2A_SHELLS] = 25;		// its least on a new level
 	}
 	else
 	{
 		Fresh (&p->c);
-		if (quakemap)
+		if (quakethings)
 		{	// what Quake begins with, which its levels count on and don't have lying about
 			p->c.have |= 1u<<Q2W_SHOTGUN;
 			p->c.ammo[Q2A_SHELLS] = 25;
@@ -2338,8 +2338,8 @@ static void PmTrace (void *context, const float start[3], const float mins[3], c
 		return;
 	out->ent = t.ent ? NUM_FOR_EDICT (t.ent) : 0;
 	out->contents = Q2_CONTENTS_SOLID;
-	if (out->ent == 0 && !quakemap && SV_Collision ())
-	{	// a ladder, or ice
+	if (out->ent == 0 && !quakethings && SV_Collision ())
+	{	// a ladder, or ice.  Quake III's bits for other things are these
 		VectorCopy (s, query.start);
 		VectorCopy (e, query.end);
 		VectorCopy (lo, query.mins);
@@ -2359,13 +2359,13 @@ static int PmContents (void *context, const float point[3])
 	vec3_t	at;
 
 	(void)context;
-	if (!quakemap && SV_Collision ())
+	if (!quakethings && SV_Collision ())
 	{
 		Collide_WorldContents (SV_Collision (), point, &contents);
 		return contents;
 	}
 	VectorCopy (point, at);
-	switch (SV_PointContents (at))		// a Quake map's are numbers, not bits
+	switch (SV_PointContents (at))		// numbers, not Quake II's bits
 	{
 	case CONTENTS_SOLID:	return Q2_CONTENTS_SOLID;
 	case CONTENTS_WATER:	return Q2_CONTENTS_WATER;
@@ -2791,7 +2791,7 @@ void SV_Q2NewMap (void)
 	game_t	game;
 
 	MapSource_Split (sv.name, &game);
-	quakemap = game == GAME_QUAKE;
+	quakethings = game != GAME_QUAKE2;
 	numnames = 0;			// they went with the last map's memory
 	memset (missiles, 0, sizeof(missiles));
 	memset (itemof, 0, sizeof(itemof));

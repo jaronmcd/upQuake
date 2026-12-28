@@ -574,6 +574,17 @@ void *MapSource_Load (const char *name, int *length)
 	return source ? GameData_Load (source, name, length) : NULL;
 }
 
+void MapSource_List (const char *prefix, const char *suffix, void (*found) (const char *name, void *context), void *context)
+{
+	if (source)
+		GameData_List (source, prefix, suffix, found, context);
+}
+
+int MapSource_Holds (game_t game)
+{
+	return source && source->game == game;
+}
+
 const unsigned char *MapSource_Palette (void)
 {
 	return haspalette ? palette : NULL;

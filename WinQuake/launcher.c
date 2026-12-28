@@ -431,7 +431,8 @@ static launchstate_t StartMap (const char *map, launchchoice_t *choice)
 	if (bsp)
 		status = Map_InspectMemory (bsp, length, &info);
 	free (bsp);
-	if (l.entries[l.chosen].game == GAME_QUAKE2 && status == MAP_UNSUPPORTED && info.format == MAPFORMAT_QUAKE2)
+	if (status == MAP_UNSUPPORTED && ((l.entries[l.chosen].game == GAME_QUAKE2 && info.format == MAPFORMAT_QUAKE2)
+		|| (l.entries[l.chosen].game == GAME_QUAKE3 && info.format == MAPFORMAT_QUAKE3)))
 		return Start (&l.entries[l.chosen], map, choice);		// if it can't be played, why is said by who's asked to
 	if (status == MAP_PLAYABLE && info.entitylen && l.entries[l.chosen].game == GAME_QUAKE)
 		return Start (&l.entries[l.chosen], map, choice);

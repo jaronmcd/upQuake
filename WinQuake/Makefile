@@ -100,9 +100,9 @@ BOT_SRCS     := $(wildcard bots/*.cpp bots/core/*.cpp)
 COMMON_SRCS := \
 	archive.c cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
 	cmd.c collide.c collide_map.c collide_patch.c common.c console.c cputime.c crc.c cvar.c \
-	gamedata.c gameplay.c host.c host_cmd.c keys.c launcher.c liquid.c map_quake2.c mapinspect.c menu.c mathlib.c \
+	gamedata.c gameplay.c host.c host_cmd.c keys.c launcher.c liquid.c map_quake2.c map_quake3.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
-	pr_cmds.c pr_edict.c pr_exec.c q2_art.c q2_pmove.c rerelease.c \
+	pr_cmds.c pr_edict.c pr_exec.c q2_art.c q2_pmove.c q3_shader.c rerelease.c \
 	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_quake2.c sv_user.c sv_botglue.c sv_spectate.c \
 	view.c wad.c world.c zone.c \
 	snd_dma.c snd_mem.c snd_mix.c snd_rocket.c snd_world.c \
@@ -121,7 +121,7 @@ SW_SRCS := $(COMMON_SRCS) \
 # OpenGL renderer
 GL_SRCS := $(COMMON_SRCS) \
 	cl_q2film.c cl_q2native.c cl_quake2.c q2_film.c standin.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
-	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c \
+	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c gl_quake3.c q3_image.c \
 	gl_shader.c gl_enhance.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
 
 GL_CXX_SRCS := gl_physics.cpp
@@ -207,6 +207,8 @@ check: | $(BUILDDIR)/tests
 	$(BUILDDIR)/tests/collide$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake2$(EXE) tests/map_quake2.c map_quake2.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/map_quake2$(EXE)
+	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake3$(EXE) tests/map_quake3.c map_quake3.c q3_shader.c collide.c collide_map.c collide_patch.c -lm
+	$(BUILDDIR)/tests/map_quake3$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_pmove$(EXE) tests/q2_pmove.c q2_pmove.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/q2_pmove$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_art$(EXE) tests/q2_art.c q2_art.c -lm

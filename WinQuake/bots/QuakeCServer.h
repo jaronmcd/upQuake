@@ -40,6 +40,8 @@ public:
     bool RecordsClientTrigger(int32 Entity) const;
     uint64 GetClientTriggerSequence(int32 Entity) const;
     bool HasClientTriggerReceipt(int32 Entity,int32 Trigger,uint64 TriggerGeneration,uint64 Since,const FVector& Destination,bool bRequireMovement=false) const;
+    // Whether the client met the trigger at all, moved by it or not, and when last.
+    bool HasClientTouched(int32 Entity,int32 Trigger,uint64 TriggerGeneration,uint64 Since,uint64* OutSequence=nullptr) const;
     void RecordClientTrigger(int32 Entity,uint64 EntityGeneration,int32 Trigger,uint64 TriggerGeneration,const FVector& Before,const FVector& After);
     // Changes each time a bot joins its slot.
     uint64 GetClientFrameGeneration(int32 Entity) const
@@ -53,7 +55,7 @@ private:
     FQuakeCRuntime Runtime;
     FQuakeCEntityHost Host;
     struct FTriggerReceipt { uint64 Sequence=0,ClientGeneration=0,TriggerGeneration=0; int32 Trigger=0; FVector Before=FVector::ZeroVector,After=FVector::ZeroVector; };
-    struct FTriggerReceiptLog { bool bEnabled=false; uint64 Sequence=0; FTriggerReceipt Records[8]; };
+    struct FTriggerReceiptLog { bool bEnabled=false; uint64 Sequence=0,Used=0; FTriggerReceipt Records[8]; };
     FTriggerReceiptLog TriggerReceipts[FQuakeLimits::MaxPlayers + 1];
     uint64 ClientFrameGenerations[FQuakeLimits::MaxPlayers + 1] = {};
     uint64 ClientFrameSerial = 0;

@@ -399,6 +399,12 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
         SupportEntities.Add(Support.Entity);
     }
     Fit.WalkSupports=Generated.Supports;
+    for (const auto& Pad : Generated.Pads)
+    {
+        if (!ValidBox(Pad.Bounds) || Pad.Velocity.ContainsNaN() || Pad.Aim.ContainsNaN() || Pad.Aim.GetAbsMax()>1000000.0 || !(Pad.Gravity>0.0))
+        { Error=TEXT("Invalid generated jump pad"); return false; }
+        Candidate.Pads.Add(Pad);
+    }
     for (int32 Index=0; Index<Generated.Nodes.Num(); ++Index)
     {
         const auto& Source=Generated.Nodes[Index];
@@ -406,6 +412,7 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
             int64(Source.Links.Num())+Source.TeleportLinks.Num()+Source.PlatformLinks.Num()+Source.Jumps.Num()>65535 ||
             int64(Candidate.Links.Num())+Source.Links.Num()+Source.TeleportLinks.Num()+Source.PlatformLinks.Num()+Source.Jumps.Num()>65535 ||
             (!Source.LinkSupports.IsEmpty() && Source.LinkSupports.Num()!=Source.Links.Num()) ||
+            (!Source.TeleportPads.IsEmpty() && Source.TeleportPads.Num()!=Source.TeleportLinks.Num()) ||
             (OutFit && (Source.LinkBounds.Num()!=Source.Links.Num() || Source.TeleportBounds.Num()!=Source.TeleportLinks.Num() ||
                 Source.TeleportTriggers.Num()!=Source.TeleportLinks.Num() || Source.TeleportDestinations.Num()!=Source.TeleportLinks.Num())))
         { Error=TEXT("Invalid generated navigation node or link count"); return false; }
@@ -458,6 +465,12 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
                 Fit.RequiredWalkSupport.Add(INDEX_NONE);
                 Fit.GeneratedTeleportTriggers.Add(Trigger); Fit.GeneratedTeleportDestinations.Add(Destination);
                 Fit.GeneratedPlatforms.AddDefaulted();
+            }
+            const int32 Pad=Source.TeleportPads.IsEmpty() ? INDEX_NONE : Source.TeleportPads[LinkIndex];
+            if (Pad!=INDEX_NONE)
+            {
+                if (!Candidate.Pads.IsValidIndex(Pad)) { Error=TEXT("Invalid generated jump-pad link"); return false; }
+                Candidate.PadLinks.Add({Candidate.Links.Num(),Pad,Source.TeleportDestinations[LinkIndex]});
             }
             Seen.Add(Target); FLink Link; Link.Target=Target; Link.Type=2; Candidate.Links.Add(Link);
         }

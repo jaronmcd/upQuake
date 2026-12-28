@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27, 2026-12-28.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1247,6 +1247,13 @@ void PF_droptofloor (void)
 	trace_t		trace;
 	
 	ent = PROG_TO_EDICT(pr_global_struct->self);
+	if (ent->floats)
+	{	// on the ground, as far as Quake's code is told: it neither falls nor is taken away
+		ent->v.flags = (int)ent->v.flags | FL_ONGROUND;
+		ent->v.groundentity = EDICT_TO_PROG(sv.edicts);
+		G_FLOAT(OFS_RETURN) = 1;
+		return;
+	}
 
 	VectorCopy (ent->v.origin, end);
 	end[2] -= 256;

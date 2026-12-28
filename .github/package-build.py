@@ -51,9 +51,10 @@ def main():
         (package / "licenses").mkdir()
         shutil.copy2(ROOT / "WinQuake/thirdparty/JoltPhysics/LICENSE", package / "licenses/Jolt.txt")
         shutil.copy2(ROOT / "WinQuake/thirdparty/quake2/gnu.txt", package / "licenses/Quake II.txt")
-        stb = (ROOT / "WinQuake/thirdparty/stb/stb_vorbis.c").read_text(encoding="utf-8")
-        stb_license = stb.rsplit("/*", 1)[1].rsplit("*/", 1)[0].strip()
-        (package / "licenses/stb_vorbis.txt").write_text(stb_license + "\n", encoding="utf-8")
+        for name in ("stb_vorbis.c", "stb_image.h"):
+            stb = (ROOT / "WinQuake/thirdparty/stb" / name).read_text(encoding="utf-8")
+            stb_license = stb.rsplit("/*", 1)[1].rsplit("*/", 1)[0].strip()
+            (package / "licenses" / name).with_suffix(".txt").write_text(stb_license + "\n", encoding="utf-8")
 
         if windows:
             for dll in (args.runtime / "bin").glob("*.dll"):

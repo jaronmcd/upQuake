@@ -68,7 +68,7 @@ bool FQuakeBotNavigator::EstimateTravelSeconds(const FVector& Origin,const FQuak
         {
             if (!Links.IsValidIndex(Edge)) { Error=TEXT("Missing route timing edge"); return false; }
             const auto& Link=Links[Edge];
-            if (Link.Type==2) Seconds+=.1;
+            if (Link.Type==2 && !Graph.FindPadLink(Edge)) Seconds+=.1;
             else if (Link.Type==6)
             {
                 int32 Entity=INDEX_NONE; FBox Deck;

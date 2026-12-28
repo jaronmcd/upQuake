@@ -1,0 +1,1247 @@
+/*
+Copyright (C) 2026 the upQuake developers
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+/*
+gl_quake3.c -- what's drawn of a Quake III map
+
+Its surfaces, from the scene map_quake3.c makes, each with the stages of its
+shader laid one over the last.  What stays put is drawn from a buffer on the
+card; what a shader bends, or lights by where it's seen from, is worked out
+here each frame.  What covers what's behind it is drawn with the world, the
+rest after the things in it.
+*/
+
+#include <SDL.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "quakedef.h"
+#include "q3_image.h"
+
+static PFNGLGENBUFFERSPROC		qglGenBuffers;
+static PFNGLDELETEBUFFERSPROC	qglDeleteBuffers;
+static PFNGLBINDBUFFERPROC		qglBindBuffer;
+static PFNGLBUFFERDATAPROC		qglBufferData;
+static PFNGLCREATESHADERPROC	qglCreateShader;
+static PFNGLSHADERSOURCEPROC	qglShaderSource;
+static PFNGLCOMPILESHADERPROC	qglCompileShader;
+static PFNGLCREATEPROGRAMPROC	qglCreateProgram;
+static PFNGLATTACHSHADERPROC	qglAttachShader;
+static PFNGLLINKPROGRAMPROC		qglLinkProgram;
+static PFNGLGETPROGRAMIVPROC	qglGetProgramiv;
+static PFNGLUSEPROGRAMPROC		qglUseProgram;
+static PFNGLGETUNIFORMLOCATIONPROC	qglGetUniformLocation;
+static PFNGLUNIFORM4FPROC		qglUniform4f;
+
+typedef struct
+{
+	char	name[Q3_NAME];
+	int		clamp, nomipmaps;
+	GLuint	texture;
+} picture_t;
+
+typedef struct
+{
+	GLuint	frames[Q3_FRAMES];
+	int		moves;				// its place on the surface isn't a turn, a slide or a stretch of the whole
+	int		lit;				// it's told by where it's seen from, or mixes the corners' light with something else
+} drawstage_t;
+
+typedef struct
+{
+	drawstage_t	stages[Q3_STAGES];
+	GLuint		farbox[6];
+	int			bends;			// its corners move
+	int			ready;
+	int			paint;			// the stage a passing light shows up: -1 for none
+} drawshader_t;
+
+static model_t		*world;			// whose surfaces these are
+static q3scene_t	*scene;
+static drawshader_t	*shaders;
+static picture_t	*pictures;
+static int			numpictures, maxpictures;
+static GLuint		*lightpages, whitetexture, buffers[2];
+static int			*seen;			// the frame each surface was last in sight
+static int			frame;
+static int			*drawn;			// those to draw now
+static int			numdrawn;
+static GLsizei		*counts;		// for as many surfaces as there are
+static const void	**offsets;
+
+// what's worked out for a run of surfaces
+typedef struct
+{
+	float	xyz[3], st[2];
+	byte	color[4];
+} livevert_t;
+static livevert_t	*live;
+static q3vert_t		*bent;			// where the shader has put them
+static unsigned		*liveindexes;
+static int			maxlive, maxliveindexes;
+
+static GLuint		light_program;
+static int			light_at, light_color, light_tried;
+
+/*
+==============================================================================
+
+PICTURES
+
+==============================================================================
+*/
+
+static void *LoadFile (void *context, const char *name, int *length)
+{
+	(void)context;
+	return MapSource_Load (name, length);
+}
+
+static GLuint Upload (const byte *rgba, int width, int height, int clamp, int nomipmaps)
+{
+	GLuint	texture = texture_extension_number++;
+	GLint	most;
+	byte	*fits = NULL;
+	int		w = width, h = height, x, y;
+
+	glGetIntegerv (GL_MAX_TEXTURE_SIZE, &most);
+	while (w > most || h > most)
+	{
+		w = w > 1 ? w / 2 : 1;
+		h = h > 1 ? h / 2 : 1;
+	}
+	if (w != width || h != height)
+	{
+		fits = malloc ((size_t)w * h * 4);
+		if (!fits)
+			Sys_Error ("Quake III pictures: out of memory");
+		for (y=0 ; y<h ; y++)
+			for (x=0 ; x<w ; x++)
+				memcpy (fits + ((size_t)y*w + x)*4, rgba + ((size_t)(y * height / h) * width + x * width / w)*4, 4);
+	}
+	GL_Bind (texture);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, nomipmaps ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_GENERATE_MIPMAP, !nomipmaps);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, fits ? fits : rgba);
+	glTexParameteri (GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_FALSE);
+	free (fits);
+	return texture;
+}
+
+// 0 for one that can't be had
+static GLuint FindPicture (const char *name, int clamp, int nomipmaps)
+{
+	q3files_t	files = {LoadFile, NULL, NULL};
+	picture_t	*p;
+	void		*file;
+	byte		*rgba;
+	int			i, length, width, height;
+
+	for (i=0, p=pictures ; i<numpictures ; i++, p++)
+		if (!Q_strcasecmp (p->name, (char *)name) && p->clamp == clamp && p->nomipmaps == nomipmaps)
+			return p->texture;
+	if (numpictures == maxpictures)
+	{
+		maxpictures = maxpictures * 2 + 64;
+		pictures = realloc (pictures, maxpictures * sizeof(*pictures));
+		if (!pictures)
+			Sys_Error ("Quake III pictures: out of memory");
+	}
+	p = &pictures[numpictures++];
+	snprintf (p->name, sizeof(p->name), "%s", name);
+	p->clamp = clamp;
+	p->nomipmaps = nomipmaps;
+	p->texture = 0;
+	file = Quake3_LoadImage (&files, name, &length);
+	rgba = Q3Image_Decode (file, length, &width, &height);
+	if (rgba)
+		p->texture = Upload (rgba, width, height, clamp, nomipmaps);
+	else
+		Con_DPrintf ("%s: %s\n", name, file ? "a picture that can't be read" : "no such picture");
+	free (rgba);
+	free (file);
+	return p->texture;
+}
+
+/*
+==============================================================================
+
+A NEW MAP
+
+==============================================================================
+*/
+
+static void FreeAll (void)
+{
+	int		i;
+
+	for (i=0 ; i<numpictures ; i++)
+		if (pictures[i].texture)
+			glDeleteTextures (1, &pictures[i].texture);
+	numpictures = 0;
+	if (scene && lightpages)
+		glDeleteTextures (scene->numlightmaps, lightpages);
+	if (whitetexture)
+		glDeleteTextures (1, &whitetexture);
+	if (buffers[0])
+		qglDeleteBuffers (2, buffers);
+	currenttexture = -1;
+	whitetexture = buffers[0] = buffers[1] = 0;
+	free (lightpages);
+	free (shaders);
+	free (seen);
+	free (drawn);
+	free (counts);
+	free (offsets);
+	lightpages = NULL;
+	shaders = NULL;
+	seen = drawn = NULL;
+	counts = NULL;
+	offsets = NULL;
+	scene = NULL;
+	world = NULL;
+}
+
+// The map's models are about to be forgotten, and the scene with them
+void R_Quake3Forget (void)
+{
+	if (scene)
+		FreeAll ();
+}
+
+static qboolean HaveBuffers (void)
+{
+	if (!qglGenBuffers)
+	{
+		qglGenBuffers = SDL_GL_GetProcAddress ("glGenBuffers");
+		qglDeleteBuffers = SDL_GL_GetProcAddress ("glDeleteBuffers");
+		qglBindBuffer = SDL_GL_GetProcAddress ("glBindBuffer");
+		qglBufferData = SDL_GL_GetProcAddress ("glBufferData");
+		qglCreateShader = SDL_GL_GetProcAddress ("glCreateShader");
+		qglShaderSource = SDL_GL_GetProcAddress ("glShaderSource");
+		qglCompileShader = SDL_GL_GetProcAddress ("glCompileShader");
+		qglCreateProgram = SDL_GL_GetProcAddress ("glCreateProgram");
+		qglAttachShader = SDL_GL_GetProcAddress ("glAttachShader");
+		qglLinkProgram = SDL_GL_GetProcAddress ("glLinkProgram");
+		qglGetProgramiv = SDL_GL_GetProcAddress ("glGetProgramiv");
+		qglUseProgram = SDL_GL_GetProcAddress ("glUseProgram");
+		qglGetUniformLocation = SDL_GL_GetProcAddress ("glGetUniformLocation");
+		qglUniform4f = SDL_GL_GetProcAddress ("glUniform4f");
+	}
+	return qglGenBuffers && qglDeleteBuffers && qglBindBuffer && qglBufferData;
+}
+
+// A passing light on a surface, as bright as Quake's walls get it: what the surface is of is in its picture
+static void MakeLightProgram (void)
+{
+	static const char	*vertex =
+		"varying vec3 at, facing;\n"
+		"void main ()\n"
+		"{\n"
+		"	at = gl_Vertex.xyz;\n"
+		"	facing = gl_Normal;\n"
+		"	gl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord0;\n"
+		"	gl_Position = ftransform ();\n"
+		"}\n";
+	static const char	*fragment =
+		"uniform sampler2D tex;\n"
+		"uniform vec4 light, color;\n"
+		"varying vec3 at, facing;\n"
+		"void main ()\n"
+		"{\n"
+		"	vec3 d = light.xyz - at;\n"
+		"	float far = length (d), reach = max (light.w - far, 0.0) / 128.0;\n"
+		"	float slope = max (dot (normalize (facing), d / max (far, 0.001)), 0.0);\n"
+		"	gl_FragColor = vec4 (texture2D (tex, gl_TexCoord[0].xy).rgb * color.rgb * min (reach * (0.4 + 0.6 * slope), 1.5), 1.0);\n"
+		"}\n";
+	const char	*sources[2];
+	GLuint		part;
+	GLint		ok = 0;
+	int			i;
+
+	if (light_tried)
+		return;
+	light_tried = true;
+	if (!qglCreateShader || !qglShaderSource || !qglCompileShader || !qglCreateProgram || !qglAttachShader || !qglLinkProgram
+		|| !qglGetProgramiv || !qglUseProgram || !qglGetUniformLocation || !qglUniform4f)
+		return;
+	sources[0] = vertex;
+	sources[1] = fragment;
+	light_program = qglCreateProgram ();
+	for (i=0 ; i<2 ; i++)
+	{
+		part = qglCreateShader (i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+		qglShaderSource (part, 1, &sources[i], NULL);
+		qglCompileShader (part);
+		qglAttachShader (light_program, part);
+	}
+	qglLinkProgram (light_program);
+	qglGetProgramiv (light_program, GL_LINK_STATUS, &ok);
+	if (!ok)
+	{
+		Con_Printf ("No passing lights on Quake III's walls: their shader won't link\n");
+		light_program = 0;
+		return;
+	}
+	light_at = qglGetUniformLocation (light_program, "light");
+	light_color = qglGetUniformLocation (light_program, "color");
+}
+
+static void PrepareShader (const q3shader_t *s, drawshader_t *d)
+{
+	static const char	*sides[6] = {"_rt", "_lf", "_bk", "_ft", "_up", "_dn"};
+	const q3stage_t	*g;
+	int				i, j;
+
+	d->bends = s->numdeforms > 0;
+	d->ready = true;
+	d->paint = -1;
+	for (i=0, g=s->stages ; i<s->numstages ; i++, g++)
+	{
+		for (j=0 ; j<g->numframes ; j++)
+			d->stages[i].frames[j] = FindPicture (g->frames[j], g->clamp, s->nomipmaps);
+		d->stages[i].lit = g->tcgen == Q3TC_ENVIRONMENT || g->tcgen == Q3TC_VECTOR || g->alphagen == Q3A_SPECULAR
+			|| g->rgbgen == Q3RGB_ONE_MINUS_VERTEX || g->alphagen == Q3A_ONE_MINUS_VERTEX
+			|| (g->alphagen == Q3A_VERTEX) != (g->rgbgen == Q3RGB_VERTEX);
+		for (j=0 ; j<g->numtcmods ; j++)
+			d->stages[i].moves |= g->tcmods[j].type == Q3TM_TURB;
+		if (g->map == Q3MAP_IMAGE && g->tcgen == Q3TC_BASE && !d->stages[i].moves && !d->bends && d->paint < 0 && !s->sky
+			&& s->sort <= Q3SORT_DECAL && (!g->blends || (g->src == Q3B_DST_COLOR && g->dst == Q3B_ZERO)))
+			d->paint = i;
+	}
+	if (s->farbox[0])
+		for (i=0 ; i<6 ; i++)
+			d->farbox[i] = FindPicture (va ("%s%s", s->farbox, sides[i]), true, true);
+}
+
+void R_Quake3NewMap (void)
+{
+	const q3surface_t	*s;
+	unsigned	*indexes;
+	byte		*page, white[4] = {255, 255, 255, 255};
+	int			i, j;
+
+	if (cl.worldmodel == world && scene == (world ? world->quake3 : NULL))
+		return;
+	FreeAll ();
+	if (!cl.worldmodel->quake3)
+		return;
+	if (!HaveBuffers ())
+		Host_Error ("Quake III's maps need vertex buffers, which this OpenGL hasn't");
+	MakeLightProgram ();
+	world = cl.worldmodel;
+	scene = world->quake3;
+	GL_DisableMultitexture ();
+
+	shaders = calloc (scene->numshaders + 1, sizeof(*shaders));
+	lightpages = calloc (scene->numlightmaps + 1, sizeof(*lightpages));
+	seen = calloc (scene->numsurfaces + 1, sizeof(*seen));
+	drawn = calloc (scene->numsurfaces + 1, sizeof(*drawn));
+	counts = calloc (scene->numsurfaces + 1, sizeof(*counts));
+	offsets = calloc (scene->numsurfaces + 1, sizeof(*offsets));
+	indexes = malloc ((scene->numindexes + 1) * sizeof(*indexes));
+	page = malloc (Q3_LIGHTMAP * Q3_LIGHTMAP * 4);
+	if (!shaders || !lightpages || !seen || !drawn || !counts || !offsets || !indexes || !page)
+		Sys_Error ("R_Quake3NewMap: out of memory");
+	frame = 0;
+	whitetexture = Upload (white, 1, 1, false, true);
+	for (i=0 ; i<scene->numlightmaps ; i++)
+	{
+		for (j=0 ; j<Q3_LIGHTMAP*Q3_LIGHTMAP ; j++)
+		{
+			memcpy (page + j*4, scene->lightmaps + ((size_t)i*Q3_LIGHTMAP*Q3_LIGHTMAP + j)*3, 3);
+			page[j*4+3] = 255;
+		}
+		lightpages[i] = Upload (page, Q3_LIGHTMAP, Q3_LIGHTMAP, true, true);
+	}
+	free (page);
+	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
+		if (s->numindexes && !shaders[s->shader].ready)
+			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader]);
+
+	// each surface's corners by their place in the whole
+	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
+		for (j=0 ; j<s->numindexes ; j++)
+			indexes[s->firstindex + j] = scene->indexes[s->firstindex + j] + s->firstvert;
+	qglGenBuffers (2, buffers);
+	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+	qglBufferData (GL_ARRAY_BUFFER, scene->numverts * sizeof(q3vert_t), scene->verts, GL_STATIC_DRAW);
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+	qglBufferData (GL_ELEMENT_ARRAY_BUFFER, scene->numindexes * sizeof(*indexes), indexes, GL_STATIC_DRAW);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+	free (indexes);
+}
+
+/*
+==============================================================================
+
+STAGES
+
+==============================================================================
+*/
+
+static const GLenum	factors[] = {GL_ONE, GL_ZERO, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
+	GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_SRC_ALPHA_SATURATE};
+
+static float Unit (float f)
+{
+	return f < 0 ? 0 : f > 1 ? 1 : f;
+}
+
+static GLuint StagePicture (const q3stage_t *g, const drawstage_t *d, int lightmap)
+{
+	int		i;
+
+	if (g->map == Q3MAP_LIGHTMAP)
+		return lightmap >= 0 ? lightpages[lightmap] : whitetexture;
+	if (g->map == Q3MAP_WHITE)
+		return whitetexture;
+	i = g->numframes > 1 ? (int)fmod (cl.time * g->fps, g->numframes) : 0;
+	return d->frames[i > 0 ? i : 0];
+}
+
+// What's the same all over the stage: how it goes over what's there, and what color it is
+static void StageState (const q3shader_t *s, const q3stage_t *g, GLint depthfunc)
+{
+	float	rgb[3] = {1, 1, 1}, alpha = 1;
+	int		i;
+
+	if (g->blends)
+	{
+		glEnable (GL_BLEND);
+		glBlendFunc (factors[g->src], factors[g->dst]);
+	}
+	else
+		glDisable (GL_BLEND);
+	if (g->alphatest == Q3ALPHA_ANY)
+		glDisable (GL_ALPHA_TEST);
+	else
+	{
+		glEnable (GL_ALPHA_TEST);
+		glAlphaFunc (g->alphatest == Q3ALPHA_GT0 ? GL_GREATER : g->alphatest == Q3ALPHA_LT128 ? GL_LESS : GL_GEQUAL,
+			g->alphatest == Q3ALPHA_GT0 ? 0 : 0.5f);
+	}
+	glDepthMask (g->depthwrite && s->sort < 16);
+	glDepthFunc (g->depthequal ? GL_EQUAL : depthfunc);
+	for (i=0 ; i<3 ; i++)
+		if (g->rgbgen == Q3RGB_WAVE)
+			rgb[i] = Unit (Q3Shader_Wave (&g->rgbwave, cl.time));
+		else if (g->rgbgen == Q3RGB_CONST)
+			rgb[i] = Unit (g->color[i]);
+	if (g->alphagen == Q3A_WAVE)
+		alpha = Unit (Q3Shader_Wave (&g->alphawave, cl.time));
+	else if (g->alphagen == Q3A_CONST)
+		alpha = Unit (g->alpha);
+	glColor4f (rgb[0], rgb[1], rgb[2], alpha);
+}
+
+// A stage's tcMods that are the same for all of it, as a matrix
+static void StageMatrix (const q3stage_t *g)
+{
+	float	o[2] = {0, 0}, s[2] = {1, 0}, t[2] = {0, 1}, m[16] = {0};
+	vec3_t	none = {0, 0, 0};
+
+	Q3Shader_Move (g, cl.time, none, o);
+	Q3Shader_Move (g, cl.time, none, s);
+	Q3Shader_Move (g, cl.time, none, t);
+	m[0] = s[0] - o[0];
+	m[1] = s[1] - o[1];
+	m[4] = t[0] - o[0];
+	m[5] = t[1] - o[1];
+	m[10] = m[15] = 1;
+	m[12] = o[0];
+	m[13] = o[1];
+	glLoadMatrixf (m);
+}
+
+/*
+==============================================================================
+
+WHAT'S WORKED OUT HERE
+
+==============================================================================
+*/
+
+static void Bend (const q3deforms_t *d, q3vert_t *v, int num)
+{
+	float	f;
+	int		i;
+
+	for (i=0 ; i<num ; i++, v++)
+		switch (d->type)
+		{
+		case Q3D_WAVE:
+			{
+				q3wave_t	w = d->wave;
+
+				w.phase += (v->xyz[0] + v->xyz[1] + v->xyz[2]) * d->spread;
+				f = Q3Shader_Wave (&w, cl.time);
+				VectorMA (v->xyz, f, v->normal, v->xyz);
+			}
+			break;
+		case Q3D_BULGE:
+			f = sinf ((float)M_PI * 0.25f * v->st[0] * d->bulge[0] + cl.time * d->bulge[2]) * d->bulge[1];
+			VectorMA (v->xyz, f, v->normal, v->xyz);
+			break;
+		case Q3D_MOVE:
+			f = Q3Shader_Wave (&d->wave, cl.time);
+			VectorMA (v->xyz, f, (float *)d->move, v->xyz);
+			break;
+		default:
+			break;
+		}
+}
+
+// Turns each four corners to face the view: all the way, or round their longer side
+static void Face (q3vert_t *v, int num, unsigned *indexes, int numindexes, const vec3_t forward, const vec3_t right, const vec3_t up, qboolean round)
+{
+	static const int	edges[6][2] = {{0,1}, {0,2}, {0,3}, {1,2}, {1,3}, {2,3}};
+	vec3_t		mid, d, across, along, middles[2];
+	float		length, radius, best[2];
+	int			i, j, k, shortest[2];
+	q3vert_t	*q;
+
+	for (i=0 ; i+3<num && i/4*6+5<numindexes ; i+=4)
+	{
+		q = v + i;
+		if (!round)
+		{
+			for (k=0 ; k<3 ; k++)
+				mid[k] = (q[0].xyz[k] + q[1].xyz[k] + q[2].xyz[k] + q[3].xyz[k]) / 4;
+			VectorSubtract (q[0].xyz, mid, d);
+			radius = Length (d) * 0.7071f;
+			for (j=0 ; j<4 ; j++)
+			{	// from the top left, round by the right
+				for (k=0 ; k<3 ; k++)
+					q[j].xyz[k] = mid[k] + radius * ((j == 1 || j == 2 ? right[k] : -right[k]) + (j < 2 ? up[k] : -up[k]));
+				q[j].st[0] = j == 1 || j == 2;
+				q[j].st[1] = j >= 2;
+			}
+			for (j=0 ; j<6 ; j++)
+				indexes[i/4*6 + j] = i + (int[6]){0, 1, 2, 0, 2, 3}[j];
+			continue;
+		}
+		best[0] = best[1] = 1e18f;
+		shortest[0] = shortest[1] = 0;
+		for (j=0 ; j<6 ; j++)
+		{
+			VectorSubtract (q[edges[j][0]].xyz, q[edges[j][1]].xyz, d);
+			length = DotProduct (d, d);
+			if (length < best[0])
+			{
+				best[1] = best[0];
+				shortest[1] = shortest[0];
+				best[0] = length;
+				shortest[0] = j;
+			}
+			else if (length < best[1])
+			{
+				best[1] = length;
+				shortest[1] = j;
+			}
+		}
+		for (j=0 ; j<2 ; j++)
+			for (k=0 ; k<3 ; k++)
+				middles[j][k] = (q[edges[shortest[j]][0]].xyz[k] + q[edges[shortest[j]][1]].xyz[k]) / 2;
+		VectorSubtract (middles[1], middles[0], along);
+		CrossProduct (along, (float *)forward, across);
+		if (!VectorNormalize (across))
+			continue;
+		// each end keeps its corners on the sides they were, or its picture would twist
+		for (j=0 ; j<2 ; j++)
+		{
+			VectorSubtract (q[edges[shortest[j]][1]].xyz, q[edges[shortest[j]][0]].xyz, d);
+			best[j] = 0.5f * sqrtf (best[j]) * (DotProduct (d, across) < 0 ? -1 : 1);
+		}
+		for (j=0 ; j<2 ; j++)
+			for (k=0 ; k<3 ; k++)
+			{
+				q[edges[shortest[j]][0]].xyz[k] = middles[j][k] - best[j] * across[k];
+				q[edges[shortest[j]][1]].xyz[k] = middles[j][k] + best[j] * across[k];
+			}
+	}
+}
+
+// How strongly the one light Quake III has for this shines off a corner
+static float Specular (const q3vert_t *v, const vec3_t eye)
+{
+	static const vec3_t	from = {-960, 1980, 96};
+	vec3_t	d, away, view;
+	float	f, length;
+	int		i;
+
+	VectorSubtract (from, v->xyz, d);
+	VectorNormalize (d);
+	f = 2 * DotProduct (v->normal, d);
+	for (i=0 ; i<3 ; i++)
+		away[i] = v->normal[i] * f - d[i];
+	VectorSubtract (eye, v->xyz, view);
+	length = VectorNormalize (view);
+	f = length ? DotProduct (away, view) : 0;
+	return f > 0 ? f*f*f*f : 0;
+}
+
+static void LiveStage (const q3stage_t *g, int num, const vec3_t eye)
+{
+	const q3vert_t	*v = bent;
+	livevert_t	*out = live;
+	vec3_t		view;
+	float		f, color[4];
+	int			i, k;
+
+	glGetFloatv (GL_CURRENT_COLOR, color);
+	for (i=0 ; i<num ; i++, v++, out++)
+	{
+		VectorCopy (v->xyz, out->xyz);
+		switch (g->tcgen)
+		{
+		case Q3TC_ENVIRONMENT:
+			VectorSubtract (eye, v->xyz, view);
+			VectorNormalize (view);
+			f = 2 * DotProduct (v->normal, view);
+			out->st[0] = 0.5f + (v->normal[1] * f - view[1]) * 0.5f;
+			out->st[1] = 0.5f - (v->normal[2] * f - view[2]) * 0.5f;
+			break;
+		case Q3TC_VECTOR:
+			out->st[0] = DotProduct (v->xyz, g->vectors[0]);
+			out->st[1] = DotProduct (v->xyz, g->vectors[1]);
+			break;
+		default:
+			memcpy (out->st, g->tcgen == Q3TC_LIGHTMAP ? v->light : v->st, sizeof(out->st));
+			break;
+		}
+		Q3Shader_Move (g, cl.time, v->xyz, out->st);
+		for (k=0 ; k<3 ; k++)
+			out->color[k] = g->rgbgen == Q3RGB_VERTEX ? v->color[k] : g->rgbgen == Q3RGB_ONE_MINUS_VERTEX ? 255 - v->color[k]
+				: (byte)(color[k] * 255);
+		out->color[3] = g->alphagen == Q3A_VERTEX ? v->color[3] : g->alphagen == Q3A_ONE_MINUS_VERTEX ? 255 - v->color[3]
+			: g->alphagen == Q3A_SPECULAR ? (byte)(Specular (v, eye) * 255) : (byte)(color[3] * 255);
+	}
+}
+
+static void *Room (void *old, int *have, int want, size_t size)
+{
+	if (want <= *have)
+		return old;
+	*have = want + want / 2;
+	free (old);
+	old = malloc (*have * size);
+	if (!old)
+		Sys_Error ("Quake III surfaces: out of memory");
+	return old;
+}
+
+/*
+==============================================================================
+
+DRAWING
+
+==============================================================================
+*/
+
+typedef struct
+{
+	vec3_t	origin, forward, right, up;		// as the surfaces' own model has them
+} view_t;
+
+// where the vertexes are, or NULL for the buffer's
+static void PointAt (const void *verts, int tcgen, qboolean colors)
+{
+	uintptr_t	at = (uintptr_t)verts;
+
+	glVertexPointer (3, GL_FLOAT, sizeof(q3vert_t), (const void *)(at + offsetof(q3vert_t, xyz)));
+	glTexCoordPointer (2, GL_FLOAT, sizeof(q3vert_t), (const void *)(at + (tcgen == Q3TC_LIGHTMAP ? offsetof(q3vert_t, light) : offsetof(q3vert_t, st))));
+	if (colors)
+		glColorPointer (4, GL_UNSIGNED_BYTE, sizeof(q3vert_t), (const void *)(at + offsetof(q3vert_t, color)));
+}
+
+// Surfaces of one shader and one page of light
+static void DrawRun (const int *list, int num, const view_t *view, GLint depthfunc)
+{
+	const q3surface_t	*f = &scene->surfaces[list[0]];
+	const q3shader_t	*s = &scene->shaders[f->shader];
+	const drawshader_t	*d = &shaders[f->shader];
+	const q3stage_t		*g;
+	const q3surface_t	*one;
+	GLuint				texture;
+	qboolean			gathered = false, onlive, colors;
+	int					i, j, verts, indexes, vertroom, bentroom;
+
+	if (s->cull == Q3CULL_NONE)
+		glDisable (GL_CULL_FACE);
+	else
+	{
+		glEnable (GL_CULL_FACE);
+		glCullFace (s->cull == Q3CULL_FRONT ? GL_FRONT : GL_BACK);
+	}
+	if (s->offset)
+	{
+		glEnable (GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
+	}
+	for (i=0 ; i<num ; i++)
+	{
+		one = &scene->surfaces[list[i]];
+		counts[i] = one->numindexes;
+		offsets[i] = (const void *)(one->firstindex * sizeof(unsigned));
+		c_brush_polys += one->numindexes / 3;
+	}
+	for (i=verts=indexes=0 ; i<num ; i++)
+	{
+		verts += scene->surfaces[list[i]].numverts;
+		indexes += scene->surfaces[list[i]].numindexes;
+	}
+
+	for (j=0, g=s->stages ; j<s->numstages ; j++, g++)
+	{
+		texture = StagePicture (g, &d->stages[j], f->lightmap);
+		if (!texture)
+			continue;			// its picture's missing
+		GL_Bind (texture);
+		StageState (s, g, depthfunc);
+		onlive = d->bends || d->stages[j].moves || d->stages[j].lit;
+		if (!onlive)
+		{
+			colors = g->rgbgen == Q3RGB_VERTEX;
+			qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+			qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+			PointAt (NULL, g->tcgen, colors);
+			if (colors)
+				glEnableClientState (GL_COLOR_ARRAY);
+			StageMatrix (g);
+			for (i=0 ; i<num ; i++)
+				glDrawElements (GL_TRIANGLES, counts[i], GL_UNSIGNED_INT, offsets[i]);
+			glLoadIdentity ();
+			glDisableClientState (GL_COLOR_ARRAY);
+			qglBindBuffer (GL_ARRAY_BUFFER, 0);
+			qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+			continue;
+		}
+		if (!gathered)
+		{
+			gathered = true;
+			vertroom = bentroom = maxlive;
+			live = Room (live, &vertroom, verts, sizeof(*live));
+			bent = Room (bent, &bentroom, verts, sizeof(*bent));
+			maxlive = vertroom;
+			liveindexes = Room (liveindexes, &maxliveindexes, indexes, sizeof(*liveindexes));
+			for (i=verts=indexes=0 ; i<num ; i++)
+			{
+				int		k, m, sprites = 0;
+
+				one = &scene->surfaces[list[i]];
+				memcpy (bent + verts, scene->verts + one->firstvert, one->numverts * sizeof(*bent));
+				memcpy (liveindexes + indexes, scene->indexes + one->firstindex, one->numindexes * sizeof(*liveindexes));
+				for (k=0 ; k<s->numdeforms ; k++)
+				{
+					sprites = s->deforms[k].type == Q3D_AUTOSPRITE || s->deforms[k].type == Q3D_AUTOSPRITE2;
+					if (sprites)
+						Face (bent + verts, one->numverts, liveindexes + indexes, one->numindexes, view->forward, view->right, view->up,
+							s->deforms[k].type == Q3D_AUTOSPRITE2);
+					else
+						Bend (&s->deforms[k], bent + verts, one->numverts);
+				}
+				for (m=0 ; m<one->numindexes ; m++)
+					liveindexes[indexes + m] += verts;
+				verts += one->numverts;
+				indexes += one->numindexes;
+			}
+		}
+		for (i=0 ; i<s->numdeforms ; i++)
+			if (s->deforms[i].type == Q3D_AUTOSPRITE || s->deforms[i].type == Q3D_AUTOSPRITE2)
+				glDisable (GL_CULL_FACE);		// it's turned to be seen
+		LiveStage (g, verts, view->origin);
+		glVertexPointer (3, GL_FLOAT, sizeof(*live), live->xyz);
+		glTexCoordPointer (2, GL_FLOAT, sizeof(*live), live->st);
+		glColorPointer (4, GL_UNSIGNED_BYTE, sizeof(*live), live->color);
+		glEnableClientState (GL_COLOR_ARRAY);
+		glDrawElements (GL_TRIANGLES, indexes, GL_UNSIGNED_INT, liveindexes);
+		glDisableClientState (GL_COLOR_ARRAY);
+	}
+	if (s->offset)
+		glDisable (GL_POLYGON_OFFSET_FILL);
+}
+
+// Passing lights on what's just been drawn
+static void DrawLights (const entity_t *e, GLint depthfunc)
+{
+	const q3surface_t	*f;
+	const drawshader_t	*d;
+	dlight_t	*l;
+	vec3_t		at, off;
+	float		bright;
+	int			i, j, k, used;
+
+	if (!light_program || gl_flashblend.value)
+		return;
+	used = false;
+	for (k=0, l=cl_dlights ; k<MAX_DLIGHTS ; k++, l++)
+	{
+		if (l->die < cl.time || l->radius <= 0)
+			continue;
+		VectorCopy (l->origin, at);
+		if (e)
+		{	// by its own place and turn
+			vec3_t	forward, right, up;
+
+			VectorSubtract (at, e->origin, off);
+			AngleVectors ((float *)e->angles, forward, right, up);
+			at[0] = DotProduct (off, forward);
+			at[1] = -DotProduct (off, right);
+			at[2] = DotProduct (off, up);
+		}
+		for (i=0 ; i<numdrawn ; i++)
+		{
+			f = &scene->surfaces[drawn[i]];
+			d = &shaders[f->shader];
+			if (d->paint < 0)
+				continue;
+			for (j=0 ; j<3 && at[j] + l->radius > f->mins[j] && at[j] - l->radius < f->maxs[j] ; j++)
+				;
+			if (j < 3 || !StagePicture (&scene->shaders[f->shader].stages[d->paint], &d->stages[d->paint], -1))
+				continue;
+			if (!used)
+			{
+				used = true;
+				qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+				qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+				glVertexPointer (3, GL_FLOAT, sizeof(q3vert_t), (void *)offsetof (q3vert_t, xyz));
+				glNormalPointer (GL_FLOAT, sizeof(q3vert_t), (void *)offsetof (q3vert_t, normal));
+				glTexCoordPointer (2, GL_FLOAT, sizeof(q3vert_t), (void *)offsetof (q3vert_t, st));
+				glEnableClientState (GL_NORMAL_ARRAY);
+				glEnable (GL_BLEND);
+				glBlendFunc (GL_ONE, GL_ONE);
+				glDisable (GL_ALPHA_TEST);
+				glDepthMask (0);
+				// a shader's depths needn't be to the last bit what they were drawn at
+				glDepthFunc (depthfunc);
+				glEnable (GL_POLYGON_OFFSET_FILL);
+				glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
+				glEnable (GL_CULL_FACE);
+				glCullFace (GL_FRONT);
+				qglUseProgram (light_program);
+			}
+			bright = ENHANCED (r_maplights);
+			bright = bright > 0 ? bright : 1;
+			qglUniform4f (light_at, at[0], at[1], at[2], l->radius);
+			qglUniform4f (light_color, l->color[0] * bright, l->color[1] * bright, l->color[2] * bright, 0);
+			GL_Bind (StagePicture (&scene->shaders[f->shader].stages[d->paint], &d->stages[d->paint], -1));
+			StageMatrix (&scene->shaders[f->shader].stages[d->paint]);
+			glDrawElements (GL_TRIANGLES, f->numindexes, GL_UNSIGNED_INT, (void *)(f->firstindex * sizeof(unsigned)));
+		}
+	}
+	if (!used)
+		return;
+	qglUseProgram (0);
+	glLoadIdentity ();
+	glDisableClientState (GL_NORMAL_ARRAY);
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+static int InOrder (const void *a, const void *b)
+{
+	const q3surface_t	*x = &scene->surfaces[*(const int *)a], *y = &scene->surfaces[*(const int *)b];
+	float	sort = scene->shaders[x->shader].sort - scene->shaders[y->shader].sort;
+
+	if (sort)
+		return sort < 0 ? -1 : 1;
+	if (x->shader != y->shader)
+		return x->shader - y->shader;
+	if (x->lightmap != y->lightmap)
+		return x->lightmap - y->lightmap;
+	return *(const int *)a - *(const int *)b;
+}
+
+static qboolean Later (int surface)
+{
+	return scene->shaders[scene->surfaces[surface].shader].sort > Q3SORT_DECAL;
+}
+
+// Those in drawn.  e is the mover they're of, NULL for the map itself.
+static void DrawSurfaces (const entity_t *e, qboolean lights)
+{
+	view_t	view;
+	vec3_t	off, forward, right, up;
+	GLint	depthfunc;
+	int		i, j;
+
+	if (!numdrawn)
+		return;
+	qsort (drawn, numdrawn, sizeof(*drawn), InOrder);
+	VectorCopy (r_refdef.vieworg, view.origin);
+	VectorCopy (vpn, view.forward);
+	VectorCopy (vright, view.right);
+	VectorCopy (vup, view.up);
+	if (e)
+	{
+		VectorSubtract (r_refdef.vieworg, e->origin, off);
+		AngleVectors ((float *)e->angles, forward, right, up);
+#define	OWN(out, in)	(out[0] = DotProduct (in, forward), out[1] = -DotProduct (in, right), out[2] = DotProduct (in, up))
+		OWN (view.origin, off);
+		OWN (view.forward, vpn);
+		OWN (view.right, vright);
+		OWN (view.up, vup);
+#undef OWN
+	}
+
+	GLSL_Disable ();
+	GL_DisableMultitexture ();
+	currenttexture = -1;
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT | GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT);
+	glPushClientAttrib (GL_CLIENT_VERTEX_ARRAY_BIT);
+	glGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
+	glEnable (GL_TEXTURE_2D);
+	glShadeModel (GL_SMOOTH);
+	glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	glEnableClientState (GL_VERTEX_ARRAY);
+	glEnableClientState (GL_TEXTURE_COORD_ARRAY);
+	glDisableClientState (GL_COLOR_ARRAY);
+	glDisableClientState (GL_NORMAL_ARRAY);
+	glMatrixMode (GL_TEXTURE);
+	glPushMatrix ();
+	glLoadIdentity ();
+	for (i=0 ; i<numdrawn ; i=j)
+	{
+		for (j=i+1 ; j<numdrawn && scene->surfaces[drawn[j]].shader == scene->surfaces[drawn[i]].shader
+			&& scene->surfaces[drawn[j]].lightmap == scene->surfaces[drawn[i]].lightmap ; j++)
+			;
+		DrawRun (drawn + i, j - i, &view, depthfunc);
+	}
+	if (lights)
+		DrawLights (e, depthfunc);
+	glPopMatrix ();
+	glMatrixMode (GL_MODELVIEW);
+	glPopClientAttrib ();
+	glPopAttrib ();
+	currenttexture = -1;
+}
+
+/*
+==============================================================================
+
+SKY
+
+==============================================================================
+*/
+
+#define	CLOUD_ROUND		32
+#define	CLOUD_UP		14
+#define	CLOUD_RADIUS	4096.0f		// Quake III's own idea of how round the world is
+#define	SKY_AWAY		256.0f		// any way off: it's drawn behind everything
+
+// Where a way up from the eye meets the clouds: how far round from two axes that is
+static void CloudPlace (const vec3_t dir, float height, float st[2])
+{
+	float	p, r = CLOUD_RADIUS, length = DotProduct (dir, dir);
+	vec3_t	v;
+
+	p = (-2 * dir[2] * r + 2 * sqrtf (dir[2]*dir[2]*r*r + length * (2*r*height + height*height))) / (2 * length);
+	VectorScale ((float *)dir, p, v);
+	v[2] += r;
+	VectorNormalize (v);
+	st[0] = acosf (v[0] > 1 ? 1 : v[0] < -1 ? -1 : v[0]);
+	st[1] = acosf (v[1] > 1 ? 1 : v[1] < -1 ? -1 : v[1]);
+}
+
+static void DrawClouds (const q3shader_t *s, const drawshader_t *d, GLint depthfunc)
+{
+	const q3stage_t	*g;
+	vec3_t	dir;
+	float	st[2], up, round;
+	GLuint	texture;
+	int		i, j, k, m;
+
+	for (k=0, g=s->stages ; k<s->numstages ; k++, g++)
+	{
+		texture = StagePicture (g, &d->stages[k], -1);
+		if (!texture)
+			continue;
+		GL_Bind (texture);
+		StageState (s, g, depthfunc);
+		glDepthMask (0);
+		for (i=0 ; i<CLOUD_UP ; i++)
+		{
+			glBegin (GL_TRIANGLE_STRIP);
+			for (j=0 ; j<=CLOUD_ROUND ; j++)
+				for (m=1 ; m>=0 ; m--)
+				{	// from a little under the horizon, closer together near it
+					up = (float)(i + m) / CLOUD_UP;
+					up = (-10 + 100 * up * (0.4f + 0.6f * up)) * (float)M_PI / 180;
+					round = j * 2 * (float)M_PI / CLOUD_ROUND;
+					dir[0] = cosf (up) * cosf (round);
+					dir[1] = cosf (up) * sinf (round);
+					dir[2] = sinf (up);
+					CloudPlace (dir, s->cloudheight, st);
+					Q3Shader_Move (g, cl.time, dir, st);
+					glTexCoord2fv (st);
+					VectorMA (r_refdef.vieworg, SKY_AWAY, dir, dir);
+					glVertex3fv (dir);
+				}
+			glEnd ();
+		}
+	}
+}
+
+static void DrawFarBox (const drawshader_t *d)
+{
+	static const int	turns[6][3] = {{3, -1, 2}, {-3, 1, 2}, {1, 3, 2}, {-1, -3, 2}, {-2, -1, 3}, {2, -1, -3}};
+	static const float	corners[4][2] = {{-1, -1}, {-1, 1}, {1, 1}, {1, -1}};
+	vec3_t	in, out;
+	int		i, j, k;
+
+	glDisable (GL_BLEND);
+	glDisable (GL_ALPHA_TEST);
+	glColor4f (1, 1, 1, 1);
+	for (i=0 ; i<6 ; i++)
+	{
+		if (!d->farbox[i])
+			continue;
+		GL_Bind (d->farbox[i]);
+		glBegin (GL_QUADS);
+		for (j=0 ; j<4 ; j++)
+		{
+			in[0] = corners[j][0];
+			in[1] = corners[j][1];
+			in[2] = 1;
+			for (k=0 ; k<3 ; k++)
+				out[k] = turns[i][k] < 0 ? -in[-turns[i][k] - 1] : in[turns[i][k] - 1];
+			VectorMA (r_refdef.vieworg, SKY_AWAY, out, out);
+			glTexCoord2f ((corners[j][0] + 1) / 2, 1 - (corners[j][1] + 1) / 2);
+			glVertex3fv (out);
+		}
+		glEnd ();
+	}
+}
+
+/*
+The sky behind everything, if any of it's in sight; then only how far off
+the surfaces that show it are, so what's past them isn't drawn over it.
+*/
+static void DrawSky (void)
+{
+	const q3surface_t	*s;
+	GLint	depthfunc;
+	int		i, any = -1, leafs = scene->numsurfaces;
+
+	for (i=0 ; i<leafs ; i++)
+		if (seen[i] == frame && scene->shaders[scene->surfaces[i].shader].sky)
+		{
+			any = scene->surfaces[i].shader;
+			break;
+		}
+	if (any < 0)
+		return;
+	GLSL_Disable ();
+	GL_DisableMultitexture ();
+	currenttexture = -1;
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_CURRENT_BIT | GL_TEXTURE_BIT);
+	glGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
+	glEnable (GL_TEXTURE_2D);
+	glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	glDisable (GL_DEPTH_TEST);
+	glDisable (GL_CULL_FACE);
+	glDepthMask (0);
+	if (shaders[any].farbox[0] || shaders[any].farbox[4])
+		DrawFarBox (&shaders[any]);
+	else
+	{	// what no cloud covers
+		glDisable (GL_TEXTURE_2D);
+		glColor4f (0, 0, 0, 1);
+		glMatrixMode (GL_PROJECTION);
+		glPushMatrix ();
+		glLoadIdentity ();
+		glMatrixMode (GL_MODELVIEW);
+		glPushMatrix ();
+		glLoadIdentity ();
+		glRectf (-1, -1, 1, 1);
+		glPopMatrix ();
+		glMatrixMode (GL_PROJECTION);
+		glPopMatrix ();
+		glMatrixMode (GL_MODELVIEW);
+		glEnable (GL_TEXTURE_2D);
+	}
+	DrawClouds (&scene->shaders[any], &shaders[any], depthfunc);
+
+	glDisable (GL_TEXTURE_2D);
+	glDisable (GL_BLEND);
+	glDisable (GL_ALPHA_TEST);
+	glEnable (GL_DEPTH_TEST);
+	glDepthFunc (depthfunc);
+	glDepthMask (1);
+	glColorMask (0, 0, 0, 0);
+	glPushClientAttrib (GL_CLIENT_VERTEX_ARRAY_BIT);
+	glDisableClientState (GL_COLOR_ARRAY);
+	glDisableClientState (GL_TEXTURE_COORD_ARRAY);
+	glDisableClientState (GL_NORMAL_ARRAY);
+	glEnableClientState (GL_VERTEX_ARRAY);
+	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+	glVertexPointer (3, GL_FLOAT, sizeof(q3vert_t), (void *)0);
+	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
+		if (seen[i] == frame && scene->shaders[s->shader].sky)
+			glDrawElements (GL_TRIANGLES, s->numindexes, GL_UNSIGNED_INT, (void *)(s->firstindex * sizeof(unsigned)));
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+	glPopClientAttrib ();
+	glColorMask (1, 1, 1, 1);
+	glPopAttrib ();
+	currenttexture = -1;
+}
+
+/*
+==============================================================================
+
+A FRAME
+
+==============================================================================
+*/
+
+// The leafs in sight, as R_RecursiveWorldNode goes through them
+static void Look (mnode_t *node)
+{
+	const q3surface_t	*s;
+	mleaf_t	*leaf;
+	int		i, k, *list;
+
+	for ( ; ; )
+	{
+		if (node->contents == CONTENTS_SOLID || node->visframe != r_visframecount
+			|| R_CullBox (node->minmaxs, node->minmaxs + 3))
+			return;
+		if (node->contents < 0)
+			break;
+		Look (node->children[0]);
+		node = node->children[1];
+	}
+	leaf = (mleaf_t *)node;
+	if (leaf->efrags)
+		R_StoreEfrags (&leaf->efrags);
+	i = leaf - world->leafs;
+	if (i >= scene->numleafs + 1)
+		return;
+	list = scene->leafsurfaces + scene->leafs[i][0];
+	for (i=scene->leafs[i][1] ; i>0 ; i--, list++)
+	{
+		k = *list;
+		if (seen[k] == frame)
+			continue;
+		s = &scene->surfaces[k];
+		if (!shaders[s->shader].bends && R_CullBox ((float *)s->mins, (float *)s->maxs))
+			continue;
+		seen[k] = frame;
+	}
+}
+
+qboolean R_Quake3World (void)
+{
+	return scene && cl.worldmodel == world;
+}
+
+void R_Quake3DrawWorld (void)
+{
+	int		i;
+
+	frame++;
+	Look (world->nodes);
+	DrawSky ();
+	for (i=numdrawn=0 ; i<scene->numsurfaces ; i++)
+		if (seen[i] == frame && !scene->shaders[scene->surfaces[i].shader].sky && !Later (i))
+			drawn[numdrawn++] = i;
+	DrawSurfaces (NULL, true);
+}
+
+// Which of the map's own models an entity is, 0 for none
+static int Mover (const entity_t *e)
+{
+	int		n = e->model && e->model->name[0] == '*' ? atoi (e->model->name + 1) : 0;
+
+	return e->model && e->model->quake3 == scene && n > 0 && n < scene->nummodels ? n : 0;
+}
+
+static void DrawMover (entity_t *e, qboolean later)
+{
+	int		i, n = Mover (e), first;
+
+	if (!n)
+		return;
+	first = scene->models[n][0];
+	for (i=numdrawn=0 ; i<scene->models[n][1] ; i++)
+		if (scene->surfaces[first + i].numindexes && Later (first + i) == later)
+			drawn[numdrawn++] = first + i;
+	if (!numdrawn)
+		return;
+	glPushMatrix ();
+	e->angles[0] = -e->angles[0];		// as R_DrawBrushModel turns them
+	R_RotateForEntity (e);
+	e->angles[0] = -e->angles[0];
+	DrawSurfaces (e, !later);
+	glPopMatrix ();
+}
+
+void R_Quake3DrawMover (entity_t *e)
+{
+	if (R_Quake3World ())
+		DrawMover (e, false);
+}
+
+// What's seen through, the map's and the movers', once all that's solid is there
+void R_Quake3DrawLater (void)
+{
+	int		i;
+
+	if (!R_Quake3World ())
+		return;
+	for (i=numdrawn=0 ; i<scene->numsurfaces ; i++)
+		if (seen[i] == frame && !scene->shaders[scene->surfaces[i].shader].sky && Later (i))
+			drawn[numdrawn++] = i;
+	DrawSurfaces (NULL, false);
+	for (i=0 ; i<cl_numvisedicts && r_drawentities.value ; i++)
+		if (cl_visedicts[i]->model->type == mod_brush)
+			DrawMover (cl_visedicts[i], true);
+}
+
+/*
+==============================================================================
+
+MODELS' LIGHT
+
+==============================================================================
+*/
+
+// The light at a point, 128 being all of a model's own color as Quake has it, and the light's color
+int R_Quake3Light (vec3_t p, vec3_t tint)
+{
+	float	ambient[3], directed[3], dir[3], mean = 0;
+	int		i;
+
+	Quake3_Light (cl.worldmodel->quake3, p, ambient, directed, dir);
+	for (i=0 ; i<3 ; i++)
+	{
+		tint[i] = ambient[i] + directed[i] * 0.5f;
+		mean += tint[i] / 3;
+	}
+	for (i=0 ; i<3 ; i++)
+		tint[i] = mean > 0 ? tint[i] / mean : 1;
+	return (int)(mean / 2);
+}

@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "QuakeCProgram.h"
 #include "QuakeCHost.h"
 #include "QuakeCServer.h"
+#include "QuakeCContactMotion.h"
 #include "QuakeCHullTrace.h"
 #include "QuakeCMapWorld.h"
 #include "QuakeCGameWorld.h"
@@ -449,7 +450,26 @@ void FQuakeCServer::RecordClientTrigger(int32 Entity,uint64 EntityGeneration,int
     FTriggerReceiptLog& Log=TriggerReceipts[Entity];
     if (Log.Sequence==MAX_uint64) return;
     const uint64 Sequence=++Log.Sequence;
-    Log.Records[(Sequence-1)%UE_ARRAY_COUNT(Log.Records)]={Sequence,EntityGeneration,TriggerGeneration,Trigger,Before,After};
+    // A player stays on a jump pad for more frames than there are records:
+    // touches that leave it where it is, one after another, share one.
+    const FTriggerReceipt& Last=Log.Records[(Log.Used+UE_ARRAY_COUNT(Log.Records)-1)%UE_ARRAY_COUNT(Log.Records)];
+    const bool bAgain=Last.Sequence==Sequence-1 && Sequence>1 && Last.Trigger==Trigger && Last.TriggerGeneration==TriggerGeneration &&
+        Last.ClientGeneration==EntityGeneration && Before.Equals(After,.01) && Last.Before.Equals(Last.After,.01);
+    if (!bAgain) ++Log.Used;
+    Log.Records[(Log.Used+UE_ARRAY_COUNT(Log.Records)-1)%UE_ARRAY_COUNT(Log.Records)]={Sequence,EntityGeneration,TriggerGeneration,Trigger,Before,After};
+}
+
+bool FQuakeCServer::HasClientTouched(int32 Entity,int32 Trigger,uint64 TriggerGeneration,uint64 Since,uint64* OutSequence) const
+{
+    FQuakeCEntityHost Edicts;
+    if (!RecordsClientTrigger(Entity) || !Edicts.IsAlive(Entity) || !Edicts.IsAlive(Trigger) ||
+        Edicts.GetEntityGeneration(Trigger)!=TriggerGeneration) return false;
+    const uint64 ClientGeneration=Edicts.GetEntityGeneration(Entity); uint64 Latest=0;
+    for (const FTriggerReceipt& Receipt : TriggerReceipts[Entity].Records)
+        if (Receipt.Sequence>Since && Receipt.Sequence>Latest && Receipt.ClientGeneration==ClientGeneration && Receipt.Trigger==Trigger &&
+            Receipt.TriggerGeneration==TriggerGeneration) Latest=Receipt.Sequence;
+    if (OutSequence) *OutSequence=Latest;
+    return Latest>0;
 }
 
 bool FQuakeCServer::HasClientTriggerReceipt(int32 Entity,int32 Trigger,uint64 TriggerGeneration,uint64 Since,const FVector& Destination,bool bRequireMovement) const
@@ -742,6 +762,12 @@ bool FQuakeCHullTrace::IsLineFreeOfHazards(const FVector& Start,const FVector& E
     return true;
 }
 
+bool FQuakeCHullTrace::IsAnotherGames() const
+{
+    const cworld_t* World = Level.bLoaded ? BotSV_Collision() : nullptr;
+    return World && Collide_Format(World) != COLLIDE_QUAKE;
+}
+
 bool FQuakeCHullTrace::IsBurningNear(const FBox& Box,bool& bNear,FString& Error) const
 {
     Error.Reset(); bNear=false;
@@ -895,6 +921,8 @@ void AQuakeLevel::Load()
         }
         Entities.Add(MoveTemp(Entity));
     }
+    const cworld_t* World = BotSV_Collision();
+    QuakeCContactMotion::bNudgesOffPlanes = World && Collide_Format(World) == COLLIDE_QUAKE3;
     ObjectSerial = ++Serial;
     bLoaded = true;
 }
