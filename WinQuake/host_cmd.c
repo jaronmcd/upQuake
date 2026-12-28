@@ -197,7 +197,7 @@ static const char *Host_LauncherList (void)
 	return va("%s/launcher.cfg", COM_UserRoot ());
 }
 
-static void Host_FindGames (void)
+void Host_FindGames (void)
 {
 	static qboolean	found;
 	char			root[GAMEDATA_PATH];
@@ -615,6 +615,95 @@ mapstatus_t Host_InspectMap (const char *name, mapinfo_t *info)
 
 /*
 ======================
+Host_CheckQuake2
+
+Whether glquake can draw a Quake II map, by doing all but drawing it: its
+textures and all, before anything's given up for it.  Why not, if not, and
+the report if it's wanted.
+======================
+*/
+static void *LoadFrom (void *context, const char *name, int *length)
+{
+	return GameData_Load (context, name, length);
+}
+
+static qboolean Host_CheckQuake2 (const char *name, q2report_t *report, char *why, int size)
+{
+	gamedata_t	*data;
+	q2map_t		map;
+	void		*bsp;
+	int			length;
+	qboolean	ok;
+
+	Host_FindGames ();
+	memset (report, 0, sizeof(*report));
+	snprintf (why, size, "its files can't be read");
+	data = GameData_Mount (GAME_QUAKE2, MapSource_Root (GAME_QUAKE2), NULL);
+	bsp = MapSource_LoadMap (name, &length);
+	ok = data && bsp;
+	if (ok)
+	{
+		ok = Quake2_Convert (bsp, length, LoadFrom, data, &map, why, size);
+		*report = map.report;
+		Quake2_Free (&map);
+	}
+	if (ok)
+	{
+		ok = GameData_Quake2Palette (data, NULL);
+		if (!ok)
+			snprintf (why, size, "Quake II's palette is missing or damaged");
+	}
+	free (bsp);
+	GameData_Unmount (data);
+#ifndef GLQUAKE
+	if (ok)
+		snprintf (why, size, "only glquake can draw it");
+	return false;
+#else
+	if (ok && cls.state == ca_dedicated)
+	{
+		snprintf (why, size, "a dedicated server can't host it");
+		return false;
+	}
+	return ok;
+#endif
+}
+
+static void PrintClasses (const q2report_t *report, q2use_t use, const char *says)
+{
+	int		i, n = 0;
+
+	for (i=0 ; i<report->numclasses ; i++)
+		if (report->classes[i].use == use)
+			Con_Printf ("%s%i %s", n++ ? ", " : says, report->classes[i].count, report->classes[i].name);
+	if (n)
+		Con_Printf ("\n");
+}
+
+static void PrintQuake2 (const q2report_t *r)
+{
+	Con_Printf ("%i faces (%i lit, %i sky, %i liquid), %i textures, %i leafs in %i clusters, %i models\n",
+		r->faces, r->lit, r->sky, r->liquid, r->textures, r->leafs, r->clusters, r->models);
+	Con_Printf ("sky %s, %i ladders past Quake's jump\n", r->skybox, r->ladders);
+	if (r->animated)
+		Con_Printf ("%i textures animate\n", r->animated);
+	if (r->glass)
+		Con_Printf ("%i faces of glass: can't be drawn yet\n", r->glass);
+	if (r->flowing)
+		Con_Printf ("%i faces flow: drawn still\n", r->flowing);
+	if (r->switched)
+		Con_Printf ("%i faces lit by lights that switch: drawn with them on\n", r->switched);
+	if (r->portals)
+		Con_Printf ("%i sides of area portals: taken as open\n", r->portals);
+	if (r->missing)
+		Con_Printf ("%i textures missing, the first %s\n", r->missing, r->firstmissing);
+	PrintClasses (r, Q2ENT_USED, "used: ");
+	PrintClasses (r, Q2ENT_STILL, "stand still: ");
+	PrintClasses (r, Q2ENT_LEFT, "left out: ");
+}
+
+/*
+======================
 Host_MapReady
 
 Whether a map can be played, saying why if not.  Asked before anything of
@@ -625,12 +714,21 @@ static qboolean Host_MapReady (const char *name)
 {
 	mapinfo_t	info;
 	game_t		game;
+	q2report_t	report;
+	char		why[160];
 
 	switch (Host_InspectMap (name, &info))
 	{
 	case MAP_PLAYABLE:
 		return true;
 	case MAP_UNSUPPORTED:
+		if (info.format == MAPFORMAT_QUAKE2 && (MapSource_Split (name, &game), game == GAME_QUAKE2))
+		{
+			if (Host_CheckQuake2 (name, &report, why, sizeof(why)))
+				return true;
+			Con_Printf ("%s can't be played: %s\n", name, why);
+			break;
+		}
 		Con_Printf ("%s is a %s map, which upQuake can't play yet\n", name, Map_FormatName (info.format));
 		break;
 	case MAP_UNRECOGNIZED:
@@ -655,22 +753,22 @@ static qboolean Host_MapReady (const char *name)
 ======================
 Host_MapArgument
 
-The map a command names first, and which argument comes after it.  A colon
+The map a command names, at that argument, and which comes after it.  A colon
 is a word by itself to the parser, so q2:q2dm1 comes as three
 ======================
 */
-static const char *Host_MapArgument (int *after)
+const char *Host_MapArgument (int at, int *after)
 {
 	static char	name[MAX_QPATH];
 
-	*after = 2;
-	if (Cmd_Argc () >= 4 && !strcmp (Cmd_Argv (2), ":") && Game_Named (Cmd_Argv (1)) >= 0)
+	*after = at + 1;
+	if (Cmd_Argc () >= at + 3 && !strcmp (Cmd_Argv (at + 1), ":") && Game_Named (Cmd_Argv (at)) >= 0)
 	{
-		*after = 4;
-		snprintf (name, sizeof(name), "%s:%s", Cmd_Argv (1), Cmd_Argv (3));
+		*after = at + 3;
+		snprintf (name, sizeof(name), "%s:%s", Cmd_Argv (at), Cmd_Argv (at + 2));
 	}
 	else
-		snprintf (name, sizeof(name), "%s", Cmd_Argv (1));
+		snprintf (name, sizeof(name), "%s", Cmd_Argv (at));
 	return name;
 }
 
@@ -689,14 +787,27 @@ void Host_MapInfo_f (void)
 	mapstatus_t			status;
 	const char			*name;
 	int					after;
+	game_t				game;
+	q2report_t			report;
+	char				why[160];
 
-	name = Host_MapArgument (&after);
+	name = Host_MapArgument (1, &after);
 	if (Cmd_Argc () != after)
 	{
 		Con_Printf ("mapinfo <map> : what format a map is in\n");
 		return;
 	}
 	status = Host_InspectMap (name, &info);
+	MapSource_Split (name, &game);
+	if (status == MAP_UNSUPPORTED && game == GAME_QUAKE2)
+	{
+		if (Host_CheckQuake2 (name, &report, why, sizeof(why)))
+			Con_Printf ("%s: Quake II, playable\n", name);
+		else
+			Con_Printf ("%s: Quake II, unsupported: %s\n", name, why);
+		PrintQuake2 (&report);
+		return;
+	}
 	Con_Printf ("%s: %s, %s\n", name, Map_FormatName (info.format), says[status]);
 }
 
@@ -716,7 +827,7 @@ void Host_Map_f (void)
 
 	if (cmd_source != src_command)
 		return;
-	strcpy (name, Host_MapArgument (&after));
+	strcpy (name, Host_MapArgument (1, &after));
 	if (!Host_MapReady (name))
 	{
 		Bot_MapRejected ();
@@ -803,7 +914,7 @@ void Host_Changelevel_f (void)
 	char	level[MAX_QPATH];
 	int		after;
 
-	strcpy (level, Host_MapArgument (&after));
+	strcpy (level, Host_MapArgument (1, &after));
 	if (Cmd_Argc() != after)
 	{
 		Con_Printf ("changelevel <levelname> : continue game on a new level\n");

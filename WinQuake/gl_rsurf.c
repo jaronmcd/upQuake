@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1430,6 +1430,7 @@ void R_DrawWaterSurfaces (void)
 	int			i;
 	msurface_t	*s;
 	texture_t	*t;
+	float		alpha;
 
 	if (r_wateralpha.value == 1.0 && gl_texsort.value)
 		return;
@@ -1451,8 +1452,25 @@ void R_DrawWaterSurfaces (void)
 			return;
 
 		for ( s = waterchain ; s ; s=s->texturechain) {
+			// Quake II says how solid each liquid is
+			alpha = s->texinfo->flags & TEX_THIRD ? 0.33f : s->texinfo->flags & TEX_TWOTHIRDS ? 0.66f : 1;
+			if (alpha < 1)
+			{
+				glEnable (GL_BLEND);
+				glColor4f (1, 1, 1, fminf (alpha, r_wateralpha.value));
+				glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+			}
 			GL_Bind (s->texinfo->texture->gl_texturenum);
 			EmitWaterPolys (s);
+			if (alpha < 1)
+			{
+				glColor4f (1, 1, 1, r_wateralpha.value);
+				if (r_wateralpha.value >= 1)
+				{
+					glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+					glDisable (GL_BLEND);
+				}
+			}
 		}
 		
 		waterchain = NULL;

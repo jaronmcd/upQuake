@@ -331,6 +331,7 @@ typedef struct model_s
 	mclipnode_t	*clipnodes;
 
 	int			bspversion;		// a brush model's: BSPVERSION, BSP2VERSION or BSP2VERSION_2PSB
+	cworld_t	*brushes;		// another game's map: its own collision, which the hulls but the first aren't; else NULL
 
 	int			nummarksurfaces;
 	msurface_t	**marksurfaces;

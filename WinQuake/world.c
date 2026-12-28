@@ -84,6 +84,11 @@ static void SV_ShareCollision (void)
 	int				i, j;
 
 	SV_FreeCollision ();
+	if (m->brushes)
+	{	// another game's map: its own
+		sv_collision = Collide_Retain (m->brushes);
+		return;
+	}
 	models = calloc (m->numsubmodels + 1, sizeof(*models));
 	if (!models)
 		Sys_Error ("SV_ShareCollision: not enough memory");
@@ -104,7 +109,8 @@ static void SV_ShareCollision (void)
 
 const cworld_t *SV_Collision (void)
 {
-	return sv_collision;
+	// the bots can't find their way over another game's map yet
+	return sv.worldmodel && sv.worldmodel->brushes ? NULL : sv_collision;
 }
 
 /*
@@ -112,13 +118,14 @@ const cworld_t *SV_Collision (void)
 SV_ModelHull
 
 One of a model's hulls: the shared ones for the map itself and its own brushes.
+Another game's map has the first alone, and the loader's has its sky marked.
 ===================
 */
 static const hull_t *SV_ModelHull (int index, model_t *model, int num)
 {
 	const hull_t	*hull = NULL;
 
-	if (sv_collision && index >= 1)
+	if (sv_collision && !sv.worldmodel->brushes && index >= 1)
 		hull = Collide_Hull (sv_collision, index - 1, num);
 	return hull ? hull : &model->hulls[num];
 }
@@ -621,13 +628,60 @@ qboolean SV_RecursiveHullCheck (const hull_t *hull, int num, float p1f, float p2
 
 /*
 ==================
+SV_ClipMoveToBrushes
+
+A move against another game's map or one of its own models, by its brushes:
+false if the entity isn't one of them.  What stops the move goes by what's
+moving, as the map's own game has it.
+==================
+*/
+static qboolean SV_ClipMoveToBrushes (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *mover, trace_t *trace)
+{
+	cquery_t	query;
+	ctrace_t	c;
+	cclip_t		clip = CLIP_PROJECTILE;
+	int			model = (int)ent->v.modelindex - 1;
+
+	if (!sv_collision || !sv.worldmodel->brushes || ent->v.solid != SOLID_BSP
+		|| model < 0 || model >= Collide_NumModels (sv_collision))
+		return false;
+	if (mover && maxs[0] > mins[0])
+	{
+		if ((int)mover->v.flags & FL_CLIENT)
+			clip = CLIP_PLAYER;
+		else if ((int)mover->v.flags & FL_MONSTER)
+			clip = CLIP_MONSTER;
+	}
+	VectorCopy (start, query.start);
+	VectorCopy (end, query.end);
+	VectorCopy (mins, query.mins);
+	VectorCopy (maxs, query.maxs);
+	query.mask = Collide_Mask (Collide_Format (sv_collision), clip);
+	if (!Collide_TraceModel (sv_collision, model, ent->v.origin, NULL, &query, &c))
+		return false;
+
+	trace->allsolid = c.allsolid;
+	trace->startsolid = c.startsolid;
+	trace->inopen = c.inopen;
+	trace->inwater = c.inwater;
+	trace->fraction = c.fraction;
+	VectorCopy (c.endpos, trace->endpos);
+	VectorCopy (c.normal, trace->plane.normal);
+	trace->plane.dist = c.dist;
+	if (c.fraction < 1 || c.startsolid)
+		trace->ent = ent;
+	return true;
+}
+
+/*
+==================
 SV_ClipMoveToEntity
 
 Handles selection or creation of a clipping hull, and offseting (and
 eventually rotation) of the end points
 ==================
 */
-trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
+static trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *mover)
 {
 	trace_t		trace;
 	vec3_t		offset;
@@ -640,6 +694,9 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (end, trace.endpos);
+
+	if (SV_ClipMoveToBrushes (ent, start, mins, maxs, end, mover, &trace))
+		return trace;
 
 // get the clipping hull
 	hull = SV_HullForEntity (ent, mins, maxs, offset, &box);
@@ -764,9 +821,9 @@ void SV_ClipToLinks ( areanode_t *node, moveclip_t *clip )
 		}
 
 		if ((int)touch->v.flags & FL_MONSTER)
-			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins2, clip->maxs2, clip->end);
+			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins2, clip->maxs2, clip->end, clip->passedict);
 		else
-			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins, clip->maxs, clip->end);
+			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins, clip->maxs, clip->end, clip->passedict);
 		if (trace.allsolid || trace.startsolid ||
 		trace.fraction < clip->trace.fraction)
 		{
@@ -837,7 +894,7 @@ trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, e
 	memset ( &clip, 0, sizeof ( moveclip_t ) );
 
 // clip to world
-	clip.trace = SV_ClipMoveToEntity ( sv.edicts, start, mins, maxs, end );
+	clip.trace = SV_ClipMoveToEntity ( sv.edicts, start, mins, maxs, end, passedict );
 
 	clip.start = start;
 	clip.end = end;

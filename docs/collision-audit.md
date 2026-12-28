@@ -32,21 +32,39 @@ results are never read, and the last holder frees the old world.
 The Quake II hull 0 gives the same contents as the native query at every
 point tried. Lines agree too, but for a few that graze an edge.
 
-## To settle when a Quake II map is first drawn
+## Settled now that Quake II maps are drawn
 
-- **Sky.** Quake marks sky as a kind of space. Quake II marks it on a solid
-  brush's surface. `snd_world.c` (how much of a room is open), the bots' hazard
-  lines in `sv_botglue.c`, `cl_spectate.c`, `gl_enhance.c`, `gl_part.c`,
-  `gl_ragdoll.c`, `gl_relief.c` and `pr_cmds.c` all look for `CONTENTS_SKY`,
-  and won't find it. Read `surfaceflags` from the trace instead.
-- **Windows.** Hull 0 is solid at a window, as a camera needs. Sight and light
-  should pass, so spectator sight lines and light tests need
-  `Collide_Mask (format, CLIP_SIGHT)` and a native trace.
+`glquake` turns a Quake II map into a BSP2 as it loads
+([map_quake2.c](../WinQuake/map_quake2.c)), so everything above reads Quake's
+own structures. The server moves things by the map's own brushes.
+
+- **Sky.** The solid space behind sky faces becomes `CONTENTS_SKY` leafs, in
+  hull 0 too, so the code that looks for it finds it. Moves stop at the
+  sky's surface, just short of it, and `SkyStruck` finds the sky face there:
+  a rocket vanishes in `q2dm1`'s sky and explodes on its walls.
+- **Windows.** A map with glass is refused, and `mapinfo` counts it. When it's
+  drawn, spectator sight lines and light tests need
+  `Collide_Mask (format, CLIP_SIGHT)` and a native trace, as hull 0 is solid at
+  a window.
 - **Grates.** None of id's masks stops at one unless it is solid too. Only
   one brush in the original Quake II maps isn't.
-- **Clip brushes.** Hull 0 has none. A player or monster move must use a
-  native trace with its own mask, never hull 0.
-- **Ladders.** `Collide_Ladders` lists those taller than Quake's jump. It can't
-  tell whether there is another way up. `q2dm1` has none; `q2dm2` has seven.
-- **Movers.** The server still traces its own edicts. `Collide_Trace` with a
-  snapshot is for workers, and for maps with turning brushes or area portals.
+- **Clip brushes.** `SV_ClipMoveToBrushes` picks the mask: a client's box is a
+  player's, a monster's a monster's, and lines and everything else a
+  projectile's.
+- **Ladders.** `q2dm1` has none too tall to jump and `q2dm2` has seven. A
+  flood of `q2dm2` with a Quake-sized player who walks, jumps, swims and rides
+  its lifts and trains reaches every start, the top of every ladder and all
+  but one box of shells, so it needs no climbing. `q2dm1` misses only a box
+  of rockets and the megahealth. Try those by hand once there are items.
+- **Areas.** Portals between areas count as open, so what's behind a shut door
+  is drawn too. Neither arena has any.
+- **Bots.** `SV_Collision` gives them no world on these maps until they can
+  make routes there.
+
+## Authored light
+
+Quake II's lightmaps are used as they are, in color, with the enhanced bake
+off (`E_NewMap`). A wall's brightness is texture times light times two, as in
+Quake's. Quake II's GL renderer also cut a texture's doubled brightness off at
+white before lighting it, so its brightest textures in half light were a
+little darker than here.

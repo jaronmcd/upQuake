@@ -96,7 +96,7 @@ BOT_SRCS     := $(wildcard bots/*.cpp bots/core/*.cpp)
 COMMON_SRCS := \
 	archive.c cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
 	cmd.c collide.c collide_map.c collide_patch.c common.c console.c cputime.c crc.c cvar.c \
-	gamedata.c host.c host_cmd.c keys.c launcher.c liquid.c mapinspect.c menu.c mathlib.c \
+	gamedata.c host.c host_cmd.c keys.c launcher.c liquid.c map_quake2.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
 	pr_cmds.c pr_edict.c pr_exec.c rerelease.c \
 	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_user.c sv_botglue.c sv_spectate.c \
@@ -180,6 +180,8 @@ check: | $(BUILDDIR)/tests
 	$(PYTHON) tests/gamedata.py $(BUILDDIR)/tests/gamedata$(EXE)
 	$(CHECK_CC) $(COLLIDE_CHECK)
 	$(BUILDDIR)/tests/collide$(EXE)
+	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake2$(EXE) tests/map_quake2.c map_quake2.c collide.c collide_map.c collide_patch.c -lm
+	$(BUILDDIR)/tests/map_quake2$(EXE)
 
 # Given Quake II and III maps' files, build/tests/collide checks those instead
 COLLIDE_CHECK = -pthread -o $(BUILDDIR)/tests/collide$(EXE) tests/collide.c collide.c collide_map.c collide_patch.c -lm

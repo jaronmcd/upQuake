@@ -487,17 +487,17 @@ void *MapSource_LoadMap (const char *name, int *length)
 }
 
 // Quake II's colors: the 256 that end pics/colormap.pcx
-static int LoadPalette (void)
+int GameData_Quake2Palette (gamedata_t *data, unsigned char *out)
 {
 	unsigned char	*pcx;
-	int				length;
+	int				length, valid;
 
-	pcx = GameData_Load (source, "pics/colormap.pcx", &length);
-	haspalette = pcx && length >= 128 + 769 && pcx[0] == 10 && pcx[length - 769] == 12;
-	if (haspalette)
-		memcpy (palette, pcx + length - 768, 768);
+	pcx = GameData_Load (data, "pics/colormap.pcx", &length);
+	valid = pcx && length >= 128 + 769 && pcx[0] == 10 && pcx[length - 769] == 12;
+	if (valid && out)
+		memcpy (out, pcx + length - 768, 768);
 	free (pcx);
-	return haspalette;
+	return valid;
 }
 
 int MapSource_Begin (const char *name)
@@ -509,7 +509,9 @@ int MapSource_Begin (const char *name)
 	if (game == GAME_QUAKE)
 		return 1;
 	source = GameData_Mount (game, roots[game], NULL);
-	if (source && (game != GAME_QUAKE2 || LoadPalette ()))
+	if (source && game == GAME_QUAKE2)
+		haspalette = GameData_Quake2Palette (source, palette);
+	if (source && (game != GAME_QUAKE2 || haspalette))
 		return 1;
 	MapSource_End ();
 	return 0;

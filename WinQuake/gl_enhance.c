@@ -4794,8 +4794,13 @@ void E_Rebake (void)
 	double	t0, t1, t2;
 	qboolean	put_off = bake_pending;
 
-	if (!cl.worldmodel || !etextures)
+	if (!cl.worldmodel)
 		return;
+	if (!etextures)
+	{
+		Con_Printf ("Enhanced lighting isn't made for this map yet\n");
+		return;
+	}
 	bake_pending = false;		// whatever this bakes: a map with nothing to bake leaves the pool empty
 	MovedStop ();
 	start = SDL_GetTicks ();
@@ -4908,6 +4913,8 @@ void E_NewMap (void)
 
 	etextures = NULL;
 	surf_etex = NULL;
+	if (cl.worldmodel->brushes)
+		return;		// another game's map keeps the light its makers gave it: nothing of it is baked yet
 	AnalyzeTextures ();
 }
 

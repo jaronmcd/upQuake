@@ -214,7 +214,12 @@ void Mod_ClearAll (void)
 	GL_BeginMapTextures ();
 	for (i=0 , mod=mod_known ; i<mod_numknown ; i++, mod++)
 		if (mod->type != mod_alias)
+		{
 			mod->needload = true;
+			if (mod->name[0] != '*')
+				Collide_Release (mod->brushes);		// its own models only share it
+			mod->brushes = NULL;
+		}
 }
 
 /*
@@ -269,6 +274,68 @@ void Mod_TouchModel (char *name)
 	}
 }
 
+static q2map_t	*mod_quake2;	// the map being loaded, when it's Quake II's made into a BSP2
+
+static void *Mod_LoadSource (void *context, const char *name, int *length)
+{
+	(void)context;
+	return MapSource_Load (name, length);
+}
+
+/*
+==================
+Mod_LoadQuake2
+
+maps/q2:<map>.bsp, from Quake II's own files.  A demo played, or a server
+elsewhere, asks for one with nothing mounted yet.
+==================
+*/
+static model_t *Mod_LoadQuake2 (model_t *mod, qboolean crash)
+{
+	char	name[MAX_QPATH], why[160];
+	q2map_t	map;
+	void	*data;
+	int		length;
+
+	COM_StripExtension (mod->name + strlen ("maps/"), name);
+	if (!MapSource_Palette ())
+	{
+		Host_FindGames ();
+		if (!MapSource_Begin (name))
+		{
+			Con_Printf ("%s needs Quake II's files: name their folder with -quake2dir\n", mod->name);
+			return NULL;
+		}
+	}
+	data = MapSource_LoadMap (name, &length);
+	if (!data)
+	{
+		if (crash)
+			Sys_Error ("Mod_LoadQuake2: %s not found", mod->name);
+		return NULL;
+	}
+	if (!Quake2_Convert (data, length, Mod_LoadSource, NULL, &map, why, sizeof(why)))
+	{
+		Quake2_Free (&map);
+		free (data);
+		if (crash)
+			Host_Error ("%s can't be played: %s", mod->name, why);
+		Con_Printf ("%s can't be played: %s\n", mod->name, why);
+		return NULL;
+	}
+	free (data);
+
+	COM_FileBase (mod->name, loadname);
+	loadmodel = mod;
+	mod->needload = false;
+	mod->brushes = Collide_Retain (map.world);
+	mod_quake2 = &map;
+	Mod_LoadBrushModel (mod, map.bsp);
+	mod_quake2 = NULL;
+	Quake2_Free (&map);
+	return mod;
+}
+
 /*
 ==================
 Mod_LoadModel
@@ -281,6 +348,7 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 	void	*d;
 	unsigned *buf;
 	byte	stackbuf[1024];		// avoid dirtying the cache heap
+	game_t	game;
 
 	if (!mod->needload)
 	{
@@ -305,6 +373,8 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 //
 // load the file
 //
+	if (!strncmp (mod->name, "maps/", 5) && (MapSource_Split (mod->name + 5, &game), game == GAME_QUAKE2))
+		return Mod_LoadQuake2 (mod, crash);
 	buf = (unsigned *)COM_LoadStackFile (mod->name, stackbuf, sizeof(stackbuf));
 	if (!buf)
 	{
@@ -421,6 +491,42 @@ static void Mod_TileTexture (texture_t *tx, miptex_t *mt)
 
 /*
 =================
+Mod_AnimateTextures
+
+Quake II's animations, linked frame to frame by its map rather than named
+=================
+*/
+static void Mod_AnimateTextures (void)
+{
+	texture_t	*tx, **list = loadmodel->textures;
+	int			i, j, count, *next = mod_quake2->next;
+
+	for (i=0 ; i<loadmodel->numtextures ; i++)
+	{
+		if (!list[i] || list[i]->anim_total)
+			continue;
+		for (j=next[i], count=1 ; j>=0 && list[j] && j != i && count<64 ; j=next[j])
+			count++;
+		if (j != i || count < 2)
+			continue;			// it doesn't come round
+		for (j=0, tx=list[i] ; j<count ; j++, i=next[i], tx=list[i])
+		{
+			tx->anim_total = count * Q2_ANIM_TENTHS;
+			tx->anim_min = j * Q2_ANIM_TENTHS;
+			tx->anim_max = (j + 1) * Q2_ANIM_TENTHS;
+			tx->anim_next = list[next[i]];
+		}
+	}
+}
+
+// The colors a texture's pixels stand for
+const byte *Mod_TexturePalette (texture_t *tx)
+{
+	return tx->foreign && MapSource_Palette () ? MapSource_Palette () : host_basepal;
+}
+
+/*
+=================
 Mod_LoadTextures
 =================
 */
@@ -469,6 +575,7 @@ void Mod_LoadTextures (lump_t *l)
 		tx->width = tw;
 		tx->height = th;
 		tx->fence = mt->name[0] == '{' || (mt->name[0] == '+' && mt->name[2] == '{');
+		tx->foreign = mod_quake2 != NULL;
 		if (tw != mt->width || th != mt->height)
 			Mod_TileTexture (tx, mt);
 		else
@@ -489,14 +596,21 @@ void Mod_LoadTextures (lump_t *l)
 			texture_mode = GL_LINEAR_MIPMAP_NEAREST; //_LINEAR;
 			// lightmapped surfaces get a fullbright mask; liquids ('*')
 			// are drawn unlit and alpha tested, so they mustn't
-			gl_fullbright_mask = (mt->name[0] != '*');
+			gl_fullbright_mask = (mt->name[0] != '*') && !tx->foreign;	// Quake II's palette has no such colors
+			GL_SetTexturePalette (tx->foreign ? Mod_TexturePalette (tx) : NULL);
 			if (tx->fence)
 				tx->gl_texturenum = GL_LoadFenceTexture (name, tx->width, tx->height, (byte *)(tx+1));
 			else
 				tx->gl_texturenum = GL_LoadMapTexture (name, tx->width, tx->height, (byte *)(tx+1), false);
+			GL_SetTexturePalette (NULL);
 			gl_fullbright_mask = false;
 			texture_mode = GL_LINEAR;
 		}
+	}
+	if (mod_quake2)
+	{
+		Mod_AnimateTextures ();
+		return;
 	}
 
 //
@@ -611,6 +725,12 @@ void Mod_LoadLighting (lump_t *l)
 	}
 	loadmodel->lightdata = Hunk_AllocName ( l->filelen, loadname);	
 	memcpy (loadmodel->lightdata, mod_base + l->fileofs, l->filelen);
+	if (mod_quake2)
+	{	// its light has color of its own
+		loadmodel->litdata = Hunk_AllocName (mod_quake2->rgblen, loadname);
+		memcpy (loadmodel->litdata, mod_quake2->rgb, mod_quake2->rgblen);
+		return;
+	}
 
 	// the map's .lit, if it has one that fits: the light compiler's colour
 	// of the same light, three bytes for each of the lump's, after "QLIT"
@@ -1568,6 +1688,8 @@ void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_MakeHull0 ();
 	Mod_LoadLiquidLinks ();
 
+	if (mod_quake2)
+		mod->bspversion = BSPVERSION;	// it's within what Quake's protocol holds, which this chooses
 	mod->numframes = 2;		// regular and alternate animation
 	
 //

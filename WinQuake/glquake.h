@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -81,6 +81,7 @@ int GL_LoadTexture (const char *identifier, int width, int height, byte *data, q
 int GL_LoadMapTexture (const char *identifier, int width, int height, byte *data, qboolean alpha);
 int GL_LoadFenceTexture (const char *identifier, int width, int height, byte *data);	// a '{' texture: palette 255 a hole
 void GL_BeginMapTextures (void);
+void GL_SetTexturePalette (const byte *palette);	// for the textures loaded next; NULL for Quake's own
 void GL_EndMapTextures (void);
 void GL_FreeTextureCache (void);
 int GL_LoadPicTexture (qpic_t *pic);

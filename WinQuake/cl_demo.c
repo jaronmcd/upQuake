@@ -196,15 +196,19 @@ record <demoname> <map> [cd track]
 */
 void CL_Record_f (void)
 {
-	int		c;
-	char	name[MAX_OSPATH+8];
+	int		c, after;
+	char	name[MAX_OSPATH+8], map[MAX_QPATH];
 	int		track;
 
 	if (cmd_source != src_command)
 		return;
 
 	c = Cmd_Argc();
-	if (c != 2 && c != 3 && c != 4)
+	map[0] = 0;
+	after = 2;
+	if (c > 2)
+		snprintf (map, sizeof(map), "%s", Host_MapArgument (2, &after));
+	if (c < 2 || c > after + 1)
 	{
 		Con_Printf ("record <demoname> [<map> [cd track]]\n");
 		return;
@@ -223,9 +227,9 @@ void CL_Record_f (void)
 	}
 
 // write the forced cd track number, or -1
-	if (c == 4)
+	if (c > 2 && c == after + 1)
 	{
-		track = atoi(Cmd_Argv(3));
+		track = atoi(Cmd_Argv(after));
 		Con_Printf ("Forcing CD track to %i\n", cls.forcetrack);
 	}
 	else
@@ -237,7 +241,7 @@ void CL_Record_f (void)
 // start the map up
 //
 	if (c > 2)
-		Cmd_ExecuteString ( va("map %s", Cmd_Argv(2)), src_command);
+		Cmd_ExecuteString ( va("map %s", map), src_command);
 	
 //
 // open the demo file

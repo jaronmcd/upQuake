@@ -53,6 +53,7 @@ gamedata_t	*GameData_Mount (game_t game, const char *root, const char *folder);	
 void		GameData_Unmount (gamedata_t *data);
 // The file in memory, a zero after it; free() it. NULL if there's none or it can't be read.
 void		*GameData_Load (gamedata_t *data, const char *name, int *length);
+int			GameData_Quake2Palette (gamedata_t *data, unsigned char *out); // 768 bytes, or NULL to validate only
 // As COM_ListFiles: names in prefix, a folder such as "maps/", ending in suffix
 void		GameData_List (gamedata_t *data, const char *prefix, const char *suffix,
 				void (*found) (const char *name, void *context), void *context);

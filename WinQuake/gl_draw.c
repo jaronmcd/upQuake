@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-19.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-19, 2026-12-27.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -52,6 +52,9 @@ qpic_t		*conback = (qpic_t *)&conback_buffer;
 int		gl_lightmap_format = 4;
 int		gl_solid_format = 3;
 qboolean	gl_fullbright_mask;
+static unsigned	gl_mappalette[256];		// the colors of a texture from another game's map (GL_SetTexturePalette)
+static qboolean	gl_mappaletted;
+static uint64_t	gl_mappalettehash;
 static byte	*gl_fencekeys;		// a fence texture's own pixels, for its holes (GL_LoadFenceTexture)
 int		gl_alpha_format = 4;
 
@@ -1198,6 +1201,7 @@ void GL_Upload8 (byte *data, int width, int height,  qboolean mipmap, qboolean a
 	int			i, s;
 	qboolean	noalpha;
 	int			p;
+	const unsigned	*table = gl_mappaletted ? gl_mappalette : d_8to24table;
 
 	s = width*height;
 	if (s > transsize)
@@ -1230,10 +1234,10 @@ void GL_Upload8 (byte *data, int width, int height,  qboolean mipmap, qboolean a
 			Sys_Error ("GL_Upload8: s&3");
 		for (i=0 ; i<s ; i+=4)
 		{
-			trans[i] = d_8to24table[data[i]];
-			trans[i+1] = d_8to24table[data[i+1]];
-			trans[i+2] = d_8to24table[data[i+2]];
-			trans[i+3] = d_8to24table[data[i+3]];
+			trans[i] = table[data[i]];
+			trans[i+1] = table[data[i+1]];
+			trans[i+2] = table[data[i+2]];
+			trans[i+3] = table[data[i+3]];
 		}
 
 		if (gl_fencekeys)
@@ -1276,6 +1280,21 @@ GL_LoadTextureInternal
 */
 static void GL_UploadFenceTexture (const char *identifier, int width, int height, byte *data);
 
+// What the pixels loaded next stand for: 768 bytes, or NULL for Quake's own
+void GL_SetTexturePalette (const byte *palette)
+{
+	int		i;
+
+	gl_mappaletted = palette != NULL;
+	gl_mappalettehash = 0;
+	if (!palette)
+		return;
+	for (i=0 ; i<768 ; i++)
+		gl_mappalettehash = (gl_mappalettehash ^ palette[i]) * UINT64_C(1099511628211);
+	for (i=0 ; i<256 ; i++, palette+=3)
+		gl_mappalette[i] = LittleLong ((int)(palette[0] | palette[1]<<8 | palette[2]<<16 | 255u<<24));
+}
+
 static int GL_LoadTextureInternal (const char *identifier, int width, int height, byte *data,
 	qboolean mipmap, qboolean alpha, qboolean fence, qboolean maptexture)
 {
@@ -1293,7 +1312,7 @@ static int GL_LoadTextureInternal (const char *identifier, int width, int height
 	fullbright = gl_fullbright_mask && !fence;
 	if (identifier[0])
 	{
-		hash = UINT64_C(14695981039346656037);
+		hash = UINT64_C(14695981039346656037) ^ gl_mappalettehash;
 		for (i=0, s=width*height ; i<s ; i++)
 			hash = (hash ^ data[i]) * UINT64_C(1099511628211);
 

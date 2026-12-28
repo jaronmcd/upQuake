@@ -79,6 +79,7 @@ typedef struct texture_s
 	unsigned	offsets[MIPLEVELS];		// four mip maps stored
 	int			reliefnum;				// its relief beside it (gl_relief.c), 0 none
 	qboolean	fence;					// a '{' name: palette 255 is a hole (later maps' grates and fences)
+	qboolean	foreign;				// its pixels are in the colors of the map's own game (Mod_TexturePalette)
 } texture_t;
 
 #define	TEXTURE_ANIM_CYCLE	2	// tenths of a second per texture frame
@@ -418,6 +419,7 @@ typedef struct model_s
 	mclipnode_t	*clipnodes;
 
 	int			bspversion;		// a brush model's: BSPVERSION, BSP2VERSION or BSP2VERSION_2PSB
+	cworld_t	*brushes;		// another game's map: its own collision, which the hulls but the first aren't; else NULL
 
 	int			nummarksurfaces;
 	msurface_t	**marksurfaces;
@@ -453,5 +455,6 @@ void	Mod_TouchModel (char *name);
 mleaf_t *Mod_PointInLeaf (float *p, model_t *model);
 byte	*Mod_LeafPVS (mleaf_t *leaf, model_t *model);
 void	Mod_AddLiquidPVS (model_t *model, byte *vis);
+const byte *Mod_TexturePalette (texture_t *tx);	// 768 bytes
 
 #endif	// __MODEL__

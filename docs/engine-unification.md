@@ -65,7 +65,7 @@ the format and entity text range without starting a server or renderer.
   available data and rules before committing the switch. Extend these checks
   with required map features as each format becomes playable.
   Handle unsupported versions in both [software](../WinQuake/model.c#L1361)
-  and [GL](../WinQuake/gl_model.c#L1526) loaders without exiting the program.
+  and [GL](../WinQuake/gl_model.c#L1646) loaders without exiting the program.
 - Add a CI job for generated fixtures on ordinary changes. Cover all five
   headers, short reads, invalid ranges, integer overflow, unknown versions
   and a map at a nonzero archive offset. Keep these tests independent of
@@ -136,7 +136,7 @@ cases in fixtures before mapping results to Q1 contents and movement flags.
 | Player clip and monster clip | Use the actor's collision mask. A bot controlling a player uses the player mask |
 | Water, slime and lava | Check entry, exit, depth, damage, camera tint and sound |
 | Ladder | Identify required climbs. Provide a tested Q1 route or mark the map unsupported |
-| Doors, lifts and rotating brushes | Test transformed traces, moving bounds and area visibility. Q1's [rotation code](../WinQuake/world.c#L650) is conditional |
+| Doors, lifts and rotating brushes | Test transformed traces, moving bounds and area visibility. Q1's [rotation code](../WinQuake/world.c#L707) is conditional |
 
 **Pass when** serial and concurrent runs agree on hit fraction, endpoint,
 normal, contents and start/all-solid flags for the same inputs. Include

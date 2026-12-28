@@ -715,7 +715,8 @@ static void MakeRelief (texture_t *tx)
 {
 	analysis_t	a;
 	family_t	family;
-	byte		*pixels, *data, *pal;
+	byte		*pixels, *data;
+	const byte	*pal, *palette = Mod_TexturePalette (tx);
 	float		*joint, *height, l;
 	byte		*depth = NULL;
 	int			i, n, ramp;
@@ -741,7 +742,7 @@ static void MakeRelief (texture_t *tx)
 	pixels = (byte *)tx + tx->offsets[0];
 	for (i=0 ; i<n ; i++)
 	{
-		pal = host_basepal + pixels[i] * 3;
+		pal = palette + pixels[i] * 3;
 		l = 0.3f * pal[0] + 0.59f * pal[1] + 0.11f * pal[2];
 		a.bright[i] = (byte)l;
 		a.mean += l;

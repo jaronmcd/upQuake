@@ -221,7 +221,7 @@ static liquidtexture_t *LiquidTexture (texture_t *t)
 	liquidtexture_t	*lt;
 	char			name[16];
 	byte			*pix;
-	unsigned		c;
+	const byte		*c, *palette = Mod_TexturePalette (t);
 	int				i, n;
 
 	for (i=0, lt=liquidtextures ; i<numliquidtextures ; i++, lt++)
@@ -250,10 +250,10 @@ static liquidtexture_t *LiquidTexture (texture_t *t)
 	pix = (byte *)t + t->offsets[0];
 	for (i=0 ; i<n ; i++)
 	{
-		c = d_8to24table[pix[i]];
-		lt->mean[0] += (c & 255) / 255.0;
-		lt->mean[1] += ((c >> 8) & 255) / 255.0;
-		lt->mean[2] += ((c >> 16) & 255) / 255.0;
+		c = palette + pix[i] * 3;
+		lt->mean[0] += c[0] / 255.0;
+		lt->mean[1] += c[1] / 255.0;
+		lt->mean[2] += c[2] / 255.0;
 	}
 	if (n)
 		VectorScale (lt->mean, 1.0 / n, lt->mean);

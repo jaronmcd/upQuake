@@ -40,7 +40,8 @@ are present, upQuake starts with the original game data. Point `-basedir` at
 `Quake/rerelease` to choose the 2021 edition. If there is no Quake there, a
 launcher opens. Add the folder a game is installed in by typing its path or
 dropping it on the window. The launcher also finds Quake II and Quake III
-Arena and lists their maps, which upQuake can't play yet.
+Arena and lists their maps, which it can't start yet. From the console,
+`glquake` can walk around some Quake II maps: try `map q2:q2dm1`.
 
 ## Settings and saves
 

@@ -10,7 +10,8 @@ static qboolean skybox_drawn;
 
 qboolean Sky_BoxActive (void)
 {
-	return skybox_drawn && r_skybox.value;
+	// another game's map has no clouds of Quake's to fall back on
+	return skybox_drawn && (r_skybox.value || (cl.worldmodel && cl.worldmodel->brushes));
 }
 
 // a TGA picture (uncompressed or run-length, 24 or 32 bits) as RGBA, top
@@ -20,22 +21,38 @@ byte *Sky_LoadFace (const char *name, int face, int *width, int *height)
 	static const char *suffix[6] = {"rt", "lf", "bk", "ft", "up", "dn"};
 	char path[MAX_QPATH + 16];
 	FILE	*f;
+	const char	*base;
+	game_t	game;
 	byte	*file, *in, *end, *out, *rgba, pixel[4];
 	int		size, w, h, x, y, bytes, count;
 	qboolean	rle, raw;
 
-	snprintf (path, sizeof(path), "gfx/env/%s%s.tga", name, suffix[face]);
-	size = COM_FOpenFile (path, &f);
-	if (size < 0 || !f)
-		return NULL;
-	file = malloc (size);
-	if (!file || size < 18 || fread (file, 1, size, f) != (size_t)size)
-	{
-		fclose (f);
-		free (file);
-		return NULL;
+	base = MapSource_Split (name, &game);
+	if (game != GAME_QUAKE)
+	{	// of the game the map's from
+		snprintf (path, sizeof(path), "env/%s%s.tga", base, suffix[face]);
+		file = MapSource_Load (path, &size);
+		if (!file || size < 18)
+		{
+			free (file);
+			return NULL;
+		}
 	}
-	fclose (f);
+	else
+	{
+		snprintf (path, sizeof(path), "gfx/env/%s%s.tga", name, suffix[face]);
+		size = COM_FOpenFile (path, &f);
+		if (size < 0 || !f)
+			return NULL;
+		file = malloc (size);
+		if (!file || size < 18 || fread (file, 1, size, f) != (size_t)size)
+		{
+			fclose (f);
+			free (file);
+			return NULL;
+		}
+		fclose (f);
+	}
 	w = file[12] | file[13] << 8;
 	h = file[14] | file[15] << 8;
 	bytes = file[16] / 8;
@@ -107,7 +124,7 @@ void Sky_SetBox (char *name)
 	snprintf (skybox_name, sizeof(skybox_name), "%s", name);
 	skybox_drawn = Sky_LoadBox (name);
 	if (name[0] && !skybox_drawn)
-		Con_Printf ("Couldn't load skybox gfx/env/%s\n", name);
+		Con_Printf ("Couldn't load skybox %s\n", name);
 }
 
 // the skybox the new map names: none if it names none
