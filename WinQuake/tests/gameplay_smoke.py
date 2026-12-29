@@ -26,6 +26,10 @@ def wait (frames):
 	return "wait\n" * frames
 
 
+# each frame as long as the last, however slowly they are drawn: for what must happen at a certain moment
+STEADY = "host_framerate 0.0138889\n"
+
+
 def alone ():
 	text = "deathmatch 0\nmap q2:q2dm1\n" + wait (40) + "echo Q2MAP\ngameplay_info\ngive a\n"
 	for weapon in (9, 7, 3, 8, 4, 5, 6, 2, 14, 15, 1):
@@ -39,7 +43,7 @@ def alone ():
 
 def saved ():
 	"""What's carried and running comes back, over another choice of gameplay, with a BFG's shot in the air."""
-	text = "deathmatch 0\nmap q2:q2dm1\n" + wait (40) + "give a\ngive p\n" + wait (5)
+	text = "deathmatch 0\n" + STEADY + "map q2:q2dm1\n" + wait (40) + "give a\ngive p\n" + wait (5)
 	for impulse in (16, 19, 20, 21, 15):		# quad, rebreather, silencer, power armor, the BFG
 		text += f"impulse {impulse}\n" + wait (5)
 	text += wait (100) + "+attack\n" + wait (86) + "-attack\necho BEFORE\ngameplay_info\nsave held\n" + wait (20)
@@ -49,17 +53,19 @@ def saved ():
 	return text + "echo STILL\ngameplay_info\n"
 
 
-SWITCHES = 6
+SWITCHES = 7		# a switch takes 24 frames, and up to 10 more after the last: the first are called off before it, the last after
 
 
 def odd_moments ():
-	"""Saves with a weapon switch called off, before the game has begun, flying, and straight after a load."""
-	text = "deathmatch 0\nmap q2:q2dm1\nsave toosoon\n" + wait (40) + "god\ngive a\ngive p\n" + wait (20)
+	"""Saves with a weapon switch called off, before the game has begun, flying, and straight after a load.
+	By a steady clock, so that each is called off as far into it every time."""
+	text = "deathmatch 0\n" + STEADY + "map q2:q2dm1\nsave toosoon\n" + wait (40) + "god\ngive a\ngive p\n" + wait (20)
 	for i in range (SWITCHES):		# called off a little later each time
-		text += "impulse 10\n" + wait (3 + i*4) + f"impulse 12\nsave off{i}\n" + wait (40) + f"save late{i}\n"
+		text += "impulse 10\n" + wait (3 + i*6) + f"impulse 12\nsave off{i}\n" + wait (40) + f"save late{i}\n"
 	for i in range (SWITCHES):
 		text += f"load off{i}\n" + wait (3) + f"load late{i}\n" + wait (3)
-	text += wait (20) + "noclip\n" + wait (10) + "save flying\n"
+	text += wait (10) + "echo KEPT switching\ngameplay_info\n" + wait (100)		# saved as it went back to the Blaster: it still does
+	text += "noclip\n" + wait (10) + "save flying\n"
 	text += "load flying\n" + wait (20) + "save flown\nload flying\nsave atonce\n" + wait (20)
 	for name in ("flying", "flown", "atonce"):
 		text += f"load {name}\n" + wait (20) + f"echo KEPT {name}\ngameplay_info\n"
@@ -77,7 +83,7 @@ def on_quake ():
 
 def saved_again ():
 	"""The next time upQuake runs: that save before any Quake II map, then one that breaks once its map is up."""
-	return ("deathmatch 0\nmap start\n" + wait (20) + "save plain\nload held\n" + wait (20) + "echo FRESH\ngameplay_info\nload lost\n" + wait (40) + "echo LOST\ngameplay_info\nload halfway\n" + wait (60) + "echo HALFWAY\ngameplay_info\nload broken\n" + wait (5)
+	return ("deathmatch 0\n" + STEADY + "map start\n" + wait (20) + "save plain\nload held\n" + wait (20) + "echo FRESH\ngameplay_info\nload lost\n" + wait (40) + "echo LOST\ngameplay_info\nload halfway\n" + wait (60) + "echo HALFWAY\ngameplay_info\nload broken\n" + wait (5)
 		+ "load plain\n" + wait (20) + "echo PLAIN\ngameplay_info\nsave plainer\n")
 
 
@@ -119,10 +125,14 @@ THEFT = ("map hip2m3\n" + wait (40) + "god\ngive a\nimpulse 9\n" + wait (60) + "
 		for x, y, z in GREMLINS) + "host_framerate 0\necho PLACE robbed\ngameplay_info\n")
 
 
+LOOKS = 8
+
+
 def with_bots (gameplay, level="q2:q2dm1"):
 	# they find their way round the map in real time, before the clock runs fast
 	return f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nbotmatch 5 {level}\n" + wait (720) + "host_framerate 0.03\n" + \
-		"+left\n+forward\n+attack\n" + wait (1500) + "echo MATCH\ngameplay_info\n"
+		"+left\n+forward\n+attack\n" + wait (1200) + "echo MATCH\n" + \
+		("gameplay_info\necho LOOKED\n" + wait (40)) * LOOKS
 
 
 def run (exe, args, packs, commands, saves, keep, pack=None):
@@ -210,6 +220,10 @@ def check_saved (output):
 		for name, block in (("before", before), ("after", after)):
 			if has not in block:
 				return f'"{has}" was missing {name} the load'
+	for name in ("Quad Damage", "Rebreather"):
+		old, new = (int (re.search (name + r" (\d+)", block.partition ("Active:")[2])[1]) for block in (before, after))
+		if not old - 1 <= new <= old:
+			return f"{name} had {old} seconds left at the save, and {new} after the load"
 	for line in (r"^Ammo:.*150 Cells.*$", r"^Held:.*$"):
 		old, new = (re.search (line, block, re.M) for block in (before, after))
 		if not old or not new or old.group () != new.group ():
@@ -275,6 +289,8 @@ def check_odd (output):
 		return "a game was saved with nobody in it"
 	if output.count ("Loading game from") != 2*SWITCHES + 6 or "Can't load it" in output:
 		return "a game that was saved couldn't be loaded"
+	if "Weapon: Shotgun" not in output.partition ("KEPT switching")[2].partition ("KEPT")[0]:
+		return "no save was made with the other gun up"
 	for name in ("flying", "flown", "atonce", "onward"):
 		kept = output.partition (f"KEPT {name}")[2].partition ("KEPT")[0]
 		if "200 Cells" not in kept or "1 Power Shield" not in kept or "Weapon: Blaster" not in kept:
@@ -296,12 +312,19 @@ def check_bots (says):
 			return f"it wasn't {says} gameplay"
 		if not re.search (r"^\w+ (was|ate|almost dodged|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank)\b", output, re.M):
 			return "nobody hurt anybody"
-		# each bot's weapon is listed when it's the other game's
-		held = re.findall (r"^\w+: ([A-Z][\w ]*)$", output.partition ("MATCH")[2].partition ("\nWeapon:")[0], re.M)
+		# each living bot's weapon is listed when it's the other game's, then the player's if they're alive
+		looks = output.partition ("MATCH")[2].split ("\nLOOKED")[:-1]
+		if len (looks) != LOOKS:
+			return "the bots weren't all looked at"
+		found = [bot for look in looks for bot in re.findall (r"^(\w+): ([A-Z][\w ]*)$", look.partition ("\nWeapon:")[0], re.M)]
+		held = sorted ({gun for _, gun in found})
 		if says == "Quake's":
 			return f"bots held {held}" if held else None
-		if len (held) < 3 or not set (held) <= QUAKE2_GUNS:		# the dead hold nothing
+		if not set (held) <= QUAKE2_GUNS:
 			return f"bots held {held}"
+		seen = {name for name, _ in found}
+		if len (seen) < 3:		# the dead aren't listed, but they aren't dead for long
+			return f"only {len (seen)} bots were ever seen alive"
 		return None if set (held) - {"Blaster"} else "no bot picked up a weapon"
 	return check
 

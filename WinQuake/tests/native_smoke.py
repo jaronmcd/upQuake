@@ -29,16 +29,22 @@ MAPS = """base1 base2 base3 train bunk1 ware1 ware2 jail1 jail2 jail3 jail4 jail
 	city1 city2 city3 boss1 boss2""".split ()
 SESSIONS = 6
 FAST = "r_norefresh 1\nhost_maxfps 1000\nhost_framerate 0.015\n"
+# each frame as long as the last, however slowly they are drawn
+STEADY = "host_framerate 0.0138889\n"
 
 
 def wait (frames):
 	return "wait\n" * frames
 
 
+HEALTH = 80		# what the player has from the fight on
+
+
 def fight ():
-	"""Stand before a soldier till they've hurt the player, shoot them, and go to the next level and back."""
-	return ("skill 1\nmap q2:base1\nsave toosoon\n" + wait (100) + "echo BEGUN\ngameplay_info\nsv_setpos -904 780 -24 0 90\n" + wait (170)
-		+ "echo HURT\ngameplay_info\ngive Health\ngive Machinegun\ngive Bullets\n" + wait (10) + "use Machinegun\n" + wait (90)
+	"""Stand before a soldier till they've hurt the player, shoot them, and go to the next level and back.
+	Once hurt, nothing more can hurt them: how much would is a matter of luck.  "kill" still does."""
+	return (STEADY + "skill 1\nmap q2:base1\nsave toosoon\n" + wait (100) + "echo BEGUN\ngameplay_info\nsv_setpos -904 780 -24 0 90\n" + wait (170)
+		+ f"echo HURT\ngameplay_info\ngod\ngive Health {HEALTH}\ngive Machinegun\ngive Bullets\n" + wait (10) + "use Machinegun\n" + wait (90)
 		+ "+attack\n" + wait (30) + "save fight\n" + wait (100) + "-attack\nsv_setpos -1776 1540 0\n" + wait (15)
 		+ wait (100) + "echo NEXT\ngameplay_info\nsave next\nsv_setpos 840 2292 -40\n" + wait (15)
 		+ wait (100) + "echo BACK\ngameplay_info\nsave back\n" + wait (400) + "kill\n" + wait (60)
@@ -198,7 +204,7 @@ def worn (save):
 
 
 def loads ():
-	text = "gameplay quake\nload fight\n" + wait (100) + "echo LOADED\ngameplay_info\nsave fight2\ngod\n"
+	text = STEADY + "gameplay quake\nload fight\n" + wait (100) + "echo LOADED\ngameplay_info\nsave fight2\n"		# can't be hurt, as in the save
 	for name in [*BROKEN, *BROKENWHOLE, "sum"]:
 		text += f"echo TRYING {name}\nload {name}\n" + wait (3)
 	return (text + "echo STILL\ngameplay_info\nsave still\nload otherorder\n" + wait (60) + "echo REORDERED\ngameplay_info\nsave reordered\nload unsummed\n"
@@ -388,6 +394,9 @@ def run (exe, args, packs, commands, second=None):
 				(user / f"{name}.sav").write_bytes ((brokenwhole (text, change) if name == "whose" else broken (text, change, "game")).encode ("latin-1"))
 			problem, more = smoke.run_script (command, base, folder, env, head + second + tail, args.timeout)
 			output += "\nSECOND SESSION \n" + more
+		elif second and not problem and (user / "fight.sav").exists () and not (user / "next.sav").exists ():
+			refused = re.findall (r"^Can't save.*", output.partition ("HURT")[2], re.M)
+			problem = "the next level wasn't saved: " + (refused[0] if refused else "and nothing said why")
 		elif second and not problem and (user / "fight.sav").exists ():
 			text = (user / "fight.sav").read_bytes ().decode ("latin-1")
 			kept = {name: (user / f"{name}.sav").read_bytes ().decode ("latin-1") for name in ("fight", "next")}
@@ -429,7 +438,7 @@ def check_campaign (output, saves):
 			return f"it wasn't Quake II's own game in {name}"
 	if health (begun) != 100 or not 0 < health (hurt) < 100:
 		return "the soldier did the player no harm"
-	if health (onward) != health (back) or health (again) != health (back):
+	if [health (block) for block in (onward, back, again, returned)] != [HEALTH] * 4:
 		return "the player's health didn't last from level to level"
 	if health (dead) > 0:
 		return "the player didn't die"
