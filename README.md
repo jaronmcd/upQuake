@@ -160,6 +160,14 @@ alone and with bots, and Quake II's in whichever of Quake's mission packs are th
 python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II"
 ```
 
+Check that Quake II's player and bots fall as ragdolls in arenas and in the
+campaign, and that nothing in the game changes with ragdolls off. `--quake3` is
+optional, and adds Quake III's maps.
+
+```sh
+python3 WinQuake/tests/ragdoll_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
+```
+
 With Quake III Arena's too, check its gameplay in all three games' arenas and
 Quake's campaign: every kind of pickup, saves, bots, a server's choice, and a map of each game in turn.
 

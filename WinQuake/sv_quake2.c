@@ -440,6 +440,14 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 		targ->v.armortype = targ->v.armorvalue > 0 ? oldtype : 0;
 }
 
+qboolean SV_Q2HurtAt (vec3_t point)
+{
+	if (!hurting.active)
+		return false;
+	VectorCopy (hurting.point, point);
+	return true;
+}
+
 static qboolean ClearLine (edict_t *from, vec3_t dest, edict_t *targ)
 {
 	vec3_t	end;

@@ -704,6 +704,7 @@ static qboolean	playing[Q2G_MAXENTITIES];		// a sound of its own
 static struct {vec3_t start, end; float width; int color;}	lasers[128];
 static int		numlasers;
 static int		frames;
+static int		thingframe[Q2G_MAXENTITIES];	// when each of things was last put where it's to be seen
 static double	fliessince[Q2G_MAXENTITIES];
 
 void CL_Q2NNewMap (void)
@@ -714,10 +715,23 @@ void CL_Q2NNewMap (void)
 	memset (blasts, 0, sizeof(blasts));
 	memset (cables, 0, sizeof(cables));
 	memset (things, 0, sizeof(things));
+	memset (thingframe, 0, sizeof(thingframe));
 	memset (trailtick, 0, sizeof(trailtick));
 	memset (playing, 0, sizeof(playing));
 	memset (fliessince, 0, sizeof(fliessince));
 	eventtick = numlasers = 0;
+}
+
+entity_t *CL_Q2NShown (int number)
+{
+	if (!q2n_active || number < 1 || number >= Q2G_MAXENTITIES || !thingframe[number] || frames - thingframe[number] > 1)
+		return NULL;
+	return things[number][0].model ? &things[number][0] : NULL;
+}
+
+model_t *CL_Q2NModel (int index)
+{
+	return IndexModel (index);
 }
 
 // All it's named, read now and not in the middle of a fight
@@ -962,6 +976,19 @@ static void Thing3 (const q2nentity_t *p, model_t *m, const vec3_t org, const ve
 	Show (ent);
 }
 
+void CL_Q2NPlace (const q2nentity_t *p, float blend, float *origin, float *angles)
+{
+	int		i;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		origin[i] = p->before.origin[i] + (p->now.origin[i] - p->before.origin[i]) * blend;
+		angles[i] = LerpAngle (p->before.angles[i], p->now.angles[i], blend);
+	}
+	if (p->now.effects & EF_Q2ROTATE)
+		VectorSet (angles, 0, anglemod (cl.time * 100), 0);
+}
+
 static void Thing (const q2nentity_t *p, float blend)
 {
 	const q2gentity_t	*e = &p->now;
@@ -969,8 +996,8 @@ static void Thing (const q2nentity_t *p, float blend)
 	entity_t	*ent;
 	model_t		*m;
 	float		alpha = 1;
-	int			i, k, from, draw = Q2DRAW_NATIVE, renderfx = e->renderfx;
-	qboolean	quakes;
+	int			k, from, draw = Q2DRAW_NATIVE, renderfx = e->renderfx;
+	qboolean	quakes, unseen = e->number == PLAYER && !chase_active.value;
 	const q2qlook_t	*look;
 
 	if (renderfx & RF_BEAM)
@@ -984,14 +1011,8 @@ static void Thing (const q2nentity_t *p, float blend)
 		}
 		return;
 	}
-	for (i=0 ; i<3 ; i++)
-	{
-		org[i] = p->before.origin[i] + (e->origin[i] - p->before.origin[i]) * blend;
-		angles[i] = LerpAngle (p->before.angles[i], e->angles[i], blend);
-	}
-	if (e->effects & EF_Q2ROTATE)
-		VectorSet (angles, 0, anglemod (cl.time * 100), 0);
-	if (e->number == PLAYER && !chase_active.value)
+	CL_Q2NPlace (p, blend, org, angles);
+	if (unseen && (q2n_quake || q2n_quake3))
 		return;				// their own eyes don't see them
 	m = IndexModel (e->model[0]);
 	if (e->number == PLAYER && q2n_quake)
@@ -1008,12 +1029,16 @@ static void Thing (const q2nentity_t *p, float blend)
 		return;
 	}
 	quakes = m && m->type == mod_alias && !Q2_NAME (m->name);
-	if (quakes && m->flags & (EF_ROCKET|EF_GRENADE))
+	if (unseen)
+		;					// nor these, but how they stand is kept for when they fall (Rag_Q2Death)
+	else if (quakes && m->flags & (EF_ROCKET|EF_GRENADE))
 		Trails (e, org, m);
 	else if (e->effects & ~EF_Q2ROTATE)
 		Trails (e, org, NULL);
 	if (!e->model[0])
 		return;
+	if (e->number == PLAYER && Rag_DeadStandsIn (PLAYER))
+		return;				// the body's drawn by itself
 
 	if (renderfx & RF_FULLBRIGHT)
 		draw |= Q2DRAW_FULLBRIGHT;
@@ -1083,9 +1108,12 @@ static void Thing (const q2nentity_t *p, float blend)
 
 			ent->skinnum = hdr && e->skin >= 0 && e->skin < hdr->numskins && e->model[0] != 255 ? e->skin : 0;
 		}
-		Show (ent);
+		if (!k)
+			thingframe[e->number] = frames;
+		if (!unseen)
+			Show (ent);
 	}
-	if (e->effects & EF_Q2POWERSCREEN)
+	if (e->effects & EF_Q2POWERSCREEN && !unseen)
 		Screen (e, org, angles);
 }
 

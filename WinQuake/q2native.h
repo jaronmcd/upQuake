@@ -93,6 +93,9 @@ void	CL_Q2NFlash (int ent, int kind, int monster, const float origin[3], const f
 void	CL_Q2NSound (int ent, const float origin[3], int channel, const char *name, float volume, float attenuation, float delay);
 qboolean	CL_Q2NView (void);				// false if there's none to give
 void	CL_Q2NDrawHud (void);
+struct entity_s	*CL_Q2NShown (int number);		// as it was just drawn, or would have been from outside; NULL if it wasn't
+void	CL_Q2NPlace (const q2nentity_t *p, float blend, float *origin, float *angles);	// where it's drawn
+struct model_s	*CL_Q2NModel (int index);		// from Q2G_CS_MODELS
 void	CL_Q2NDrawBeams (void);
 int		CL_Q2NLightLevel (const float eyes[3]);
 qboolean	CL_Q2NBlend (float blend[4]);	// the screen's color

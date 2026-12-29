@@ -701,6 +701,7 @@ void M_CheckGround (edict_t *ent);
 //
 void ThrowHead (edict_t *self, char *gibname, int damage, int type);
 void ThrowClientHead (edict_t *self, int damage);
+void TellDeath (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point);	// q2game.c
 void ThrowGib (edict_t *self, char *gibname, int damage, int type);
 void BecomeExplosion1(edict_t *self);
 

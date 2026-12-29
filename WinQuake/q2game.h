@@ -39,7 +39,7 @@ from one thread.
 
 #include "q3player.h"
 
-#define	Q2GAME_VERSION		3		// goes up with any change below
+#define	Q2GAME_VERSION		4		// goes up with any change below
 #define	Q2GAME_ENTRY		"Q2Game_Open"
 
 #define	Q2G_MAXENTITIES		1024
@@ -139,6 +139,16 @@ typedef struct
 	int		lightlevel;
 } q2gcmd_t;
 
+// The player has died, or their body's been blown apart, or both at once.  It's told as it happens: after what
+// killed them pushed them, before anything else is changed.
+typedef struct q2gdeath_s
+{
+	int		number, died, gibbed, damage;
+	float	velocity[3];
+	int		known;					// whether it came from anywhere, for the next two
+	float	dir[3], point[3];		// the way it went, and where it struck
+} q2gdeath_t;
+
 // what the engine does for the game
 typedef struct
 {
@@ -166,6 +176,7 @@ typedef struct
 	void	(*Sound) (int ent, const float origin[3], int channel, const char *name, float volume, float attenuation, float delay);
 	void	(*Effect) (const q2geffect_t *effect);
 	void	(*Flash) (int ent, int kind, int monster, const float origin[3], const float angles[3], const float offset[3]);	// id's MZ_, or MZ2_
+	void	(*Death) (const q2gdeath_t *death);
 
 	// how Quake III's player moves, NULL if that isn't here, and what one of the game's things is to them
 	const q3player_t	*(*Quake3) (void);

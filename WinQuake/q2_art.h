@@ -48,9 +48,10 @@ void			*Q2Art_Skinned (const void *md2, int length, const unsigned char *skins, 
 					int flags, int *outlength);
 
 // The same of several that share their frames, such as a body and its gun: their skins go side by side
+// too, and their vertices one part's after another: numverts, filled in, is how many are each one's
 #define	Q2ART_PARTS		2
-typedef struct {const void *md2; int length; const unsigned char *skin; int width, height;} q2part_t;
-void			*Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength);
+typedef struct {const void *md2; int length; const unsigned char *skin; int width, height, numverts;} q2part_t;
+void			*Q2Art_Join (q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength);
 
 // An IDSP .spr of the pictures it names, asked of the caller, which are freed here; free() it.
 void			*Q2Art_Sprite (const void *sp2, int length, unsigned char *(*picture) (const char *name, int *width, int *height),

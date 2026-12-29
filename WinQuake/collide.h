@@ -196,6 +196,27 @@ int Collide_Ladders (const cworld_t *world, cladder_t *out, int max);
 /*
 ==============================================================================
 
+AS TRIANGLES
+
+==============================================================================
+*/
+
+typedef struct
+{
+	float	*verts;			// three each
+	int		*tris;			// three each, counterclockwise from outside
+	int		numverts, numtris;
+} cmesh_t;
+
+// What of a Quake II or III model stops what the mask says, in its own space:
+// brushes, and curves from the side they stop things on.  0 if there's nothing
+// of it, or no memory.  Free it with Collide_FreeMesh either way.
+int Collide_Mesh (const cworld_t *world, int model, int mask, cmesh_t *out);
+void Collide_FreeMesh (cmesh_t *mesh);
+
+/*
+==============================================================================
+
 SNAPSHOTS
 
 ==============================================================================

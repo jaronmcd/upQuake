@@ -503,6 +503,7 @@ void player_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damag
 {
 	int		n;
 
+	TellDeath (self, inflictor, attacker, damage, point);
 	VectorClear (self->avelocity);
 
 	self->takedamage = DAMAGE_YES;

@@ -37,12 +37,19 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //
 //   progs/foo.mdl drop 120-145     these vertices are a weapon
 //   progs/foo.mdl keep 80-91       these are never one
+//
+// Quake II's players come from two .md2s made into one .mdl (gameplay.c).
+// That has a vertex for every place on the skin, so those that lie together
+// in every frame are welded first, or each piece of the skin would be a loose
+// piece of mesh.  Which are the gun's is known, and takes no working out.
 
 #include "quakedef.h"
+#include "gameplay.h"
 #include "gl_ragdoll.h"
 
 #define	AR_MAXPOSES		32			// poses sampled from the animation
-#define	AR_MAXVERTS		512
+#define	AR_MAXVERTS		512			// once welded
+#define	AR_MAXSOURCE	1024		// as the model has them
 #define	AR_MAXTRIS		1024
 #define	AR_MAXEDGES		(AR_MAXTRIS * 3 + 64)
 #define	AR_MAXATTACH	32
@@ -66,7 +73,8 @@ typedef struct
 	char			name[MAX_QPATH];
 	int				numverts, numtris;
 	rprofile_t		profile;
-	short			groupdata[AR_MAXVERTS + RAG_MAXPARTS];
+	short			groupdata[AR_MAXSOURCE + RAG_MAXPARTS];
+	short			weld[AR_MAXSOURCE];
 	rjoint_t		joints[RAG_MAXJOINTS];
 	rautojoint_t	autoj[RAG_MAXJOINTS];
 	rattach_t		attach[AR_MAXATTACH];
@@ -349,9 +357,61 @@ static int		nv, nt, np;
 static vec3_t	pos[AR_MAXPOSES][AR_MAXVERTS];		// sampled poses; 0 is the model's first
 static float	modelsize;
 
+// the model's own vertices, and those worked with: the same ones, unless welded
+static int		numsource;
+static short	weldof[AR_MAXSOURCE], sourceof[AR_MAXVERTS];
+static qboolean	gunv[AR_MAXVERTS];					// a gun of its own: no part
+static int		numgun;
+
 static int		numedges, nummeshedges;				// mesh edges first, then joins between pieces
 static int		edges[AR_MAXEDGES][2];
 static int		island[AR_MAXVERTS], numislands, islandsize[AR_MAXVERTS];
+
+/*
+================
+WeldVertices
+
+False if there are too many
+================
+*/
+static qboolean WeldVertices (model_t *model, aliashdr_t *hdr)
+{
+	trivertx_t	*src = (trivertx_t *)((byte *)hdr + hdr->srcverts);
+	qboolean	body = !strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1);
+	int			i, v, pose, gun = body ? Quake2_BodyVerts (model->name) : 0;
+
+	numgun = 0;
+	memset (gunv, 0, sizeof(gunv));
+	numsource = hdr->numverts;
+	if (numsource > (body ? AR_MAXSOURCE : AR_MAXVERTS))
+		return false;
+	if (gun <= 0)
+		gun = numsource;
+	for (nv=0, v=0 ; v<numsource ; v++)
+	{
+		for (i=0 ; body && i<nv ; i++)
+		{
+			if (gunv[i] != (v >= gun))
+				continue;
+			for (pose=0 ; pose<hdr->numposes ; pose++)
+				if (memcmp (src[pose*numsource + v].v, src[pose*numsource + sourceof[i]].v, 3))
+					break;
+			if (pose == hdr->numposes)
+				break;
+		}
+		if (!body || i == nv)
+		{
+			if (nv == AR_MAXVERTS)
+				return false;
+			i = nv++;
+			sourceof[i] = v;
+			gunv[i] = v >= gun;
+			numgun += gunv[i];
+		}
+		weldof[v] = i;
+	}
+	return true;
+}
 
 static void SamplePoses (aliashdr_t *hdr)
 {
@@ -359,21 +419,20 @@ static void SamplePoses (aliashdr_t *hdr)
 	vec3_t		mins, maxs;
 	int			i, v, k, pose;
 
-	nv = hdr->numverts;
 	nt = hdr->numtris;
 	np = min (hdr->numposes, AR_MAXPOSES);
 	for (i=0 ; i<np ; i++)
 	{
 		pose = np > 1 ? (int)((double)i * (hdr->numposes - 1) / (np - 1) + 0.5) : 0;
-		src = (trivertx_t *)((byte *)hdr + hdr->srcverts) + pose * nv;
+		src = (trivertx_t *)((byte *)hdr + hdr->srcverts) + pose * numsource;
 		for (v=0 ; v<nv ; v++)
 			for (k=0 ; k<3 ; k++)
-				pos[i][v][k] = src[v].v[k] * hdr->scale[k] + hdr->scale_origin[k];
+				pos[i][v][k] = src[sourceof[v]].v[k] * hdr->scale[k] + hdr->scale_origin[k];
 	}
 
 	VectorCopy (pos[0][0], mins);
 	VectorCopy (pos[0][0], maxs);
-	for (v=1 ; v<nv ; v++)
+	for (v=1 ; v<nv && !gunv[v] ; v++)
 		for (k=0 ; k<3 ; k++)
 		{
 			mins[k] = min (mins[k], pos[0][v][k]);
@@ -424,7 +483,11 @@ static void BuildEdges (mtriangle_t *tris)
 		{
 			a = tris[i].vertindex[j];
 			b = tris[i].vertindex[(j+1) % 3];
-			if (a == b || a < 0 || b < 0 || a >= nv || b >= nv)
+			if (a < 0 || b < 0 || a >= numsource || b >= numsource)
+				continue;
+			a = weldof[a];
+			b = weldof[b];
+			if (a == b)
 				continue;
 			edges[n][0] = min (a, b);
 			edges[n][1] = max (a, b);
@@ -469,6 +532,7 @@ JoinPieces
 
 Every piece is joined to the one holding most of the model, piece by
 piece, where the two stay closest through the animation; never through a
+gun known to be one, nor a
 muzzle flash (FindFlashes), which is no part and whose edges the parts
 don't follow, and a flash is left loose itself
 ================
@@ -494,7 +558,7 @@ static void JoinPieces (void)
 				break;
 			}
 		for (v=0 ; v<nv ; v++)
-			if (Find (v) != a && !flashv[v])
+			if (Find (v) != a && !flashv[v] && !gunv[v])
 				break;
 		if (v == nv || numedges == AR_MAXEDGES)
 			break;
@@ -513,7 +577,7 @@ static void JoinPieces (void)
 			{
 				float	lo = 1e30f, hi = 0, sum = 0;
 
-				if (Find (v) == b || flashv[v])
+				if (Find (v) == b || flashv[v] || gunv[v])
 					continue;
 				for (f=0 ; f<np ; f++)
 				{
@@ -582,6 +646,10 @@ static void FindFlashes (aliashdr_t *hdr)
 	{
 		if (i == main || islandsize[i] < 3)
 			continue;
+		for (v=0 ; v<nv && !(island[v] == i && gunv[v]) ; v++)
+			;
+		if (v < nv)
+			continue;			// a gun
 		widest = 0;
 		for (p=0 ; p<hdr->numposes ; p++)
 		{
@@ -589,14 +657,14 @@ static void FindFlashes (aliashdr_t *hdr)
 			for (v=0 ; v<nv ; v++)
 				if (island[v] == i)
 					for (k=0 ; k<3 ; k++)
-						c[k] += src[p * nv + v].v[k] * hdr->scale[k] + hdr->scale_origin[k];
+						c[k] += src[p * numsource + sourceof[v]].v[k] * hdr->scale[k] + hdr->scale_origin[k];
 			VectorScale (c, 1.0f / islandsize[i], c);
 			e = 0;
 			for (v=0 ; v<nv ; v++)
 				if (island[v] == i)
 				{
 					for (k=0 ; k<3 ; k++)
-						at[k] = src[p * nv + v].v[k] * hdr->scale[k] + hdr->scale_origin[k] - c[k];
+						at[k] = src[p * numsource + sourceof[v]].v[k] * hdr->scale[k] + hdr->scale_origin[k] - c[k];
 					d = Length (at);
 					e = max (e, d);
 				}
@@ -778,7 +846,7 @@ static int Cluster (float tolerance, int *label)
 	for (a=0 ; a<nv ; a++)
 		for (b=0 ; b<nv ; b++)
 			cost[a][b] = -1;
-	count = nv - numflash;		// a flash is no part
+	count = nv - numflash - numgun;		// neither is a part
 
 	// 0: rigid joins; 1: parts too small; 2: too many parts
 	for (stage=0 ; stage<3 ; )
@@ -787,7 +855,7 @@ static int Cluster (float tolerance, int *label)
 		ba = bb = -1;
 		for (i=0 ; i<numedges ; i++)
 		{
-			if (flashv[edges[i][0]] || flashv[edges[i][1]])
+			if (flashv[edges[i][0]] || flashv[edges[i][1]] || gunv[edges[i][0]] || gunv[edges[i][1]])
 				continue;
 			a = Find (edges[i][0]);
 			b = Find (edges[i][1]);
@@ -826,7 +894,7 @@ static int Cluster (float tolerance, int *label)
 	count = 0;
 	for (i=0 ; i<nv ; i++)
 	{
-		if (flashv[i])
+		if (flashv[i] || gunv[i])
 			continue;
 		a = Find (i);
 		if (label[a] < 0)
@@ -1142,6 +1210,50 @@ static float Mobility (int *verts, int n)
 	return sqrt (worst);
 }
 
+static void PartMotions (void);
+static float	prot[RAG_MAXPARTS][AR_MAXPOSES][3][3];	// each part from the first pose
+static vec3_t	pcen[RAG_MAXPARTS][AR_MAXPOSES];			// its centre in each pose
+
+/*
+================
+GunHand
+
+The part a gun known to be one goes with: the limb's it strays least from
+over the animation.  -1 for none.
+================
+*/
+static int GunHand (void)
+{
+	vec3_t	d, p;
+	float	sum, least = 1e30f;
+	int		part, f, v, hand = -1;
+
+	PartMotions ();
+	for (part=0 ; part<numparts ; part++)
+	{
+		if (depth[part] < 1)
+			continue;
+		sum = 0;
+		for (f=1 ; f<np ; f++)
+			for (v=0 ; v<nv ; v++)
+			{
+				if (!gunv[v])
+					continue;
+				VectorSubtract (pos[0][v], pcen[part][0], d);
+				MatVecD (prot[part][f], d, p);
+				VectorAdd (p, pcen[part][f], p);
+				VectorSubtract (pos[f][v], p, d);
+				sum += DotProduct (d, d);
+			}
+		if (sum < least)
+		{
+			least = sum;
+			hand = part;
+		}
+	}
+	return hand;
+}
+
 /*
 ================
 FindWeapons
@@ -1149,7 +1261,8 @@ FindWeapons
 A loose piece of at least AR_MINWEAPON vertices is a weapon when it's one
 rigid thing (nearly all in one part), carried at the end of a limb, and
 swings about as much as the most mobile parts of the body; so are ranges
-ragdoll.txt names.  A weapon that is all, or nearly all, of a part takes
+ragdoll.txt names.  Where a gun is known to be one, no other piece is looked
+for.  A weapon that is all, or nearly all, of a part takes
 the part with it and hangs from the part before, so long as that keeps
 enough of its own for a box.
 ================
@@ -1163,6 +1276,13 @@ static void FindWeapons (char *modelname)
 	numweapons = 0;
 	for (v=0 ; v<nv ; v++)
 		weaponof[v] = -1;
+	if (numgun && (hand = GunHand ()) >= 0)
+	{
+		for (v=0 ; v<nv ; v++)
+			if (gunv[v])
+				weaponof[v] = 0;
+		weaponhand[numweapons++] = hand;
+	}
 
 	mainisland = 0;
 	for (i=1 ; i<numislands ; i++)
@@ -1181,7 +1301,7 @@ static void FindWeapons (char *modelname)
 	}
 
 	// each candidate: a loose piece, or a range ragdoll.txt names
-	for (i=-numhints ; i<numislands && numweapons < AR_MAXWEAPONS ; i++)
+	for (i=-numhints ; i<(numgun ? 0 : numislands) && numweapons < AR_MAXWEAPONS ; i++)
 	{
 		n = 0;
 		mobile = 0;
@@ -1190,8 +1310,8 @@ static void FindWeapons (char *modelname)
 			h = i + numhints;
 			if (strcmp (hints[h].model, modelname) || !hints[h].drop)
 				continue;
-			for (v=hints[h].first ; v<=hints[h].last && v<nv ; v++)
-				if (weaponof[v] < 0)
+			for (v=0 ; v<nv ; v++)
+				if (weaponof[v] < 0 && sourceof[v] >= hints[h].first && sourceof[v] <= hints[h].last)
 					verts[n++] = v;
 			drop = n > 0;
 		}
@@ -1203,7 +1323,7 @@ static void FindWeapons (char *modelname)
 			for (v=0 ; v<nv ; v++)
 				if (island[v] == i)
 				{
-					if (Hinted (modelname, v))
+					if (Hinted (modelname, sourceof[v]))
 						drop = false;		// named either way: the hints decide
 					verts[n++] = v;
 				}
@@ -1289,9 +1409,6 @@ JOINTS
 
 =============================================================================
 */
-
-static float	prot[RAG_MAXPARTS][AR_MAXPOSES][3][3];	// each part from the first pose
-static vec3_t	pcen[RAG_MAXPARTS][AR_MAXPOSES];			// its centre in each pose
 
 static void PartMotions (void)
 {
@@ -1684,6 +1801,8 @@ static qboolean BuildRig (model_t *model, aliashdr_t *hdr, autorig_t *ar)
 
 	if (!hintsread)
 		ReadHints ();
+	if (!WeldVertices (model, hdr))
+		return false;
 	SamplePoses (hdr);
 	BuildEdges ((mtriangle_t *)((byte *)hdr + hdr->srctris));
 	FindFlashes (hdr);
@@ -1703,20 +1822,28 @@ static qboolean BuildRig (model_t *model, aliashdr_t *hdr, autorig_t *ar)
 
 	memset (p, 0, sizeof(*p));
 	p->model = ar->name;
-	p->numverts = nv;
+	p->numverts = numsource;
 	p->numtris = nt;
 	p->numparts = numparts;
 	p->trunk = root;
 	p->gibcore = root;
 	p->head = ChooseHead ();
 	p->headtop = p->head < 0 ? HeadTop () : -1;
+	if (p->headtop >= 0)
+		p->headtop = sourceof[p->headtop];
+	if (nv < numsource)
+	{
+		for (v=0 ; v<numsource ; v++)
+			ar->weld[v] = sourceof[weldof[v]];
+		p->weld = ar->weld;
+	}
 
 	g = ar->groupdata;
 	for (i=0 ; i<numparts ; i++)
 	{
 		p->groups[i] = g;
-		for (v=0 ; v<nv ; v++)
-			if (label[v] == i)
+		for (v=0 ; v<numsource ; v++)
+			if (label[weldof[v]] == i)
 				*g++ = v;
 		*g++ = -1;
 	}
@@ -1771,28 +1898,28 @@ static qboolean BuildRig (model_t *model, aliashdr_t *hdr, autorig_t *ar)
 	// weapons: runs of consecutive vertices, each weapon's together
 	n = 0;
 	for (i=0 ; i<numweapons ; i++)
-		for (v=0 ; v<nv && n<AR_MAXATTACH ; v++)
+		for (v=0 ; v<numsource && n<AR_MAXATTACH ; v++)
 		{
-			if (weaponof[v] != i)
+			if (weaponof[weldof[v]] != i)
 				continue;
 			ar->attach[n].part = weaponhand[i];
 			ar->attach[n].first = v;
 			ar->attach[n].drops = true;
-			for (k=v ; k<nv && weaponof[k] == i ; k++)
+			for (k=v ; k<numsource && weaponof[weldof[k]] == i ; k++)
 				;
 			ar->attach[n].count = k - v;
 			v = k - 1;
 			n++;
 		}
 	// and the flashes, runs of them each
-	for (v=0 ; v<nv && n<AR_MAXATTACH ; v++)
+	for (v=0 ; v<numsource && n<AR_MAXATTACH ; v++)
 	{
-		if (!flashv[v] || follow[v] < 0)
+		if (!flashv[weldof[v]] || follow[weldof[v]] < 0)
 			continue;
-		ar->attach[n].part = follow[v];
+		ar->attach[n].part = follow[weldof[v]];
 		ar->attach[n].first = v;
 		ar->attach[n].flash = true;
-		for (k=v ; k<nv && flashv[k] && follow[k] == follow[v] ; k++)
+		for (k=v ; k<numsource && flashv[weldof[k]] && follow[weldof[k]] == follow[weldof[v]] ; k++)
 			;
 		ar->attach[n].count = k - v;
 		v = k - 1;
@@ -1839,7 +1966,7 @@ const rprofile_t *AR_Profile (model_t *model, aliashdr_t *hdr)
 	e->numtris = hdr->numtris;
 
 	// what can't have one: too big, never moves, a view weapon, an item
-	if (hdr->numverts > AR_MAXVERTS || hdr->numverts < AR_MINPART * 2 || hdr->numtris > AR_MAXTRIS
+	if (hdr->numverts > AR_MAXSOURCE || hdr->numverts < AR_MINPART * 2 || hdr->numtris > AR_MAXTRIS
 		|| hdr->numposes < 2 || !strncmp (model->name, "progs/v_", 8) || (model->flags & EF_ROTATE))
 		return NULL;
 
@@ -1892,7 +2019,7 @@ static void AR_Print_f (void)
 		return;
 	}
 	hdr = (aliashdr_t *)Mod_Extradata (model);
-	if (hdr->numverts > AR_MAXVERTS || hdr->numtris > AR_MAXTRIS || hdr->numposes < 2)
+	if (hdr->numverts > AR_MAXSOURCE || hdr->numtris > AR_MAXTRIS || hdr->numposes < 2)
 	{
 		Con_Printf ("cl_autorig: %s can't have one\n", model->name);
 		return;
@@ -1904,7 +2031,7 @@ static void AR_Print_f (void)
 	start = Sys_FloatTime ();
 	if (!BuildRig (model, hdr, ar))
 	{
-		Con_Printf ("cl_autorig: %s doesn't move enough for parts\n", model->name);
+		Con_Printf ("cl_autorig: %s has too many vertices, or doesn't move enough for parts\n", model->name);
 		free (ar);
 		return;
 	}
@@ -1912,6 +2039,8 @@ static void AR_Print_f (void)
 		numparts, root, ar->profile.head);
 	if (ar->profile.headtop >= 0)
 		Con_Printf (" (at vertex %i)", ar->profile.headtop);
+	if (nv < numsource)
+		Con_Printf (", %i vertices welded to %i", numsource, nv);
 	Con_Printf (", %.0f ms\n", (Sys_FloatTime () - start) * 1000);
 	for (i=0 ; i<numparts ; i++)
 	{

@@ -762,6 +762,39 @@ void NamedSound (edict_t *ent, int channel, const char *name, float attenuation)
 	PlaySound (NULL, ent, channel, name, 1, attenuation, 0);
 }
 
+// Only told: nothing of the game's own changes for it
+void TellDeath (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point)
+{
+	q2gdeath_t	d;
+	vec3_t		from, middle;
+	int			i;
+
+	memset (&d, 0, sizeof(d));
+	d.number = self - g_edicts;
+	d.died = !self->deadflag;
+	d.gibbed = self->health < -40;
+	if (!d.died && !d.gibbed)
+		return;
+	d.damage = damage;
+	VectorCopy (self->velocity, d.velocity);
+	for (i=0 ; i<3 ; i++)
+		middle[i] = self->s.origin[i] + (self->mins[i] + self->maxs[i]) * 0.5;
+	VectorCopy (middle, d.point);
+	// what isn't anywhere pushes no way: the world, what hurts by being touched, themselves
+	if (inflictor && inflictor != self && inflictor != world && inflictor->solid != SOLID_BSP && inflictor->solid != SOLID_TRIGGER)
+	{
+		VectorCopy (inflictor->s.origin, from);
+		if (inflictor == attacker)
+		{	// a shot, or a blow
+			from[2] += inflictor->viewheight;
+			VectorCopy (point, d.point);
+		}
+		VectorSubtract (d.point, from, d.dir);
+		d.known = VectorNormalize (d.dir) > 0;
+	}
+	host->Death (&d);
+}
+
 const q3player_t *Quake3Player (void)
 {
 	return host->Quake3 ();

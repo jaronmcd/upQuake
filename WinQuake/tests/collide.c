@@ -831,6 +831,101 @@ static void CheckBrokenHulls (void)
 
 //============================================================================
 
+/*
+Its triangles against its traces: where a line is stopped, it crosses one from
+in front, and where it isn't it crosses none.
+*/
+static float MeshHit (const cmesh_t *mesh, const cquery_t *q)
+{
+	float	best = 1;
+	int		i, j, k;
+
+	for (i=0 ; i<mesh->numtris ; i++)
+	{
+		const float	*v[3];
+		float		a[3], b[3], n[3], d1 = 0, d2 = 0, p[3], f;
+
+		for (j=0 ; j<3 ; j++)
+			v[j] = mesh->verts + mesh->tris[i*3 + j]*3;
+		for (k=0 ; k<3 ; k++)
+		{
+			a[k] = v[1][k] - v[0][k];
+			b[k] = v[2][k] - v[0][k];
+		}
+		n[0] = a[1]*b[2] - a[2]*b[1];
+		n[1] = a[2]*b[0] - a[0]*b[2];
+		n[2] = a[0]*b[1] - a[1]*b[0];
+		for (k=0 ; k<3 ; k++)
+		{
+			d1 += (q->start[k] - v[0][k]) * n[k];
+			d2 += (q->end[k] - v[0][k]) * n[k];
+		}
+		if (d1 <= 0 || d2 >= 0 || (f = d1 / (d1 - d2)) >= best)
+			continue;
+		for (k=0 ; k<3 ; k++)
+			p[k] = q->start[k] + f * (q->end[k] - q->start[k]);
+		for (j=0 ; j<3 ; j++)
+		{
+			const float	*e = v[j], *g = v[(j+1) % 3];
+			float		c[3], h[3];
+
+			for (k=0 ; k<3 ; k++)
+			{
+				c[k] = g[k] - e[k];
+				h[k] = p[k] - e[k];
+			}
+			if ((c[1]*h[2] - c[2]*h[1])*n[0] + (c[2]*h[0] - c[0]*h[2])*n[1] + (c[0]*h[1] - c[1]*h[0])*n[2] < 0)
+				break;
+		}
+		if (j == 3)
+			best = f;
+	}
+	return best;
+}
+
+static int CheckMesh (const cworld_t *world, const char *game, int count)
+{
+	cformat_t	format = Collide_Format (world);
+	random_t	r = {77};
+	cmesh_t		mesh;
+	cquery_t	q;
+	ctrace_t	t;
+	float		length;
+	int			i, k, stopped = 0, off = 0, mask = Collide_Mask (format, CLIP_CAMERA);
+	char		what[100];
+
+	if (format == COLLIDE_QUAKE)
+	{
+		Check (!Collide_Mesh (world, 0, -1, &mesh), game, "hulls have no triangles");
+		Collide_FreeMesh (&mesh);
+		return 0;
+	}
+	Check (!Collide_Mesh (world, Collide_NumModels (world), -1, &mesh), game, "triangles of a model there isn't");
+	Collide_FreeMesh (&mesh);
+	Check (!Collide_Mesh (world, 0, 0, &mesh), game, "triangles of nothing");
+	Collide_FreeMesh (&mesh);
+	Check (Collide_Mesh (world, 0, mask, &mesh), game, "the world's triangles");
+	for (i=0 ; i<count ; i++)
+	{
+		q = RandomQuery (&r, world);
+		q.mask = mask;
+		memset (q.mins, 0, sizeof(q.mins));
+		memset (q.maxs, 0, sizeof(q.maxs));
+		if (!Collide_TraceWorld (world, &q, &t) || t.startsolid)
+			continue;
+		for (k=0, length=0 ; k<3 ; k++)
+			length += (q.end[k] - q.start[k]) * (q.end[k] - q.start[k]);
+		stopped += t.fraction < 1;
+		// a trace stops short, by more the more it slants
+		if (fabsf (MeshHit (&mesh, &q) - t.fraction) * sqrtf (length) > 3)
+			off++;
+	}
+	snprintf (what, sizeof(what), "%d lines, and %d of them stopped, went elsewhere by its %d triangles", off, stopped, mesh.numtris);
+	Check (stopped > count / 20 && off * 100 <= stopped, game, what);
+	Collide_FreeMesh (&mesh);
+	return off;
+}
+
 static cworld_t *Load (const file_t *f)
 {
 	char		error[80] = "";
@@ -883,6 +978,7 @@ static int CheckFile (const char *path)
 	assert (s);
 	CheckThreads (s, path, 20000);
 	lines = CheckHullZero (world, path, 20000);
+	CheckMesh (world, path, 2000);
 	count = Collide_Ladders (world, ladders, 64);
 	printf ("%s: %s, %d models, %d ladders past Quake's jump", path, names[Collide_Format (world)], Collide_NumModels (world), count);
 	if (Collide_Format (world) == COLLIDE_QUAKE2)
@@ -920,6 +1016,7 @@ int main (int argc, char **argv)
 		CheckMovers (world);
 		CheckLadders (world);
 		CheckHullZero (world, names[i], 20000);
+		CheckMesh (world, names[i], 20000);
 		s = Snapshot (world, 30, 20, 1);
 		Collide_Release (world);
 		CheckThreads (s, names[i], 4000);
@@ -934,6 +1031,6 @@ int main (int argc, char **argv)
 	if (failures)
 		printf ("%d failures\n", failures);
 	else
-		puts ("collision: moves, masks, liquids, movers, threads, map changes and broken maps passed");
+		puts ("collision: moves, masks, liquids, movers, triangles, threads, map changes and broken maps passed");
 	return failures != 0;
 }

@@ -589,15 +589,28 @@ results separately.
 
 ## 10. Bring upQuake enhancements to Q2 and Q3
 
-**Planned.** Track the player model, the map and the renderer separately.
+**Started.** Quake II's player and bots fall as ragdolls. The rest is planned.
+Track the player model, the map and the renderer separately.
 Quake's player on a Q3 map can use a Quake rig. That doesn't give Sarge a
 rig. Native Q3 runs its own renderer and game modules, so test it separately
 from Q3 gameplay in upQuake.
 
-1. **Q2 bodies.** Start with the MD2 player and bots, then campaign monsters.
-   Feed hit and death events from both the campaign and arena games to
-   [the ragdoll system](../WinQuake/gl_ragdoll.c). Keep the original death
-   animation for unsupported models and when ragdolls are off.
+1. **Q2 bodies.**
+   - **Players and bots: done.** The MD2 body gets an
+     [automatic rig](../WinQuake/gl_autorig.c), with its gun as a separate
+     piece. It falls from the pose last shown, with the speed and hit that killed
+     it, on Q1, Q2 and Q3 maps and in the campaign. The original death animation
+     plays when `cl_ragdolls` or `r_enhanced` is off.
+     [Tests](../WinQuake/tests/ragdoll_smoke.py) cover death, gibbing, respawn
+     and body removal, and compare the player's game state with ragdolls on and off.
+   - **Q3 maps** have no faces that say what's solid. Bodies there land on a mesh
+     made from [the collision brushes and curves](../WinQuake/collide_patch.c),
+     which also stops Quake's own bodies falling through the floor.
+   - **Movers.** Doors, lifts and fans carry and push bodies as they slide and
+     turn, including the campaign's rotating doors.
+   - **Next: campaign monsters.** Their deaths need reporting from id's game, as
+     the player's are (`TellDeath` in [q2game.c](../WinQuake/q2game.c)), and
+     rigs for bodies that aren't human.
 2. **Q3 bodies.** Join the MD3 legs, torso and head at their animated tags.
    Carry their pose and velocity into a single ragdoll. Test weapon attachment,
    gibbing, respawn and body removal. Handle native Q3 as a separate port.

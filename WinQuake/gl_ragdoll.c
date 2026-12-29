@@ -34,9 +34,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //
 // Deaths and hits come from QuakeC itself (pr_functionhook), so this works
 // for local games; a client of a remote server sees Quake's death frames.
+// Quake II's own game tells of its player's the same way (Rag_Q2Death).
+// Its bodies have no living rigs yet: they're the dead's only.
 
 #include "quakedef.h"
 #include "gameplay.h"
+#include "q2native.h"
 #include "gl_ragdoll.h"
 #include "gl_physics.h"
 
@@ -66,7 +69,7 @@ static qboolean	killcam_on;
 #define	MAX_BODIES		20			// the dead
 #define	MAX_LIVERIGS	24			// the living: cl_liverigs kept, the rest while hit
 #define	MAX_RAGDOLLS	(MAX_BODIES + MAX_LIVERIGS)
-#define	MAX_RAGVERTS	512
+#define	MAX_RAGVERTS	1024		// Quake II's bodies: gl_autorig.c takes fewer of others
 #define	PAIN_SEAMVERTS	48
 #define	MAX_RAGTRIS		1024
 #define	MAX_RAGEDGES	(MAX_RAGTRIS * 3)
@@ -74,6 +77,7 @@ static qboolean	killcam_on;
 #define	PART_MASS		4.0f		// every part of every model
 #define	PART_DAMPING	0.4f
 #define	REST_TIME		0.75f		// seconds of every part asleep before the mesh freezes
+#define	FALLEN_OUT		2048		// units below the map a body goes on falling
 
 #define	DEG2RAD(a)		((a) * (M_PI / 180.0))
 #define	RAD2DEG(a)		((a) * (180.0 / M_PI))
@@ -201,7 +205,7 @@ typedef struct
 	qboolean	active;
 	int			entnum;			// entity it stands in for; -1 once ownerless
 	double		ownerless;		// when an ownerless body goes, 0 never
-	char		ownermodel[MAX_QPATH];	// what that entity shows while this lives
+	char		ownermodel[MAX_QPATH];	// the game's name for what that entity shows while this lives
 	model_t		*model;
 	const rprofile_t	*profile;
 
@@ -371,6 +375,7 @@ typedef struct
 	// the pose it was last given, from the server: QuakeC's death
 	// function hasn't changed the frame yet when Killed is called
 	model_t		*model;
+	char		ownermodel[MAX_QPATH];	// what the game calls it, which may not be what's shown
 	int			frame, skinnum;
 	vec3_t		origin, angles;
 	qboolean	colormapped;
@@ -502,6 +507,22 @@ static void Rag_RecordHit (edict_t *targ, edict_t *inflictor, edict_t *attacker,
 	h->damage = damage < 1000 ? damage : 1000;
 	h->time = sv.time;
 	h->known = true;
+
+	// Quake II's weapons say where they hit.  A fall or a pool, which are the
+	// world's, come from nowhere
+	if (SV_Q2HurtAt (from))
+	{
+		if (inflictor == sv.edicts)
+			h->known = false;
+		else if (inflictor == attacker)
+		{
+			VectorCopy (from, h->point);
+			VectorSubtract (h->point, inflictor->v.origin, h->dir);
+			VectorSubtract (h->dir, inflictor->v.view_ofs, h->dir);
+			if (VectorNormalize (h->dir) == 0)
+				VectorSet (h->dir, 0, 0, 1);
+		}
+	}
 }
 
 static void Rag_FunctionHook (prhook_t hook)
@@ -552,6 +573,7 @@ static void Rag_FunctionHook (prhook_t hook)
 			if (lasthit[n].known && sv.time - lasthit[n].time < 0.5)
 				ev->hit = lasthit[n];
 			ev->model = sv.models[(int)e->v.modelindex];
+			Q_strncpy (ev->ownermodel, PR_GetString (e->v.model), MAX_QPATH - 1);
 			ev->frame = e->v.frame;
 			ev->skinnum = e->v.skin;
 			{
@@ -601,6 +623,47 @@ static void Rag_FunctionHook (prhook_t hook)
 	default:
 		break;
 	}
+}
+
+/*
+================
+Rag_Q2Death
+
+Quake II's own game says its player has died, or been blown apart then or
+since (sv_q2native.c).  The pose is the one last shown: it has begun its
+own death already.
+================
+*/
+void Rag_Q2Death (const q2gdeath_t *d)
+{
+	const entity_t	*shown;
+	ragevent_t	*ev;
+	raghit_t	*h;
+
+	if (!ENHANCED (cl_ragdolls) || d->number < 1 || d->number >= Q2G_MAXENTITIES)
+		return;
+	h = &lasthit[d->number];
+	memset (h, 0, sizeof(*h));
+	h->time = sv.time;
+	h->damage = d->damage < 1000 ? d->damage : 1000;
+	h->known = d->known;
+	VectorCopy (d->dir, h->dir);
+	VectorCopy (d->point, h->point);
+	if (d->died)
+	{
+		shown = CL_Q2NShown (d->number);
+		if (!shown || strncmp (shown->model->name, Q2_BODIES, sizeof(Q2_BODIES)-1) || !(ev = NewEvent (REV_DEATH, d->number)))
+			return;
+		VectorCopy (d->velocity, ev->velocity);
+		ev->hit = *h;
+		ev->model = shown->model;
+		ev->frame = shown->frame;
+		ev->skinnum = shown->skinnum;
+		VectorCopy (shown->origin, ev->origin);
+		VectorCopy (shown->angles, ev->angles);
+	}
+	if (d->gibbed && (ev = NewEvent (REV_GIB, d->number)) != NULL)
+		Q_strncpy (ev->headmodel, Q2_PLAIN "models/objects/gibs/skull/tris.md2", MAX_QPATH - 1);
 }
 
 /*
@@ -837,6 +900,29 @@ typedef struct
 
 static rigbuild_t	rb;		// one at a time; a few kilobytes
 
+// The first of the vertices at the same place, where the skin's seams part them
+static int Welded (const rprofile_t *p, int v)
+{
+	return p->weld ? p->weld[v] : v;
+}
+
+/*
+================
+PointSolid
+
+Another game's map says by its brushes: Quake III's leafs don't
+================
+*/
+static qboolean PointSolid (vec3_t p)
+{
+	const cworld_t	*world = cl.worldmodel->brushes;
+	int		contents;
+
+	if (world && Collide_WorldContents (world, p, &contents))
+		return Collide_QuakeContents (Collide_Format (world), contents) == CONTENTS_SOLID;
+	return Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_SOLID;
+}
+
 static void BuildEdges (void)
 {
 	int		i, j, a, b, k;
@@ -845,8 +931,8 @@ static void BuildEdges (void)
 	for (i=0 ; i<rb.numtris ; i++)
 		for (j=0 ; j<3 ; j++)
 		{
-			a = rb.tris[i].vertindex[j];
-			b = rb.tris[i].vertindex[(j+1) % 3];
+			a = Welded (rb.profile, rb.tris[i].vertindex[j]);
+			b = Welded (rb.profile, rb.tris[i].vertindex[(j+1) % 3]);
 			if (a > b)
 			{
 				k = a;
@@ -1094,6 +1180,9 @@ static void SeamInfluences (ragdoll_t *r)
 		for (k=1 ; k<inf->count ; k++)
 			inf->weight[k] = 0.5f / (inf->count - 1);
 	}
+	for (v=0 ; v<rb.numverts ; v++)
+		if (Welded (rb.profile, v) != v)
+			r->influence[v] = r->influence[Welded (rb.profile, v)];
 }
 
 /*
@@ -1586,7 +1675,7 @@ static void ReleaseWeapon (ragdoll_t *r, ragweapon_t *w)
 	{
 		VectorCopy (c, d);
 		d[2] -= x;
-		if (Mod_PointInLeaf (d, cl.worldmodel)->contents != CONTENTS_SOLID)
+		if (!PointSolid (d))
 			break;
 		c[2] += 1;
 	}
@@ -1729,14 +1818,15 @@ static void BuildCaps (ragdoll_t *r)
 				continue;
 			for (j=0 ; j<3 ; j++)
 			{
-				a = rb.tris[t].vertindex[j];
-				b = rb.tris[t].vertindex[(j+1) % 3];
+				a = Welded (r->profile, rb.tris[t].vertindex[j]);
+				b = Welded (r->profile, rb.tris[t].vertindex[(j+1) % 3]);
 				for (u=0 ; u<rb.numtris ; u++)
 				{
 					if (u == t || r->triweapon[u] || r->trifrag[u] == frag)
 						continue;
 					for (k=0 ; k<3 ; k++)
-						if (rb.tris[u].vertindex[k] == b && rb.tris[u].vertindex[(k+1) % 3] == a)
+						if (Welded (r->profile, rb.tris[u].vertindex[k]) == b
+							&& Welded (r->profile, rb.tris[u].vertindex[(k+1) % 3]) == a)
 							break;
 					if (k < 3)
 						break;
@@ -2070,7 +2160,7 @@ static qboolean BuildRig (ragdoll_t *r, model_t *model, aliashdr_t *hdr, const r
 		{
 			VectorCopy (rb.center[i], p);
 			p[2] += step;
-			if (Mod_PointInLeaf (p, cl.worldmodel)->contents != CONTENTS_SOLID)
+			if (!PointSolid (p))
 				continue;
 			in += i == profile->trunk ? profile->numparts + 1 : 1;
 			inpart = i;
@@ -2162,8 +2252,19 @@ ShownPose
 The poses an entity was last drawn blending, if it was drawn just now
 ================
 */
-static qboolean ShownPose (entity_t *ent, model_t *model, int *pose0, int *pose1, float *blend)
+static qboolean ShownPose (const entity_t *ent, model_t *model, int *pose0, int *pose1, float *blend)
 {
+	if (ent->q2draw & Q2DRAW_NATIVE && ent->model == model)
+	{	// its game has the time of both (R_AliasLerp); it was shown just now, or there'd be none (CL_Q2NShown)
+		aliashdr_t	*hdr = (aliashdr_t *)Mod_Extradata (model);
+
+		if (ent->frame < 0 || ent->frame >= hdr->numframes || ent->q2from < 0 || ent->q2from >= hdr->numframes)
+			return false;
+		*pose0 = hdr->frames[ent->q2from].firstpose;
+		*pose1 = hdr->frames[ent->frame].firstpose;
+		*blend = 1 - ent->q2back;
+		return true;
+	}
 	if (ent->model != model || ent->lerpmodel != model || cl.time - ent->lerpseen > 0.1)
 		return false;
 	if (ent->walking || ent->stopping)
@@ -2175,7 +2276,7 @@ static qboolean ShownPose (entity_t *ent, model_t *model, int *pose0, int *pose1
 	}
 	*pose0 = ent->lerppose[0];
 	*pose1 = ent->lerppose[1];
-	*blend = R_AliasBlend (ent);
+	*blend = R_AliasBlend ((entity_t *)ent);
 	return true;
 }
 
@@ -2190,9 +2291,14 @@ The rig worked out from the model's own frames (gl_autorig.c)
 */
 static const rprofile_t *ProfileFor (model_t *model, aliashdr_t *hdr)
 {
-	if (!strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1))
-		return NULL;		// Quake II's players fall by id's own frames
 	return AR_Profile (model, hdr);
+}
+
+// What stands and moves on its rig while it lives: not yet Quake II's players,
+// who move by id's own frames till they die
+static qboolean RigsLiving (model_t *model)
+{
+	return strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1) != 0;
 }
 
 /*
@@ -2227,7 +2333,8 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 	int			entnum = ev->ent;
 	model_t		*model = ev->model;
 	raghit_t	*hit = &ev->hit;
-	entity_t	posed, *shown;
+	entity_t	posed;
+	const entity_t	*shown;
 	aliashdr_t	*hdr;
 	const rprofile_t	*profile;
 	ragdoll_t	*r;
@@ -2290,7 +2397,7 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 		// animation shows a little behind the server; failing that, from
 		// the server
 		memset (&posed, 0, sizeof(posed));
-		shown = entnum > 0 && entnum < MAX_EDICTS ? &cl_entities[entnum] : NULL;
+		shown = q2n_active ? CL_Q2NShown (entnum) : entnum > 0 && entnum < MAX_EDICTS ? &cl_entities[entnum] : NULL;
 		if (shown)
 			VectorSubtract (shown->origin, ev->origin, d);
 		if (shown && Length (d) < 64 && ShownPose (shown, model, &pose0, &pose1, &blend))
@@ -2313,8 +2420,9 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 	if (!BuildRig (r, model, hdr, profile, entnum, true))
 		return NULL;
 
+	Q_strncpy (r->ownermodel, ev->ownermodel, MAX_QPATH - 1);
 	r->skinnum = ev->skinnum;
-	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ev->colormapped) ? entnum - 1 : -1;
+	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ev->colormapped && !Q2_NAME (model->name)) ? entnum - 1 : -1;
 	r->wounds = R_WoundsTake (entnum, model);
 	SetupWeapons (r);
 	SetupHeld (r, entnum);
@@ -2514,6 +2622,12 @@ static void Rag_CheckOwners (void)
 		}
 		if (!r->active || r->entnum < 0 || r->live)
 			continue;
+		if (q2n_active)
+		{	// the one body there, till its player lives again
+			if (r->entnum != cl.viewentity || !EDICT_NUM (r->entnum)->v.deadflag)
+				Rag_Release (r);
+			continue;
+		}
 		if (r->entnum >= sv.num_edicts)
 		{
 			Rag_Release (r);
@@ -3529,7 +3643,7 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	ent = &cl_entities[entnum];
 	if (!ent->model || ent->model->type != mod_alias || ent->msgtime != cl.mtime[0])
 		return NULL;
-	if (!ShownPose (ent, ent->model, &pose0, &pose1, &blend))
+	if (!RigsLiving (ent->model) || !ShownPose (ent, ent->model, &pose0, &pose1, &blend))
 		return NULL;
 	hdr = (aliashdr_t *)Mod_Extradata (ent->model);
 	p = ProfileFor (ent->model, hdr);
@@ -6856,7 +6970,7 @@ static void KeepLiving (void)
 	{
 		ent = &cl_entities[i];
 		if (!ent->model || ent->model->type != mod_alias || ent->msgtime != cl.mtime[0]
-			|| ent->lerpmodel != ent->model || cl.time - ent->viewseen > 0.1 || !Living (i))
+			|| ent->lerpmodel != ent->model || cl.time - ent->viewseen > 0.1 || !Living (i) || !RigsLiving (ent->model))
 			continue;		// in sight lately: drawn in the view, not just posed for a shadow
 		// your own body only where it's seen (its shadow poses it too)
 		if (i == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
@@ -6950,6 +7064,21 @@ void Rag_Update (float dt)
 		{
 			LiveSettle (r, dt);
 			continue;
+		}
+
+		// out of the bottom of the map, where there's no floor to stop it
+		if (r->body[r->profile->gibcore] >= 0)
+		{
+			vec3_t	pos;
+			float	q[4];
+
+			PHYS_GetTransform (r->body[r->profile->gibcore], pos, q);
+			if (pos[2] < cl.worldmodel->mins[2] - FALLEN_OUT)
+			{
+				Con_DPrintf ("ragdoll: %s fell out of the map\n", r->model->name);
+				Rag_Clear (r);
+				continue;
+			}
 		}
 
 		Rag_Pieces (r, dt);
@@ -7353,11 +7482,16 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 		{
 			pose->smooth[i] = 1;
 			for (j=0 ; j<3 ; j++)
-				VectorAdd (pose->normals[tris[i].vertindex[j]], pose->facenormals[i],
-					pose->normals[tris[i].vertindex[j]]);
+			{
+				v = Welded (r->profile, tris[i].vertindex[j]);
+				VectorAdd (pose->normals[v], pose->facenormals[i], pose->normals[v]);
+			}
 		}
 		VectorNormalize (pose->facenormals[i]);
 	}
+	if (r->profile->weld)
+		for (v=0 ; v<r->numverts ; v++)
+			VectorCopy (pose->normals[Welded (r->profile, v)], pose->normals[v]);
 	pose->heldok = false;
 	if (r->held && r->heldweapon >= 0)
 		HeldXform (pose, &weapons[r->heldweapon], r->heldplace);
@@ -7566,7 +7700,7 @@ static void BoxLight (raglight_t *g, uintptr_t key)
 	ambient = g->shadelight = R_LightPointBox (g->mins, g->maxs);
 	R_LightPointTint (g->tint);
 	E_LightPoint (lightsurf, lightds, lightdt, g->enhlight);
-	if (Mod_PointInLeaf (center, cl.worldmodel)->contents == CONTENTS_SOLID)
+	if (PointSolid (center))
 		g->cubed = false;
 	else
 		g->cubed = R_ModelCube (key, center, g->cube);
@@ -8025,15 +8159,16 @@ SETUP
 ================
 BuildMesh
 
-Triangles for a run of the map's faces, wound to face the open side; Jolt
+Triangles for the faces of the map or a brush model of it, wound to face the open side; Jolt
 only collides with a triangle's front, the side its vertices run
 counterclockwise from.  Each polygon's winding comes from all its edges
 (Newell), since Quake faces often start with three vertices in a line.
 Liquids aren't solid.  The arrays are malloc'd; the caller frees them.
 ================
 */
-static int BuildMesh (int firstsurf, int numsurfs, float **outverts, int **outtris, int *outnumverts)
+static int BuildMesh (model_t *of, float **outverts, int **outtris, int *outnumverts)
 {
+	int			firstsurf = of->firstmodelsurface, numsurfs = of->nummodelsurfaces;
 	model_t		*m = cl.worldmodel;
 	msurface_t	*surf;
 	float		*verts, *v0, *v1;
@@ -8042,6 +8177,17 @@ static int BuildMesh (int firstsurf, int numsurfs, float **outverts, int **outtr
 	medge_t		*edge;
 	mvertex_t	*vert;
 
+	if (m->brushes && Collide_Format (m->brushes) == COLLIDE_QUAKE3)
+	{	// no faces: what stops things there
+		cmesh_t		mesh;
+
+		if (!Collide_Mesh (m->brushes, of == m ? 0 : atoi (of->name + 1), Collide_Mask (COLLIDE_QUAKE3, CLIP_CAMERA), &mesh))
+			Collide_FreeMesh (&mesh);
+		*outverts = mesh.verts;
+		*outtris = mesh.tris;
+		*outnumverts = mesh.numverts;
+		return mesh.numtris;
+	}
 	for (i=0, surf=m->surfaces+firstsurf ; i<numsurfs ; i++, surf++)
 		numedges += surf->numedges;
 	verts = malloc ((numedges + 1) * 3 * sizeof(float));
@@ -8107,7 +8253,7 @@ static int BuildMesh (int firstsurf, int numsurfs, float **outverts, int **outtr
 DOORS AND LIFTS
 
 Every solid brush entity gets a kinematic body made of its own faces,
-moved each frame to where the game has it, so it carries and shoves the
+moved and turned each frame to where the game has it, so it carries and shoves the
 bodies in its way.
 
 =============================================================================
@@ -8135,16 +8281,59 @@ static void Rag_ClearBrushes (void)
 	numbrushslots = 0;
 }
 
+// Quake II's own game has its doors and lifts to itself: by its numbers, as they're drawn
+static model_t	*q2brushes[Q2G_MAXENTITIES];
+static vec3_t	q2brushat[Q2G_MAXENTITIES], q2brushturn[Q2G_MAXENTITIES];
+
+static void Rag_Q2Brushes (void)
+{
+	const q2nentity_t	*list;
+	float	blend;
+	int		i, n, num = Q2N_Entities (&list, &blend);
+
+	memset (q2brushes, 0, sizeof(q2brushes));
+	for (i=0 ; i<num ; i++, list++)
+	{
+		n = list->now.number;
+		if (!list->now.solid)
+			continue;
+		q2brushes[n] = CL_Q2NModel (list->now.model[0]);
+		CL_Q2NPlace (list, blend, q2brushat[n], q2brushturn[n]);
+	}
+}
+
+// A brush model's angles as R_DrawBrushModel turns it, which isn't how an alias model's go
+static void BrushTurn (vec3_t angles, float q[4])
+{
+	vec3_t	forward, right, up;
+	float	m[3][3];
+	int		i;
+
+	AngleVectors (angles, forward, right, up);
+	for (i=0 ; i<3 ; i++)
+	{
+		m[i][0] = forward[i];
+		m[i][1] = -right[i];
+		m[i][2] = up[i];
+	}
+	MatToQuat (m, q);
+}
+
 static void Rag_UpdateBrushes (float dt)
 {
 	ragbrush_t	*b;
 	model_t		*model;
 	edict_t		*e;
 	entity_t	*ent;
-	float		*verts, origin[3];
+	float		*verts, origin[3], angles[3], quat[4];
 	int			*tris, numverts, numtris, i, count, end;
 
 	count = sv.active ? sv.num_edicts : cl.num_entities;
+	if (q2n_active)
+	{
+		count = Q2G_MAXENTITIES;
+		Rag_Q2Brushes ();
+	}
 	if (count > MAX_EDICTS)
 		count = MAX_EDICTS;
 
@@ -8157,7 +8346,13 @@ static void Rag_UpdateBrushes (float dt)
 		model = NULL;
 		if (i < count)
 		{
-			if (sv.active)
+			if (q2n_active)
+			{
+				model = q2brushes[i];
+				VectorCopy (q2brushat[i], origin);
+				VectorCopy (q2brushturn[i], angles);
+			}
+			else if (sv.active)
 			{
 				// the game's own state: right even where the client can't see
 				e = EDICT_NUM (i);
@@ -8165,6 +8360,7 @@ static void Rag_UpdateBrushes (float dt)
 				{
 					model = sv.models[(int)e->v.modelindex];
 					VectorCopy (e->v.origin, origin);
+					VectorCopy (e->v.angles, angles);
 				}
 			}
 			else
@@ -8174,10 +8370,13 @@ static void Rag_UpdateBrushes (float dt)
 				{
 					model = ent->model;
 					VectorCopy (ent->origin, origin);
+					VectorCopy (ent->angles, angles);
 				}
 			}
 			if (model && (model->type != mod_brush || model->name[0] != '*'))
 				model = NULL;
+			if (model)
+				BrushTurn (angles, quat);
 		}
 
 		if (model != b->model)
@@ -8188,9 +8387,9 @@ static void Rag_UpdateBrushes (float dt)
 			b->model = model;
 			if (model)
 			{
-				numtris = BuildMesh (model->firstmodelsurface, model->nummodelsurfaces, &verts, &tris, &numverts);
+				numtris = BuildMesh (model, &verts, &tris, &numverts);
 				if (numtris)
-					b->body = PHYS_CreatePusher (verts, numverts, tris, numtris, origin);
+					b->body = PHYS_CreatePusher (verts, numverts, tris, numtris, origin, quat);
 				b->still = false;
 				free (verts);
 				free (tris);
@@ -8199,7 +8398,7 @@ static void Rag_UpdateBrushes (float dt)
 		if (b->model)
 			numbrushslots = i + 1;
 		if (b->body >= 0)
-			PHYS_MovePusher (b->body, origin, dt, &b->still);
+			PHYS_MovePusher (b->body, origin, quat, dt, &b->still);
 	}
 }
 
@@ -8236,7 +8435,7 @@ void Rag_NewMap (void)
 		if (cl.model_precache[i]->type == mod_alias)
 			ProfileFor (cl.model_precache[i], (aliashdr_t *)Mod_Extradata (cl.model_precache[i]));
 
-	numtris = BuildMesh (0, cl.worldmodel->nummodelsurfaces, &verts, &tris, &numverts);
+	numtris = BuildMesh (cl.worldmodel, &verts, &tris, &numverts);
 	if (numtris)
 		PHYS_SetWorldMesh (verts, numverts, tris, numtris);
 	free (verts);
@@ -8511,18 +8710,21 @@ static void Rag_Info_f (void)
 {
 	ragdoll_t	*r;
 	float		pos[3], q[4], lin[3], ang[3];
-	int			i, k, awake;
+	int			i, k, awake, loose;
 
 	{
 		vec3_t	s, e;
 
 		VectorCopy (r_refdef.vieworg, s);
+		if (Cmd_Argc () == 4)
+			for (i=0 ; i<3 ; i++)
+				s[i] = Q_atof (Cmd_Argv (i + 1));
 		VectorCopy (s, e);
 		e[2] -= 1000;
 		for (i=0, k=0 ; i<MAX_EDICTS ; i++)
 			k += brushes[i].body >= 0;
-		Con_Printf ("physics: %i bodies, %i doors and lifts; ray down from the view hits at %.3f\n",
-			PHYS_NumBodies (), k, PHYS_RayTest (s, e));
+		Con_Printf ("physics: %i bodies, %i doors and lifts; ray down from %s hits at %.3f\n",
+			PHYS_NumBodies (), k, Cmd_Argc () == 4 ? "there" : "the view", PHYS_RayTest (s, e));
 	}
 	for (i=0 ; i<MAX_RAGDOLLS ; i++)
 	{
@@ -8536,10 +8738,13 @@ static void Rag_Info_f (void)
 		PHYS_GetVelocity (r->body[k], lin, ang);
 		for (awake=0, k=0 ; k<r->numparts ; k++)
 			awake += r->body[k] >= 0 && PHYS_IsActive (r->body[k]);
-		Con_Printf ("%2i %s%s ent %i: core %.0f %.0f %.0f (started %.0f %.0f %.0f) speed %.0f, %i/%i awake%s, burn %.2f\n",
+		for (loose=0, k=0 ; k<r->numweapons ; k++)
+			loose += r->weapons[k].body >= 0;
+		Con_Printf ("%2i %s%s ent %i: core %.0f %.0f %.0f (started %.0f %.0f %.0f) speed %.0f, %i/%i awake%s, burn %.2f%s%s\n",
 			i, r->live ? "living " : "", r->model->name, r->entnum, pos[0], pos[1], pos[2],
 			r->startpos[r->profile->gibcore][0], r->startpos[r->profile->gibcore][1], r->startpos[r->profile->gibcore][2],
-			Length (lin), awake, r->numparts, r->resting ? ", resting" : "", r->burn);
+			Length (lin), awake, r->numparts, r->resting ? ", resting" : "", r->burn,
+			loose ? ", gun loose" : "", r->gibbed ? ", gibbed" : "");
 		if (r->live && r->chainlen)
 			PainInfo (r);
 	}

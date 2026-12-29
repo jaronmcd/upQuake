@@ -481,7 +481,7 @@ static const q2ghost_t	host = {
 	Q2GAME_VERSION, sizeof(q2ghost_t),
 	HostPrint, HostCenterPrint, HostCommand, HostCvar, HostSetCvar,
 	HostNumModels, HostModelBounds, HostTrace, HostContents, HostVisible, HostBoxAreas, HostAreasConnected, HostSetPortal,
-	HostConfigString, CL_Q2NSound, HostEffect, CL_Q2NFlash,
+	HostConfigString, CL_Q2NSound, HostEffect, CL_Q2NFlash, Rag_Q2Death,
 	Quake3_Rules, Gameplay_Pair3
 };
 

@@ -187,7 +187,7 @@ static const byte *Frame (const md2_t *m, int frame)
 	return m->frames + (frame < m->numframes ? frame : m->numframes - 1) * m->framesize;
 }
 
-static void *Join (const q2part_t *parts, int numparts, int numskins, const float offset[3], int flags, int *outlength)
+static void *Join (q2part_t *parts, int numparts, int numskins, const float offset[3], int flags, int *outlength)
 {
 	md2_t	m[Q2ART_PARTS];
 	int		left[Q2ART_PARTS];			// where its skin is in the one they share
@@ -248,6 +248,9 @@ static void *Join (const q2part_t *parts, int numparts, int numskins, const floa
 			}
 			index[tri*3 + i] = j;
 		}
+		parts[n].numverts = numverts;
+		for (i=0 ; i<n ; i++)
+			parts[n].numverts -= parts[i].numverts;
 	}
 
 	// and one scale for every frame
@@ -389,7 +392,7 @@ done:
 	return out;
 }
 
-void *Q2Art_Join (const q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength)
+void *Q2Art_Join (q2part_t *parts, int numparts, const float offset[3], int flags, int *outlength)
 {
 	return Join (parts, numparts, 1, offset, flags, outlength);
 }

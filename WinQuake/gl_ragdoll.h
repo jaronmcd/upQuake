@@ -74,6 +74,7 @@ typedef struct
 	int				numattachments;
 	int				head, gibcore;	// head -1: none is a part of its own
 	int				headtop;		// head -1: the vertex at its head all the same, or -1
+	const short		*weld;			// each vertex's first at its place, for a mesh cut along its skin's seams; or NULL
 } rprofile_t;
 
 // gl_autorig.c

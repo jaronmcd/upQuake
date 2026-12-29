@@ -848,6 +848,163 @@ void Patch_Free (patchcollide_t *patch)
 /*
 ==============================================================================
 
+AS TRIANGLES
+
+==============================================================================
+*/
+
+static int AddWinding (cmesh_t *mesh, int *room, const winding_t *w)
+{
+	float	*verts;
+	int		*tris, i, more;
+
+	if (mesh->numverts + w->numpoints > *room)
+	{	// never more triangles than vertices
+		more = *room ? *room * 2 : 4096;
+		verts = realloc (mesh->verts, more * 3 * sizeof(*verts));
+		if (verts)
+			mesh->verts = verts;
+		tris = realloc (mesh->tris, more * 3 * sizeof(*tris));
+		if (tris)
+			mesh->tris = tris;
+		if (!verts || !tris)
+			return 0;
+		*room = more;
+	}
+	// a winding runs clockwise from in front of its plane
+	for (i=1 ; i<w->numpoints-1 ; i++)
+	{
+		mesh->tris[mesh->numtris*3] = mesh->numverts;
+		mesh->tris[mesh->numtris*3 + 1] = mesh->numverts + i + 1;
+		mesh->tris[mesh->numtris*3 + 2] = mesh->numverts + i;
+		mesh->numtris++;
+	}
+	for (i=0 ; i<w->numpoints ; i++, mesh->numverts++)
+		Copy (w->p[i], mesh->verts + mesh->numverts*3);
+	return 1;
+}
+
+static int AddBrush (cmesh_t *mesh, int *room, const cworld_t *world, const cbrush_t *brush)
+{
+	const cside_t	*sides = world->sides + brush->firstside;
+	const mplane_t	*p;
+	winding_t	w;
+	float		plane[4];
+	int			i, j;
+
+	for (i=0 ; i<brush->numsides ; i++)
+	{
+		p = world->planes + sides[i].planenum;
+		Copy (p->normal, plane);
+		plane[3] = p->dist;
+		BaseWinding (plane, &w);
+		for (j=0 ; j<brush->numsides ; j++)
+		{
+			if (sides[j].planenum == sides[i].planenum)
+			{
+				if (j < i)
+					break;			// the same side again
+				continue;
+			}
+			p = world->planes + sides[j].planenum;
+			plane[0] = -p->normal[0];
+			plane[1] = -p->normal[1];
+			plane[2] = -p->normal[2];
+			plane[3] = -p->dist;
+			if (!Chop (&w, plane, 0.01f))
+				break;				// a bevel: it only touches
+		}
+		if (j == brush->numsides && w.numpoints >= 3 && !AddWinding (mesh, room, &w))
+			return 0;
+	}
+	return 1;
+}
+
+static int AddPatch (cmesh_t *mesh, int *room, const patchcollide_t *patch)
+{
+	const facet_t	*facet;
+	winding_t	w;
+	float		plane[4];
+	int			i, j;
+
+	for (i=0, facet=patch->facets ; i<patch->numfacets ; i++, facet++)
+	{
+		BaseWinding (patch->planes[facet->surface].plane, &w);
+		for (j=0 ; j<facet->numborders ; j++)
+		{
+			const float	*in = patch->planes[facet->borders[j]].plane;
+
+			if (facet->borders[j] == facet->surface)
+				continue;
+			if (facet->inward[j])
+				memcpy (plane, in, sizeof(plane));
+			else
+				Flip (in, plane);
+			if (!Chop (&w, plane, 0.01f))
+				break;
+		}
+		if (j == facet->numborders && w.numpoints >= 3 && !AddWinding (mesh, room, &w))
+			return 0;
+	}
+	return 1;
+}
+
+static void SeeLeaf (const cworld_t *world, const cleaf_t *leaf, unsigned char *seen)
+{
+	int		i;
+
+	for (i=0 ; i<leaf->numbrushes ; i++)
+		seen[world->leafbrushes[leaf->firstbrush + i]] = 1;
+	for (i=0 ; i<leaf->numpatches ; i++)
+		seen[world->numbrushes + world->leafpatches[leaf->firstpatch + i]] = 1;
+}
+
+// Every leaf below a node.  The loader has checked that each way down ends.
+static void SeeTree (const cworld_t *world, int num, unsigned char *seen)
+{
+	while (num >= 0)
+	{
+		SeeTree (world, world->nodes[num].children[0], seen);
+		num = world->nodes[num].children[1];
+	}
+	SeeLeaf (world, &world->leafs[-1 - num], seen);
+}
+
+int Collide_Mesh (const cworld_t *world, int model, int mask, cmesh_t *out)
+{
+	unsigned char	*seen;
+	int				i, room = 0, ok = 1;
+
+	memset (out, 0, sizeof(*out));
+	if (world->format == COLLIDE_QUAKE || model < 0 || model >= world->nummodels)
+		return 0;
+	seen = calloc (1, world->numbrushes + world->numpatches + 1);
+	if (!seen)
+		return 0;
+	if (world->format == COLLIDE_QUAKE3 && model)
+		SeeLeaf (world, &world->models[model].leaf, seen);
+	else
+		SeeTree (world, world->models[model].root, seen);
+	for (i=0 ; ok && i<world->numbrushes ; i++)
+		if (seen[i] && world->brushes[i].contents & mask)
+			ok = AddBrush (out, &room, world, &world->brushes[i]);
+	for (i=0 ; ok && i<world->numpatches ; i++)
+		if (seen[world->numbrushes + i] && world->patches[i].contents & mask && world->patches[i].collide)
+			ok = AddPatch (out, &room, world->patches[i].collide);
+	free (seen);
+	return ok && out->numtris;
+}
+
+void Collide_FreeMesh (cmesh_t *mesh)
+{
+	free (mesh->verts);
+	free (mesh->tris);
+	memset (mesh, 0, sizeof(*mesh));
+}
+
+/*
+==============================================================================
+
 TRACING
 
 ==============================================================================

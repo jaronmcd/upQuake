@@ -62,6 +62,7 @@ void	*Quake2_LoadModel (const char *name);		// as an .mdl; free() it
 void	*Quake2_LoadFile (const char *name, int *length);	// free() it
 FILE	*Quake2_OpenFile (const char *name, int *length);	// as a stream, named without "q2:"
 byte	*Quake2_LoadPicture (const char *name, int *width, int *height);	// free() it
+int		Quake2_BodyVerts (const char *name);		// how many of a Q2_BODIES model's vertices are the body: the rest, after them, are its gun.  0 if it isn't loaded.
 const byte	*Quake2_Colors (void);				// 768 bytes; NULL if they can't be had
 qboolean	Quake2_SoundLoops (const char *name);
 
@@ -204,6 +205,7 @@ char	*SV_Q2Sound (edict_t *ent, char *sample);
 const char	*SV_Q2HeardAs (const char *sample);
 qboolean	SV_Q2Give (edict_t *ent, const char *what, int count);
 qboolean	SV_Q2Loadout (edict_t *ent);
+qboolean	SV_Q2HurtAt (vec3_t point);		// where one of its weapons is hitting; false if T_Damage isn't one's doing
 qboolean	SV_Q2Shown (edict_t *ent, int *model, int *frame);	// how a body of theirs looks, if not as QuakeC has it
 struct botarms_s;
 struct botitem_s;

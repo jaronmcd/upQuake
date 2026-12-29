@@ -371,6 +371,31 @@ static void *LoadPlain (const void *md2, int length, int *outlength)
 	return model;
 }
 
+static struct {char name[MAX_QPATH]; int verts;}	bodyverts[32];
+
+int Quake2_BodyVerts (const char *name)
+{
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(bodyverts)/sizeof(bodyverts[0])) && bodyverts[i].name[0] ; i++)
+		if (!strcmp (bodyverts[i].name, name))
+			return bodyverts[i].verts;
+	return 0;
+}
+
+static void KeepBodyVerts (const char *name, int verts)
+{
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(bodyverts)/sizeof(bodyverts[0])) ; i++)
+		if (!bodyverts[i].name[0] || !strcmp (bodyverts[i].name, name))
+		{
+			snprintf (bodyverts[i].name, sizeof(bodyverts[i].name), "%s", name);
+			bodyverts[i].verts = verts;
+			return;
+		}
+}
+
 /*
 id draws a player's gun as a second model on the same frames.  Here the name
 is the gun's, and the body comes with it: "q2:players/male/w_bfg.md2".
@@ -408,6 +433,8 @@ static void *LoadBody (const char *name)
 	}
 	if (skins[0])
 		model = Q2Art_Join (parts, skins[1] ? 2 : 1, none, 0, &length);
+	if (model)
+		KeepBodyVerts (name, parts[0].numverts);
 	for (i=0 ; i<2 ; i++)
 	{
 		free (files[i]);

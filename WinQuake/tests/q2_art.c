@@ -254,6 +254,7 @@ int main (int argc, char **argv)
 		assert (m && GetL (m + 52) == 12 && GetL (m + 56) == 8);
 		assert (GetL (m + 60) == 10 && GetL (m + 64) == 4 && GetL (m + 68) == 2);
 		assert (length == 84 + 4 + 96 + 10*12 + 4*16 + 2*(4 + 24 + 10*4));
+		assert (parts[0].numverts == 5 && parts[1].numverts == 5);
 		assert (m[88] == 3 && m[88 + 8] == 5);
 		assert (GetL (m + 184 + 12 + 4) == 10*8/64 && GetL (m + 184 + 6*12 + 4) == 8 + 10*4/64);
 		assert (GetL (m + 304 + 2*16 + 4) == 5);

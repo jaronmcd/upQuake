@@ -45,10 +45,10 @@ void	PHYS_Clear (void);
 void	PHYS_SetWorldMesh (const float *verts, int numverts, const int *tris, int numtris);
 
 // doors, lifts and other moving brushes: moved to where the game puts them
-// before each step, pushing whatever lies in the way.  *still is kept
-// for each: whether it's at rest with its velocity cleared, false at first
-int		PHYS_CreatePusher (const float *verts, int numverts, const int *tris, int numtris, const float origin[3]);
-void	PHYS_MovePusher (int body, const float origin[3], float dt, int *still);
+// and turned to before each step, pushing whatever lies in the way.  *still is
+// kept for each: whether it's at rest with its velocity cleared, false at first
+int		PHYS_CreatePusher (const float *verts, int numverts, const int *tris, int numtris, const float origin[3], const float quat[4]);
+void	PHYS_MovePusher (int body, const float origin[3], const float quat[4], float dt, int *still);
 
 // advance the world with the current downward gravity in Quake units/s^2
 void	PHYS_Step (float dt, float gravity);

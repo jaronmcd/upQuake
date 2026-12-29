@@ -113,6 +113,8 @@ void Rag_NewMap (void);
 void Rag_PlayerAim (int entnum, const vec3_t dir);
 qboolean Rag_LightningMuzzle (entity_t *ent, vec3_t point, vec3_t out);
 void Rag_ProcessEvents (void);
+struct q2gdeath_s;
+void Rag_Q2Death (const struct q2gdeath_s *d);	// from Quake II's own game (q2game.h)
 void Rag_Update (float dt);
 qboolean Rag_HidesEntity (int entnum);		// a ragdoll stands in for it, or it's eaten (R_PieceGone)
 qboolean Rag_DeadStandsIn (int entnum);		// the same, but not a living rig

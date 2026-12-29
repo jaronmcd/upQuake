@@ -321,7 +321,7 @@ extern "C" void PHYS_SetWorldMesh (const float *verts, int numverts, const int *
 	physics->OptimizeBroadPhase ();
 }
 
-extern "C" int PHYS_CreatePusher (const float *verts, int numverts, const int *tris, int numtris, const float origin[3])
+extern "C" int PHYS_CreatePusher (const float *verts, int numverts, const int *tris, int numtris, const float origin[3], const float quat[4])
 {
 	BodyInterface	&bi = physics->GetBodyInterface ();
 	ShapeRefC		shape;
@@ -329,31 +329,34 @@ extern "C" int PHYS_CreatePusher (const float *verts, int numverts, const int *t
 	if (!numtris || !(shape = MakeMesh (verts, numverts, tris, numtris)))
 		return -1;
 
-	BodyCreationSettings	settings (shape, ToVec (origin), Quat::sIdentity (), EMotionType::Kinematic, Layers::PUSHER);
+	BodyCreationSettings	settings (shape, ToVec (origin), Quat (quat[0], quat[1], quat[2], quat[3]).Normalized (),
+		EMotionType::Kinematic, Layers::PUSHER);
 	settings.mFriction = 0.6f;
 	BodyID	id = bi.CreateAndAddBody (settings, EActivation::DontActivate);
 	return id.IsInvalid () ? -1 : (int)id.GetIndexAndSequenceNumber ();
 }
 
-extern "C" void PHYS_MovePusher (int handle, const float origin[3], float dt, int *still)
+extern "C" void PHYS_MovePusher (int handle, const float origin[3], const float quat[4], float dt, int *still)
 {
 	BodyInterface	&bi = physics->GetBodyInterface ();
 	RVec3			now = bi.GetPosition (ToBody (handle)), target = ToVec (origin);
+	Quat			turned = Quat (quat[0], quat[1], quat[2], quat[3]).Normalized ();
+	Quat			turn = turned * bi.GetRotation (ToBody (handle)).Conjugated ();
 
-	if (dt <= 0 || (now - target).LengthSq () < 1e-10f)
+	if (dt <= 0 || ((now - target).LengthSq () < 1e-10f && turn.GetXYZ ().LengthSq () < 1e-10f))
 	{
 		// at rest: no velocity left to push with.  Only a move gives a
 		// kinematic body velocity, so once cleared it stays cleared
 		if (!*still)
-			bi.SetLinearVelocity (ToBody (handle), Vec3::sZero ());
+			bi.SetLinearAndAngularVelocity (ToBody (handle), Vec3::sZero (), Vec3::sZero ());
 		*still = 1;
 		return;
 	}
 	*still = 0;
 	if ((now - target).LengthSq () > (256.0f / UNITS) * (256.0f / UNITS))
-		bi.SetPosition (ToBody (handle), target, EActivation::DontActivate);	// teleported
+		bi.SetPositionAndRotation (ToBody (handle), target, turned, EActivation::DontActivate);	// teleported
 	else
-		bi.MoveKinematic (ToBody (handle), target, Quat::sIdentity (), dt);
+		bi.MoveKinematic (ToBody (handle), target, turned, dt);
 }
 
 extern "C" void PHYS_Step (float dt, float gravity)
