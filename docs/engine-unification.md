@@ -720,17 +720,44 @@ frame time with several bodies active and list native Q3 coverage separately.
 **Planned.** Let players use Q1 explosions while playing Q2 or Q3, or give
 Q1 weapons Q3 effects throughout. The map never decides which effects to use.
 
-In the menu and console, offer **Follow gameplay** (the default), **Q1**,
-**Q2** and **Q3** for all weapon visuals. Let players override that choice
+In the menu and console, offer three ways to choose weapon visuals.
+
+- **Follow gameplay** uses the firing game's effects by default.
+- **Quake classics** lets players pick **Q1**, **Q2** or **Q3**.
+- **upQuake** uses original particle and 3D effects across all three games.
+
+Let players override that choice
 separately for muzzle flashes, projectile trails, beams, impacts, explosions
 and scorch marks. Allow a more specific choice for one weapon, such as Q1
 rocket explosions with Q3 grenade explosions. Resetting an override restores
 the broader choice. Save these settings between sessions.
 
+### upQuake effects
+
+Build on Q1's enhanced particles, including sparks that catch nearby light
+and underwater bursts of bubbles and sinking grit. Start with rocket and
+grenade explosions. Give each blast depth with a short-lived expanding
+shell, sparks and tumbling debris that spread from the detonation point.
+Let walls hide parts of the burst as the player moves around it.
+
+Replace flat, camera-facing images wherever they define a weapon effect.
+Use shaped flashes at the muzzle, trails that follow the projectile's path,
+3D beams, impact fragments that scatter away from the hit surface and
+scorch marks that conform to it. Keep the weapon recognizable by its color,
+shape and timing. Use engine-generated visuals so upQuake effects work
+without installing another game.
+
+Allow a player to use upQuake explosions with Q2 trails and Q3 beams, or
+select upQuake throughout and keep just the Q1 lightning gun's beam.
+Under load, reduce particle counts and geometry detail first so the main
+effect stays visible during a firefight.
+
+### Shared behavior and checks
+
 Use the firing game's muzzle, trajectory, hit point and timing. Replace the
 visual effect once, including its light, so a single blast never produces
 two flashes. Keep weapon sounds, damage, blast radius, knockback and bot
-behavior unchanged. If the selected game has no matching effect, its data
+behavior unchanged. If the selected style has no matching effect, its data
 is missing or the renderer lacks support, use the firing game's effect for
 that event and explain the fallback in the menu.
 
@@ -738,6 +765,13 @@ that event and explain the fallback in the menu.
 keeping their own trails, and Q1 can use Q3 visuals with a single weapon
 override. Verify the same shots across map changes and restarts, with and
 without the selected game's data. Check native Q3 separately.
+
+Verify upQuake explosions in each game with only that game installed.
+Watch the same blast from the front, side and above, near a corner and
+underwater. Check that it has depth, respects walls, changes with the
+medium and produces one light. Test overlapping blasts and confirm that
+switching back to **Follow gameplay** restores each game's own effects
+after clearing overrides.
 
 ## Release checks
 
