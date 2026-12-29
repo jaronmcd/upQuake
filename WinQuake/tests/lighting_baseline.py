@@ -180,6 +180,8 @@ def capture (args):
 			text = text.replace ("wait signon 30", "wait\n" * 60)
 		else:
 			text = text.replace ("developer 0\n", "developer 0\nhost_framerate 0.0138889\n")
+			if mode == "enhanced":		# what light bounces among is worked out in the background: wait for it
+				text += "r_bounceinfo\n"
 		for spot in starts (name, find_map (name.partition ("+")[0], args)):
 			text += place (spot) + "wait\n" * 40 + "screenshot\n" + "wait\n" * 17 + "screenshot\nwait\n"		# (its styles have moved on)
 			if mode == "enhanced":

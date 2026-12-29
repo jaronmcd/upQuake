@@ -42,6 +42,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // well.  The light goes into the enhanced lightmaps with the rest
 // (E_BuildLightMap), and models take it from under them as they take the
 // bake's.
+//
+// Quake II's and III's maps aren't baked: gl_bouncemap.c works out what their
+// samples see.  Quake II's faces take the light in their lightmaps too, and
+// Quake III's are drawn again with it (gl_quake3.c).
 
 #include "quakedef.h"
 
@@ -60,6 +64,8 @@ cvar_t	r_flashbounce = {"r_flashbounce", "1", true};	// how much of Quake's dyna
 #define	BOUNCE_SHOWN	0.004f		// a surface with no more than this anywhere on it keeps its lightmap as it was
 #define	BOUNCE_SLACK	2.0f		// how far short of a place a ray from a sample may stop and still see it
 #define	BOUNCE_SLACKPER	0.02f		// ...and more for each unit of the way
+#define	MODEL_PLACES	48			// the most places that light a model, the brightest there
+#define	MODELS_KEPT		256
 #define	SEEN_GRID		32			// the ways from a face, across it, to the bake's rays nearest each
 
 // a place a light's ray struck
@@ -89,17 +95,18 @@ typedef struct
 static seencell_t	seencells[SEEN_GRID][SEEN_GRID];
 static qboolean		seenmade;
 
-// each surface's samples' middle and how far the farthest is from it, in
-// its model: found once a bake
-static vec3_t	*surfmid;
-static float	*surfrad;
+// what can be lit, and what its samples see: the bake's (gl_enhance.c), or on
+// a map of Quake II's or III's its own (gl_bouncemap.c).  By surface
+static bounceface_t	*faces, *bakedfaces;
+static int		numfaces;
+static qboolean	foreign;		// not the bake's
 static int		surfbake = -1;
 static model_t	*surfmodel;
 
 // the surfaces lit this frame, and the patches each may see
 typedef struct
 {
-	msurface_t	*surf;
+	bounceface_t	*face;
 	brushpose_t	*pose;		// NULL for world surfaces
 	int			first, count;	// in candidates
 	qboolean	movers;		// a brush entity may stand between: those in this box
@@ -178,63 +185,71 @@ static void MakeSeenCells (void)
 ===============
 PrepareSurfaces
 
-Each surface's samples' middle and reach, once a bake; false when there's
-nothing the bake saw to light
+The faces the bake saw from, each one's samples' middle and reach found
+once a bake; false when there's nothing to light
 ===============
 */
 static qboolean PrepareSurfaces (void)
 {
 	model_t		*m = cl.worldmodel;
 	msurface_t	*surf;
+	bounceface_t	*f;
 	vec3_t		mins, maxs, d;
 	float		*p, r;
 	int			i, j, k, size;
 
+	foreign = !E_Active ();
+	if (!seenmade)
+		MakeSeenCells ();
+	if (foreign)
+	{
+		faces = R_BounceMap (&numfaces, false);
+		return faces != NULL;
+	}
+	faces = bakedfaces;
+	numfaces = m->numsurfaces;
 	if (surfmodel == m && surfbake == E_BakeCount ())
-		return surfmid != NULL;
+		return faces != NULL;
 	surfmodel = m;
 	surfbake = E_BakeCount ();
-	free (surfmid);
-	free (surfrad);
-	surfmid = malloc (m->numsurfaces * sizeof(vec3_t));
-	surfrad = malloc (m->numsurfaces * sizeof(float));
-	if (!surfmid || !surfrad)
-	{
-		free (surfmid);
-		free (surfrad);
-		surfmid = NULL;
-		surfrad = NULL;
+	free (bakedfaces);
+	faces = bakedfaces = calloc (m->numsurfaces + 1, sizeof(*faces));
+	if (!faces)
 		return false;
-	}
-	for (i=0, surf=m->surfaces ; i<m->numsurfaces ; i++, surf++)
+	for (i=0, surf=m->surfaces, f=faces ; i<m->numsurfaces ; i++, surf++, f++)
 	{
-		surfrad[i] = -1;	// none
 		if (!surf->enh_points || !surf->enh_seen)
 			continue;
-		size = ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);
+		f->points = surf->enh_points;
+		f->seen = surf->enh_seen;
+		f->width = (surf->extents[0] >> 4) + 1;
+		f->height = (surf->extents[1] >> 4) + 1;
+		f->owner = E_SurfaceOwner (surf);
+		VectorCopy (surf->plane->normal, f->normal);
+		if (surf->flags & SURF_PLANEBACK)
+			VectorScale (f->normal, -1, f->normal);
+		size = f->width * f->height;
 		for (k=0 ; k<3 ; k++)
 		{
 			mins[k] = 1e30f;
 			maxs[k] = -1e30f;
 		}
-		for (j=0, p=surf->enh_points ; j<size ; j++, p+=3)
+		for (j=0, p=f->points ; j<size ; j++, p+=3)
 			for (k=0 ; k<3 ; k++)
 			{
 				mins[k] = min (mins[k], p[k]);
 				maxs[k] = max (maxs[k], p[k]);
 			}
 		for (k=0 ; k<3 ; k++)
-			surfmid[i][k] = (mins[k] + maxs[k]) * 0.5f;
+			f->mid[k] = (mins[k] + maxs[k]) * 0.5f;
 		r = 0;
-		for (j=0, p=surf->enh_points ; j<size ; j++, p+=3)
+		for (j=0, p=f->points ; j<size ; j++, p+=3)
 		{
-			VectorSubtract (p, surfmid[i], d);
+			VectorSubtract (p, f->mid, d);
 			r = max (r, DotProduct (d, d));
 		}
-		surfrad[i] = sqrtf (r);
+		f->rad = sqrtf (r);
 	}
-	if (!seenmade)
-		MakeSeenCells ();
 	return true;
 }
 
@@ -297,7 +312,7 @@ static void CastRays (dlight_t *dl, float scale)
 	for (i=0 ; i<BOUNCE_RAYS && numpatches<BOUNCE_LIGHTS*BOUNCE_RAYS ; i++)
 	{
 		VectorMA (dl->origin, dl->radius, raydirs[i], end);
-		if (!E_TraceNow (dl->origin, end, &hit))
+		if (!(foreign ? R_BounceTrace (dl->origin, end, &hit) : E_TraceNow (dl->origin, end, &hit)))
 			continue;
 		VectorSubtract (hit.point, dl->origin, d);
 		dist = Length (d);
@@ -305,7 +320,7 @@ static void CastRays (dlight_t *dl, float scale)
 		cosi = -DotProduct (hit.normal, raydirs[i]);
 		if (lit <= dl->minlight || cosi <= 0)
 			continue;
-		el = r_maplights.value * powf (lit / 128.0f, 2.2f);
+		el = (foreign ? r_maplights.value * 2 : r_maplights.value) * powf (lit / 128.0f, 2.2f);	// there 1's all of a face's own color
 		area = 4 * M_PI / BOUNCE_RAYS * dist * dist / max (cosi, 0.25f);
 
 		pa = &patches[numpatches];
@@ -334,14 +349,13 @@ their light
 */
 static qboolean FindReceivers (void)
 {
-	model_t		*m = cl.worldmodel;
-	msurface_t	*surf;
+	bounceface_t	*f;
 	receiver_t	*rc;
 	patch_t		*pa;
 	brushpose_t	*pose;
 	vec3_t		mid, normal, d, mins, maxs;
 	float		rad, dist;
-	int			i, j, k, c, owner, size, total = 0, *grown;
+	int			i, j, k, c, size, total = 0, *grown;
 	void		*grownr;
 
 	// as far as any place reaches
@@ -358,26 +372,22 @@ static qboolean FindReceivers (void)
 		}
 
 	numreceivers = numcandidates = 0;
-	for (i=0, surf=m->surfaces ; i<m->numsurfaces ; i++, surf++)
+	for (i=0, f=faces ; i<numfaces ; i++, f++)
 	{
-		rad = surfrad[i];
-		if (rad < 0)
+		if (!f->width)
 			continue;
-		owner = E_SurfaceOwner (surf);
-		pose = owner ? E_MoverAt (owner) : NULL;
-		if (owner && !pose)
+		rad = f->rad;
+		pose = !f->owner ? NULL : foreign ? R_BounceMoverAt (f->owner) : E_MoverAt (f->owner);
+		if (f->owner && !pose)
 			continue;
 		if (pose)
-			E_BrushPoint (pose, surfmid[i], mid);
+			E_BrushPoint (pose, f->mid, mid);
 		else
-			VectorCopy (surfmid[i], mid);
+			VectorCopy (f->mid, mid);
 		if (mid[0] + rad < mins[0] || mid[0] - rad > maxs[0] || mid[1] + rad < mins[1] || mid[1] - rad > maxs[1]
 			|| mid[2] + rad < mins[2] || mid[2] - rad > maxs[2])
 			continue;
-		VectorCopy (surf->plane->normal, normal);
-		if (surf->flags & SURF_PLANEBACK)
-			VectorScale (normal, -1, normal);
-
+		VectorCopy (f->normal, normal);
 		if (pose)
 			E_BrushRotate (pose, normal);
 		k = numcandidates;
@@ -387,7 +397,7 @@ static qboolean FindReceivers (void)
 			dist = DotProduct (d, d);
 			if (dist >= (pa->reach + rad) * (pa->reach + rad))
 				continue;
-			if (DotProduct (d, pa->normal) <= -rad || -DotProduct (d, normal) <= -rad)
+			if (DotProduct (d, pa->normal) <= -rad || (!f->normals && -DotProduct (d, normal) <= -rad))
 				continue;		// each behind the other
 			if (numcandidates == maxcandidates)
 			{
@@ -414,7 +424,7 @@ static qboolean FindReceivers (void)
 			maxreceivers = maxreceivers ? maxreceivers * 2 : 256;
 		}
 		rc = &receivers[numreceivers++];
-		rc->surf = surf;
+		rc->face = f;
 		rc->pose = pose;
 		rc->first = k;
 		rc->count = numcandidates - k;
@@ -434,9 +444,9 @@ static qboolean FindReceivers (void)
 				rc->maxs[c] = max (rc->maxs[c], pa->from[c]);
 			}
 		}
-		rc->movers = E_MoversNear (rc->mins, rc->maxs) > 0;
+		rc->movers = (foreign ? R_BounceMoversNear (rc->mins, rc->maxs) : E_MoversNear (rc->mins, rc->maxs)) > 0;
 
-		size = ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);
+		size = f->width * f->height;
 		total += size * 3;
 	}
 	if (!numreceivers)
@@ -509,15 +519,46 @@ typedef struct
 	qboolean	useseen;
 } surfwork_t;
 
+// the way a sample's rays went, as its face stands now
+static void Facing (surfwork_t *sw, const float *normal)
+{
+	brushpose_t	*pose = sw->rc->pose;
+	float		(*dirs)[3];
+	int			j, k;
+
+	VectorCopy (normal, sw->normal);
+	E_NormalFrame (sw->normal, sw->tangent, sw->bitangent);
+	if (pose)
+	{
+		E_BrushRotate (pose, sw->normal);
+		E_BrushRotate (pose, sw->tangent);
+		E_BrushRotate (pose, sw->bitangent);
+	}
+	E_BounceRays (&dirs);
+	for (k=0 ; k<ENH_RAYS ; k++)
+		for (j=0 ; j<3 ; j++)
+			sw->wd[k][j] = sw->tangent[j] * dirs[k][0] + sw->bitangent[j] * dirs[k][1] + sw->normal[j] * dirs[k][2];
+}
+
 static void LightSample (surfwork_t *sw, int i, float *out)
 {
 	receiver_t	*rc = sw->rc;
 	patch_t		*pa;
 	vec3_t		p, d;
-	float		*pt = rc->surf->enh_points + i * 3, dist2, dist, cin, height, x, f;
-	unsigned short	*seen = rc->surf->enh_seen + i * ENH_RAYS;
+	float		*pt = rc->face->points + i * 3, dist2, dist, cin, height, x, f;
+	unsigned short	*seen = rc->face->seen + i * ENH_RAYS;
+	float		*n;
 	int			j;
+	qboolean	faced = true;
 
+	if (rc->face->normals)
+	{	// the rest of the way it faces once something's worth it
+		n = rc->face->normals + i * 3;
+		VectorCopy (n, sw->normal);
+		if (rc->pose)
+			E_BrushRotate (rc->pose, sw->normal);
+		faced = false;
+	}
 	if (rc->pose)
 		E_BrushPoint (rc->pose, pt, p);
 	else
@@ -544,6 +585,9 @@ static void LightSample (surfwork_t *sw, int i, float *out)
 		numways++;
 		if (sw->useseen)
 		{
+			if (!faced)
+				Facing (sw, rc->face->normals + i * 3);
+			faced = true;
 			x = SeenFrom (seen, sw->wd, d, dist, height, sw->tangent, sw->bitangent, pa);
 			numseen += x >= 0.999f;
 			numhidden += x <= 0;
@@ -551,7 +595,7 @@ static void LightSample (surfwork_t *sw, int i, float *out)
 			if (f <= 0)
 				continue;
 		}
-		if (rc->movers && E_BlockedNow (p, pa->from))
+		if (rc->movers && (foreign ? R_BounceBlockedNow (p, pa->from) : E_BlockedNow (p, pa->from)))
 			continue;
 		VectorMA (out, f, pa->power, out);
 	}
@@ -568,26 +612,23 @@ and the last, and filled between, as it changes slowly over a face
 static void LightReceiver (receiver_t *rc, float *out)
 {
 	surfwork_t	sw;
-	float		(*dirs)[3], *a, *b, *o;
-	int			smax, tmax, si, ti, j, k;
+	float		*a, *b, *o;
+	int			smax, tmax, si, ti, k;
 
 	sw.rc = rc;
-	E_SurfaceFrame (rc->surf, sw.normal, sw.tangent, sw.bitangent);
-	if (rc->pose)
-	{
-		E_BrushRotate (rc->pose, sw.normal);
-		E_BrushRotate (rc->pose, sw.tangent);
-		E_BrushRotate (rc->pose, sw.bitangent);
-	}
-	E_BounceRays (&dirs);
-	for (k=0 ; k<ENH_RAYS ; k++)
-		for (j=0 ; j<3 ; j++)
-			sw.wd[k][j] = sw.tangent[j] * dirs[k][0] + sw.bitangent[j] * dirs[k][1] + sw.normal[j] * dirs[k][2];
+	if (!rc->face->normals)
+		Facing (&sw, rc->face->normal);
 	// a brush entity's samples saw from where it started, not from where it's gone
 	sw.useseen = !rc->pose || (!rc->pose->rotated && VectorCompare (rc->pose->origin, vec3_origin));
 
-	smax = (rc->surf->extents[0] >> 4) + 1;
-	tmax = (rc->surf->extents[1] >> 4) + 1;
+	smax = rc->face->width;
+	tmax = rc->face->height;
+	if (rc->face->list)
+	{
+		for (si=0 ; si<smax ; si++)
+			LightSample (&sw, si, out + si * 3);
+		return;
+	}
 	for (ti=0 ; ti<tmax ; ti++)
 	{
 		if ((ti & 1) && ti != tmax - 1)
@@ -613,6 +654,73 @@ static void LightReceiver (receiver_t *rc, float *out)
 		}
 }
 
+// a surface's lightmap takes it from there; Quake III's are drawn with it (gl_quake3.c)
+static void SetBounce (bounceface_t *f, float *out)
+{
+	f->bounce = out;
+	if (!foreign || !cl.worldmodel->quake3)
+		cl.worldmodel->surfaces[f - faces].bounce = out;
+}
+
+bounceface_t *R_BounceQuake3 (int surface)
+{
+	return numreceivers && foreign && litmodel == cl.worldmodel && surface < numfaces && faces[surface].bounce ? &faces[surface] : NULL;
+}
+
+/*
+===============
+R_BounceAt
+
+What a model gets from the places lit, whichever way it faces: on Quake's
+maps it has it from the floor's samples, but these don't light models by
+that.  Worked out once a frame for each, by its key
+===============
+*/
+qboolean R_BounceAt (uintptr_t key, vec3_t p, vec3_t out)
+{
+	static struct {uintptr_t key; int frame; vec3_t at, light;} had[MODELS_KEPT];
+	patch_t	*pa, *best[MODEL_PLACES];
+	float	much[MODEL_PLACES], dist2, height, x, f;
+	vec3_t	d;
+	int		i, k, n = 0, slot = (unsigned)((key >> 4) * 2654435761u) % MODELS_KEPT;
+
+	VectorClear (out);
+	if (!numpatches || !foreign || litmodel != cl.worldmodel)
+		return false;
+	if (had[slot].key == key && had[slot].frame == r_framecount && VectorCompare (had[slot].at, p))
+	{
+		VectorCopy (had[slot].light, out);
+		return true;
+	}
+	for (i=0, pa=patches ; i<numpatches ; i++, pa++)
+	{
+		VectorSubtract (p, pa->from, d);
+		dist2 = max (DotProduct (d, d), 1);
+		height = DotProduct (d, pa->normal);
+		if (dist2 >= pa->reach * pa->reach || height <= 0)
+			continue;
+		x = 1 - dist2 / (pa->reach * pa->reach);
+		f = 0.5f * height / sqrtf (dist2) * x * x / (M_PI * dist2 + pa->area);
+		if (f * pa->brightest < BOUNCE_LEAST * 0.25f || (n == MODEL_PLACES && f * pa->brightest <= much[n-1] * best[n-1]->brightest))
+			continue;
+		for (k = n < MODEL_PLACES ? n++ : n - 1 ; k && much[k-1] * best[k-1]->brightest < f * pa->brightest ; k--)
+		{
+			much[k] = much[k-1];
+			best[k] = best[k-1];
+		}
+		much[k] = f;
+		best[k] = pa;
+	}
+	for (i=0 ; i<n ; i++)
+		if (!R_BounceBlocked (p, best[i]->from))
+			VectorMA (out, much[i], best[i]->power, out);
+	had[slot].key = key;
+	had[slot].frame = r_framecount;
+	VectorCopy (p, had[slot].at);
+	VectorCopy (out, had[slot].light);
+	return true;
+}
+
 /*
 ===============
 R_BounceFrame
@@ -625,7 +733,7 @@ void R_BounceFrame (void)
 {
 	model_t		*m = cl.worldmodel;
 	receiver_t	*rc;
-	float		scale, *out;
+	float		scale, shown, *out;
 	int			chosen[BOUNCE_LIGHTS], n, i, j, size, numlit = 0;
 	double		start;
 
@@ -634,18 +742,21 @@ void R_BounceFrame (void)
 	frametime[0] = frametime[1] = frametime[2] = frametime[3] = 0;
 	if (litmodel == m)
 		for (i=0 ; i<numreceivers ; i++)
-			receivers[i].surf->bounce = NULL;
+			SetBounce (receivers[i].face, NULL);
 	numreceivers = 0;
 	litmodel = m;
 
 	scale = ENHANCED (r_flashbounce);
-	if (!m || scale <= 0 || r_fullbright.value || !E_Active () || !PrepareSurfaces ())
+	if (!m || scale <= 0 || r_fullbright.value || (!E_Active () && !R_ForeignLit ()) || !PrepareSurfaces ())
 		return;
+	shown = foreign ? BOUNCE_SHOWN * 0.4f : BOUNCE_SHOWN;	// there it's added to light as it's shown, and less can be seen
 	start = CPU_Now ();
 	n = numlights = ChooseLights (chosen);
 	if (!n)
 		return;
 
+	if (foreign)
+		R_BounceMoversNow ();
 	numpatches = 0;
 	for (i=0 ; i<n ; i++)
 		CastRays (&cl_dlights[chosen[i]], scale);
@@ -657,14 +768,19 @@ void R_BounceFrame (void)
 	for (i=0, rc=receivers, out=light ; i<numreceivers ; i++, rc++)
 	{
 		if (rc->movers)
-			E_MoversNear (rc->mins, rc->maxs);
-		size = ((rc->surf->extents[0] >> 4) + 1) * ((rc->surf->extents[1] >> 4) + 1) * 3;
+		{
+			if (foreign)
+				R_BounceMoversNear (rc->mins, rc->maxs);
+			else
+				E_MoversNear (rc->mins, rc->maxs);
+		}
+		size = rc->face->width * rc->face->height * 3;
 		LightReceiver (rc, out);
-		for (j=0 ; j<size && out[j] <= BOUNCE_SHOWN ; j++)
+		for (j=0 ; j<size && out[j] <= shown ; j++)
 			;
 		if (j == size)
 			continue;		// too faint to be worth building its lightmap again
-		rc->surf->bounce = out;
+		SetBounce (rc->face, out);
 		out += size;
 		receivers[numlit++] = *rc;
 	}
@@ -678,7 +794,8 @@ void R_BounceFrame (void)
 R_BounceInfo_f
 
 What bounced this frame: the lights, the places their rays lit, and the
-surfaces and samples those light
+surfaces and samples those light.  On a map still being worked out, waits for
+that first
 ===============
 */
 static void R_BounceInfo_f (void)
@@ -687,9 +804,12 @@ static void R_BounceInfo_f (void)
 	float		*l, best = 0, sum = 0;
 	int			i, j, size, samples = 0, pairs = 0;
 
+	if (R_ForeignLit () && ENHANCED (r_flashbounce) > 0)
+		R_BounceMap (&i, true);
+
 	for (i=0, rc=receivers, l=light ; i<numreceivers ; i++, rc++)
 	{
-		size = ((rc->surf->extents[0] >> 4) + 1) * ((rc->surf->extents[1] >> 4) + 1);
+		size = rc->face->width * rc->face->height;
 		samples += size;
 		pairs += size * rc->count;
 		for (j=0 ; j<size*3 ; j++, l++)
@@ -708,7 +828,7 @@ static void R_BounceInfo_f (void)
 // a new map: last map's surfaces are gone, not to be touched
 void R_BounceNewMap (void)
 {
-	numreceivers = 0;
+	numreceivers = numpatches = 0;
 	litmodel = NULL;
 	surfmodel = NULL;
 }

@@ -200,7 +200,8 @@ python3 WinQuake/tests/lighting_smoke.py --data "/path/to/Quake"
 ```
 
 With all three games' files, check that a gun's flash lights each game's maps
-and that what stands in it casts a shadow:
+and bounces off their walls, that what stands in it casts a shadow, and that
+two deliberately damaged maps still run:
 
 ```sh
 python3 WinQuake/tests/flash_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"

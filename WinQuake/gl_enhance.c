@@ -357,7 +357,7 @@ static int			*surfowner;		// per world surface: its submodel, 0 the world's
 
 // Match the brush renderer: local Y points opposite Quake's right vector.
 // Keep the basis in the snapshot so worker rays never read live entities.
-static void BrushPose (brushpose_t *pose, vec3_t origin, vec3_t angles)
+void E_BrushPose (brushpose_t *pose, vec3_t origin, vec3_t angles)
 {
 	VectorCopy (origin, pose->origin);
 	VectorCopy (angles, pose->angles);
@@ -388,7 +388,7 @@ void E_BrushPoint (brushpose_t *pose, vec3_t local, vec3_t world)
 	VectorAdd (world, pose->origin, world);
 }
 
-static void BrushLocal (brushpose_t *pose, vec3_t world, vec3_t local)
+void E_BrushLocal (brushpose_t *pose, vec3_t world, vec3_t local)
 {
 	vec3_t d;
 	int i;
@@ -411,7 +411,7 @@ static void SetBlocker (blocker_t *b, model_t *w, int sub, int entnum, vec3_t or
 	b->head = w->nodes + m->headnode[0];
 	b->submodel = sub;
 	b->entnum = entnum;
-	BrushPose (&b->pose, origin, angles);
+	E_BrushPose (&b->pose, origin, angles);
 	if (!b->pose.rotated)
 	{
 		VectorAdd (m->mins, origin, b->mins);
@@ -472,8 +472,8 @@ static qboolean BlockedBy (vec3_t start, vec3_t end, int skip, blocker_t *list, 
 	{
 		if (b->submodel == skip || !SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
-		BrushLocal (&b->pose, start, s);
-		BrushLocal (&b->pose, end, e);
+		E_BrushLocal (&b->pose, start, s);
+		E_BrushLocal (&b->pose, end, e);
 		memset (&tr, 0, sizeof(tr));
 		if (RecursiveTrace (b->head, s, e, &tr) == TR_SOLID)
 			return true;
@@ -643,7 +643,7 @@ FACES AND TEXTURES
 
 #define	MAX_POLY_VERTS	64
 
-static int FacePolygon (msurface_t *surf, vec3_t *verts)
+int E_FacePolygon (msurface_t *surf, vec3_t *verts)
 {
 	model_t	*m = cl.worldmodel;
 	int		i, e, n;
@@ -909,7 +909,7 @@ static void MapWallHue (void)
 		et = SurfTexture (surf);
 		if (et->kind != TEX_WALL && et->kind != TEX_LAMP)
 			continue;
-		n = FacePolygon (surf, verts);
+		n = E_FacePolygon (surf, verts);
 		area = FaceArea (verts, n, centroid);
 		VectorMA (sum, area, et->diffuse, sum);
 	}
@@ -1453,7 +1453,7 @@ static void AddGlowLights (void)
 		if (key[4] == STYLE_GLOW && et->fbshare <= 0)
 			continue;
 
-		n = FacePolygon (surf, verts);
+		n = E_FacePolygon (surf, verts);
 		area = FaceArea (verts, n, centroid);
 		if (n < 3 || area <= 0)
 			continue;
@@ -1611,7 +1611,7 @@ static void AddPoolLights (void)
 				continue;		// pools are lit from their upper surface
 			cell = et->kind == TEX_LAVA ? 192 : 256;
 
-			n = FacePolygon (surf, verts);
+			n = E_FacePolygon (surf, verts);
 			xmin = ymin = 1e9;
 			xmax = ymax = -1e9;
 			for (j=0 ; j<n ; j++)
@@ -1786,7 +1786,7 @@ static void AddLavaFaces (void)
 		if (et->kind != TEX_LAVA || normal[2] < 0.999f)
 			continue;
 		lf = &lavafaces[numlavafaces];
-		lf->numverts = FacePolygon (surf, lf->verts);
+		lf->numverts = E_FacePolygon (surf, lf->verts);
 		if (lf->numverts < 3)
 			continue;
 		numlavafaces++;
@@ -2089,8 +2089,8 @@ qboolean E_BlockedNow (vec3_t start, vec3_t end)
 		b = &movers[nearmovers[i]];
 		if (!SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
-		BrushLocal (&b->pose, start, s);
-		BrushLocal (&b->pose, end, e);
+		E_BrushLocal (&b->pose, start, s);
+		E_BrushLocal (&b->pose, end, e);
 		memset (&tr, 0, sizeof(tr));
 		if (RecursiveTrace (b->head, s, e, &tr) == TR_SOLID)
 			return true;
@@ -2135,8 +2135,8 @@ qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit)
 	{
 		if (!SegmentMeetsBox (start, end, b->mins, b->maxs))
 			continue;
-		BrushLocal (&b->pose, start, s);
-		BrushLocal (&b->pose, end, e);
+		E_BrushLocal (&b->pose, start, s);
+		E_BrushLocal (&b->pose, end, e);
 		memset (&tr, 0, sizeof(tr));
 		if (RecursiveTrace (b->head, s, e, &tr) != TR_SOLID || !tr.hit)
 			continue;
@@ -2394,6 +2394,23 @@ static void SamplePoint (msurface_t *surf, int si, int ti, vec3_t *verts, int nu
 void E_SurfaceFrame (msurface_t *surf, vec3_t normal, vec3_t tangent, vec3_t bitangent)
 {
 	FaceNormal (surf, normal);
+	E_NormalFrame (normal, tangent, bitangent);
+}
+
+void E_FacePoints (msurface_t *surf, float *out)
+{
+	vec3_t	verts[MAX_POLY_VERTS], centroid, normal, at;
+	int		n = E_FacePolygon (surf, verts), smax = (surf->extents[0] >> 4) + 1, tmax = (surf->extents[1] >> 4) + 1, s, t;
+
+	FaceArea (verts, n, centroid);
+	FaceNormal (surf, normal);
+	for (t=0 ; t<tmax ; t++)
+		for (s=0 ; s<smax ; s++, out+=3)
+			SamplePoint (surf, s, t, verts, n, centroid, normal, at, out);
+}
+
+void E_NormalFrame (vec3_t normal, vec3_t tangent, vec3_t bitangent)
+{
 	if (fabs (normal[2]) < 0.9f)
 		VectorSet (tangent, 0, 0, 1);
 	else
@@ -2408,7 +2425,7 @@ static void SurfaceBasis (msurface_t *surf, vec3_t normal, vec3_t tangent, vec3_
 	vec3_t	verts[MAX_POLY_VERTS];
 	int		n;
 
-	n = FacePolygon (surf, verts);
+	n = E_FacePolygon (surf, verts);
 	FaceArea (verts, n, centroid);
 	E_SurfaceFrame (surf, normal, tangent, bitangent);
 }
@@ -2626,7 +2643,7 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 		SlotFor (bs, STYLE_BOUNCE);		// first, so a face lit in many styles keeps it
 
 	SurfaceBasis (surf, normal, tangent, bitangent, centroid);
-	numverts = FacePolygon (surf, verts);
+	numverts = E_FacePolygon (surf, verts);
 	ClearBounds (mins, maxs);
 	for (j=0 ; j<numverts ; j++)
 		AddPointToBounds (verts[j], mins, maxs);
@@ -2890,8 +2907,8 @@ static void RayLight (vec3_t p, vec3_t end, int r, etrace_t *tr, blocker_t *list
 			continue;		// not near: quicker than the next
 		if (b->submodel == skip || !SegmentMeetsBox (p, stop, b->mins, b->maxs))
 			continue;
-		BrushLocal (&b->pose, p, s);
-		BrushLocal (&b->pose, stop, e);
+		E_BrushLocal (&b->pose, p, s);
+		E_BrushLocal (&b->pose, stop, e);
 		memset (&mtr, 0, sizeof(mtr));
 		if (RecursiveTrace (b->head, s, e, &mtr) != TR_SOLID)
 			continue;
@@ -2946,7 +2963,7 @@ static int NearBlockers (msurface_t *surf, vec3_t normal, int owner, blocker_t *
 	float		d;
 	int			i, j, n, count = 0;
 
-	n = FacePolygon (surf, verts);
+	n = E_FacePolygon (surf, verts);
 	if (!n)
 		return 0;
 	ClearBounds (mins, maxs);
@@ -2995,7 +3012,7 @@ static void BounceSurface (msurface_t *surf, float *box)
 		ClearBounds (box, box + 3);
 
 	SurfaceBasis (surf, normal, tangent, bitangent, centroid);
-	numverts = FacePolygon (surf, verts);
+	numverts = E_FacePolygon (surf, verts);
 	count = baked_bouncemovers > 0 ? NearBlockers (surf, normal, owner, nearby) : 0;
 	for (ti=0 ; ti<tmax ; ti++)
 		for (si=0 ; si<smax ; si++)
@@ -3326,6 +3343,7 @@ static void MovedStop (void)
 void E_StopWork (void)
 {
 	MovedStop ();
+	R_BounceStop ();
 }
 
 // as the bake has them: each blocker where it starts
@@ -4114,7 +4132,7 @@ static void SampleBrushBounce (msurface_t *surf, brushbounce_t *b)
 
 	VectorCopy (currententity->origin, b->origin);
 	VectorCopy (currententity->angles, b->angles);
-	BrushPose (&pose, b->origin, b->angles);
+	E_BrushPose (&pose, b->origin, b->angles);
 	SurfaceBasis (surf, normal, tangent, bitangent, p);
 	E_BrushPoint (&pose, p, p);
 	E_BrushRotate (&pose, normal);

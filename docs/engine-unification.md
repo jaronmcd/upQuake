@@ -540,7 +540,7 @@ Ragdolls and living rigs can proceed in parallel.
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting
    consistently across world surfaces and models.
-   **Done for flashes, contact shadows, lamps and the sun:** muzzle flashes, projectiles and
+   **Done for flashes and their bounce, contact shadows, lamps and the sun:** muzzle flashes, projectiles and
    explosions of all three games use one list of lights. With enhanced
    lighting on, they [cast shadows](../WinQuake/gl_shadow.c) on Q2 and Q3 maps
    as on Q1's, keep their own color, and don't light models through walls. The
@@ -550,8 +550,14 @@ Ragdolls and living rigs can proceed in parallel.
    worked out as the map's compiler did it, and only what something moving
    blocks is taken off, so nothing gets brighter
    ([lamp checks](../WinQuake/tests/lamp_smoke.py)).
-   Still to do on Q2 and Q3 maps: bounce from flashes, and lamp and sun
-   shadows falling on models, not only on the map. Q3's items and players
+   Flashes, rockets and explosions
+   [bounce off the walls](../WinQuake/gl_bounce.c) on Q2 and Q3 maps as on
+   Q1's, in the walls' own colors, onto the map and the models in it. What
+   each place there can see is
+   [worked out in the background](../WinQuake/gl_bouncemap.c) after the map
+   loads.
+   Still to do on Q2 and Q3 maps: lamp and sun shadows falling on models, not
+   only on the map. Q3's items and players
    without rigs don't cast yet. Four flashes and up to eight lamps at a time
    have shadows. On Q2 maps those four flashes look somewhat brighter than
    lights without, and one inside a lamp's shadow is dimmed along with it.

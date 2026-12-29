@@ -188,6 +188,9 @@ typedef struct
 } ehit_t;
 void E_BounceRays (float (**dirs)[3]);	// the bounce rays' ways (ENH_RAYS), in a face's frame: along its tangent, bitangent and normal
 void E_SurfaceFrame (msurface_t *surf, vec3_t normal, vec3_t tangent, vec3_t bitangent);
+void E_NormalFrame (vec3_t normal, vec3_t tangent, vec3_t bitangent);
+int E_FacePolygon (msurface_t *surf, vec3_t *verts);	// up to 64
+void E_FacePoints (msurface_t *surf, float *out);		// where each of its samples looks out from
 int E_SurfaceOwner (msurface_t *surf);	// its submodel, 0 the world's
 typedef struct
 {
@@ -195,6 +198,8 @@ typedef struct
 	qboolean rotated;
 } brushpose_t;
 brushpose_t *E_MoverAt (int submodel);	// valid until the next frame
+void E_BrushPose (brushpose_t *pose, vec3_t origin, vec3_t angles);
+void E_BrushLocal (brushpose_t *pose, vec3_t world, vec3_t local);
 void E_BrushRotate (brushpose_t *pose, vec3_t v);
 void E_BrushPoint (brushpose_t *pose, vec3_t local, vec3_t world);
 qboolean E_TraceNow (vec3_t start, vec3_t end, ehit_t *hit);	// the face struck first, of the world or of them
@@ -208,6 +213,32 @@ extern cvar_t	r_flashbounce;
 void R_BounceInit (void);
 void R_BounceNewMap (void);
 void R_BounceFrame (void);
+qboolean R_BounceAt (uintptr_t key, vec3_t p, vec3_t out);	// what a model there gets, on a map of Quake II's or III's
+typedef struct
+{
+	float		*points;		// [width*height*3]: where each sample's rays left from, in its model
+	float		*normals;		// [width*height*3], NULL where it's flat
+	unsigned short	*seen;		// [width*height*ENH_RAYS]: how far each went before it struck something
+	vec3_t		normal;
+	int			width, height;	// 0 for one that isn't lit
+	qboolean	list;			// a sample for each corner: all are worked out, none filled between others
+	int			s, t;			// in its page of a Quake III map's light
+	int			owner;			// its submodel, 0 the world's
+	vec3_t		mid;			// its samples' middle, and how far the farthest is from it
+	float		rad;
+	float		*bounce;		// [width*height*3]: this frame's, NULL for none
+} bounceface_t;
+bounceface_t *R_BounceQuake3 (int surface);		// one with some this frame, or NULL
+
+// gl_bouncemap.c: the same questions as E_'s, of a map that isn't baked
+bounceface_t *R_BounceMap (int *num, qboolean finish);	// NULL till they're ready, unless it's to wait for them
+void R_BounceStop (void);
+void R_BounceMoversNow (void);
+brushpose_t *R_BounceMoverAt (int model);
+int R_BounceMoversNear (vec3_t mins, vec3_t maxs);
+qboolean R_BounceBlockedNow (vec3_t start, vec3_t end);
+qboolean R_BounceBlocked (vec3_t start, vec3_t end);	// by anything
+qboolean R_BounceTrace (vec3_t start, vec3_t end, ehit_t *hit);
 
 // gl_shadow.c
 void R_ShadowInit (void);
@@ -771,6 +802,8 @@ void R_Quake3CastWorld (vec3_t origin, float radius);	// what's solid of it near
 void R_Quake3CastMover (entity_t *e);
 void R_Quake3SkyLeafs (byte *leafs);		// marks those with sky, by their number
 void R_Quake3DrawLater (void);
+int R_Quake3Stops (int shader, vec3_t color);	// light: 1, and the color it gives back; -1 for sky; 0 lets it through
+qboolean R_Quake3Painted (int shader);			// whether a passing light shows on it
 int R_Quake3Light (vec3_t p, vec3_t tint);
 int R_LightPointBox (vec3_t mins, vec3_t maxs);	// for what lies on something: the floor nearest its underside
 void R_StoreEfrags (efrag_t **ppefrag);

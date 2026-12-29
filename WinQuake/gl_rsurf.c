@@ -345,6 +345,11 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 }
 
 
+static unsigned AddBounce (unsigned shown, float more)
+{
+	return more > 0 ? 32768 * powf (powf (shown / 32768.0f, 2.2f) + more, 1 / 2.2f) : shown;
+}
+
 /*
 ===============
 R_BuildLightMap
@@ -394,6 +399,18 @@ void R_BuildLightMap (msurface_t *surf, float *dest, int stride)
 	if (surf->dlightframe == r_framecount)
 		R_AddDynamicLights (surf, blocklights, blocklit);
 
+// and what bounces of them, on a map that isn't baked: as light adds up,
+// where 1 is a face's own color, not as it's shown
+	if (surf->bounce && R_ForeignLit ())
+		for (i=0 ; i<size ; i++)
+		{
+			float	*b = surf->bounce + i*3;
+
+			blocklights[i] = AddBounce (blocklights[i], 0.30f * b[0] + 0.59f * b[1] + 0.11f * b[2]);
+			for (k=0 ; k<3 && lit_on ; k++)
+				blocklit[i*3+k] = AddBounce (blocklit[i*3+k], b[k]);
+		}
+
 // bound and shift into the alpha of each texel
 store:
 	switch (gl_lightmap_format)
@@ -427,6 +444,8 @@ store:
 					}
 		}
 		E_BuildLightMap (surf, dest, stride);
+		if (surf->bounce)
+			surf->bounced = true;		// to be built again once it's gone
 		break;
 	default:
 		Sys_Error ("Bad lightmap format");
@@ -1287,7 +1306,7 @@ static void FreshenLightmap (msurface_t *fa)
 		 maps++)
 		if (d_lightstylevalue[fa->light.styles[maps]] != fa->cached_light[maps])
 			goto dynamic;
-	if (E_StylesChanged (fa))
+	if (E_StylesChanged (fa) || fa->bounce || fa->bounced)
 		goto dynamic;
 
 	if (fa->dlightframe == r_framecount	// dynamic this frame

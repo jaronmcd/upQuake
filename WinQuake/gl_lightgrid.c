@@ -415,6 +415,9 @@ qboolean R_GridLight (uintptr_t key, vec3_t p, gridlight_t *out)
 		}
 		VectorMA (way, more * (1 - near), off, way);
 	}
+	if (key && R_BounceAt (key, p, off))
+		for (i=0 ; i<3 ; i++)
+			out->ambient[i] = powf (powf (out->ambient[i], 2.2f) + off[i], 1 / 2.2f);
 	for (i=0 ; i<3 ; i++)
 		out->ambient[i] = fminf (out->ambient[i], 1);
 	if (VectorNormalize (way))

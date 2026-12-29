@@ -50,6 +50,7 @@ static PFNGLUSEPROGRAMPROC		qglUseProgram;
 static PFNGLGETUNIFORMLOCATIONPROC	qglGetUniformLocation;
 static PFNGLUNIFORM4FPROC		qglUniform4f;
 static PFNGLUNIFORM1IPROC		qglUniform1i;
+static PFNGLUNIFORM1FPROC		qglUniform1f;
 static PFNGLMULTIDRAWELEMENTSPROC	qglMultiDrawElements;
 static PFNGLACTIVETEXTUREPROC	qglActiveTexture;
 
@@ -58,6 +59,7 @@ typedef struct
 	char	name[Q3_NAME];
 	int		clamp, nomipmaps;
 	GLuint	texture;
+	vec3_t	mean;				// its color, as light adds up
 } picture_t;
 
 typedef struct
@@ -108,6 +110,9 @@ static int			maxlive, maxliveindexes;
 
 static GLuint		light_program;
 static int			light_at, light_color, light_shadow, light_turn[3], light_tried;
+static GLuint		bounce_program, *bouncepages;	// light that's bounced, laid out as the map's is
+static int			bounce_paged;
+static int			*bouncesent;	// the frame each surface's was last sent
 
 /*
 ==============================================================================
@@ -166,6 +171,20 @@ static GLuint Upload (const byte *rgba, int width, int height, int clamp, int no
 	return texture;
 }
 
+static void PictureMean (const byte *rgba, int num, vec3_t out)
+{
+	unsigned	counts[3][256];
+	int			i, k;
+
+	memset (counts, 0, sizeof(counts));
+	for (i=0 ; i<num ; i++)
+		for (k=0 ; k<3 ; k++)
+			counts[k][rgba[i*4+k]]++;
+	for (i=0 ; i<256 ; i++)
+		for (k=0 ; k<3 ; k++)
+			out[k] += powf (i / 255.0f, 2.2f) * counts[k][i] / num;
+}
+
 // 0 for one that can't be had
 static GLuint FindPicture (pictures_t *from, const char *name, int clamp, int nomipmaps)
 {
@@ -192,8 +211,12 @@ static GLuint FindPicture (pictures_t *from, const char *name, int clamp, int no
 	p->texture = 0;
 	file = Quake3_LoadImage (&files, name, &length);
 	rgba = Q3Image_Decode (file, length, &width, &height);
+	VectorCopy (vec3_origin, p->mean);
 	if (rgba)
+	{
 		p->texture = Upload (rgba, width, height, clamp, nomipmaps);
+		PictureMean (rgba, width * height, p->mean);
+	}
 	else
 		Con_DPrintf ("%s: %s\n", name, file ? "a picture that can't be read" : "no such picture");
 	free (rgba);
@@ -223,6 +246,14 @@ static void FreeAll (void)
 		qglDeleteBuffers (2, buffers);
 	currenttexture = -1;
 	buffers[0] = buffers[1] = 0;
+	if (scene && bouncepages)
+		for (i=0 ; i<scene->numlightmaps ; i++)
+			if (bouncepages[i])
+				glDeleteTextures (1, &bouncepages[i]);
+	free (bouncepages);
+	free (bouncesent);
+	bouncepages = NULL;
+	bouncesent = NULL;
 	free (lightpages);
 	free (shaders);
 	free (seen);
@@ -264,6 +295,7 @@ static qboolean HaveBuffers (void)
 		qglGetUniformLocation = SDL_GL_GetProcAddress ("glGetUniformLocation");
 		qglUniform4f = SDL_GL_GetProcAddress ("glUniform4f");
 		qglUniform1i = SDL_GL_GetProcAddress ("glUniform1i");
+		qglUniform1f = SDL_GL_GetProcAddress ("glUniform1f");
 		qglMultiDrawElements = SDL_GL_GetProcAddress ("glMultiDrawElements");
 		qglActiveTexture = SDL_GL_GetProcAddress ("glActiveTexture");
 	}
@@ -344,6 +376,67 @@ static void MakeLightProgram (void)
 	qglUseProgram (0);
 }
 
+// Light that's bounced on a surface (gl_bounce.c), as much more as it makes
+// what the map gives it: from a page of its own by the map's, or its corners'
+static void MakeBounceProgram (void)
+{
+	static const char	*vertex =
+		"uniform float paged;\n"
+		"varying vec3 had, more;\n"			// paged: where in the pages it is
+		"void main ()\n"
+		"{\n"
+		"	had = paged > 0.5 ? vec3 (0.0) : gl_Color.rgb;\n"
+		"	more = paged > 0.5 ? vec3 (gl_Normal.xy, 0.0) : gl_Normal;\n"
+		"	gl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord0;\n"
+		"	gl_Position = ftransform ();\n"
+		"}\n";
+	static const char	*fragment =
+		"uniform sampler2D tex, bounced, light;\n"
+		"uniform float paged;\n"
+		"varying vec3 had, more;\n"
+		"void main ()\n"
+		"{\n"
+		"	vec3 a = had, b = more;\n"
+		"	if (paged > 0.5)\n"
+		"	{\n"
+		"		a = texture2D (light, more.xy).rgb;\n"
+		"		b = texture2D (bounced, more.xy).rgb;\n"
+		"	}\n"
+		"	b = pow (pow (a, vec3 (2.2)) + max (b, vec3 (0.0)), vec3 (1.0 / 2.2)) - a;\n"
+		"	gl_FragColor = vec4 (texture2D (tex, gl_TexCoord[0].xy).rgb * max (b, vec3 (0.0)), 1.0);\n"
+		"}\n";
+	const char	*sources[2];
+	GLuint		part;
+	GLint		ok = 0;
+	int			i;
+
+	if (!light_program || bounce_program)
+		return;			// it needs all that one does
+	sources[0] = vertex;
+	sources[1] = fragment;
+	bounce_program = qglCreateProgram ();
+	for (i=0 ; i<2 ; i++)
+	{
+		part = qglCreateShader (i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+		qglShaderSource (part, 1, &sources[i], NULL);
+		qglCompileShader (part);
+		qglAttachShader (bounce_program, part);
+	}
+	qglLinkProgram (bounce_program);
+	qglGetProgramiv (bounce_program, GL_LINK_STATUS, &ok);
+	if (!ok)
+	{
+		Con_Printf ("No bounced light on Quake III's walls: its shader won't link\n");
+		bounce_program = 0;
+		return;
+	}
+	bounce_paged = qglGetUniformLocation (bounce_program, "paged");
+	qglUseProgram (bounce_program);
+	qglUniform1i (qglGetUniformLocation (bounce_program, "bounced"), 1);
+	qglUniform1i (qglGetUniformLocation (bounce_program, "light"), 2);
+	qglUseProgram (0);
+}
+
 static void PrepareShader (const q3shader_t *s, drawshader_t *d, pictures_t *from)
 {
 	static const char	*sides[6] = {"_rt", "_lf", "_bk", "_ft", "_up", "_dn"};
@@ -387,19 +480,22 @@ void R_Quake3NewMap (void)
 	if (!HaveBuffers ())
 		Host_Error ("Quake III's maps need vertex buffers, which this OpenGL hasn't");
 	MakeLightProgram ();
+	MakeBounceProgram ();
 	world = cl.worldmodel;
 	scene = world->quake3;
 	GL_DisableMultitexture ();
 
 	shaders = calloc (scene->numshaders + 1, sizeof(*shaders));
 	lightpages = calloc (scene->numlightmaps + 1, sizeof(*lightpages));
+	bouncepages = calloc (scene->numlightmaps + 1, sizeof(*bouncepages));
+	bouncesent = calloc (scene->numsurfaces + 1, sizeof(*bouncesent));
 	seen = calloc (scene->numsurfaces + 1, sizeof(*seen));
 	drawn = calloc (scene->numsurfaces + 1, sizeof(*drawn));
 	counts = calloc (scene->numsurfaces + 1, sizeof(*counts));
 	offsets = calloc (scene->numsurfaces + 1, sizeof(*offsets));
 	indexes = malloc ((scene->numindexes + 1) * sizeof(*indexes));
 	page = malloc (Q3_LIGHTMAP * Q3_LIGHTMAP * 4);
-	if (!shaders || !lightpages || !seen || !drawn || !counts || !offsets || !indexes || !page)
+	if (!shaders || !lightpages || !bouncepages || !bouncesent || !seen || !drawn || !counts || !offsets || !indexes || !page)
 		Sys_Error ("R_Quake3NewMap: out of memory");
 	frame = 0;
 	if (!whitetexture)
@@ -1012,6 +1108,113 @@ static void DrawLights (const entity_t *e, GLint depthfunc)
 	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
 }
 
+// A surface's bounced light in its page, sent once a frame
+static void SendBounce (int surface, const bounceface_t *b)
+{
+	GLuint	*page = &bouncepages[scene->surfaces[surface].lightmap];
+
+	if (!*page)
+	{	// what isn't lit isn't drawn from it, so it may hold anything
+		*page = texture_extension_number++;
+		glBindTexture (GL_TEXTURE_2D, *page);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, Q3_LIGHTMAP, Q3_LIGHTMAP, 0, GL_RGB, GL_FLOAT, NULL);
+	}
+	else
+		glBindTexture (GL_TEXTURE_2D, *page);
+	if (bouncesent[surface] == r_framecount)
+		return;
+	bouncesent[surface] = r_framecount;
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glTexSubImage2D (GL_TEXTURE_2D, 0, b->s, b->t, b->width, b->height, GL_RGB, GL_FLOAT, b->bounce);
+}
+
+// The passing lights' light that's come off other walls, on what's just been drawn
+static void DrawBounce (GLint depthfunc)
+{
+	const q3surface_t	*f;
+	const q3shader_t	*s;
+	const drawshader_t	*d;
+	const bounceface_t	*b;
+	const q3vert_t		*v;
+	qboolean	used = false;
+	int			i, j, n;
+
+	if (!bounce_program)
+		return;
+	for (i=0 ; i<numdrawn ; i++)
+	{
+		b = R_BounceQuake3 (drawn[i]);
+		if (!b)
+			continue;
+		f = &scene->surfaces[drawn[i]];
+		s = &scene->shaders[f->shader];
+		d = &shaders[f->shader];
+		if (d->paint < 0 || !StagePicture (&s->stages[d->paint], &d->stages[d->paint], -1))
+			continue;
+		if (!used)
+		{
+			used = true;
+			glEnable (GL_BLEND);
+			glBlendFunc (GL_ONE, GL_ONE);
+			glDisable (GL_ALPHA_TEST);
+			glDepthMask (0);
+			glDepthFunc (depthfunc);
+			glEnable (GL_POLYGON_OFFSET_FILL);
+			glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
+			qglUseProgram (bounce_program);
+		}
+		if (s->cull == Q3CULL_NONE)
+			glDisable (GL_CULL_FACE);
+		else
+		{
+			glEnable (GL_CULL_FACE);
+			glCullFace (s->cull == Q3CULL_FRONT ? GL_FRONT : GL_BACK);
+		}
+		GL_Bind (StagePicture (&s->stages[d->paint], &d->stages[d->paint], -1));
+		StageMatrix (&s->stages[d->paint]);
+		qglUniform1f (bounce_paged, f->lightmap >= 0);
+		if (f->lightmap < 0)
+		{
+			glBegin (GL_TRIANGLES);
+			for (j=0 ; j<f->numindexes ; j++)
+			{
+				n = scene->indexes[f->firstindex + j];
+				v = scene->verts + f->firstvert + n;
+				glColor4ubv (v->color);
+				glNormal3fv (b->bounce + n*3);
+				glTexCoord2fv (v->st);
+				glVertex3fv (v->xyz);
+			}
+			glEnd ();
+			continue;
+		}
+		qglActiveTexture (GL_TEXTURE2);
+		glBindTexture (GL_TEXTURE_2D, lightpages[f->lightmap]);
+		qglActiveTexture (GL_TEXTURE1);
+		SendBounce (drawn[i], b);
+		qglActiveTexture (GL_TEXTURE0);
+		qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+		qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+		PointAt (NULL, Q3TC_BASE, false);
+		// its place in the page, by the way of its normal: what's third there isn't used
+		glNormalPointer (GL_FLOAT, sizeof(q3vert_t), (void *)offsetof (q3vert_t, light));
+		glEnableClientState (GL_NORMAL_ARRAY);
+		glDrawElements (GL_TRIANGLES, f->numindexes, GL_UNSIGNED_INT, (void *)(f->firstindex * sizeof(unsigned)));
+		glDisableClientState (GL_NORMAL_ARRAY);
+		qglBindBuffer (GL_ARRAY_BUFFER, 0);
+		qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+	}
+	if (!used)
+		return;
+	qglUseProgram (0);
+	glLoadIdentity ();
+	glColor4f (1, 1, 1, 1);
+}
+
 static int InOrder (const void *a, const void *b)
 {
 	const q3surface_t	*x = &scene->surfaces[*(const int *)a], *y = &scene->surfaces[*(const int *)b];
@@ -1072,6 +1275,7 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 	{
 		ShadeSurfaces (e);
 		DrawLights (e, depthfunc);
+		DrawBounce (depthfunc);
 	}
 	EndStages ();
 }
@@ -1564,6 +1768,31 @@ static int Holes (const q3shader_t *s, const drawshader_t *d)
 			&& s->stages[i].map == Q3MAP_IMAGE && s->stages[i].tcgen == Q3TC_BASE)
 			return i;
 	return -1;
+}
+
+// for light bouncing (gl_bouncemap.c)
+qboolean R_Quake3Painted (int shader)
+{
+	return shaders[shader].paint >= 0;
+}
+
+int R_Quake3Stops (int shader, vec3_t color)
+{
+	const q3shader_t	*s = &scene->shaders[shader];
+	const drawshader_t	*d = &shaders[shader];
+	int		i;
+
+	VectorCopy (vec3_origin, color);
+	if (s->sky)
+		return -1;
+	if (s->nodraw || s->sort >= Q3SORT_DECAL || Holes (s, d) >= 0)
+		return 0;
+	for (i=0 ; i<mapspics.num && d->paint >= 0 ; i++)
+		if (mapspics.list[i].texture && mapspics.list[i].texture == d->stages[d->paint].frames[0])
+		{
+			VectorCopy (mapspics.list[i].mean, color);
+		}
+	return 1;
 }
 
 #define	LAMP_GLASS		16
