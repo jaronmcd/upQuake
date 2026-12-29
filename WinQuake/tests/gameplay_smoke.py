@@ -119,9 +119,9 @@ THEFT = ("map hip2m3\n" + wait (40) + "god\ngive a\nimpulse 9\n" + wait (60) + "
 		for x, y, z in GREMLINS) + "host_framerate 0\necho PLACE robbed\ngameplay_info\n")
 
 
-def with_bots (gameplay):
+def with_bots (gameplay, level="q2:q2dm1"):
 	# they find their way round the map in real time, before the clock runs fast
-	return f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nbotmatch 5 q2:q2dm1\n" + wait (720) + "host_framerate 0.03\n" + \
+	return f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nbotmatch 5 {level}\n" + wait (720) + "host_framerate 0.03\n" + \
 		"+left\n+forward\n+attack\n" + wait (1500) + "echo MATCH\ngameplay_info\n"
 
 
@@ -282,6 +282,10 @@ def check_odd (output):
 	return None
 
 
+QUAKE2_GUNS = {"Blaster", "Shotgun", "Super Shotgun", "Machinegun", "Chaingun", "Grenades", "Grenade Launcher",
+	"Rocket Launcher", "HyperBlaster", "Railgun", "BFG10K"}
+
+
 def check_bots (says):
 	def check (output):
 		if "MATCH" not in output or "FINISHED" not in output:
@@ -290,9 +294,15 @@ def check_bots (says):
 			return "the bots gave up"
 		if f"Playing {says} gameplay" not in output:
 			return f"it wasn't {says} gameplay"
-		if not re.search (r"^\w+ (was|ate|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank)\b", output, re.M):
+		if not re.search (r"^\w+ (was|ate|almost dodged|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank)\b", output, re.M):
 			return "nobody hurt anybody"
-		return None
+		# each bot's weapon is listed when it's the other game's
+		held = re.findall (r"^\w+: ([A-Z][\w ]*)$", output.partition ("MATCH")[2].partition ("\nWeapon:")[0], re.M)
+		if says == "Quake's":
+			return f"bots held {held}" if held else None
+		if len (held) < 3 or not set (held) <= QUAKE2_GUNS:		# the dead hold nothing
+			return f"bots held {held}"
+		return None if set (held) - {"Blaster"} else "no bot picked up a weapon"
 	return check
 
 
@@ -314,15 +324,18 @@ def main ():
 		("Quake's maps", on_quake (), check_on_quake, {}, ()),
 		("saves at odd moments", odd_moments (), check_odd, {}, ()),
 		("bots, each map as its own game", with_bots ("authentic"), check_bots ("Quake II's"), {}, ()),
+		("bots, Quake II on Quake's map", with_bots ("quake2", "dm4"), check_bots ("Quake II's"), {}, ()),
 		("bots, Quake everywhere", with_bots ("quake"), check_bots ("Quake's"), {}, ())]
 	games = [game + (packs, None) for game in games]
 	for edition, found in (("", packs), (", rerelease", smoke.content (nested) if nested else {})):
 		if "hipnotic" in found:
 			games.append (("Scourge of Armagon" + edition, in_pack (HIPNOTIC, "hip1m3", "hip2m1", THEFT),
 				check_pack (HIPNOTIC, "hip1m3", "hip2m1", True), {}, (), found, "hipnotic"))
+			games.append (("bots in Scourge of Armagon" + edition, with_bots ("quake2", "hipdm1"), check_bots ("Quake II's"), {}, (), found, "hipnotic"))
 		if "rogue" in found:
 			games.append (("Dissolution of Eternity" + edition, in_pack (ROGUE, "r1m2", "r2m1", ""),
 				check_pack (ROGUE, "r1m2", "r2m1", False), {}, (), found, "rogue"))
+			games.append (("bots in Dissolution of Eternity" + edition, with_bots ("quake2", "ctf1"), check_bots ("Quake II's"), {}, (), found, "rogue"))
 	with concurrent.futures.ThreadPoolExecutor () as pool:		# they mostly wait
 		played = list (pool.map (lambda game: run (exe, args, game[5], game[1], game[3], game[4], game[6]), games))
 	for (name, _, check, *_), (problem, output) in zip (games, played):

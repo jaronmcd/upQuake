@@ -107,7 +107,7 @@ int			BotSV_PointContents (const float p[3]);		// currents read as water, as SV_
 const struct cworld_s	*BotSV_Collision (void);	// the map's, to be held (collide.h); null with none to trace
 int			BotSV_LineFreeOfHazards (const float start[3], const float end[3]);
 int			BotSV_BurningNear (const float mins[3], const float maxs[3]);	// a slime or lava leaf meets the box
-int			BotSV_PadFlight (void);			// players steer off this map's jump pads as in Quake III
+int			BotSV_PadFlight (void);			// players thrown by a jump pad steer as in Quake III
 int			BotSV_LightPoint (const float p[3], int *light);	// 0 if no lit face lies below
 float		BotSV_SoundReach (const float eye[3], const float source[3], float *walls);	// as the mixer hears it: 1 all, less through walls and liquids
 const char	*BotSV_FaceOnLine (const float start[3], const float end[3]);	// its texture's name; null for none
@@ -150,6 +150,36 @@ void		BotSV_SpectateOnJoin (void);	// this machine's player spectates once in th
 void		BotSV_CenterPrint (const char *text);	// to every player
 void		BotSV_ChangeLevel (const char *map);	// as QuakeC's changelevel
 const char	*BotSV_SpectatorCamera (int *target);	// this machine's player's camera, and whom it watches
+/*
+Whose game the players play (gameplay.h), and what one has of it.  Their
+numbers for things are used: q2weapon_t and q2held_t, or q3weapon_t,
+q3powerup_t and q3holdable_t.  This is what there is to know, for whatever
+plays: what to make of it is the bots' own (bots/QuakeBotArms.cpp).
+*/
+typedef struct botarms_s
+{
+	int			game;			// 0: Quake's, which QuakeC's own fields tell all of.  Else 2 or 3
+	int			weapon;			// in hand; 0 before they're in the game
+	unsigned	have;			// a bit for each
+	int			shots[16];		// left in each; -1 needs nothing
+	unsigned	held;			// what's carried until it's used, a bit for each
+	int			power, cells;	// Quake II's power armor is on, and what it runs on
+} botarms_t;
+
+typedef enum {BOTITEM_NONE, BOTITEM_WEAPON, BOTITEM_AMMO, BOTITEM_HEALTH, BOTITEM_ARMOR, BOTITEM_POWERUP, BOTITEM_HELD} botitemkind_t;
+typedef struct botitem_s
+{
+	botitemkind_t	kind;
+	int			which;			// a powerup's number, or a held thing's
+	unsigned	weapons;		// the one it is, or those it's ammo for
+	int			gain;			// what they'd get of it now; 0: it would stay where it is.  Armor in points of damage
+	int			past;			// health past the most they should have
+	float		respawn;		// seconds till it's back
+} botitem_t;
+
+int			BotSV_Gameplay (void);			// 0, 2 or 3, for the map being played
+void		BotSV_Arms (int entity, botarms_t *out);
+int			BotSV_ItemFor (int item, int entity, botitem_t *out);	// what it is to them; 0 if it's Quake's
 int			BotPR_EntityGlobal (const char *name);	// the entity a global (self, other) holds
 int			BotPR_EntityNumber (int value);	// the entity an entity field's value refers to, or 0
 int			BotPR_EntityValue (int entity);	// the value an entity field holds to refer to it

@@ -1977,6 +1977,119 @@ qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 	return true;
 }
 
+/*
+What a bot can know: what it has, and what a thing would give it (sv_bots.h)
+*/
+void SV_Q2Arms (edict_t *ent, botarms_t *out)
+{
+	const player_t	*p = PlayerOf (ent);
+	int				w;
+
+	if (!SV_Q2Plays (ent) || !p->alive || p->fresh)
+		return;
+	out->weapon = p->c.weapon;
+	out->have = p->c.have;
+	if (p->c.ammo[Q2A_GRENADES])
+		out->have |= 1u<<Q2W_GRENADES;
+	for (w=1 ; w<NUM_Q2WEAPONS ; w++)
+		out->shots[w] = weapons[w].uses ? p->c.ammo[weapons[w].ammo] / weapons[w].uses : -1;
+	for (w=1 ; w<NUM_Q2HELD ; w++)
+		if (p->c.held[w])
+			out->held |= 1u<<w;
+	out->power = p->c.power;
+	out->cells = p->c.ammo[Q2A_CELLS];
+}
+
+static unsigned Feeds (const carried_t *c, q2ammo_t ammo, int count, int *gain)
+{
+	unsigned	fed = 0;
+	int			w, room = c->max[ammo] - c->ammo[ammo];
+
+	for (w=1 ; w<NUM_Q2WEAPONS ; w++)
+		if (ammo != Q2A_NONE && weapons[w].ammo == ammo)
+			fed |= 1u<<w;
+	if (room > 0)
+		*gain += count < room ? count : room;
+	return fed;
+}
+
+qboolean SV_Q2ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
+{
+	const q2item_t	*item;
+	const q2pair_t	*pair;
+	const carried_t	*c;
+	int				i, count, gain = 0;
+	float			value, type;
+
+	if (sv_gameplay != GAMEPLAY_QUAKE2 || !SV_Q2Plays (ent) || !itemof[NUM_FOR_EDICT (thing)])
+		return false;
+	item = &q2_items[itemof[NUM_FOR_EDICT (thing)] - 1];
+	pair = PairOf (thing);
+	c = &PlayerOf (ent)->c;
+	count = pair && pair->count ? pair->count : item->count;
+	out->respawn = item->respawn;
+	out->which = item->which;
+	switch (item->kind)
+	{
+	case Q2I_WEAPON:
+		out->kind = BOTITEM_WEAPON;
+		out->weapons = 1u<<item->which;
+		Feeds (c, weapons[item->which].ammo, pickupcount[weapons[item->which].ammo], &gain);
+		if (!(c->have & 1u<<item->which))
+			gain++;
+		else if (coop.value)
+			gain = 0;
+		break;
+	case Q2I_AMMO:
+		out->kind = BOTITEM_AMMO;
+		out->weapons = Feeds (c, item->which, count, &gain);
+		if (pair && pair->also)
+			out->weapons |= Feeds (c, pair->also, pair->alsocount ? pair->alsocount : count, &gain);
+		break;
+	case Q2I_PACK:
+	case Q2I_BANDOLIER:
+		out->kind = BOTITEM_AMMO;
+		for (i=1 ; i<NUM_Q2AMMO ; i++)
+			if (item->kind == Q2I_PACK || i == Q2A_SHELLS || i == Q2A_BULLETS)
+				out->weapons |= Feeds (c, i, pickupcount[i], &gain);
+		gain++;						// it raises the most they can carry
+		break;
+	case Q2I_HEALTH:
+	case Q2I_MEGA:
+	case Q2I_ADRENALINE:
+		out->kind = BOTITEM_HEALTH;
+		out->past = item->kind == Q2I_MEGA || (item->kind == Q2I_HEALTH && item->which);
+		gain = ent->v.max_health - ent->v.health;
+		if (out->past || (item->kind == Q2I_HEALTH && gain > count))
+			gain = count;
+		break;
+	case Q2I_ARMOR:
+	case Q2I_SHARD:
+		out->kind = BOTITEM_ARMOR;
+		value = ent->v.armorvalue;
+		type = ent->v.armortype;
+		if (item->kind == Q2I_SHARD)
+			gain = count;
+		else if (TakeArmor (ent, item->which))
+		{	// by trying it on
+			gain = ent->v.armorvalue * ent->v.armortype - value * type;
+			ent->v.armorvalue = value;
+			ent->v.armortype = type;
+		}
+		break;
+	case Q2I_HELD:
+		out->kind = BOTITEM_HELD;
+		gain = !((current_skill == 1 && c->held[item->which] >= 2) || (current_skill >= 2 && c->held[item->which] >= 1));
+		break;
+	case Q2I_POWERARMOR:
+		out->kind = BOTITEM_HELD;
+		gain = !c->held[item->which];
+		break;
+	}
+	out->gain = gain > 0 ? gain : 0;
+	return true;
+}
+
 // It goes down to the most by itself, and then the thing comes back
 static void RunMega (void)
 {
@@ -2085,7 +2198,7 @@ qboolean SV_Q2Plays (edict_t *ent)
 	if (num < 1 || num > svs.maxclients)
 		return false;
 	cl = &svs.clients[num - 1];
-	return cl->active && cl->spawned && !cl->bot && cl->spectate == SPECTATE_OFF;
+	return cl->active && cl->spawned && cl->spectate == SPECTATE_OFF;
 }
 
 static void Fresh (carried_t *c)
@@ -2726,7 +2839,7 @@ void SV_Q2SendStats (client_t *client, qboolean all)
 	player_t	*p;
 	int			i, now[NUM_Q2STATS];
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || client->bot)
+	if (sv_gameplay != GAMEPLAY_QUAKE2)
 		return;
 	p = PlayerOf (ent);
 	memset (now, 0, sizeof(now));
@@ -2877,7 +2990,7 @@ void SV_Q2Leaving (void)
 		player_t		*p = &players[i];
 		const player_t	*now = loadedmap && !i ? &loaded->p : p;	// a loaded one may not be back yet
 
-		p->kept = sv_gameplay == GAMEPLAY_QUAKE2 && svs.clients[i].active && !svs.clients[i].bot
+		p->kept = sv_gameplay == GAMEPLAY_QUAKE2 && svs.clients[i].active
 			&& now->alive && svs.clients[i].edict->v.health > 0;
 		p->carry = now->c;
 	}
@@ -2977,10 +3090,16 @@ qboolean SV_Q2Give (edict_t *ent, const char *what, int count)
 
 void SV_Q2Describe (void)
 {
-	player_t	*p = &players[0];
+	player_t	*p;
 	int			i;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || !sv.active || !p->alive)
+	if (sv_gameplay != GAMEPLAY_QUAKE2 || !sv.active)
+		return;
+	for (i=0, p=players ; i<svs.maxclients ; i++, p++)
+		if (svs.clients[i].active && svs.clients[i].bot && p->alive)
+			Con_Printf ("%s: %s\n", svs.clients[i].name, weapons[p->c.weapon].name);
+	p = &players[0];
+	if (!p->alive)
 		return;
 	Con_Printf ("Weapon: %s\nAmmo:", weapons[p->c.weapon].name);
 	for (i=1 ; i<NUM_Q2AMMO ; i++)

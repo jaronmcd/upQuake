@@ -430,8 +430,10 @@ bool FQuakeBotBrain::GetDebugSnapshot(FQuakeBotDebugSnapshot& Out, bool bDetails
     return true;
 }
 
-bool FQuakeBotBrain::StageCommand(const FQuakeCPlayerCommand& Command, bool bSwimming, FString& Error)
+bool FQuakeBotBrain::StageCommand(const FQuakeCPlayerCommand& Wanted, bool bSwimming, FString& Error)
 {
+    FQuakeCPlayerCommand Command = Wanted;
+    if (UseImpulse != 0 && Command.Impulse == 0) { Command.Impulse = UseImpulse; UseImpulse = 0; }
     if (!Game.StageScriptedClientCommand(Entity, Command, Error)) return false;
     const double Yaw = FMath::DegreesToRadians(Command.ViewAngles.Y);
     const double Pitch = bSwimming ? FMath::DegreesToRadians(Command.ViewAngles.X) : 0.0;
@@ -658,6 +660,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             FQuakeBotControlGoals::EOutcome::Failed,Time,Error)) return false;
     }
     if (!UpdateMechanismDestination(*Server,Time,Error)) return false;
+    // Whose weapons it has. Quake's are told by QuakeC's fields, as ever.
+    const FQuakeBotArms Arms=FQuakeBotArms::Of(Entity);
     if (AirWater<3.f)
     {
         SubmergedSince=-1.f;
@@ -670,7 +674,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         const bool bHasAirField=Program.FindField(TEXT("air_finished"),AirFinishedField);
         if (bHasAirField && !Number(Entity,AirFinishedField,AirFinished))
         { if (Error.IsEmpty()) Error=TEXT("Invalid bot air state"); return false; }
-        const bool bLowAir=bHasAirField ? AirFinished<=Time+6.f : Time-SubmergedSince>=6.f;
+        // QuakeC keeps no count of another game's breath: it thinks they're ashore.
+        const bool bLowAir=bHasAirField && Arms.IsQuakes() ? AirFinished<=Time+6.f : Time-SubmergedSince>=6.f;
         if (bSeekingAir || bLowAir)
         {
             bool bFound=false;
@@ -1170,8 +1175,18 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         !TacticalNumber(TEXT("items"),TacticalItems) || TacticalItems<0 || TacticalItems>=16777216.f) return false;
     const float Gravity=FQuakeCvars::Get().GetFloat(TEXT("sv_gravity"),800.f);
     TacticalContext.Inventory.Items=static_cast<uint32>(TacticalItems); TacticalContext.Inventory.WaterLevel=AirWater;
-    TacticalContext.Inventory.Gravity=Gravity;
+    TacticalContext.Inventory.Gravity=Gravity; TacticalContext.Inventory.Arms=Arms;
     TacticalContext.bVisibleEnemy=Enemy!=INDEX_NONE;
+    UseImpulse=0;
+    if (Arms.Has.held!=0 && Time>=NextUseTime)
+    {
+        FQuakeBotArms::FSituation Now; Now.Health=Health; Now.WaterLevel=AirWater; Now.bEnemy=Enemy!=INDEX_NONE;
+        float Liquid=0; if (!TacticalNumber(TEXT("watertype"),Liquid)) return false;
+        Now.bBurning=AirWater>0.f && (Liquid==-4.f || Liquid==-5.f);
+        Now.bLowAir=SubmergedSince>=0.f && Time-SubmergedSince>=8.f;
+        UseImpulse=Arms.Use(Now);
+        if (UseImpulse!=0) NextUseTime=Time+1.f;
+    }
     const auto& Damage=Awareness.GetDamage();
     const bool bRecentDamage=Time>=Damage.Time && Time-Damage.Time<=3.f;
     TacticalContext.RecentDamage=bRecentDamage ? Damage.Amount*FMath::Max(0.f,1.f-(Time-Damage.Time)/3.f) : 0.f;
@@ -1315,19 +1330,24 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             !Number(Entity,ImpulseField,PendingImpulse) ||
             Items<0 || Items>=16777216.f || Weapon<0 || Weapon>=16777216.f)
         { if (Error.IsEmpty()) Error=TEXT("Invalid bot weapon state"); return false; }
-        Inventory.Items=static_cast<uint32>(Items); Inventory.Gravity=Gravity;
-        const uint32 CurrentWeapon=static_cast<uint32>(Weapon);
+        Inventory.Items=static_cast<uint32>(Items); Inventory.Gravity=Gravity; Inventory.Arms=Arms;
+        // Another game's weapon is fought with like the one of Quake's it's most like
+        const FQuakeBotArms::FGun& InHand=Arms.InHand();
+        const uint32 CurrentWeapon=Arms.IsQuakes() ? static_cast<uint32>(Weapon) : InHand.Like;
+        // Quake's own nails and rockets travel at 1000 units a second.
+        const double MissileSpeed=!Arms.IsQuakes() ? InHand.Speed : CurrentWeapon==4u || CurrentWeapon==8u || CurrentWeapon==32u ? 1000.0 : 0.0;
         // A grenade is thrown rather than aimed: the view that lobs it from the bot's origin
         // onto the target's, where the target will be by the time it lands.
         FQuakeBotAim::FLob Lob; bool bThrow=false;
+        const FQuakeBotAim::FThrow Throw=Arms.Throw(); const FVector ThrowFrom=Origin+FVector(0,0,Throw.Height);
         // Fly a throw from these view angles. A grenade meeting a wall or a ceiling short of its
         // target bounces off it, maybe back at the bot, so the world has to leave it the way
         // through, or stop it only beside the target.
         const auto ArcClear=[&](double Pitch,double Yaw,bool& bClear) {
-            bClear=true; FVector From=Origin;
+            bClear=true; FVector From=ThrowFrom;
             for (int32 Step=1; Step<=8; ++Step)
             {
-                const FVector To=FQuakeBotAim::LobPosition(Origin,Pitch,Yaw,Gravity,Lob.Time*Step/8.0);
+                const FVector To=FQuakeBotAim::LobPosition(ThrowFrom,Pitch,Yaw,Gravity,Lob.Time*Step/8.0,Throw);
                 FQuakeCTraceResult Arc;
                 if (!Trace->TraceLine(From,To,1,Entity,Arc,Error)) return false;
                 bClear=!Arc.bStartSolid && !Arc.bAllSolid &&
@@ -1338,19 +1358,18 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             return true;
         };
         // Its blast reaches a thrower 160 units off.
-        if ((Inventory.Items&16u) && Inventory.Rockets>=1.f && Best>=160.0*160.0)
+        const bool bGrenades=Arms.IsQuakes() ? (Inventory.Items&16u) && Inventory.Rockets>=1.f : Arms.CanFire(Arms.Has.game==2 ? 6 : 4);
+        if (bGrenades && Best>=160.0*160.0)
         {
             FQuakeCDefinition VelocityField; FVector EnemyVelocity;
             if (!Program.FindField(TEXT("velocity"),VelocityField) || !Vector(Enemy,VelocityField,EnemyVelocity))
             { if (Error.IsEmpty()) Error=TEXT("Invalid bot target velocity"); return false; }
-            if (FQuakeBotAim::LeadLob(Origin,EnemyOrigin,EnemyVelocity,Gravity,Lob) && !ArcClear(Lob.Pitch,Lob.Yaw,bThrow)) return false;
+            if (FQuakeBotAim::LeadLob(ThrowFrom,EnemyOrigin,EnemyVelocity,Gravity,Lob,Throw) && !ArcClear(Lob.Pitch,Lob.Yaw,bThrow)) return false;
         }
         // A launcher with no throw to make is no choice this frame: holding it would only hold
         // fire while another weapon could shoot.
-        FQuakeBotWeapons::FInventory Choosing=Inventory;
-        if (!bThrow) Choosing.Items&=~16u;
-        const FQuakeBotWeapons::FChoice Choice=FQuakeBotWeapons::Choose(Choosing,FMath::Sqrt(Best),EnemyOrigin.Z-Origin.Z,
-            CurrentWeapon,GetAggression(),Style.RocketScale());
+        const FQuakeBotWeapons::FChoice Choice=FQuakeBotWeapons::Choose(Inventory,FMath::Sqrt(Best),EnemyOrigin.Z-Origin.Z,
+            CurrentWeapon,GetAggression(),Style.RocketScale(),bThrow);
         FVector AimPoint=EnemyEye;
         // A sighting across the map is no reason to abandon a tour and start
         // holding weapon range on the spot. Beyond the held weapon's reach the
@@ -1406,9 +1425,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             CurrentItem=INDEX_NONE;
             Buttons.Reset(); TriggerAction.Reset(); PendingDoor=0; PendingItem=INDEX_NONE;
         }
-        // Original Quake's nails and rockets travel at 1000 units/second.
         // Aim for the weapon currently in hand while a switch is pending.
-        if (CurrentWeapon==4u || CurrentWeapon==8u || CurrentWeapon==32u)
+        if (MissileSpeed>0.0 && CurrentWeapon!=16u)
         {
             FQuakeCDefinition VelocityField; FVector EnemyVelocity;
             if (!Program.FindField(TEXT("velocity"),VelocityField) || !Vector(Enemy,VelocityField,EnemyVelocity))
@@ -1418,7 +1436,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             const float Weave=Rival ? FMath::Max(TurnRate,Rival->Weave*.8f) : TurnRate;
             const double Trust=1.-.65*Weave*FMath::Min(1.,FVector::Dist2D(Origin,EnemyOrigin)/500.);
             EnemyVelocity.X*=Trust; EnemyVelocity.Y*=Trust;
-            AimPoint=FQuakeBotAim::PredictTarget(Origin+View,EnemyEye,EnemyVelocity,1000.0);
+            AimPoint=FQuakeBotAim::PredictTarget(Origin+View,EnemyEye,EnemyVelocity,MissileSpeed);
             if (CurrentWeapon==32u && FQuakeBotTrial::Applies(Entity))
             {
                 FQuakeCDefinition TargetFlagsField; float Flags=0.f;
@@ -1433,27 +1451,30 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 const bool bFalling=(TargetFlags&(512|16|2|1))==0;
                 bool bTraceFailed=false;
                 const FVector Lead=bFalling ?
-                    FQuakeBotAim::PredictFalling(Origin+View,EnemyOrigin,EnemyVelocity,Gravity,1000.0,[&](const FVector& From,const FVector& To) {
+                    FQuakeBotAim::PredictFalling(Origin+View,EnemyOrigin,EnemyVelocity,Gravity,MissileSpeed,[&](const FVector& From,const FVector& To) {
                         FQuakeCTraceResult Line; FString TraceError;
                         if (!Trace->TraceLine(From,To,1,Enemy,Line,TraceError)) { bTraceFailed=true; return 0.0; }
                         return Line.bStartSolid || Line.bAllSolid ? 0.0 : double(Line.Fraction);
                     }) :
-                    FQuakeBotAim::PredictTarget(Origin+View,EnemyOrigin,EnemyVelocity,1000.0);
+                    FQuakeBotAim::PredictTarget(Origin+View,EnemyOrigin,EnemyVelocity,MissileSpeed);
                 // A line through the world only: the target's own hull is where the rocket should go.
                 AimPoint=FQuakeBotAim::RocketAimPoint(Lead,AimPoint,(TargetFlags&512)!=0 || bFalling,[&](const FVector& Point) {
                     FQuakeCTraceResult Line; FString TraceError;
                     if (!Trace->TraceLine(Origin+View,Point,1,Entity,Line,TraceError)) { bTraceFailed=true; return false; }
                     return !Line.bStartSolid && !Line.bAllSolid && Line.Fraction>=1.f;
                 });
-                if (bTraceFailed) AimPoint=FQuakeBotAim::PredictTarget(Origin+View,EnemyEye,EnemyVelocity,1000.0);
+                if (bTraceFailed) AimPoint=FQuakeBotAim::PredictTarget(Origin+View,EnemyEye,EnemyVelocity,MissileSpeed);
             }
         }
         const FVector Direction=AimPoint-(Origin+View);
         const FVector Desired=CurrentWeapon==16u && bThrow ? FVector(Lob.Pitch,Lob.Yaw,0) :
             FVector(-FMath::RadiansToDegrees(FMath::Atan2(Direction.Z,FVector2D(Direction.X,Direction.Y).Size())),
             FMath::RadiansToDegrees(FMath::Atan2(Direction.Y,Direction.X)),0);
-        if (!Aim.Update(Enemy,CurrentAngles,Desired,Time,Delta,SkillValue,Command.ViewAngles,Command.bAttack,Error,CurrentWeapon)) return false;
-        if (static_cast<uint32>(Weapon)!=Choice.Weapon && Time>=NextWeaponTime)
+        if (!Aim.Update(Enemy,CurrentAngles,Desired,Time,Delta,SkillValue,Command.ViewAngles,Command.bAttack,Error,CurrentWeapon,
+            // One slug in a second and a half: it waits till they're under the crosshair.
+            CurrentWeapon==FQuakeBotArms::Rail ? FMath::Max(1.0,FMath::RadiansToDegrees(FMath::Atan(18.0/FMath::Max(1.0,FMath::Sqrt(Best))))) : 0.0)) return false;
+        if (!Arms.IsQuakes() && (CurrentWeapon==0u || Choice.Gun==0)) Command.bAttack=false;
+        if ((Arms.IsQuakes() ? static_cast<uint32>(Weapon)!=Choice.Weapon : Choice.Gun!=0 && Choice.Gun!=Arms.Has.weapon) && Time>=NextWeaponTime)
         { Command.Impulse=Choice.Impulse; NextWeaponTime=Time+.5f; }
         // QuakeC makes a switch before it reads the attack button, and an impulse waits on the
         // edict until the weapon in hand is ready again, so any shot sent before the switch is
@@ -1462,22 +1483,22 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         // Respect the weapon actually held while a switch impulse is pending.
         // A close-range rocket can hurt its owner even when a safer weapon is selected next.
         if (CurrentWeapon==32u && Best<180.0*180.0) Command.bAttack=false;
-        if (CurrentWeapon==64u && Inventory.WaterLevel>=2.f) Command.bAttack=false;
+        if (Arms.IsQuakes() && CurrentWeapon==64u && Inventory.WaterLevel>=2.f) Command.bAttack=false;
         if (CurrentWeapon==32u && Command.bAttack)
         {
             const double Pitch=FMath::DegreesToRadians(Command.ViewAngles.X),Yaw=FMath::DegreesToRadians(Command.ViewAngles.Y);
             const FVector Shot(FMath::Cos(Pitch)*FMath::Cos(Yaw),FMath::Cos(Pitch)*FMath::Sin(Yaw),-FMath::Sin(Pitch));
             const FVector Muzzle=Origin+Shot*8.0+FVector(0,0,16);
             // A bot going the way it fires meets the burst nearer than it
-            // fired: by the time the rocket (1000 units a second) gets there,
+            // fired: by the time the rocket (Quake's, 1000 units a second) gets there,
             // the bot has come on by its own speed along the shot. One thrown
             // through the air at 566 units a second by a rocket, at 15
             // health, fired at someone ahead and died of its own rocket.
             FQuakeCDefinition ShooterVelocityField; FVector ShooterVelocity;
             if (!Program.FindField(TEXT("velocity"),ShooterVelocityField) || !Vector(Entity,ShooterVelocityField,ShooterVelocity))
             { if (Error.IsEmpty()) Error=TEXT("Invalid bot velocity"); return false; }
-            const double Closing=FMath::Clamp(FVector::DotProduct(ShooterVelocity,Shot),0.0,800.0);
-            const double Clear=128.0/(1.0-Closing/1000.0);
+            const double Closing=FMath::Clamp(FVector::DotProduct(ShooterVelocity,Shot),0.0,MissileSpeed*.8);
+            const double Clear=128.0/(1.0-Closing/MissileSpeed);
             // And at the opponent the same: the rocket meets it sooner, the
             // faster it comes on, and the bot comes on too, so a rocket fired
             // at 200 units with both closing at 300 a second bursts 108 from
@@ -1488,8 +1509,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             { if (Error.IsEmpty()) Error=TEXT("Invalid bot target velocity"); return false; }
             const FVector Toward=(EnemyOrigin-Origin).GetSafeNormal();
             const double Coming=FMath::Clamp(-FVector::DotProduct(TargetVelocity,Toward),0.0,800.0);
-            const double Going=FMath::Clamp(FVector::DotProduct(ShooterVelocity,Toward),0.0,800.0);
-            if (FMath::Sqrt(Best)*(1000.0-Going)/(1000.0+Coming)<180.0) Command.bAttack=false;
+            const double Going=FMath::Clamp(FVector::DotProduct(ShooterVelocity,Toward),0.0,MissileSpeed*.8);
+            if (FMath::Sqrt(Best)*(MissileSpeed-Going)/(MissileSpeed+Coming)<180.0) Command.bAttack=false;
             FQuakeCTraceResult NearImpact;
             if (!Trace->TraceLine(Muzzle,Muzzle+Shot*Clear,0,Entity,NearImpact,Error)) return false;
             if (NearImpact.bStartSolid || NearImpact.bAllSolid || NearImpact.Fraction<1.f) Command.bAttack=false;
@@ -2160,7 +2181,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             {
                 for (const FCandidate& Candidate : Candidates)
                     if (!Candidate.bWorthwhile) SparePickups.Add(Candidate);
-                const bool bCanTryRocket=SkillValue>=2.f && Time>=NextRocketJumpTime && AirWater==0.f &&
+                // Reckoned frame by frame as Quake's player and rocket go
+                const bool bCanTryRocket=Arms.IsQuakes() && SkillValue>=2.f && Time>=NextRocketJumpTime && AirWater==0.f &&
                     (Inventory.Items&32u)!=0 && Inventory.Rockets>=3.f;
                 bool bTriedRocket=false;
                 // One failed top-ranked item must not suppress the other
@@ -2740,6 +2762,11 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         // from the brain interval. Let native input own that short kick.
         bCanReorient=Punch.IsZero() && FMath::IsFinite(NativeRoll) && FMath::Abs(NativeRoll)<=45.f;
     }
+    const bool bHasLauncher=Arms.IsQuakes() ? (TacticalContext.Inventory.Items&32u)!=0 : Arms.CanFire(Arms.Launcher());
+    const float RocketsLeft=Arms.IsQuakes() ? TacticalContext.Inventory.Rockets : float(FMath::Max(0,Arms.Has.shots[Arms.Launcher()]));
+    const uint8 LauncherImpulse=Arms.IsQuakes() ? 7 : Arms.Gun(Arms.Launcher()).Impulse;
+    const double RocketSpeed=Arms.IsQuakes() ? 1000.0 : Arms.Gun(Arms.Launcher()).Speed;
+    const auto LauncherOut=[&](float Weapon) { return Arms.IsQuakes() ? Weapon==32.f : Arms.Has.weapon==Arms.Launcher(); };
     // Between fights people keep the rocket launcher in hand. Owning it with
     // rockets, in 84 QuakeWorld recordings and 30 of NetQuake, they held it
     // 77% and 84% of the time with no one in sight; bots, which kept whatever
@@ -2747,7 +2774,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     // behind it a bot takes the launcher up, ready for the next one and for
     // a rocket at where an opponent went (below).
     if (Enemy==INDEX_NONE && !bContactGrace && Time-LastVisibleEnemyTime>=2.f && Time>=NextWeaponTime &&
-        (TacticalContext.Inventory.Items&32u)!=0 && TacticalContext.Inventory.Rockets>=5.f && !Command.bAttack && Command.Impulse==0 &&
+        bHasLauncher && RocketsLeft>=5.f && !Command.bAttack && Command.Impulse==0 &&
         !bInteraction && !bRecoveryControls && !Buttons.IsActive() && !TriggerAction.IsActive() && !RocketJump.IsActive() &&
         !Navigator.IsUsingSecretDoor())
     {
@@ -2755,7 +2782,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         if (!Program.FindField(TEXT("weapon"),WeaponField) || !Program.FindField(TEXT("impulse"),ImpulseField) ||
             !Number(Entity,WeaponField,Weapon) || !Number(Entity,ImpulseField,Impulse))
         { if (Error.IsEmpty()) Error=TEXT("Invalid bot weapon state"); return false; }
-        if (Weapon!=32.f && Impulse==0.f) { Command.Impulse=7; NextWeaponTime=Time+.5f; }
+        if (!LauncherOut(Weapon) && Impulse==0.f) { Command.Impulse=LauncherImpulse; NextWeaponTime=Time+.5f; }
     }
     // An opponent just gone out of sight, or just heard, can still be caught
     // by a rocket's burst at the corner or the doorway it went by, as people
@@ -2769,7 +2796,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         const float Age=Time-LastSeenTime;
         if (Age<=(bHeard ? 1.f : 2.f))
         {
-            const float Rockets=TacticalContext.Inventory.Rockets;
+            const float Rockets=RocketsLeft;
             if (BlindFireFor!=LastSeenTime) { BlindFireFor=LastSeenTime; BlindShots=0; bHasBlindShot=false; NextBlindCheck=Time; }
             else if (Rockets<BlindRockets) BlindShots+=FMath::RoundToInt(BlindRockets-Rockets);
             BlindRockets=Rockets;
@@ -2779,9 +2806,9 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             { if (Error.IsEmpty()) Error=TEXT("Invalid bot weapon state"); return false; }
             // A visible target may have called for lightning. Only draw the
             // launcher for a predicted burst if there is a viable shot.
-            const bool bDrawLauncher=Weapon!=32.f && (TacticalContext.Inventory.Items&32u)!=0 &&
+            const bool bDrawLauncher=!LauncherOut(Weapon) && bHasLauncher &&
                 SkillValue>=2.f && Time>=NextWeaponTime && Rockets>=5.f && Age<(bHeard ? .65f : 1.4f);
-            if ((Weapon==32.f || bDrawLauncher) && Impulse==0.f && Command.Impulse==0 && !Command.bAttack &&
+            if ((LauncherOut(Weapon) || bDrawLauncher) && Impulse==0.f && Command.Impulse==0 && !Command.bAttack &&
                 Rockets>=3.f && BlindShots<(bHeard ? 1 : 2))
             {
                 if (Time>=NextBlindCheck)
@@ -2796,7 +2823,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     if (Range<=1000.0)
                     {
                         if (!FQuakeBotBlindFire::Hideouts(*Trace,Entity,Origin+View,CurrentAngles,Profile.FieldOfView,LastSeenOrigin,
-                            Velocity,Age+Range/1000.0,Found,Error)) return false;
+                            Velocity,Age+Range/RocketSpeed,Found,Error)) return false;
                         // Reweight only places the existing flight and
                         // visibility probes admitted for this sighting.
                         FVector Cutoff;
@@ -2811,7 +2838,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 }
                 if (bHasBlindShot && bDrawLauncher)
                 {
-                    Command.Impulse=7;
+                    Command.Impulse=LauncherImpulse;
                     NextWeaponTime=Time+.5f;
                 }
                 else if (bHasBlindShot)

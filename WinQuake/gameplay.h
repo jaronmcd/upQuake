@@ -23,7 +23,9 @@ gameplay.h -- whose game the player plays: Quake's, Quake II's or Quake III's
 The map is one game's and the player can be another's.  What's the level's
 stays the level's: its walls, lifts and doors, and QuakeC's rules for the
 match.  What's the player's is here: how they move, what they shoot, what
-they pick up and what they see of it.  Bots play Quake's either way.
+they pick up and what they see of it.  A bot is a player like any other here:
+all that's seen of whoever plays is their view, keys and impulses, so it
+makes no difference what thinks of those.
 
 The server chooses when a map starts (gameplay.c), runs it (sv_quake2.c,
 sv_quake3.c) and tells the client by STAT_Q2MODE or STAT_Q3MODE, which draws
@@ -203,6 +205,10 @@ const char	*SV_Q2HeardAs (const char *sample);
 qboolean	SV_Q2Give (edict_t *ent, const char *what, int count);
 qboolean	SV_Q2Loadout (edict_t *ent);
 qboolean	SV_Q2Shown (edict_t *ent, int *model, int *frame);	// how a body of theirs looks, if not as QuakeC has it
+struct botarms_s;
+struct botitem_s;
+void	SV_Q2Arms (edict_t *ent, struct botarms_s *out);	// for bots (sv_bots.h)
+qboolean	SV_Q2ItemFor (edict_t *thing, edict_t *ent, struct botitem_s *out);
 void	SV_Q2Describe (void);					// what the player of this computer's game has
 void	SV_Q2BodyQueued (edict_t *ent, edict_t *body);
 float	SV_Q2PowerArmor (edict_t *targ, edict_t *inflictor, edict_t *attacker, float damage);	// what's left for T_Damage
@@ -240,6 +246,8 @@ const char	*SV_Q3HeardAs (const char *sample);
 qboolean	SV_Q3Give (edict_t *ent, const char *what, int count);
 qboolean	SV_Q3Loadout (edict_t *ent);
 qboolean	SV_Q3Shown (edict_t *ent, int *model, int *frame);
+void	SV_Q3Arms (edict_t *ent, struct botarms_s *out);
+qboolean	SV_Q3ItemFor (edict_t *thing, edict_t *ent, struct botitem_s *out);
 void	SV_Q3Describe (void);
 void	SV_Q3BodyQueued (edict_t *ent, edict_t *body);
 float	SV_Q3Armor (edict_t *targ, edict_t *attacker, float damage);

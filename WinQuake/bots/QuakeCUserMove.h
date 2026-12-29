@@ -54,6 +54,12 @@ struct FQuakeCUserMoveConfig
 class FQuakeCUserMove
 {
 public:
+    // Whose player moves: 0 Quake's, 2 or 3 the other games', whose own
+    // numbers stand in for the server's settings. It's the server's for the
+    // whole map, and navigation's threads read it.
+    static void SetGame(int32 Game);
+    static int32 GetGame();
+    static double RunSpeed();
     // Outputs are unchanged when an input or result is invalid.
     static bool Accelerate(const FQuakeCUserMoveInput& Input, const FQuakeCUserMoveConfig& Config,
         FVector& OutVelocity, FString& Error);

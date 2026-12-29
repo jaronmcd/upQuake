@@ -44,7 +44,7 @@ FQuakeBotTactics::FDecision FQuakeBotTactics::Update(const FContext& Context,flo
     const double Absorption=FMath::Clamp(double(Context.ArmorType),0.0,.8);
     const double EffectiveArmor=FMath::Min(FMath::Max(0.0,double(Context.Armor)),Health*Absorption/(1.0-Absorption));
     const auto Weapon=FQuakeBotWeapons::Choose(Context.Inventory,Context.Distance,Context.EnemyHeight,0,Aggression);
-    const double WeaponUtility=FQuakeBotWeapons::Utility(Context.Inventory,Weapon.Weapon,Context.Distance,Context.EnemyHeight,Aggression);
+    const double WeaponUtility=!Context.Inventory.Arms.IsQuakes() ? Weapon.Worth : FQuakeBotWeapons::Utility(Context.Inventory,Weapon.Weapon,Context.Distance,Context.EnemyHeight,Aggression);
     double Confidence=40.0+(Health+EffectiveArmor-100.0)*.25+(WeaponUtility-50.0)*.45+(Aggression-.5)*24.0;
     Confidence-=FMath::Clamp((Context.EnemyHeight-96.0)*.1,0.0,24.0);
     Confidence-=FMath::Clamp(double(Context.RecentDamage)*.35,0.0,20.0);

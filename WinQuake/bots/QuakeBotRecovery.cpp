@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotRecovery.h"
+#include "QuakeBotArms.h"
 #include "QuakeCPlayerInput.h"
 #include "QuakeCServer.h"
 #include "QuakeCHullTrace.h"
@@ -72,6 +73,21 @@ namespace
         if (Class==TEXT("weapon_rocketlauncher") && (bAmmo || !(I.Items&32u))) return 130;
         if (Class==TEXT("weapon_lightning") && Water<2 && (bAmmo || !(I.Items&64u))) return 130;
         return 0;
+    }
+    // Of another game's things, what they are to its player
+    bool Armed(const FQuakeBotArms& Arms,const FQuakeBotGoals::FInventory& I,float Water,bool bReserve)
+    { return Arms.IsQuakes() ? HasAmmo(I,Water,bReserve) : !Arms.Has.weapon || Arms.IsArmed(); }
+    double Supply(const FQuakeBotArms& Arms,int32 Entity,int32 Item,const FString& Class,const FQuakeBotGoals::FInventory& I,
+        bool bHealth,bool bAmmo,float Water,bool bEquipment)
+    {
+        botitem_t Theirs{};
+        if (Arms.IsQuakes() || !BotSV_ItemFor(Item,Entity,&Theirs)) return SupplyValue(Class,I,bHealth,bAmmo,Water,bEquipment);
+        if (Theirs.gain<=0) return 0;
+        if (Theirs.kind==BOTITEM_HEALTH) return bHealth ? (Theirs.gain>=10 ? 240 : 90) : 0;
+        if (Theirs.kind==BOTITEM_ARMOR) return bHealth && I.Armor<100 ? (I.Health>=45 && Theirs.gain>=10 ? 180 : 70) : 0;
+        if ((!bAmmo && !bEquipment) || (Theirs.kind!=BOTITEM_AMMO && Theirs.kind!=BOTITEM_WEAPON)) return 0;
+        const double Worth=Arms.ItemWeight(Theirs,I.Health,.5f,false,Water);
+        return Worth>=30.0 ? 110.0+Worth*.6 : 0;
     }
     double SegmentDistanceSquared(const FVector& Point,const FVector& A,const FVector& B)
     {
@@ -252,6 +268,7 @@ bool FQuakeBotRecovery::Plan(FQuakeCServer& Server,const FQuakeCHullTrace& Trace
     Navigator.BeginPlanningBatch(); ON_SCOPE_EXIT { Navigator.EndPlanningBatch(); };
     ++Diagnostics.Plans; ++EpisodePlans;
     const bool bRememberedThreat=bHasThreatPosition && ThreatTime>=0 && Time-ThreatTime<=5.f;
+    const FQuakeBotArms Arms=FQuakeBotArms::Of(Entity);
     struct FCandidate { int32 Entity=INDEX_NONE; uint64 Generation=0; FVector Position=FVector::ZeroVector; double Value=0,Rank=0; };
     TArray<FCandidate> Candidates;
     FQuakeCDefinition ClassField;
@@ -265,8 +282,8 @@ bool FQuakeBotRecovery::Plan(FQuakeCServer& Server,const FQuakeCHullTrace& Trace
         if (!Server.GetHost().ReadEntityField(Other,ClassField.Offset,1,&ClassWord,Error)) return false;
         const FString Class=Server.GetRuntime().GetString(static_cast<int32>(ClassWord));
         const bool bHealthUseful=bNeedHealth && Inventory.Health<(bTacticalEpisode ? 90 : 70) && !(Inventory.Health>=45 && Inventory.Armor>=75);
-        const bool bAmmoUseful=bNeedAmmo && !HasAmmo(Inventory,Water,true);
-        const double Value=SupplyValue(Class,Inventory,bHealthUseful,bAmmoUseful,Water,bTacticalEpisode);
+        const bool bAmmoUseful=bNeedAmmo && !Armed(Arms,Inventory,Water,true);
+        const double Value=Supply(Arms,Entity,Other,Class,Inventory,bHealthUseful,bAmmoUseful,Water,bTacticalEpisode);
         if (Value<=0) continue;
         float Solid,Model;
         if (!Read(Server,Other,TEXT("solid"),&Solid,1,Error) || !Read(Server,Other,TEXT("modelindex"),&Model,1,Error)) return false;
@@ -430,8 +447,9 @@ bool FQuakeBotRecovery::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
         Flags<0 || Flags>=16777216.f || Flags!=FMath::FloorToFloat(Flags)) { Error=TEXT("Invalid bot recovery inventory"); return false; }
     Inventory.Items=static_cast<uint32>(Items);
     if (ArmorType<=0) Inventory.Armor=0;
+    const FQuakeBotArms Arms=FQuakeBotArms::Of(Entity);
     if (VisibleThreat) { Threat=*VisibleThreat; ThreatTime=Time; bHasThreatPosition=true; }
-    const bool bLowHealth=NeedsHealth(Inventory,ArmorType),bNoAmmo=!HasAmmo(Inventory,Water,false);
+    const bool bLowHealth=NeedsHealth(Inventory,ArmorType),bNoAmmo=!Armed(Arms,Inventory,Water,false);
     if (!IsActive() && !bLowHealth && !bNoAmmo && Stimulus && Stimulus->bTacticalRetreat &&
         (VisibleThreat || bRecentDamage) && Time>=NextTacticalTime)
     { TacticalUntil=Time+2.5f; TacticalRouteUntil=Time+6.f; NextTacticalTime=Time+10.f; }
@@ -468,7 +486,7 @@ bool FQuakeBotRecovery::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
     const bool bTraversal=bHasRoute && ((Water<2 && !(static_cast<int32>(Flags)&512)) || Navigator.IsUsingPlatform() ||
         Navigator.IsUsingSecretDoor() || Navigator.IsRunningAtJump());
     const bool bFinishingEquipment=bTacticalEpisode && bHasRoute && Item!=INDEX_NONE && Time<TacticalRouteUntil;
-    if (!bTraversal && !bTacticalRetreat && !bFinishingEquipment && (!bNeedHealth || bHealthRecovered) && (!bNeedAmmo || HasAmmo(Inventory,Water,true)))
+    if (!bTraversal && !bTacticalRetreat && !bFinishingEquipment && (!bNeedHealth || bHealthRecovered) && (!bNeedAmmo || Armed(Arms,Inventory,Water,true)))
     {
         ++Diagnostics.Completions; Diagnostics.CompletedSeconds+=Diagnostics.CurrentSeconds; Diagnostics.LastSeconds=Diagnostics.CurrentSeconds;
         Diagnostics.CurrentSeconds=Diagnostics.CurrentDistance=Diagnostics.NoProgressSeconds=0;
@@ -495,8 +513,8 @@ bool FQuakeBotRecovery::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
                 const FString Class=Server.GetRuntime().GetString(static_cast<int32>(ClassWord));
                 // Incidental supplies can satisfy one of two recovery needs.
                 // Retain the other need, but immediately redirect its route.
-                bUseful=SupplyValue(Class,Inventory,bNeedHealth && !bHealthRecovered,
-                    bNeedAmmo && !HasAmmo(Inventory,Water,true),Water,bTacticalEpisode)>0;
+                bUseful=Supply(Arms,Entity,Item,Class,Inventory,bNeedHealth && !bHealthRecovered,
+                    bNeedAmmo && !Armed(Arms,Inventory,Water,true),Water,bTacticalEpisode)>0;
             }
         }
         if (!bPresent || !bUseful)

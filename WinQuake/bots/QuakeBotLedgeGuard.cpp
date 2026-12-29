@@ -173,6 +173,11 @@ namespace
         Out=FPlay();
         FWorld World(Trace,Entity,Movers);
         FQuakeCPlayerWalkState State; State.Entity=Entity; State.Origin=Origin; State.Velocity=Velocity; State.Flags=bGrounded ? OnGround : 0;
+        // Quake III's player is a unit narrower each way than Quake's where the
+        // map isn't hollowed for one size, and one more is for the server's
+        // frames being longer than these.
+        if (FQuakeCUserMove::GetGame()==3 && Trace.IsAnotherGames())
+        { State.Mins.X=State.Mins.Y=-14.0; State.Maxs.X=State.Maxs.Y=14.0; }
         const int32 Frames=Trace.IsAnotherGames() ? VoidFrames : MostFrames;
         for (int32 Index=0; Index<Frames; ++Index)
         {
@@ -235,6 +240,8 @@ bool FQuakeBotLedgeGuard::Check(FQuakeCServer& Server,const FQuakeCHullTrace& Tr
     Error.Reset(); OutWish=Wish; bStopping=false;
     if (!Trace.IsOwnedBy(Server) || Entity<1 || Origin.ContainsNaN() || Velocity.ContainsNaN() || Wish.ContainsNaN() || Hold<0 || Hold>MostFrames)
     { Error=TEXT("Invalid ledge guard input"); return false; }
+    // The other games' players turn slowly in the air, so a stop is begun sooner.
+    if (FQuakeCUserMove::GetGame()) Hold=FMath::Min(Hold+2,MostFrames);
     // Standing still with no move asked for goes nowhere.
     if (Velocity.SizeSquared2D()<5.0*5.0 && Wish.SizeSquared2D()<1.0) return true;
     const TArray<FBox>* Teleports=nullptr;
@@ -287,9 +294,13 @@ bool FQuakeBotLedgeGuard::Check(FQuakeCServer& Server,const FQuakeCHullTrace& Tr
         // turns back, toward the floor it left.
         const FVector Flat(Velocity.X,Velocity.Y,0);
         const FVector Back=Flat.SizeSquared()>1.0 ? -Flat.GetSafeNormal()*320.0 : FVector::ZeroVector;
-        TArray<FVector,TInlineAllocator<3>> Tries;
+        TArray<FVector,TInlineAllocator<11>> Tries;
         if (!Back.IsZero()) Tries.Add(Back);
         Tries.Add(FVector::ZeroVector); Tries.Add(Wish);
+        // With so little to steer by, any way that comes down on a floor will do.
+        if (FQuakeCUserMove::GetGame())
+            for (int32 Turn=0; Turn<8; ++Turn)
+                Tries.Add(FVector(FMath::Cos(Turn*UE_PI/4.0),FMath::Sin(Turn*UE_PI/4.0),0)*320.0);
         for (const FVector& Try : Tries)
         {
             FPlay Air;

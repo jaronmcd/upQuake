@@ -20,19 +20,23 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma once
 
 #include "CoreMinimal.h"
+#include "QuakeBotArms.h"
 
 /** Original-Quake weapon preference. Impulses still go through the
  * selected QuakeC program, which owns weapon changes and ammo consumption. */
 struct FQuakeBotWeapons
 {
     // Gravity is the world's, which decides how far a grenade's arc reaches.
-    struct FInventory { uint32 Items=0; float Shells=0, Nails=0, Rockets=0, Cells=0, WaterLevel=0, Gravity=800; };
-    struct FChoice { uint32 Weapon=4096; uint8 Impulse=1; };
+    struct FInventory { uint32 Items=0; float Shells=0, Nails=0, Rockets=0, Cells=0, WaterLevel=0, Gravity=800;
+        FQuakeBotArms Arms; };
+    // Of the other games' (Arms), Weapon is the one of Quake's it's like, and Gun which it is.
+    // One that's nothing has no impulse.
+    struct FChoice { uint32 Weapon=4096; uint8 Impulse=1; int32 Gun=0; double Worth=0; };
     static FChoice Choose(const FInventory& Inventory,double Distance);
     // Contextual choices retain a usable held weapon until a meaningful
     // improvement is available. Utility also supplies combat confidence.
     // RocketScale is a style's taste: it scales the launcher and, inversely, the lightning gun.
-    static FChoice Choose(const FInventory& Inventory,double Distance,double EnemyHeight,uint32 CurrentWeapon,float Aggression,float RocketScale=1.f);
+    static FChoice Choose(const FInventory& Inventory,double Distance,double EnemyHeight,uint32 CurrentWeapon,float Aggression,float RocketScale=1.f,bool bThrow=true);
     static double Utility(const FInventory& Inventory,uint32 Weapon,double Distance,double EnemyHeight,float Aggression=.5f,float RocketScale=1.f);
 private:
     static double BaseUtility(const FInventory& Inventory,uint32 Weapon,double Distance,double EnemyHeight,float Aggression);

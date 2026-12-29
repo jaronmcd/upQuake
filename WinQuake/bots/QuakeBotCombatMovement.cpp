@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotCombatMovement.h"
+#include "QuakeBotArms.h"
 #include "QuakeBotWalkProbe.h"
 #include "QuakeCPlayerInput.h"
 #include "QuakeCServer.h"
@@ -64,6 +65,7 @@ FQuakeBotCombatMovement::FRange FQuakeBotCombatMovement::GetRange(uint32 Weapon,
         case 16u: Range={220.f,420.f}; break;
         case 32u: Range={320.f,720.f}; break;
         case 64u: Range={180.f,480.f}; break;
+        case FQuakeBotArms::Rail: Range={420.f,1000.f}; break;
         default: Range={160.f,360.f}; break;
     }
     if (bAggressive) { Range.Near*=.85f; Range.Far*=.85f; }

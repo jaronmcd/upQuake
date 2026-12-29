@@ -18,6 +18,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotButtons.h"
+#include "QuakeBotArms.h"
+#include "QuakeCUserMove.h"
 #include "QuakeBotPlatforms.h"
 #include "QuakeBotNavigator.h"
 #include "QuakeCPlayerInput.h"
@@ -477,14 +479,16 @@ bool FQuakeBotButtons::Advance(FQuakeCServer& Server,FQuakeBotNavigator& Navigat
         Command.ForwardMove=Command.SideMove=Command.UpMove=0.f;
         // A shotgun opens a door without firing explosives or discharging lightning underwater.
         // If there are no shells, an axe can reach only a nearby face.
-        if (Shells>0.f && (static_cast<uint32>(Items)&1u)!=0)
+        const int32 Game=FQuakeCUserMove::GetGame();
+        const bool bShells=(Shells>0.f || Game==2) && (static_cast<uint32>(Items)&1u)!=0;
+        if (bShells)
         {
-            if (Weapon!=1.f) Command.Impulse=2;
+            if (Weapon!=1.f) Command.Impulse=FQuakeBotArms::PlainImpulse(Game,true);
             else Command.bAttack=true;
         }
         else if (FVector::Distance(Origin+View,Below.EndPosition)<=60.0)
         {
-            if (Weapon!=4096.f) Command.Impulse=1;
+            if (Weapon!=4096.f) Command.Impulse=FQuakeBotArms::PlainImpulse(Game,false);
             else Command.bAttack=true;
         }
         else Reset();

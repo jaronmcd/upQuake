@@ -22,6 +22,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 namespace
 {
+    std::atomic<int32> PlayersGame{0};
+
     constexpr double AirControlSpeed = 30.0;
     constexpr double SwimSpeedScale = .7;
     constexpr double IdleSinkSpeed = 60.0;
@@ -83,7 +85,37 @@ namespace
         const double ControlSpeed = Input.bOnGround ? TargetSpeed : FMath::Min(TargetSpeed, AirControlSpeed);
         return AccelerateAlong(Velocity, Direction, ControlSpeed - FVector::DotProduct(Velocity, Direction), TargetSpeed, Config);
     }
+
+    // Quake II's and Quake III's: more friction, all their speed to be had in
+    // the air but slowly, and nothing about ledges.
+    struct FOther { double Speed,Swim,SwimAccelerate; };
+    constexpr FOther OtherTwo={300.0,.5,10.0},OtherThree={320.0,.5,4.0};
+    constexpr double OtherFriction=6.0,OtherStop=100.0,OtherAccelerate=10.0,OtherAir=1.0,OtherWaterFriction=1.0;
+
+    FVector MoveOther(const FQuakeCUserMoveInput& Input, const FOther& Rules, double FrameTime)
+    {
+        const bool bSwims = Input.WaterLevel >= 2;
+        FVector Desired = RotateCommand(bSwims ? Input.ViewAngles : Input.BodyAngles, Input.ForwardMove, Input.SideMove);
+        if (!bSwims) Desired.Z = 0.0;
+        else Desired.Z += Input.ForwardMove == 0.f && Input.SideMove == 0.f && Input.UpMove == 0.f ? -IdleSinkSpeed : Input.UpMove;
+        const double Requested = Desired.Size(), Target = FMath::Min(Requested, Rules.Speed) * (bSwims ? Rules.Swim : 1.0);
+        const FVector Direction = Requested > 0.0 ? Desired / Requested : FVector::ZeroVector;
+        FVector Velocity = Input.Velocity;
+        const double Speed = Input.bOnGround ? Velocity.Size2D() : Velocity.Size();
+        if (Speed > 0.0)
+        {
+            double Loss = Input.bOnGround && !bSwims ? FMath::Max(Speed, OtherStop) * OtherFriction : 0.0;
+            Loss += Speed * OtherWaterFriction * Input.WaterLevel;
+            Velocity *= FMath::Max(0.0, Speed - Loss * FrameTime) / Speed;
+        }
+        const double Rate = bSwims ? Rules.SwimAccelerate : Input.bOnGround ? OtherAccelerate : OtherAir;
+        return Velocity + Direction * FMath::Clamp(Target - FVector::DotProduct(Velocity, Direction), 0.0, Rate * Target * FrameTime);
+    }
 }
+
+void FQuakeCUserMove::SetGame(int32 Game) { PlayersGame.store(Game, std::memory_order_relaxed); }
+int32 FQuakeCUserMove::GetGame() { return PlayersGame.load(std::memory_order_relaxed); }
+double FQuakeCUserMove::RunSpeed() { return GetGame() == 2 ? OtherTwo.Speed : OtherThree.Speed; }
 
 bool FQuakeCUserMove::Accelerate(const FQuakeCUserMoveInput& Input, const FQuakeCUserMoveConfig& Config,
     FVector& OutVelocity, FString& Error)
@@ -97,7 +129,9 @@ bool FQuakeCUserMove::Accelerate(const FQuakeCUserMoveInput& Input, const FQuake
         Input.WaterLevel < 0 || Input.WaterLevel > 3)
     { Error = TEXT("Invalid Quake player movement input"); return false; }
 
-    const FVector Velocity = Input.WaterLevel >= 2 && !Input.bNoClip ? Swim(Input, Config) : MoveOnLand(Input, Config);
+    const int32 Game = GetGame();
+    const FVector Velocity = Game && !Input.bNoClip ? MoveOther(Input, Game == 2 ? OtherTwo : OtherThree, Config.FrameTime) :
+        Input.WaterLevel >= 2 && !Input.bNoClip ? Swim(Input, Config) : MoveOnLand(Input, Config);
     if (!FiniteVector(Velocity)) { Error = TEXT("Quake player movement produced invalid velocity"); return false; }
     OutVelocity = Velocity;
     return true;

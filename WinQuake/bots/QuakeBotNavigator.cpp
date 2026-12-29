@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotNavigator.h"
+#include "QuakeBotArms.h"
 #include "QuakeBotLedgeGuard.h"
 #include "QuakeBotDebug.h"
 #include "QuakeBotButtons.h"
@@ -2318,7 +2319,7 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
                             !Host.ReadEntityField(ClientEntity,Weapon.Offset,1,&WeaponWord,Error) || !Host.ReadEntityField(ClientEntity,Shells.Offset,1,&ShellWord,Error)) return false;
                         FMemory::Memcpy(&CurrentWeapon,&WeaponWord,sizeof(CurrentWeapon)); FMemory::Memcpy(&Ammo,&ShellWord,sizeof(Ammo));
                         if (!FMath::IsFinite(CurrentWeapon) || !FMath::IsFinite(Ammo)) { Error=TEXT("Invalid secret-door weapon state"); return false; }
-                        if (CurrentWeapon==16.f || CurrentWeapon==32.f) Command.Impulse=Ammo>0.f ? 2 : 1;
+                        if (CurrentWeapon==16.f || CurrentWeapon==32.f) Command.Impulse=FQuakeBotArms::PlainImpulse(FQuakeCUserMove::GetGame(),Ammo>0.f);
                         else if (CurrentWeapon==1.f || CurrentWeapon==2.f || CurrentWeapon==4.f || CurrentWeapon==8.f || CurrentWeapon==64.f || CurrentWeapon==4096.f)
                         {
                             Command.bAttack=true;

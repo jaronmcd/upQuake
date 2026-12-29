@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotPickups.h"
+#include "QuakeBotArms.h"
 #include "QuakeBotNavigator.h"
 #include "QuakeBotSenses.h"
 #include "QuakeCServer.h"
@@ -121,8 +122,9 @@ bool FQuakeBotPickups::Believe(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
         if (Program.FindField(TEXT("healtype"),HealType) && Host.ReadEntityField(Entity,HealType.Offset,1,&Word,Error))
         { FMemory::Memcpy(&Value,&Word,4); Pickup.bMegaHealth=Value==2.f; }
     }
-    const float RespawnDelay=NativeRespawnDelay(ClassName,Pickup,static_cast<int32>(Touch),Program);
+    float RespawnDelay=NativeRespawnDelay(ClassName,Pickup,static_cast<int32>(Touch),Program);
     if (RespawnDelay<=0.f) return true;
+    if (botitem_t Theirs{}; BotSV_ItemFor(Entity,Client,&Theirs)) RespawnDelay=Theirs.respawn;
     const FVector ItemOrigin(Position[0],Position[1],Position[2]),Target=ItemOrigin+FVector(0,0,16);
     bool bVisible=false;
     if (FVector::Distance(Eye,Target)<=1024.0 && FQuakeBotSenses::InViewCone(Angles,Target-Eye,FieldOfView))
@@ -290,6 +292,7 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
         ItemBits<0 || ItemBits>=16777216.f)
     { if (Error.IsEmpty()) Error=TEXT("Invalid bot pickup inventory"); return false; }
     Inventory.Items=static_cast<uint32>(ItemBits);
+    const FQuakeBotArms Arms=FQuakeBotArms::Of(Client);
     if (OutInventory) *OutInventory=Inventory;
     FQuakeCDefinition Touch,Think;
     const bool bTouch=Program.FindField(TEXT("touch"),Touch),bThink=Program.FindField(TEXT("think"),Think);
@@ -327,7 +330,8 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
         if (!Host.ReadEntityField(Entity,Class.Offset,1,&ClassWord,Error) || !Number(Entity,Model,ModelValue)) return false;
         if (ClassWord>MAX_int32) continue;
         const FString ClassName=Server.GetRuntime().GetString(static_cast<int32>(ClassWord));
-        const bool bMapItem=ClassName.StartsWith(TEXT("item_")) || ClassName.StartsWith(TEXT("weapon_"));
+        const bool bMapItem=ClassName.StartsWith(TEXT("item_")) || ClassName.StartsWith(TEXT("weapon_")) ||
+            (!Arms.IsQuakes() && ClassName.StartsWith(TEXT("holdable_")));
         uint32 Callback=0;
         if (bTouch && !Host.ReadEntityField(Entity,Touch.Offset,1,&Callback,Error)) return false;
         const bool bBackpack=bBackpacks && Callback==static_cast<uint32>(BackpackTouch);
@@ -357,6 +361,9 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
         bool bVisible=false;
         const bool bPresent=ModelValue>0.f && SolidValue==1.f;
         float RespawnDelay=bTiming ? NativeRespawnDelay(ClassName,Pickup,static_cast<int32>(Callback),Program) : 0.f;
+        // What it is to a player of another game, and when it comes back
+        botitem_t Theirs{}; const bool bTheirs=!Arms.IsQuakes() && !bBackpack && BotSV_ItemFor(Entity,Client,&Theirs);
+        if (bTheirs && RespawnDelay>0.f) RespawnDelay=Theirs.respawn;
         if (Memory && RespawnDelay<=0.f)
             Memory->Entries.RemoveAll([&](const auto& Entry) { return Entry.Item.Entity==Entity; });
         if (RespawnDelay>0.f || bBackpack)
@@ -387,7 +394,8 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
         // tell the bot about pickups behind walls, and when they came back.
         const bool bBelieved=Memory && bTiming && RespawnDelay>0.f && !bVisible ? Memory->BelievedPresent(Entity,Generation,Time) : bPresent;
         if (!bBelieved || Distance>Radius || Avoided.Contains(Entity,Generation,Time) || (bBackpack && !bVisible)) continue;
-        double Weight=FQuakeBotGoals::ItemWeight(ClassName,Inventory,Pickup,Preference);
+        double Weight=bTheirs ? Arms.ItemWeight(Theirs,Inventory.Health,Preference,bContested,Inventory.WaterLevel) :
+            FQuakeBotGoals::ItemWeight(ClassName,Inventory,Pickup,Preference);
         if (bBackpack)
         {
             FQuakeBotGoals::FInventory Pack; float PackBits=0.f;
@@ -405,7 +413,9 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
         Candidate.bWorthwhile=Candidate.Score>=FQuakeBotGoals::MinimumScore();
         Candidate.bRocketGoal=ClassName.StartsWith(TEXT("item_armor")) || ClassName.StartsWith(TEXT("weapon_")) ||
             ClassName.StartsWith(TEXT("item_artifact_"));
-        Candidate.bMajor=!bBackpack && IsMajor(ClassName,Pickup);
+        Candidate.bMajor=!bBackpack && (!bTheirs ? IsMajor(ClassName,Pickup) :
+            Theirs.kind==BOTITEM_WEAPON || Theirs.kind==BOTITEM_POWERUP || Theirs.kind==BOTITEM_HELD ||
+            (Theirs.kind==BOTITEM_ARMOR && Theirs.gain>=15) || (Theirs.kind==BOTITEM_HEALTH && Theirs.gain>=50));
         Out.Add(Candidate);
     }
     if (Memory && bTiming)
@@ -417,7 +427,10 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
             const double Distance=FVector::Dist(Origin,Item.Position+FVector(0,0,24));
             if (Distance>Radius) continue;
             // Only affect remembered respawns, never the value of a pickup in sight.
-            const double Weight=FQuakeBotGoals::ItemWeight(Item.ClassName,Inventory,Item.Pickup,Preference)*TimingScale;
+            botitem_t Theirs{};
+            const double Weight=TimingScale*(!Arms.IsQuakes() && BotSV_ItemFor(Item.Entity,Client,&Theirs) ?
+                Arms.ItemWeight(Theirs,Inventory.Health,Preference,bContested,Inventory.WaterLevel) :
+                FQuakeBotGoals::ItemWeight(Item.ClassName,Inventory,Item.Pickup,Preference));
             if (Weight<=0.0) continue;
             FCandidate Candidate; Candidate.Position=Item.Position; Candidate.Weight=Weight;
             Candidate.Entity=Item.Entity; Candidate.Generation=Item.Generation; Candidate.bPredicted=true; Candidate.AvailableAt=Item.AvailableAt;

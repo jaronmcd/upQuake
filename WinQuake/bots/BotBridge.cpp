@@ -47,6 +47,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "QuakeBotNavMemorySettings.h"
 #include "QuakeTrainingTrace.h"
 #include "QuakeTrainingActivity.h"
+#include "QuakeCUserMove.h"
 #include "Misc/SecureHash.h"
 #include "../sv_bots.h"
 #include "../collide.h"
@@ -1153,6 +1154,29 @@ bool FQuakeCGameWorld::AddScriptedClient(int32 Entity, const FString& Name, int3
     return true;
 }
 
+/*
+The bots reckon their moves as Quake's server takes them: on the ground along
+the body, which leans a third as far as the view, and each as fast as it says.
+The other games' players take keys, so these are the ones that go the same way.
+*/
+static void AsTheirKeys(int32 Game, bool bSwims, double Pitch, float& Forward, float& Side, float& Up)
+{
+    if (!bSwims)
+    {
+        const double Lean = FMath::Cos(FMath::DegreesToRadians(Pitch / 3.0));
+        // Quake II goes by the view, up and down as well. Quake III has it on the flat.
+        Forward = float(Forward * Lean / (Game == 2 ? FMath::Max(.1, FMath::Cos(FMath::DegreesToRadians(Pitch))) : 1.0));
+        Up = 0.f;		// that would crouch, or jump
+    }
+    if (Game != 3) return;
+    // The key pressed furthest has the speed, of 200 (sv_quake3.c), and the others the way.
+    const double Speed = FMath::Min(320.0, FMath::Sqrt(double(Forward) * Forward + double(Side) * Side + double(Up) * Up));
+    const double Most = FMath::Max3(FMath::Abs(Forward), FMath::Abs(Side), FMath::Abs(Up));
+    if (Most <= 0.0) return;
+    const double Scale = Speed / 320.0 * 200.0 / Most;
+    Forward *= Scale; Side *= Scale; Up *= Scale;
+}
+
 bool FQuakeCGameWorld::StageScriptedClientCommand(int32 Entity, const FQuakeCPlayerCommand& Command, FString& Error)
 {
     Error.Reset();
@@ -1161,7 +1185,14 @@ bool FQuakeCGameWorld::StageScriptedClientCommand(int32 Entity, const FQuakeCPla
         !FMath::IsFinite(Command.SideMove) || !FMath::IsFinite(Command.UpMove))
     { Error = TEXT("Cannot stage invalid input or replace input during a client frame"); return false; }
     const float Angles[3] = {float(Command.ViewAngles.X), float(Command.ViewAngles.Y), float(Command.ViewAngles.Z)};
-    BotSV_StageCommand(Entity, Angles, Command.bAttack, Command.bJump, Command.Impulse, Command.ForwardMove, Command.SideMove, Command.UpMove);
+    float Forward = Command.ForwardMove, Side = Command.SideMove, Up = Command.UpMove;
+    if (const int32 Game = FQuakeCUserMove::GetGame())
+    {
+        const uint32* Words = BotSV_LiveEdictFields(Entity); FQuakeCDefinition Water;
+        const bool bSwims = Words && GServer.GetProgram().FindField(TEXT("waterlevel"), Water) && WordFloat(Words[Water.Offset]) >= 2.f;
+        AsTheirKeys(Game, bSwims, Command.ViewAngles.X, Forward, Side, Up);
+    }
+    BotSV_StageCommand(Entity, Angles, Command.bAttack, Command.bJump, Command.Impulse, Forward, Side, Up);
     return true;
 }
 
@@ -1882,6 +1913,7 @@ extern "C" void Bot_Shutdown(void)
 extern "C" void Bot_Frame(void)
 {
     CoreLogFlush();
+    FQuakeCUserMove::SetGame(BotSV_Gameplay());
     if (!GRoster) return;
     if (GGame.bShutdownRequested || !BotSV_Active())
     {
@@ -1905,6 +1937,7 @@ extern "C" void Bot_Frame(void)
 
 extern "C" void Bot_MapSpawned(void)
 {
+    FQuakeCUserMove::SetGame(BotSV_Gameplay());
     if (!GMatch.bActive) { DropCarriedBots(1); return; }
     StartRoster();
     if (TrainingAuto() && GRoster)

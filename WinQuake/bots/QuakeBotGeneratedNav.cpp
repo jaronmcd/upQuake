@@ -712,9 +712,9 @@ namespace
                 {
                     const double Leave=Back+Edge-Early;
                     if (Leave<66.0) break;
-                    // 270 a second up and 320 along, against gravity's 800
+                    // 270 a second up and a run along, against gravity's 800
                     const double Fall=270.0*270.0+1600.0*(Runup.Z-Destination.Z+8.0);
-                    if (Fall<0 || Length+Back-Leave>320.0*(270.0+FMath::Sqrt(Fall))/800.0+24.0) break;
+                    if (Fall<0 || Length+Back-Leave>FQuakeCUserMove::RunSpeed()*(270.0+FMath::Sqrt(Fall))/800.0+24.0) break;
                     const FVector Takeoff=Runup+Line*Leave; FBox Bounds(ForceInit); bool bValid=true;
                     // The follower jumps on the first frame past the take-off: try every place in a frame's travel.
                     for (const float Frame : {1.f/72.f,1.f/30.f})

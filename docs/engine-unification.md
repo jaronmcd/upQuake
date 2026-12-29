@@ -389,7 +389,7 @@ gameplay on `e1m1`. Add Q3 gameplay to arenas before either campaign.
 
 **First two parts done:** Q2 gameplay on Q2 maps and on Q1 maps in `glquake`,
 chosen with `gameplay` or in the Single Player and Bot Match menus. Authentic
-is the default. Bots keep Q1 movement and weapons. It has all of Q2's weapons,
+is the default. It has all of Q2's weapons,
 held powerups, power armor, player models and saves. On Q1 maps, one table in
 [gameplay.c](../WinQuake/gameplay.c) pairs Quake's pickups with Q2's, and
 QuakeC keeps the level, monsters, keys and runes. An automatic player has
@@ -433,7 +433,16 @@ restored a save, every exit has been taken, and both endings have played. Nobody
 has played either through. Q3 gameplay in the packs isn't offered, and the menu
 says so. [The console guide](console.md#in-the-mission-packs) has the tables.
 
-**Left:** Bots that play the chosen game.
+**Seventh part done:** upQuake's bots play the chosen game on every map it's
+offered on, with its movement, weapons, pickups and looks. A bot is a player like
+any other to [sv_quake2.c](../WinQuake/sv_quake2.c) and
+[sv_quake3.c](../WinQuake/sv_quake3.c), and sends them ordinary input. What it makes
+of each game's weapons is in one table each in
+[QuakeBotArms.cpp](../WinQuake/bots/QuakeBotArms.cpp). They don't rocket jump or throw
+Q2's hand grenades. Tests check which game's weapons they carry on maps of all
+three games and in the mission packs.
+
+**Later idea, not started:** A choice between upQuake's bots and Quake III's own.
 
 It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)
 at revision `372afde`, under GPL version 2 or later:

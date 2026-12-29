@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "QuakeBotSharedNavigation.h"
 #include "QuakeCServer.h"
 #include "QuakeCHullTrace.h"
+#include "QuakeCUserMove.h"
 #include "QuakeCvars.h"
 
 bool FQuakeBotNavigator::EstimateTravelSeconds(const FVector& Origin,const FQuakeCHullTrace& Trace,double& Out,FString& Error) const
@@ -31,7 +32,7 @@ bool FQuakeBotNavigator::EstimateTravelSeconds(const FVector& Origin,const FQuak
     if (Origin.ContainsNaN() || bRouteBlocked || NextNode==INDEX_NONE || Path.Nodes.IsEmpty() ||
         (RouteTrace && RouteTrace!=&Trace))
     { Error=TEXT("Cannot estimate an inactive or foreign navigation route"); return false; }
-    const double Speed=FQuakeCvars::Get().GetFloat(TEXT("sv_maxspeed"),320.f);
+    const double Speed=FQuakeCUserMove::GetGame() ? FQuakeCUserMove::RunSpeed() : FQuakeCvars::Get().GetFloat(TEXT("sv_maxspeed"),320.f);
     const double Gravity=FQuakeCvars::Get().GetFloat(TEXT("sv_gravity"),800.f);
     if (!FMath::IsFinite(Speed) || Speed<=0.0 || Speed>10000.0 || !FMath::IsFinite(Gravity) || Gravity<0.0 || Gravity>4000.0)
     { Error=TEXT("Invalid movement settings for route timing"); return false; }

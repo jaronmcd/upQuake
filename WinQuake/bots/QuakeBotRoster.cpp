@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotRoster.h"
+#include "QuakeCUserMove.h"
 #include "QuakeBotBrain.h"
 #include "QuakeBotCharacters.h"
 #include "QuakeBotTrial.h"
@@ -856,6 +857,7 @@ FString FQuakeBotRoster::MovementHash() const
         if (!Map || !Map->GetCvar(Name,Value,Error) || !FMath::IsFinite(Value)) return FString();
         Text+=FString::Printf(TEXT("%s=%.9g;"),Name,Value);
     }
+    if (FQuakeCUserMove::GetGame()) Text+=FString::Printf(TEXT("player=%d;"),FQuakeCUserMove::GetGame());
     TArray<uint8> Program;
     if (!FQuakePak::ReadEntry(FQuakePak::GetDataDirectory(),TEXT("progs.dat"),Program)) return FString();
     Text+=FQuakeBotNavMemory::HashBytes(Program);

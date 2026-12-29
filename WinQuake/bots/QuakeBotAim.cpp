@@ -78,47 +78,50 @@ FVector FQuakeBotAim::RocketAimPoint(const FVector& Origin,const FVector& Eye,bo
     return Eye;
 }
 
-bool FQuakeBotAim::Lob(const FVector& Origin,const FVector& Target,double Gravity,FLob& Out)
+bool FQuakeBotAim::Lob(const FVector& Origin,const FVector& Target,double Gravity,FLob& Out,const FThrow& Throw)
 {
     if (Origin.ContainsNaN() || Target.ContainsNaN() || !FMath::IsFinite(Gravity) || Gravity<=0) return false;
     const FVector Offset=Target-Origin;
     const double Across=Offset.Size2D(),Rise=Offset.Z;
     if (Across<1.0 || !FMath::IsFinite(Across) || !FMath::IsFinite(Rise)) return false;
-    const double Speed=FMath::Sqrt(GrenadeForward*GrenadeForward+GrenadeUp*GrenadeUp),Speed2=Speed*Speed;
+    const double Speed=FMath::Sqrt(Throw.Forward*Throw.Forward+Throw.Up*Throw.Up),Speed2=Speed*Speed;
     const double Discriminant=Speed2*Speed2-Gravity*(Gravity*Across*Across+2.0*Rise*Speed2);
     if (Discriminant<0) return false;
     // The throw's own elevation on the lower of the two arcs, then the view's below it.
-    const double Throw=FMath::Atan((Speed2-FMath::Sqrt(Discriminant))/(Gravity*Across));
-    const double Pitch=-FMath::RadiansToDegrees(Throw-FMath::Atan2(GrenadeUp,GrenadeForward));
+    const double Rises=FMath::Atan((Speed2-FMath::Sqrt(Discriminant))/(Gravity*Across));
+    const double Pitch=-FMath::RadiansToDegrees(Rises-(Throw.Raised>0.0 ? FMath::Asin(Throw.Raised*FMath::Cos(Rises)) :
+        FMath::Atan2(Throw.Up,Throw.Forward)));
     if (Pitch<-70.0 || Pitch>80.0) return false;
     Out.Pitch=Pitch;
     Out.Yaw=FMath::RadiansToDegrees(FMath::Atan2(Offset.Y,Offset.X));
-    Out.Time=Across/(Speed*FMath::Cos(Throw));
+    Out.Time=Across/(Speed*FMath::Cos(Rises));
     Out.Target=Target;
     return FMath::IsFinite(Out.Time) && Out.Time>0;
 }
 
-bool FQuakeBotAim::LeadLob(const FVector& Origin,const FVector& Target,const FVector& Velocity,double Gravity,FLob& Out)
+bool FQuakeBotAim::LeadLob(const FVector& Origin,const FVector& Target,const FVector& Velocity,double Gravity,FLob& Out,const FThrow& Throw)
 {
-    if (Velocity.ContainsNaN() || !Lob(Origin,Target,Gravity,Out)) return false;
+    if (Velocity.ContainsNaN() || !Lob(Origin,Target,Gravity,Out,Throw)) return false;
     // Over the ground only: a jump comes back down, and a fall ends on the floor.
     const FVector Moving(Velocity.X,Velocity.Y,0);
     for (int32 Pass=0; Pass<3; ++Pass)
-        if (!Lob(Origin,Target+Moving*FMath::Min(Out.Time,1.5),Gravity,Out)) return false;
+        if (!Lob(Origin,Target+Moving*FMath::Min(Out.Time,1.5),Gravity,Out,Throw)) return false;
     return true;
 }
 
-FVector FQuakeBotAim::LobPosition(const FVector& Origin,double Pitch,double Yaw,double Gravity,double Time)
+FVector FQuakeBotAim::LobPosition(const FVector& Origin,double Pitch,double Yaw,double Gravity,double Time,const FThrow& Throw)
 {
     // Quake's makevectors with no roll.
     const double P=FMath::DegreesToRadians(Pitch),Y=FMath::DegreesToRadians(Yaw);
     const FVector Forward(FMath::Cos(P)*FMath::Cos(Y),FMath::Cos(P)*FMath::Sin(Y),-FMath::Sin(P));
     const FVector Up(FMath::Sin(P)*FMath::Cos(Y),FMath::Sin(P)*FMath::Sin(Y),FMath::Cos(P));
-    return Origin+(Forward*GrenadeForward+Up*GrenadeUp)*Time-FVector(0,0,.5*Gravity*Time*Time);
+    const FVector Out=Throw.Raised>0.0 ? (Forward+FVector(0,0,Throw.Raised)).GetSafeNormal()*Throw.Forward :
+        Forward*Throw.Forward+Up*Throw.Up;
+    return Origin+Out*Time-FVector(0,0,.5*Gravity*Time*Time);
 }
 
 bool FQuakeBotAim::Update(int32 Target,const FVector& CurrentView,const FVector& Desired,float Time,float Delta,float Skill,
-    FVector& OutView,bool& bReady,FString& Error,uint32 Weapon)
+    FVector& OutView,bool& bReady,FString& Error,uint32 Weapon,double Window)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotAim);
     Error.Reset(); bReady=false;
@@ -168,8 +171,8 @@ bool FQuakeBotAim::Update(int32 Target,const FVector& CurrentView,const FVector&
         }
         // Allow a moving shot as the crosshair sweeps past. Keep pitch
         // tight for splash placement and use the real bearing, without bias.
-        const double YawWindow=Weapon==32u ? 11. : Weapon==64u ? 9. : 6.;
-        bReady=FMath::Abs(FMath::FindDeltaAngleDegrees(View.X,Desired.X))<=6.0 &&
+        const double YawWindow=Window>0. ? Window : Weapon==32u ? 11. : Weapon==64u ? 9. : 6.;
+        bReady=FMath::Abs(FMath::FindDeltaAngleDegrees(View.X,Desired.X))<=(Window>0. ? Window : 6.0) &&
             FMath::Abs(FMath::FindDeltaAngleDegrees(View.Y,Desired.Y))<=YawWindow;
     }
     View.Z=0; OutView=View; return true;

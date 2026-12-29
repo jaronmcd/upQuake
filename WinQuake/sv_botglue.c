@@ -26,6 +26,7 @@ or do in the world comes through here.  See sv_bots.h.
 
 #include "quakedef.h"
 #include "sv_bots.h"
+#include "gameplay.h"
 
 #define BOT_MAX_ARGS	80
 
@@ -232,7 +233,7 @@ const struct cworld_s *BotSV_Collision (void)
 
 int BotSV_PadFlight (void)
 {
-	return sv.worldmodel && sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3;
+	return BotSV_Gameplay () || (sv.worldmodel && sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3);
 }
 
 int BotSV_SubmodelOf (int e)
@@ -765,6 +766,8 @@ int BotSV_ConnectBot (int entity, const char *name, int colors, char *error, int
 		memset (client, 0, sizeof(*client));
 		client->active = true;
 		client->bot = true;
+		SV_Q2Connected (entity - 1);
+		SV_Q3Connected (entity - 1);
 		client->message.data = client->msgbuf;
 		client->message.maxsize = sizeof(client->msgbuf);
 		client->message.allowoverflow = true;
@@ -878,6 +881,34 @@ void SV_BotReadMove (client_t *client)
 		ent->v.impulse = cmd->impulse;
 		cmd->impulse = 0;
 	}
+}
+
+int BotSV_Gameplay (void)
+{
+	return sv_gameplay == GAMEPLAY_QUAKE2 ? 2 : sv_gameplay == GAMEPLAY_QUAKE3 ? 3 : 0;
+}
+
+void BotSV_Arms (int entity, botarms_t *out)
+{
+	memset (out, 0, sizeof(*out));
+	out->game = BotSV_Gameplay ();
+	if (!ClientOf (entity))
+		return;
+	if (out->game == 2)
+		SV_Q2Arms (EDICT_NUM(entity), out);
+	else if (out->game == 3)
+		SV_Q3Arms (EDICT_NUM(entity), out);
+}
+
+int BotSV_ItemFor (int item, int entity, botitem_t *out)
+{
+	edict_t		*thing;
+
+	memset (out, 0, sizeof(*out));
+	if (!ClientOf (entity) || item <= svs.maxclients || item >= sv.num_edicts)
+		return false;
+	thing = EDICT_NUM(item);
+	return !thing->free && (SV_Q2ItemFor (thing, EDICT_NUM(entity), out) || SV_Q3ItemFor (thing, EDICT_NUM(entity), out));
 }
 
 /*
@@ -1110,6 +1141,8 @@ int BotSV_StartDemo (int entity, const char *path, float interval, char *error, 
 		MSG_WriteAngle (&msg, ent->v.angles[i], sv.protocolflags);
 	MSG_WriteAngle (&msg, 0, sv.protocolflags);
 	DemoClientdata (demo, ent, &msg);
+	SV_Q2SendStats (client, true);			// in its next frame's message
+	SV_Q3SendStats (client, true);
 	MSG_WriteByte (&msg, svc_signonnum);
 	MSG_WriteByte (&msg, 3);
 	if (msg.overflowed)

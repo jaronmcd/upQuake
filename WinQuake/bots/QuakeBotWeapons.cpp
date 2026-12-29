@@ -105,9 +105,21 @@ double FQuakeBotWeapons::BaseUtility(const FInventory& Inventory,uint32 Weapon,d
 }
 
 FQuakeBotWeapons::FChoice FQuakeBotWeapons::Choose(const FInventory& Inventory,double Distance,double EnemyHeight,
-    uint32 CurrentWeapon,float Aggression,float RocketScale)
+    uint32 CurrentWeapon,float Aggression,float RocketScale,bool bThrow)
 {
+    if (!Inventory.Arms.IsQuakes())
+    {
+        FChoice Choice;
+        Choice.Gun=Inventory.Arms.Choose(Distance,EnemyHeight,Inventory.Gravity,Aggression,RocketScale,bThrow,CurrentWeapon!=0,Choice.Worth);
+        Choice.Weapon=Inventory.Arms.Gun(Choice.Gun).Like; Choice.Impulse=Inventory.Arms.Gun(Choice.Gun).Impulse;
+        return Choice;
+    }
     static constexpr FChoice Choices[]={{4096u,1},{1u,2},{2u,3},{4u,4},{8u,5},{16u,6},{32u,7},{64u,8}};
+    if (!bThrow)
+    {   // a launcher with no throw to make
+        FInventory Without=Inventory; Without.Items&=~16u;
+        return Choose(Without,Distance,EnemyHeight,CurrentWeapon,Aggression,RocketScale);
+    }
     FChoice Best;
     double BestUtility=0;
     for (const FChoice& Choice : Choices)

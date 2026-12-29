@@ -302,6 +302,8 @@ private:
     // Going round a wall met square on.
     FQuakeBotWallSlide::FRound WallRound;
     float NextWeaponTime=0.f;
+    // To use something carried, with whatever else is done this frame
+    uint8 UseImpulse=0; float NextUseTime=0.f;
     float NextFightRouteTime=0.f;
     FQuakeBotGoals::FAvoidedItems AvoidedItems;
     FQuakeBotGoals::FTourMemory Tour;

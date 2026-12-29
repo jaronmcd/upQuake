@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma once
 
 #include "CoreMinimal.h"
+#include "QuakeBotArms.h"
 
 /** Time-based, acceleration-limited aim for the experimental bot controller. */
 class FQuakeBotAim
@@ -48,20 +49,21 @@ public:
     // W_FireGrenade throws from the shooter's origin at 600 along its view and 200 up it: 632
     // units a second, 18.4 degrees above where it looks, for gravity to bring down. It bounces
     // off the world, and bursts on the first body it touches or where its fuse runs out.
-    static constexpr double GrenadeForward=600.0;
-    static constexpr double GrenadeUp=200.0;
+    // The other games' leave as their FThrow has it, from its Height above there.
+    using FThrow=FQuakeBotArms::FThrow;
     struct FLob { double Pitch=0,Yaw=0,Time=0; FVector Target=FVector::ZeroVector; };
     // The view, Quake's pitch with down positive, whose lower arc takes a grenade from Origin
     // through Target, within Quake's 70 degrees up and 80 down; Time is when it gets there.
-    static bool Lob(const FVector& Origin,const FVector& Target,double Gravity,FLob& Out);
+    static bool Lob(const FVector& Origin,const FVector& Target,double Gravity,FLob& Out,const FThrow& Throw={});
     // The same, through where a target moving over the ground at Velocity will be by then.
-    static bool LeadLob(const FVector& Origin,const FVector& Target,const FVector& Velocity,double Gravity,FLob& Out);
+    static bool LeadLob(const FVector& Origin,const FVector& Target,const FVector& Velocity,double Gravity,FLob& Out,const FThrow& Throw={});
     // Where a grenade thrown with the view Pitch and Yaw is, Time after it left Origin.
-    static FVector LobPosition(const FVector& Origin,double Pitch,double Yaw,double Gravity,double Time);
+    static FVector LobPosition(const FVector& Origin,double Pitch,double Yaw,double Gravity,double Time,const FThrow& Throw={});
     // Skill 0..3, finite times and angles. Returns an aim direction and
-    // whether reaction time has elapsed and the target is within tolerance.
+    // whether reaction time has elapsed and the target is within tolerance:
+    // Window degrees, where one shot has to count, or the Weapon's own.
     bool Update(int32 Target,const FVector& CurrentView,const FVector& Desired,float Time,float Delta,float Skill,
-        FVector& OutView,bool& bReady,FString& Error,uint32 Weapon=0);
+        FVector& OutView,bool& bReady,FString& Error,uint32 Weapon=0,double Window=0.0);
 private:
     int32 TargetEntity=INDEX_NONE;
     FRandomStream Hand;

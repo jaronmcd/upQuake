@@ -299,8 +299,14 @@ def check_fight (output):
 		return "the bots gave up"
 	if "Playing Quake III's gameplay" not in output.partition ("MATCH")[2]:
 		return "it wasn't Quake III's gameplay"
-	if not re.search (r"^\w+ (was|ate|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank)\b", output, re.M):
+	if not re.search (r"^\w+ (was|ate|almost dodged|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank)\b", output, re.M):
 		return "nobody hurt anybody"
+	held = re.findall (r"^\w+: ([A-Z][\w ]*)$", output.partition ("MATCH")[2].partition ("\nWeapon:")[0], re.M)
+	if len (held) < 3 or not set (held) <= {"Gauntlet", "Machinegun", "Shotgun", "Grenade Launcher", "Rocket Launcher",
+			"Lightning Gun", "Railgun", "Plasma Gun", "BFG10K"}:
+		return f"bots held {held}"
+	if not set (held) - {"Gauntlet", "Machinegun"}:
+		return "no bot picked up a weapon"
 	return None
 
 

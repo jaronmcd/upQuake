@@ -1045,6 +1045,99 @@ qboolean SV_Q3Touch (edict_t *thing, edict_t *ent)
 	return true;
 }
 
+/*
+What a bot can know: what it has, and what a thing would give it (sv_bots.h)
+*/
+void SV_Q3Arms (edict_t *ent, botarms_t *out)
+{
+	const player_t	*p = PlayerOf (ent);
+	int				w;
+
+	if (!SV_Q3Plays (ent) || !p->alive || p->fresh)
+		return;
+	out->weapon = p->s.weapon;
+	out->have = p->s.weapons;
+	for (w=1 ; w<NUM_Q3WEAPONS ; w++)
+		out->shots[w] = p->s.ammo[w];
+	if (p->s.holdable && Quake3_Item (p->s.holdable))
+		out->held = 1u<<Quake3_Item (p->s.holdable)->which;
+}
+
+static int Room (const player_t *p, int weapon, int count)
+{
+	int		room = MOST_AMMO - p->s.ammo[weapon];
+
+	return p->s.ammo[weapon] < 0 || room <= 0 ? 0 : count < room ? count : room;
+}
+
+qboolean SV_Q3ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
+{
+	int				num = NUM_FOR_EDICT (thing), i, count, most;
+	const q3pitem_t	*item;
+	const q3pair_t	*pair;
+	player_t		*p;
+
+	if (sv_gameplay != GAMEPLAY_QUAKE3 || !SV_Q3Plays (ent) || !itemof[num])
+		return false;
+	item = Quake3_Item (itemof[num]);
+	pair = pairof[num];
+	p = PlayerOf (ent);
+	ToState (ent, p);
+	count = pair && pair->count ? pair->count : item->quantity;
+	out->which = item->which;
+	switch (item->kind)
+	{
+	case Q3I_WEAPON:
+		out->kind = BOTITEM_WEAPON;
+		out->weapons = 1u<<item->which;
+		out->respawn = 5;
+		out->gain = p->s.ammo[item->which] < count ? count - p->s.ammo[item->which] : Room (p, item->which, 1);
+		if (!HAS (p, item->which))
+			out->gain++;
+		break;
+	case Q3I_AMMO:
+		out->kind = BOTITEM_AMMO;
+		out->weapons = 1u<<item->which;
+		out->respawn = 40;
+		out->gain = Room (p, item->which, count);
+		for (i=0 ; pair && i<2 ; i++)
+			if (pair->also[i].weapon)
+			{
+				out->weapons |= 1u<<pair->also[i].weapon;
+				out->gain += Room (p, pair->also[i].weapon, pair->also[i].count);
+			}
+		break;
+	case Q3I_ARMOR:
+		out->kind = BOTITEM_ARMOR;
+		out->respawn = 25;
+		most = p->s.maxhealth * 2 - p->s.armor;
+		out->gain = (count < most ? count : most) * PROTECTION;
+		break;
+	case Q3I_HEALTH:
+		out->kind = BOTITEM_HEALTH;
+		out->respawn = 35;
+		out->past = item->quantity == 5 || item->quantity == 100;
+		most = (out->past ? p->s.maxhealth * 2 : p->s.maxhealth) - p->s.health;
+		out->gain = count < most ? count : most;
+		break;
+	case Q3I_POWERUP:
+		out->kind = BOTITEM_POWERUP;
+		out->respawn = 120;
+		out->gain = 1;
+		break;
+	case Q3I_HOLDABLE:
+		out->kind = BOTITEM_HELD;
+		out->respawn = 60;
+		out->gain = !p->s.holdable;
+		break;
+	default:
+		return false;
+	}
+	if (out->gain < 0)
+		out->gain = 0;
+	return true;
+}
+
 void SV_Q3EdictKey (edict_t *ent, const char *name, qboolean own)
 {
 	int		num = NUM_FOR_EDICT (ent);
@@ -1140,7 +1233,7 @@ qboolean SV_Q3Plays (edict_t *ent)
 	if (num < 1 || num > svs.maxclients)
 		return false;
 	cl = &svs.clients[num - 1];
-	return cl->active && cl->spawned && !cl->bot && cl->spectate == SPECTATE_OFF;
+	return cl->active && cl->spawned && cl->spectate == SPECTATE_OFF;
 }
 
 // Not in a team game: QuakeC's teams are told apart by the color of Quake's.  Legs' animation, and the arms' above it.
@@ -1756,7 +1849,7 @@ void SV_Q3SendStats (client_t *client, qboolean all)
 	player_t	*p;
 	int			i, now[NUM_Q3STATS], left;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || client->bot)
+	if (sv_gameplay != GAMEPLAY_QUAKE3)
 		return;
 	p = PlayerOf (ent);
 	memset (now, 0, sizeof(now));
@@ -1900,7 +1993,7 @@ void SV_Q3Leaving (void)
 		player_t		*p = &players[i];
 		const player_t	*now = loadedmap && !i ? &loaded->p : p;	// a loaded one may not be back yet
 
-		p->kept = sv_gameplay == GAMEPLAY_QUAKE3 && svs.clients[i].active && !svs.clients[i].bot
+		p->kept = sv_gameplay == GAMEPLAY_QUAKE3 && svs.clients[i].active
 			&& now->alive && svs.clients[i].edict->v.health > 0;
 		p->carry.weapons = now->s.weapons;
 		p->carry.weapon = now->s.weapon;
@@ -2003,10 +2096,16 @@ qboolean SV_Q3Loadout (edict_t *ent)
 
 void SV_Q3Describe (void)
 {
-	player_t	*p = &players[0];
+	player_t	*p;
 	int			i;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || !sv.active || !p->alive)
+	if (sv_gameplay != GAMEPLAY_QUAKE3 || !sv.active)
+		return;
+	for (i=0, p=players ; i<svs.maxclients ; i++, p++)
+		if (svs.clients[i].active && svs.clients[i].bot && p->alive)
+			Con_Printf ("%s: %s\n", svs.clients[i].name, weapons[p->s.weapon].name);
+	p = &players[0];
+	if (!p->alive)
 		return;
 	Con_Printf ("Weapon: %s\nCarried:", weapons[p->s.weapon].name);
 	for (i=2 ; i<NUM_Q3WEAPONS ; i++)

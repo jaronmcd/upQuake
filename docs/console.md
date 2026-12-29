@@ -24,7 +24,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `path` | List the folders and archives in use, and where settings and saves are written. |
 | `save mysave` / `load mysave` | Save or load a single-player game. |
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
-| `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena (`glquake` only). You play as `gameplay` says, and the bots always play as in Quake. When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. Quake III's work the same way: `botmatch 4 q3:q3dm17`. |
+| `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena (`glquake` only). You and the bots play as `gameplay` says. When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. Quake III's work the same way: `botmatch 4 q3:q3dm17`. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
 | `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
 | `spectate 0` | Rejoin the match with the normal spawn loadout. |
@@ -391,6 +391,7 @@ Not there yet:
 
 - A choice of player. Others see Quake II's male grunt with the weapon in hand,
   or Quake's player in team games, where its colors tell the teams apart.
+- Bots' rocket jumps and hand grenades. They rocket jump only with Quake's gameplay.
 - Quake II's gameplay in the software renderer.
 - A playthrough of Quake's mission packs. In tests every level loads, saves and
   gives up its new pickups, every way out works, and both endings play. Nobody
@@ -458,7 +459,7 @@ Not there yet:
 - A playthrough of either campaign. In tests every level plays, saves and loads,
   and every way out leads where it should, but for the one to Quake's last level,
   which hasn't been tried with all four runes. Nobody has played them through.
-- Bots that play as you do. They keep Quake's movement, weapons and looks.
+- Bots' rocket jumps. They make those only with Quake's gameplay.
 - A choice of player. Others see Sarge, or Quake's player in team games.
 - Quake III's models cast no shadows and throw out no empty shells.
 - Quake III's gameplay in the software renderer, or in Quake's mission packs.
@@ -592,7 +593,7 @@ with **Gameplay** set to Quake II. What each adds becomes:
 
 ## Pickups in Quake II maps
 
-With `gameplay quake`, and for bots always, Quake's own weapons and items
+With `gameplay quake`, Quake's own weapons and items
 stand in for Quake II's, matched by the ammo they use:
 
 | Quake II | Quake |
@@ -650,8 +651,8 @@ launcher, or start it with `-rules quake3`. If only `baseq3` is in the folder
 ## Quake III's arenas
 
 With Quake and Quake III Arena installed, `glquake` plays Quake III's maps with
-[Quake III's movement, weapons and status bar](#quake-iiis-gameplay) and Quake's
-bots: `map q3:q3dm17`, or `botmatch 4 q3:q3dm17` for a match. Multiplayer > Bot Match lists them after
+[Quake III's movement, weapons and status bar](#quake-iiis-gameplay) and upQuake's
+bots, who play by them too: `map q3:q3dm17`, or `botmatch 4 q3:q3dm17` for a match. Multiplayer > Bot Match lists them after
 Quake's maps. When a match ends, the next arena by name follows. If Quake III
 isn't found, name its folder with `-quake3dir`.
 
@@ -659,7 +660,7 @@ Jump pads throw you where they do in Quake III. With `gameplay quake` you fall a
 Until you land you can steer as Quake III lets you. Bots use the pads too, and
 take a few seconds to find their way round a new arena.
 
-With `gameplay quake`, and for bots always, Quake's own weapons and items stand in:
+With `gameplay quake`, Quake's own weapons and items stand in:
 
 | Quake III | Quake |
 | --- | --- |

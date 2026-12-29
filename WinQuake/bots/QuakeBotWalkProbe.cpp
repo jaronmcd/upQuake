@@ -177,7 +177,7 @@ namespace
         if (Jump && !bJumped && FVector::DotProduct(State.Origin-Jump->Takeoff,JumpDirection)>=0.0)
         {
             // Stock PlayerJump adds 270 units/s before the engine's air move.
-            if (!Input.bOnGround || FVector::DotProduct(State.Velocity,JumpDirection)<300.0) return true;
+            if (!Input.bOnGround || FVector::DotProduct(State.Velocity,JumpDirection)<FQuakeCUserMove::RunSpeed()*(300.0/320.0)) return true;
             State.Velocity.Z+=270.0; State.Flags&=~OnGround; Input.Velocity=State.Velocity; Input.bOnGround=false; bJumped=true;
         }
         if (SwimContents)
