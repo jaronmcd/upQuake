@@ -127,6 +127,7 @@ static void Sample (vec3_t p, int hidden, gridlight_t *out)
 		out->ambient[i] /= 255;
 		out->directed[i] /= 255;
 	}
+	out->lamp = 1 / 255.0f;
 }
 
 static qboolean InSight (const vec3_t from, const vec3_t to)
@@ -297,6 +298,7 @@ static void LampLight (nearlamps_t *near, gridlight_t *out)
 		if (out->ambient[k] + out->directed[k] > 1)
 			much = fminf (much, (1 - out->ambient[k]) / out->directed[k]);
 	VectorScale (out->directed, much, out->directed);
+	out->lamp = part * much / LAMP_FULL;
 	VectorCopy (way, out->towards);
 }
 
@@ -355,6 +357,7 @@ static void Enhanced (uintptr_t key, vec3_t p, gridlight_t *out)
 		m->light.directed[i] += (now.directed[i] - m->light.directed[i]) * part;
 		m->light.towards[i] += (now.towards[i] - m->light.towards[i]) * part;
 	}
+	m->light.lamp += (now.lamp - m->light.lamp) * part;
 	if (part == 1)
 		m->light = now;
 	m->key = key;
@@ -387,6 +390,8 @@ qboolean R_GridLight (uintptr_t key, vec3_t p, gridlight_t *out)
 		Enhanced (key, p, out);
 	else
 		Sample (p, 0, out);
+	if (key == (uintptr_t)&cl.viewent)
+		out->lamp = 0;		// the gun in hand would be in its own player's shadow
 	dark = key == (uintptr_t)&cl.viewent ? LAMP_DARKGUN : LAMP_DARK;
 	dark = fmaxf (dark - fmaxf (out->ambient[0], fmaxf (out->ambient[1], out->ambient[2])), 0);
 	for (i=0 ; i<3 ; i++)

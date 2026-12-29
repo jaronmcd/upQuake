@@ -52,8 +52,9 @@ def fight ():
 
 
 def quakes ():
-	"""Quake's player in it: a fight, a level on, Quake II's player back with only the key, and the save"""
-	return ("skill 1\ngameplay quake\nmap q2:base1\n" + wait (100) + "echo QBEGUN\ngameplay_info\ngive Machinegun\ngive Bullets\ngive Railgun\n"
+	"""Quake's player in it: a fight, a level on, Quake II's player back with only the key, and the save.
+	The player can't be hurt: whether they'd live is a matter of luck"""
+	return (STEADY + "skill 1\ngameplay quake\nmap q2:base1\n" + wait (100) + "echo QBEGUN\ngameplay_info\ngod\ngive Machinegun\ngive Bullets\ngive Railgun\n"
 		+ "give Combat Armor\ngive Blue Key\nsv_setpos -2140 1536 -8\n" + wait (30) + "impulse 4\nsv_setpos -904 780 -24 0 90\n" + wait (60)
 		+ "save qlast\n+attack\n" + wait (120) + "save qfight\n" + wait (60) + "-attack\nsv_setpos -1776 1540 0\n" + wait (115)
 		+ "echo QNEXT\ngameplay_info\nsave qnext\ngameplay authentic\nrestart\n" + wait (60) + "echo QAGAIN\ngameplay_info\n"
@@ -62,11 +63,11 @@ def quakes ():
 
 
 def arenas ():
-	"""And Quake III's, with a rocket in the air in the save"""
-	return ("skill 1\ngameplay quake3\nmap q2:base1\n" + wait (100) + "echo ABEGUN\ngameplay_info\nsave anew\ngive Machinegun\ngive Railgun\n"
+	"""And Quake III's, with a rocket in the air in the save.  Nor can that player be hurt, but by "kill\""""
+	return (STEADY + "skill 1\ngameplay quake3\nmap q2:base1\n" + wait (100) + "echo ABEGUN\ngameplay_info\nsave anew\ngod\ngive Machinegun\ngive Railgun\n"
 		+ "give Combat Armor\ngive Rocket Launcher\ngive Blue Key\ngive Adrenaline\ngive Quad Damage\nsv_setpos -904 780 -24 0 270\n" + wait (60)
 		+ "+attack\n" + wait (3) + "-attack\nsave arocket\nimpulse 2\n" + wait (60) + "sv_setpos -904 780 -24 0 90\n" + wait (60)
-		+ "+attack\n" + wait (180) + "save afight\n-attack\nimpulse 24\ngive Combat Armor\n" + wait (60) + "sv_setpos -1776 1540 0\n" + wait (115)
+		+ "+attack\n" + wait (180) + "save afight\n-attack\nimpulse 24\n" + wait (60) + "sv_setpos -1776 1540 0\n" + wait (115)
 		+ "echo ANEXT\ngameplay_info\nsave anext\ngameplay authentic\nrestart\n" + wait (60) + "echo AAGAIN\ngameplay_info\nsave aagain\n"
 		+ "sv_setpos 840 2292 -40\n" + wait (115) + "echo ABACK\ngameplay_info\nsave aback\nload arocket\n" + wait (60)
 		+ "echo ALOADED\ngameplay_info\nsave akept\n" + wait (400) + "kill\n" + wait (110) + "+attack\n" + wait (20) + "-attack\n" + wait (100)
@@ -112,7 +113,7 @@ def check_passages (output, saves):
 
 
 def arenas_again ():
-	text = "gameplay authentic\nload afight\n" + wait (60)
+	text = STEADY + "gameplay authentic\nload afight\n" + wait (60)
 	for name in BROKEN3:
 		text += f"echo TRYING {name}\nload {name}\n" + wait (3)
 	return text + "echo ASTILL\ngameplay_info\nsave astill\n"
@@ -515,7 +516,7 @@ def check_arenas (output, saves):
 	if have["arocket"]["weapons"] != [0b10100110] or have["arocket"]["ammo"][5] != 9 or not have["arocket"].get ("holdable"):
 		return f"Quake III's player doesn't have what they were given: {have['arocket']}"
 	for name in ("arocket", "afight", "anext", "aagain", "akept"):
-		if have[name].get ("Blue Key") != 1 or name != "afight" and not 0 < have[name].get ("Jacket Armor", 0) <= 50:
+		if have[name].get ("Blue Key") != 1 or have[name].get ("Jacket Armor") != 50:
 			return f"the key or the armor was lost: {name} {have[name]}"
 	if saves["arocket"].count ("Quake3_MissileTouch") != 1:
 		return "no rocket was in the air"

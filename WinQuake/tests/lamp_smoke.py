@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stand a bot in the light on Quake II's and III's maps and check the shadows it casts from the map's own lamps and sun:
-that there are some, that they only ever take light away, and that the original look has none. Needs all three games' files.
+that there are some, that they only ever take light away, and that the original look has none. Then hold one over another
+player, and over an item, and check that they're in its shadow. Needs all three games' files.
 """
 
 import argparse
@@ -14,18 +15,53 @@ import flash_smoke
 import lighting_baseline as lighting
 
 MAPS = (("q2:q2dm8", 3), ("q3:q3dm1", 2), ("q3:q3dm17", 2))		# and which of its starts.  q3dm17's is the sun's
+# who's under a bot: a player at one of the map's starts, or an item, in each way that models are drawn
+UNDER = (("q2:q2dm8", "quake", 1), ("q2:q2dm8", "quake3", 2), ("q3:q3dm1", "quake", 0), ("q3:q3dm1", "quake3", 0),
+	("q3:q3dm1", "quake2", (672, 1288, 16)), ("q3:q3dm17", "quake3", (288, 672, 344)))		# its large health, and its rocket launcher
 wait = flash_smoke.wait
+
+
+def match (name, gameplay):
+	return "developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\n" + \
+		f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nbotmatch 1 {name}\n" + wait (900) + "god\nr_enhanced 1\nr_contactshadows 0\nr_flashshadows 0\n"
 
 
 def commands (name, start, args):
 	x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[start]
 	at = (x + 80 * math.cos (math.radians (yaw)), y + 80 * math.sin (math.radians (yaw)))
-	text = f"developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\ngameplay quake\nfraglimit 0\ntimelimit 0\nbotmatch 1 {name}\n"
-	text += wait (900) + "god\nchase_back 70\nchase_up 50\nchase_right 70\nchase_active 1\nr_enhanced 1\nr_contactshadows 0\nr_flashshadows 0\n"
+	text = match (name, "quake") + "chase_back 70\nchase_up 50\nchase_right 70\nchase_active 1\n"
 	text += f"sv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + f"sv_botplace 2 {at[0]:g} {at[1]:g} {z:g} {yaw + 180:g}\n" + wait (14)
 	# the same moment each time; what's chosen stays a while, and fades
 	text += "pause\n" + wait (40) + "screenshot\nr_shadowlights 0\n" + wait (60) + "screenshot\nr_enhanced 0\n" + wait (3)
 	return text + "screenshot\nr_shadowlights 8\n" + wait (40) + "screenshot\npause\necho FINISHED\ntoggleconsole\nquit\n"
+
+
+def under (name, gameplay, where, args):
+	"""The shadows, none, and no models: what differs between the last two is models"""
+	text = match (name, gameplay)
+	if isinstance (where, int):
+		x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[where]
+		text += f"chase_back 90\nchase_up 30\nchase_right 40\nchase_active 1\nsv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60)
+		text += f"sv_botplace 2 {x:g} {y:g} {z + 75:g} {yaw + 180:g}\n" + wait (6)
+	else:		# from near it, the bot over it out of the picture
+		x, y, z = where
+		text += f"r_drawviewmodel 0\nsv_botplace 1 {x - 80:g} {y:g} {z + 10:g} 0\n" + wait (40) + "+lookdown\n" + wait (8) + "-lookdown\n"
+		text += f"sv_botplace 2 {x:g} {y:g} {z + 100:g} 0\n" + wait (5)
+	return text + "pause\n" + wait (40) + "screenshot\nr_shadowlights 0\n" + wait (60) + "screenshot\nr_drawentities 0\n" + wait (3) + \
+		"screenshot\npause\necho FINISHED\ntoggleconsole\nquit\n"
+
+
+def check_under (pictures):
+	if len (pictures) != 3:
+		return f"{len (pictures)} pictures of 3"
+	shaded, plain, empty = map (flash_smoke.pixels, pictures)
+	taken = [a - b for a, b, none in zip (plain, shaded, empty) if abs (a - none) > 3]
+	if len (taken) < 1000:
+		return f"only {len (taken)} samples of a model"
+	if sum (t > 4 for t in taken) < 50:
+		return f"no shadow on it: {sum (t > 4 for t in taken)} samples darker"
+	added = sum (t < -4 for t in taken)
+	return f"shadows added light to {added} of {len (taken)}" if added > 0.002 * len (taken) else None
 
 
 def check (pictures):
@@ -56,10 +92,15 @@ def main ():
 		clock = Path (temp) / "clock.so"		# the same time passes each frame
 		subprocess.run (["cc", "-shared", "-fPIC", "-O1", "-o", str (clock), "-xc", "-", "-ldl"], input=lighting.CLOCK.encode (), check=True)
 		with concurrent.futures.ThreadPoolExecutor () as pool:
-			played = list (pool.map (lambda at: lighting.run (exe, args, (at[0], "enhanced"), commands (*at, args), clock)[1], MAPS))
-	for (name, _), pictures in zip (MAPS, played):
-		problem = check (pictures)
-		print (f"{'FAIL' if problem else 'PASS'} shadows from the lamps of {name}" + (f": {problem}" if problem else ""))
+			run = lambda at, commands: lighting.run (exe, args, (at[0], "enhanced"), commands (*at, args), clock)[1]
+			played = pool.map (lambda at: run (at, commands), MAPS)
+			beneath = pool.map (lambda at: run (at, under), UNDER)
+			played, beneath = list (played), list (beneath)
+	results = [(f"shadows from the lamps of {name}", check (pictures)) for (name, _), pictures in zip (MAPS, played)]
+	results += [(f"shadows on {'a player' if isinstance (where, int) else 'an item'} of {gameplay}'s in {name}", check_under (pictures))
+		for (name, gameplay, where), pictures in zip (UNDER, beneath)]
+	for what, problem in results:
+		print (f"{'FAIL' if problem else 'PASS'} {what}" + (f": {problem}" if problem else ""))
 		failed |= bool (problem)
 	raise SystemExit (failed)
 

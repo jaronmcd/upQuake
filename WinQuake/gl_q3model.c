@@ -379,6 +379,7 @@ void R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint)
 		VectorCopy (grid.ambient, paint->ambient);
 		VectorCopy (grid.directed, paint->directed);
 		VectorCopy (grid.towards, paint->towards);
+		paint->lamp = grid.lamp;
 		return;
 	}
 	light = R_LightPoint (at) / 200.0;
@@ -473,7 +474,7 @@ void R_Q3DrawMd3 (const q3md3_t *m, int frame, int old, float back, const q3plac
 			out->st[0] = s->st[j][0];
 			out->st[1] = s->st[j][1];
 		}
-		R_Quake3DrawMesh (skin, Corners (0), s->numverts, s->indexes, s->numindexes, Look (), paint->entity, paint->began);
+		R_Quake3DrawMesh (skin, Corners (0), s->numverts, s->indexes, s->numindexes, Look (), paint->entity, paint->began, paint);
 	}
 }
 
@@ -499,7 +500,7 @@ void R_Q3Sprite (const q3skin_t *skin, const vec3_t at, float radius, float turn
 		v[i].st[1] = y < 0;
 		memcpy (v[i].color, color, 4);
 	}
-	R_Quake3DrawMesh (skin, v, 4, square, 6, Look (), color, began);
+	R_Quake3DrawMesh (skin, v, 4, square, 6, Look (), color, began, NULL);
 }
 
 // From one end to the other, s of its picture long
@@ -520,7 +521,7 @@ void R_Q3Ribbon (const q3skin_t *skin, const vec3_t from, const vec3_t to, const
 		v[i].st[1] = i == 1 || i == 2;
 		memcpy (v[i].color, color, 4);
 	}
-	R_Quake3DrawMesh (skin, v, 4, square, 6, Look (), color, 0);
+	R_Quake3DrawMesh (skin, v, 4, square, 6, Look (), color, 0, NULL);
 }
 
 /*
@@ -1306,7 +1307,7 @@ void R_Q3RagDraw (vec3_t (*corners)[3], vec3_t (*normals)[3], const byte *shown,
 			}
 			skin = SkinOf (s, &paint);
 			if (skin && num)
-				R_Quake3DrawMesh (skin, out, num, indexes, num, Look (), paint.entity, paint.began);
+				R_Quake3DrawMesh (skin, out, num, indexes, num, Look (), paint.entity, paint.began, &paint);
 		}
 	}
 }
@@ -1397,7 +1398,7 @@ void R_Q3LiveDraw (int entnum, entity_t *e, vec3_t *verts, vec3_t *normals, floa
 					out->st[0] = s->st[j][0];
 					out->st[1] = s->st[j][1];
 				}
-				R_Quake3DrawMesh (skin, Corners (0), s->numverts, s->indexes, s->numindexes, Look (), paint.entity, paint.began);
+				R_Quake3DrawMesh (skin, Corners (0), s->numverts, s->indexes, s->numindexes, Look (), paint.entity, paint.began, &paint);
 			}
 		}
 	}

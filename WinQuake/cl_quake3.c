@@ -183,7 +183,7 @@ static void Part (const char *name, float x, float y, float w, float h, float s,
 		v[i].st[1] = t + (down ? size : 0);
 		memcpy (v[i].color, color, 4);
 	}
-	R_Quake3DrawMesh (R_Quake3Skin (name, true), v, 4, square, 6, &look, color, 0);
+	R_Quake3DrawMesh (R_Quake3Skin (name, true), v, 4, square, 6, &look, color, 0, NULL);
 }
 
 static void Pic (const char *name, float x, float y, float w, float h, const byte *color)

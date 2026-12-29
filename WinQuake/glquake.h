@@ -112,6 +112,7 @@ typedef struct
 {
 	vec3_t	ambient, directed;	// 1 is all of the model's own color
 	vec3_t	towards;			// the way the directed comes from
+	float	lamp;				// what 1 of the light of one of the map's lamps, of 255, is in these: 0 where their shadows don't fall
 } gridlight_t;
 qboolean R_GridLight (uintptr_t key, vec3_t p, gridlight_t *out);	// false for any other map
 qboolean R_GridEnhanced (void);			// other games' models are lit by it too
@@ -754,6 +755,7 @@ void R_ShadeQuake2 (msurface_t **surfs, int num, entity_t *e);
 void GLSL_SetLamps (float *viewinverse, float facesize, glshadowslot_t *slots, glsunshadow_t *sun);	// after GLSL_SetShadows, whose units they're on
 qboolean GLSL_BeginLamps (float shown);		// false when there's nothing to take off; shown: of the light drawn, what 255 is
 void GLSL_LampSurface (int mask, qboolean grey);	// the light it's drawn with is on unit 0 and in its color; grey: in the first's alpha
+void GLSL_LampModel (const float *ambient);	// before the first: they're a model's, and in its light this is from all round
 void GLSL_EndLamps (void);
 int GLSL_LampSurfaceMask (msurface_t *s, entity_t *e);
 void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshadowslot_t *slots, glsunshadow_t *sun,

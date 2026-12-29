@@ -55,6 +55,7 @@ typedef struct
 	byte	entity[4];
 	float	ambient[3], directed[3];
 	vec3_t	towards;				// the light, in the map
+	float	lamp;					// gridlight_t's
 	double	began;
 	q3skin_t	*skin;				// all of it with this one, or NULL
 	const struct q3bodyskin_s	*skins;	// or each surface with its own
@@ -65,7 +66,7 @@ q3skin_t	*R_Quake3Skin (const char *name, qboolean flat);
 qboolean	R_Quake3HasShader (const char *name);		// whether a script has it
 qboolean	R_Quake3SkinCovers (const q3skin_t *skin);
 void		R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, const unsigned *indexes, int numindexes,
-				const q3look_t *look, const byte *entity, double began);
+				const q3look_t *look, const byte *entity, double began, const q3paint_t *lit);	// lit: what its corners are, NULL if they aren't
 
 // gl_q3model.c
 q3md3_t		*R_Q3Md3 (const char *name);		// NULL if it can't be had

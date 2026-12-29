@@ -1398,14 +1398,54 @@ A mesh as it is now, its corners' light in their colors.  look says where from
 in the mesh's own space; entity is what its shader's rgbGen entity asks for;
 began when its shader's time starts.
 */
+
+// The shadows of the map's lamps and sun, on what's just been drawn of a mesh
+static void ShadeMesh (const q3paint_t *lit, int num, int numindexes, GLint depthfunc)
+{
+	vec3_t	mins, maxs, mid, half;
+	int		i, k, mask;
+
+	VectorCopy (bent[0].xyz, mins);
+	VectorCopy (mins, maxs);
+	for (i=1 ; i<num ; i++)
+		for (k=0 ; k<3 ; k++)
+		{
+			mins[k] = min (mins[k], bent[i].xyz[k]);
+			maxs[k] = max (maxs[k], bent[i].xyz[k]);
+		}
+	for (k=0 ; k<3 ; k++)
+	{
+		mid[k] = (mins[k] + maxs[k]) / 2;
+		half[k] = (maxs[k] - mins[k]) / 2;
+	}
+	mask = R_ShadowLampMask (mid, Length (half));
+	if (!mask)
+		return;
+	glDepthFunc (depthfunc);
+	if (!GLSL_BeginLamps (1 / lit->lamp))
+		return;
+	GL_Bind (whitetexture);
+	GLSL_LampModel (lit->ambient);
+	GLSL_LampSurface (mask, false);
+	glVertexPointer (3, GL_FLOAT, sizeof(*bent), bent->xyz);
+	glNormalPointer (GL_FLOAT, sizeof(*bent), bent->normal);
+	glTexCoordPointer (2, GL_FLOAT, sizeof(*bent), bent->st);
+	glColorPointer (4, GL_UNSIGNED_BYTE, sizeof(*bent), bent->color);
+	glEnableClientState (GL_COLOR_ARRAY);
+	glEnableClientState (GL_NORMAL_ARRAY);
+	glDrawElements (GL_TRIANGLES, numindexes, GL_UNSIGNED_INT, liveindexes);
+	glDisableClientState (GL_NORMAL_ARRAY);
+	GLSL_EndLamps ();
+}
+
 void R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, const unsigned *indexes, int numindexes,
-	const q3look_t *look, const byte *entity, double began)
+	const q3look_t *look, const byte *entity, double began, const q3paint_t *lit)
 {
 	const q3shader_t	*s = &skin->shader;
 	const q3stage_t		*g;
 	GLint		depthfunc;
 	GLuint		texture;
-	int			i, vertroom, bentroom;
+	int			i, last = -1, vertroom, bentroom;
 	qboolean	turned = skin->flat;
 
 	if (num <= 0 || numindexes <= 0 || s->nodraw)
@@ -1440,6 +1480,13 @@ void R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, con
 		glEnable (GL_POLYGON_OFFSET_FILL);
 		glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
 	}
+	// after the last that takes the light, before any that glow over it
+	if (lit && lit->lamp > 0 && !turned && R_Quake3SkinCovers (skin))
+		for (i=0, g=s->stages ; i<s->numstages ; i++, g++)
+			if (g->alphatest != Q3ALPHA_ANY)
+				break;
+			else if (g->rgbgen == Q3RGB_LIGHTING || g->rgbgen == Q3RGB_VERTEX)
+				last = i;
 	for (i=0, g=s->stages ; i<s->numstages ; i++, g++)
 	{
 		texture = StagePicture (g, &skin->draw.stages[i], -1);
@@ -1455,6 +1502,8 @@ void R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, con
 		glColorPointer (4, GL_UNSIGNED_BYTE, sizeof(*live), live->color);
 		glEnableClientState (GL_COLOR_ARRAY);
 		glDrawElements (GL_TRIANGLES, numindexes, GL_UNSIGNED_INT, liveindexes);
+		if (i == last)
+			ShadeMesh (lit, num, numindexes, depthfunc);
 	}
 	if (s->offset)
 		glDisable (GL_POLYGON_OFFSET_FILL);

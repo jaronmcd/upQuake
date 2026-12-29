@@ -550,14 +550,17 @@ Ragdolls and living rigs can proceed in parallel.
    worked out as the map's compiler did it, and only what something moving
    blocks is taken off, so nothing gets brighter
    ([lamp checks](../WinQuake/tests/lamp_smoke.py)).
+   Those shadows fall on players, monsters and items too, whichever game they
+   come from, and a model can shade itself. Only the light a model gets from
+   one side is taken off. What reaches it from all round stays. The gun in
+   hand isn't shaded, and neither are spent shells and other litter.
    Flashes, rockets and explosions
    [bounce off the walls](../WinQuake/gl_bounce.c) on Q2 and Q3 maps as on
    Q1's, in the walls' own colors, onto the map and the models in it. What
    each place there can see is
    [worked out in the background](../WinQuake/gl_bouncemap.c) after the map
    loads.
-   Still to do on Q2 and Q3 maps: lamp and sun shadows falling on models, not
-   only on the map. Q3's items and players
+   Still to do on Q2 and Q3 maps: Q3's items and players
    without rigs don't cast yet. Four flashes and up to eight lamps at a time
    have shadows. On Q2 maps those four flashes look somewhat brighter than
    lights without, and one inside a lamp's shadow is dimmed along with it.
