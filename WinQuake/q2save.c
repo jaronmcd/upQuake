@@ -36,6 +36,7 @@ doesn't know is found out while there's still a game to go on with.
 #include "q2game.h"
 #include "q2save.h"
 #include "q2gamelocal.h"
+#include "q2quake.h"
 
 #define	SAVE_VERSION	1
 
@@ -95,7 +96,8 @@ static const savefield_t	clientfields2[] = {
 	F('i',1,pers.savedFlags), F('X',1,pers.selected_item), F('N',MAX_ITEMS,pers.inventory), F('i',1,pers.max_bullets), F('i',1,pers.max_shells),
 	F('i',1,pers.max_rockets), F('i',1,pers.max_grenades), F('i',1,pers.max_cells), F('i',1,pers.max_slugs), F('I',1,pers.weapon),
 	F('I',1,pers.lastweapon), F('i',1,pers.power_cubes), F('i',1,pers.score), F('i',1,pers.game_helpchanged), F('i',1,pers.helpchanged),
-	F('i',1,pers.spectator), F('i',1,resp.enterframe), F('i',1,resp.score), F('f',3,resp.cmd_angles), F('i',1,resp.spectator),
+	F('i',1,pers.spectator), F('i',1,pers.q3weapons),
+	F('i',1,pers.q3weapon), F('i',1,pers.q3holdable), F('i',NUM_Q3WEAPONS,pers.q3ammo), F('i',1,resp.enterframe), F('i',1,resp.score), F('f',3,resp.cmd_angles), F('i',1,resp.spectator),
 	PMOVE(old_pmove), F('i',1,showscores), F('i',1,showinventory), F('i',1,showhelp), F('i',1,showhelpicon), F('X',1,ammo_index),
 	F('i',1,buttons), F('i',1,oldbuttons), F('i',1,latched_buttons), F('i',1,weapon_thunk), F('I',1,newweapon), F('i',1,damage_armor),
 	F('i',1,damage_parmor), F('i',1,damage_blood), F('i',1,damage_knockback), F('f',3,damage_from), F('f',1,killer_yaw), F('i',1,weaponstate),
@@ -105,6 +107,12 @@ static const savefield_t	clientfields2[] = {
 	F('i',1,machinegun_shots), F('i',1,anim_end), F('i',1,anim_priority), F('i',1,anim_duck), F('i',1,anim_run), F('f',1,quad_framenum),
 	F('f',1,invincible_framenum), F('f',1,breather_framenum), F('f',1,enviro_framenum), F('i',1,grenade_blew_up), F('f',1,grenade_time),
 	F('i',1,silencer_shots), F('2',1,weapon_sound), F('f',1,pickup_msg_time), F('f',1,respawn_time), F('f',1,quake_attack), F('f',1,quake_hum),
+	F('i',1,quake3.s.time), F('i',1,quake3.s.bobcycle), F('i',1,quake3.s.flags), F('i',1,quake3.s.flagtime), F('i',1,quake3.s.weapontime),
+	F('i',1,quake3.s.ground), F('i',1,quake3.s.legstimer), F('i',1,quake3.s.legsanim), F('i',1,quake3.s.torsotimer), F('i',1,quake3.s.torsoanim),
+	F('i',1,quake3.s.movementdir), F('i',1,quake3.s.eflags), F('i',1,quake3.s.eventsequence), F('i',2,quake3.s.events),
+	F('i',2,quake3.s.eventparms), F('i',1,quake3.s.weapon), F('i',1,quake3.s.weaponstate), F('i',1,quake3.s.viewheight),
+	F('i',1,quake3.s.holdable), F('i',1,quake3.s.weapons), F('i',16,quake3.s.powerups), F('i',16,quake3.s.ammo), F('i',1,quake3.want),
+	F('i',1,quake3.second), F('i',1,quake3.use), F('i',1,quake3.railhits),
 	{0}
 };
 #undef THING
@@ -554,6 +562,7 @@ static qboolean ReadGameText (const char *text)
 
 	if (!Begin (text, "quake2game"))
 		return false;
+	memset (&aclient, 0, sizeof(aclient));
 	if (!Line () || strcmp (word, "skill") || !Number (0, 3, &n))
 		return Wrong ("it has no skill");
 	if (apply)
@@ -566,6 +575,8 @@ static qboolean ReadGameText (const char *text)
 			return Wrong ("%s was to be here", parts[i]);
 		else if ((i == 0 && !ReadThing (gamefields, apply ? &game : &agame)) || (i == 1 && !ReadThing (clientfields2, apply ? &game.clients[0] : &aclient)))
 			return false;
+	if (!apply && Quake3_Wrong (&aclient))
+		return Wrong ("%s", Quake3_Wrong (&aclient));
 	return true;
 }
 

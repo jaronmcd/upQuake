@@ -1597,6 +1597,8 @@ void ClientThink (edict_t *ent, usercmd_t *ucmd)
 		client->resp.cmd_angles[1] = SHORT2ANGLE(ucmd->angles[1]);
 		client->resp.cmd_angles[2] = SHORT2ANGLE(ucmd->angles[2]);
 
+	} else if (quake3_player && Quake3_Think (ent, ucmd)) {
+		;	// they've moved, and fired
 	} else {
 
 		// set up for pmove

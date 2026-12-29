@@ -129,16 +129,6 @@ typedef struct
 
 const q2pair_t	*Gameplay_Pair (const char *classname, int spawnflags);	// NULL: it stays Quake's
 
-// a thing on another game's map, and which of Quake III's it is to a player of that
-typedef struct
-{
-	const char		*thing;			// Quake's classname, or Quake II's
-	int				mask, flags;
-	const char		*quake3;
-	int				count;			// 0: as many as id's has
-	struct {q3weapon_t weapon; int count;} also[2];	// and ammo for these
-} q3pair_t;
-
 const q3pair_t	*Gameplay_Pair3 (const char *classname, int spawnflags);
 
 /*
@@ -266,7 +256,7 @@ void	CL_Q3NewMap (void);
 void	CL_Q3DrawHud (void);
 void	CL_Q3View (entity_t *gun);
 qboolean	CL_Q3TempEntity (int type);
-void	CL_Q3Trail (entity_t *ent, vec3_t from);	// what one of its missiles leaves behind it
+void	CL_Q3Trail (entity_t *ent, int key, vec3_t from);	// what one of its missiles leaves behind it
 void	CL_Q3DrawEffects (void);
 void	CL_Q3DrawGun (entity_t *gun);
 #else

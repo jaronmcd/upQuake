@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // g_combat.c
 
 #include "g_local.h"
+#include "../../../q2quake.h"
 
 /*
 ============
@@ -410,6 +411,13 @@ void T_Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t dir,
 	}
 
 	client = targ->client;
+
+	if (client && quake3_player)
+	{
+		damage = Quake3_Hurt (targ, damage, knockback, dflags, mod);
+		if (!damage)
+			return;
+	}
 
 	if (dflags & DAMAGE_BULLET)
 		te_sparks = TE_BULLET_SPARKS;

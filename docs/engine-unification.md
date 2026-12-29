@@ -412,9 +412,18 @@ change of game begins a level with that game's loadout. A server announces its
 gameplay, and refuses a client without the files.
 [The console guide](console.md#quake-iiis-gameplay) lists the limits.
 
-**Left:** Q3 gameplay in either campaign, which `glquake` refuses with a reason
-until the weapons are balanced against monsters and each level's route is
-tested. Q2 gameplay in the mission packs. Bots that play the chosen game.
+**Fifth part done:** Q3 gameplay in both campaigns. In Q1's, QuakeC keeps the
+level and the monsters. In Q2's, Q2's own game does, with Q3's player in
+[q2quake3.c](../WinQuake/q2quake3.c). Both use the pairing table the arenas do. Each has one
+place to scale damage against monsters, at 1: per second, Q3's weapons do about
+what the ones they replace did. Every level of both has been played a little, saved
+and loaded, and every exit taken but the one to Q1's `end`. Q3's player was
+compared with Q2's in crawl spaces, on ladders and in currents, and a test keeps
+one of each. An automatic player has finished `e1m1`; nobody has played either
+campaign through.
+[The console guide](console.md#quake-iiis-gameplay) lists the limits.
+
+**Left:** Q2 gameplay in the mission packs. Bots that play the chosen game.
 
 It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)
 at revision `372afde`, under GPL version 2 or later:
@@ -432,6 +441,7 @@ at revision `dbe4ddb`, under GPL version 2 or later:
 | --- | --- |
 | [q3player.c](../WinQuake/q3player.c) | Runs `game/bg_pmove.c`, `bg_slidemove.c` and `bg_misc.c`, unchanged |
 | [sv_quake3.c](../WinQuake/sv_quake3.c) | `game/g_weapon.c`, `g_missile.c`, `g_combat.c`, `g_items.c` and `g_active.c` |
+| [q2quake3.c](../WinQuake/q2quake3.c) | The same, for Q2's campaign |
 | [cl_quake3.c](../WinQuake/cl_quake3.c) | `cgame/cg_draw.c`, `cg_view.c`, `cg_weapons.c`, `cg_localents.c` and `cg_playerstate.c` |
 | [gl_q3model.c](../WinQuake/gl_q3model.c) | `renderer/tr_model.c`, `tr_mesh.c`, `cgame/cg_players.c`, `cg_weapons.c` and `cg_ents.c` |
 

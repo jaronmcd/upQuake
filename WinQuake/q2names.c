@@ -141,6 +141,8 @@ extern void NoAmmoWeaponChange ();
 extern void P_DamageFeedback ();
 extern void P_FallingDamage ();
 extern void PutClientInServer ();
+extern void Quake3_MissileThink ();
+extern void Quake3_MissileTouch ();
 extern void Quake_Falling ();
 extern void Quake_GrenadeThink ();
 extern void Quake_GrenadeTouch ();
@@ -1223,6 +1225,8 @@ const q2function_t q2functions[] = {
 	{"P_DamageFeedback", 't', P_DamageFeedback},
 	{"P_FallingDamage", 't', P_FallingDamage},
 	{"PutClientInServer", 't', PutClientInServer},
+	{"Quake3_MissileThink", 't', Quake3_MissileThink},
+	{"Quake3_MissileTouch", 'c', Quake3_MissileTouch},
 	{"Quake_Falling", 't', Quake_Falling},
 	{"Quake_GrenadeThink", 't', Quake_GrenadeThink},
 	{"Quake_GrenadeTouch", 'c', Quake_GrenadeTouch},

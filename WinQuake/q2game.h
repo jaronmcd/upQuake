@@ -37,13 +37,20 @@ from one thread.
 #ifndef Q2GAME_H
 #define Q2GAME_H
 
-#define	Q2GAME_VERSION		2		// goes up with any change below
+#include "q3player.h"
+
+#define	Q2GAME_VERSION		3		// goes up with any change below
 #define	Q2GAME_ENTRY		"Q2Game_Open"
 
 #define	Q2G_MAXENTITIES		1024
 #define	Q2G_STATS			32
 #define	Q2G_ITEMS			256
 #define	Q2G_MODELS			4
+
+// whose player it is
+#define	Q2G_PLAYER_QUAKE2	0
+#define	Q2G_PLAYER_QUAKE	1
+#define	Q2G_PLAYER_QUAKE3	2
 
 // places in the config strings, id's CS_
 #define	Q2G_CS_NAME			0
@@ -64,7 +71,7 @@ typedef struct
 	int		contents, surfaceflags;
 } q2gtrace_t;
 
-// something to see or hear once: an svc_temp_entity, as its parts came.  From Q2G_QUAKE on it's one of Quake's.
+// something to see or hear once: an svc_temp_entity, as its parts came.  From Q2G_QUAKE on it's one of Quake's, or this engine's own with it.
 #define	Q2G_QUAKE			200
 typedef struct
 {
@@ -87,6 +94,17 @@ typedef struct
 	int			areas[2];			// 0 for none
 } q2gentity_t;
 
+// what a player of Quake III's has, for its status bar and its view
+typedef struct
+{
+	int		weapon, weapons, ammo[NUM_Q3WEAPONS];
+	int		legs, torso;			// q3anim_t
+	int		holdable;				// its place in id's items
+	int		pickup, pickups;		// the same of what was picked up last, and how many there've been
+	int		powerups[NUM_Q3POWERUPS];	// seconds left
+	int		hits, firing, land, lands, reward, rewards;
+} q2g3view_t;
+
 typedef struct
 {
 	float	origin[3], velocity[3], mins[3], maxs[3];
@@ -102,13 +120,14 @@ typedef struct
 	short	stats[Q2G_STATS];
 
 	// with Quake's player, what they have as Quake numbers it: its IT_ bits, and shells, nails, rockets and cells
-	int		quake;
+	int		player;					// Q2G_PLAYER_: what's below is for the other two
 	int		items, weapon, ammo[4], armor;
 	int		flashes;				// shots so far
 	int		keys[8];				// pictures of the keys and other things the level's to be got through with
 	float	hurtfrom[3];			// where the last harm came from
 	float	picked;					// changes as something's picked up
 	int		body;					// their body's frame, one of id's
+	q2g3view_t	quake3;
 } q2gview_t;
 
 typedef struct
@@ -147,6 +166,10 @@ typedef struct
 	void	(*Sound) (int ent, const float origin[3], int channel, const char *name, float volume, float attenuation, float delay);
 	void	(*Effect) (const q2geffect_t *effect);
 	void	(*Flash) (int ent, int kind, int monster, const float origin[3], const float angles[3], const float offset[3]);	// id's MZ_, or MZ2_
+
+	// how Quake III's player moves, NULL if that isn't here, and what one of the game's things is to them
+	const q3player_t	*(*Quake3) (void);
+	const q3pair_t	*(*Quake3Pair) (const char *classname, int spawnflags);
 } q2ghost_t;
 
 // what the game does for the engine.  Each returns 0 if it failed.
@@ -156,8 +179,8 @@ typedef struct
 
 	int		(*Start) (void);		// a new game
 	void	(*Stop) (void);			// frees everything
-	// between levels: whether the player's Quake's.  One who takes over from another has only the keys.
-	int		(*Player) (int quake);
+	// between levels: whose the player is, a Q2G_PLAYER_.  One who takes over from another has only the keys.
+	int		(*Player) (int whose);
 	// a level, from the map's own entities, or as WriteLevel had it: left, and so gone on with for a while, or not
 	int		(*Spawn) (const char *map, const char *entities, const char *spawnpoint, const char *was, int left);
 	int		(*Begin) (const char *name);	// the player comes in

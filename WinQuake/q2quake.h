@@ -18,19 +18,33 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 /*
-q2quake.h -- Quake's player in Quake II's own game, what its code asks of it
+q2quake.h -- Quake's player and Quake III's in Quake II's own game, what its code asks of them
 */
 
 #ifndef Q2QUAKE_H
 #define Q2QUAKE_H
 
-extern qboolean	quake_player;			// Quake's, and not Quake II's
+#include "q2game.h"
 
-void	Quake_Choose (qboolean quake);	// between levels: its items' rules, and what's carried if that changes
+extern qboolean	quake_player;			// Quake's, and not Quake II's
+extern qboolean	quake3_player;			// or Quake III's
+
+void	Quake_Choose (int whose);		// a Q2G_PLAYER_, between levels: its items' rules, and what's carried if that changes
 void	Quake_Begins (gclient_t *client);	// what a new one has
 void	Quake_Falling (edict_t *ent);
 char	*Quake_ItemName (gitem_t *item);
 int		Quake_Items (edict_t *ent);		// as Quake numbers them, for its status bar
 int		Quake_GunBit (edict_t *ent);
+
+/*
+q2quake3.c
+*/
+void	Quake3_Rules (void);					// its items' rules, over id's
+void	Quake3_Begins (gclient_t *client);
+qboolean	Quake3_Think (edict_t *ent, usercmd_t *ucmd);	// moves them.  False if they don't as Quake III's would: a ghost, or dead.
+int		Quake3_Hurt (edict_t *ent, int damage, int knockback, int dflags, int mod);	// what's left of it for armor
+qboolean	Quake3_Command (edict_t *ent, int argc, const char *const *argv, const char *args);	// false if it's the game's
+void	Quake3_View (edict_t *ent, q2g3view_t *out);
+const char	*Quake3_Wrong (const gclient_t *client);		// with one that's been saved, or NULL
 
 #endif

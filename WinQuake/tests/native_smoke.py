@@ -55,6 +55,63 @@ def quakes ():
 		+ "echo QLOADED\ngameplay_info\nsave qkept\n")
 
 
+def arenas ():
+	"""And Quake III's, with a rocket in the air in the save"""
+	return ("skill 1\ngameplay quake3\nmap q2:base1\n" + wait (100) + "echo ABEGUN\ngameplay_info\nsave anew\ngive Machinegun\ngive Railgun\n"
+		+ "give Combat Armor\ngive Rocket Launcher\ngive Blue Key\ngive Adrenaline\ngive Quad Damage\nsv_setpos -904 780 -24 0 270\n" + wait (60)
+		+ "+attack\n" + wait (3) + "-attack\nsave arocket\nimpulse 2\n" + wait (60) + "sv_setpos -904 780 -24 0 90\n" + wait (60)
+		+ "+attack\n" + wait (180) + "save afight\n-attack\nimpulse 24\ngive Combat Armor\n" + wait (60) + "sv_setpos -1776 1540 0\n" + wait (115)
+		+ "echo ANEXT\ngameplay_info\nsave anext\ngameplay authentic\nrestart\n" + wait (60) + "echo AAGAIN\ngameplay_info\nsave aagain\n"
+		+ "sv_setpos 840 2292 -40\n" + wait (115) + "echo ABACK\ngameplay_info\nsave aback\nload arocket\n" + wait (60)
+		+ "echo ALOADED\ngameplay_info\nsave akept\n" + wait (400) + "kill\n" + wait (110) + "+attack\n" + wait (20) + "-attack\n" + wait (100)
+		+ "echo ARESTARTED\ngameplay_info\nsave aagain2\n")
+
+
+BROKEN3 = {
+	"gun": (lambda t: re.sub (r"(?m)^quake3.want \d+", "quake3.want 77", t, count=1), "holds a weapon there isn't"),
+	**{f"thing{i}": (lambda t, field=field, n=n: re.sub (rf"(?m)^{field} \d+", f"{field} {n}", t, count=1), "holds a thing there isn't")
+		for i, (field, n) in enumerate ((field, n) for field in ("pers.q3holdable", "quake3.s.holdable") for n in (-4, 1, 200))},	# 1 is armor
+	"doing": (lambda t: re.sub (r"(?m)^(quake3.s.time \d+)", r"\1\nquake3.s.weaponstate 12", re.sub (r"(?m)^quake3.s.weaponstate.*\n", "", t), count=1), "does what there isn't"),
+	"whose": (lambda t: t.replace ("gameplay quake3\n", "gameplay quake4\n", 1), "doesn't know quake4's gameplay"),
+}
+
+
+# Ways through that a level may need: where from, facing, for how many frames, and which way and how far that must take them
+PASSAGES = {
+	"a ladder": ("cool1", (-1936, -240, -1238, -30, 270), "+forward", 220, 2, 360),
+	"a crawl space": ("base1", (-392, -564, -79, 0, 90), "+movedown\n+forward", 210, 1, 200),
+	"a current": ("waste2", (-1812, -868, -162, 0, 0), "", 60, 1, -100),
+	"water that rises": ("city1", (-1632, -160, -303, 0, 0), "", 100, 2, 70),
+}
+
+
+def passages ():
+	text = "skill 0\ngameplay quake3\n"
+	for name, (level, where, keys, frames, _, _) in PASSAGES.items ():
+		text += (f"map q2:{level}\n" + wait (40) + f"god\nnotarget\nsv_setpos {' '.join (map (str, where))}\n" + keys + "\n" + wait (frames)
+			+ f"-forward\n-movedown\necho WENT {name}\ngameplay_info\n")
+	return text
+
+
+def check_passages (output, saves):
+	for name, (level, where, _, _, axis, far) in PASSAGES.items ():
+		part = output.partition (f"WENT {name} ")[2][:300]
+		at = re.search (r"at (-?\d+) (-?\d+) (-?\d+),", part)
+		if not at or f"Quake III's player, in q2:{level}" not in part:
+			return f"nobody was there to go through {name}"
+		went = int (at[axis + 1]) - where[axis]
+		if went / far < 1:
+			return f"{name} took them {went} units, not {far}"
+	return None
+
+
+def arenas_again ():
+	text = "gameplay authentic\nload afight\n" + wait (60)
+	for name in BROKEN3:
+		text += f"echo TRYING {name}\nload {name}\n" + wait (3)
+	return text + "echo ASTILL\ngameplay_info\nsave astill\n"
+
+
 BROKEN = {
 	"function": (lambda t: re.sub (r"(?m)^think \w+", "think no_such_function", t, count=1), "no function called no_such_function"),
 	"move": (lambda t: re.sub (r"(?m)^(monsterinfo.currentmove) \w+", r"\1 no_such_move", t, count=1), "no move called no_such_move"),
@@ -98,13 +155,13 @@ def unsummed (text):
 	return head, text[len (head):]
 
 
-def broken (text, change):
-	"""That save with one thing wrong in its level, the sizes and the sum put right again"""
+def broken (text, change, part="level"):
+	"""That save with one thing wrong in its level, or another part of it, the sizes and the sum put right again"""
 	head, text = unsummed (text)
 	parts = re.split (r"(?m)^((?:game|level|entry|left) \d+(?: \w+)?\n)", text)
 	for i in range (1, len (parts), 2):
 		kind, _, *name = parts[i].split ()
-		if kind == "level":
+		if kind == part:
 			tail = change (parts[i+1])
 			parts[i+1] = tail
 			parts[i] = " ".join ([kind, str (len (tail.encode ("latin-1"))), *name]) + "\n"
@@ -320,11 +377,18 @@ def run (exe, args, packs, commands, second=None):
 		env = dict (os.environ, SDL_AUDIODRIVER="dummy")
 		if not (smoke.WINDOWS or smoke.MACOS):
 			env["SDL_VIDEODRIVER"] = smoke.RENDERERS["glquake"]
-		command = [str (exe), "-basedir", temp, "-quake2dir", str (args.quake2.resolve ()), "-userdir", str (base / "user"),
+		command = [str (exe), "-basedir", temp, "-quake2dir", str (args.quake2.resolve ()),
+			*(["-quake3dir", str (args.quake3.resolve ())] if args.quake3 else []), "-userdir", str (base / "user"),
 			"-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270", "+exec", "smoke.cfg"]
 		head, tail = "debugmode 0\nhost_maxfps 72\n", "echo FINISHED\ntoggleconsole\nquit\n"
 		problem, output = smoke.run_script (command, base, folder, env, head + commands + tail, args.timeout)
-		if second and not problem and (user / "fight.sav").exists ():
+		if second and not problem and (user / "arocket.sav").exists ():
+			text = (user / "arocket.sav").read_bytes ().decode ("latin-1")
+			for name, (change, _) in BROKEN3.items ():
+				(user / f"{name}.sav").write_bytes ((brokenwhole (text, change) if name == "whose" else broken (text, change, "game")).encode ("latin-1"))
+			problem, more = smoke.run_script (command, base, folder, env, head + second + tail, args.timeout)
+			output += "\nSECOND SESSION \n" + more
+		elif second and not problem and (user / "fight.sav").exists ():
 			text = (user / "fight.sav").read_bytes ().decode ("latin-1")
 			kept = {name: (user / f"{name}.sav").read_bytes ().decode ("latin-1") for name in ("fight", "next")}
 			made = {name: broken (text, change) for name, (change, _) in BROKEN.items ()}
@@ -421,6 +485,47 @@ def check_quakes (output, saves):
 	return None
 
 
+def check_arenas (output, saves):
+	blocks = said (output, "ABEGUN", "ANEXT", "AAGAIN", "ABACK", "ALOADED", "ARESTARTED", "SECOND SESSION", "ASTILL")
+	if not blocks or output.count ("FINISHED") < 2:
+		return "the commands didn't all run"
+	for i, level in enumerate (("base1", "base2", "base2", "base1", "base1", "base1", None, "base1")):
+		if level and f"Quake II's own game{' with Quake III\'s player' if i != 3 else ''}, in q2:{level}" not in blocks[i]:
+			return f"the wrong player was in {level}: {blocks[i][:200]}"
+	have = {}
+	for name in ("anew", "arocket", "afight", "anext", "aagain", "aback", "akept", "aagain2", "astill"):
+		if name not in saves:
+			return f"{name} wasn't saved"
+		text = saves[name].partition ("\nentry ")[0]
+		if ("\ngameplay quake3\n" in text) != (name != "aback"):
+			return f"{name} doesn't say who its player is"
+		have[name] = {key: [int (n) for n in values.split ()] for key, values in re.findall (r"(?m)^pers\.q3(\w+)((?: -?\d+)+)$", text)}
+		have[name].update ((item, int (n)) for n, item in re.findall (r'(?m)^pers.inventory (\d+) "(.*)"$', text))
+	if have["anew"]["weapons"] != [0b110] or have["anew"]["ammo"][:3] != [0, -1, 100]:
+		return f"a new game didn't begin with a gauntlet and a machinegun: {have['anew']}"
+	if have["arocket"]["weapons"] != [0b10100110] or have["arocket"]["ammo"][5] != 9 or not have["arocket"].get ("holdable"):
+		return f"Quake III's player doesn't have what they were given: {have['arocket']}"
+	for name in ("arocket", "afight", "anext", "aagain", "akept"):
+		if have[name].get ("Blue Key") != 1 or name != "afight" and not 0 < have[name].get ("Jacket Armor", 0) <= 50:
+			return f"the key or the armor was lost: {name} {have[name]}"
+	if saves["arocket"].count ("Quake3_MissileTouch") != 1:
+		return "no rocket was in the air"
+	if not have["afight"]["ammo"][2] < have["arocket"]["ammo"][2]:
+		return "the machinegun wasn't fired"
+	if have["anext"]["ammo"] != have["aagain"]["ammo"] or have["anext"]["weapons"] != have["aagain"]["weapons"]:
+		return "a restart didn't begin with what was brought"
+	if have["anext"].get ("holdable") or not re.search (r"^killed_monsters [1-9]", saves["anext"].partition ("\nleft ")[2], re.M):
+		return "the machinegun did the soldier no harm, or the medkit wasn't used"
+	if sorted (key for key in have["aback"] if key[0].isupper ()) != ["Blaster", "Blue Key"]:
+		return f"Quake II's player came with Quake III's things: {have['aback']}"
+	if have["akept"]["weapons"] != have["arocket"]["weapons"] or have["aagain2"]["weapons"] != [0b110]:
+		return "a load, or a new life, didn't have the weapons it should"
+	for name, (_, why) in BROKEN3.items ():
+		if why not in output.partition (f"TRYING {name}")[2].partition ("TRYING")[0].partition ("ASTILL")[0]:
+			return f"a bad save wasn't refused for what's wrong with it: {name}"
+	return None
+
+
 def check_tour (maps):
 	def check (output, saves):
 		for name in maps:
@@ -440,6 +545,8 @@ def main ():
 	parser.add_argument ("--maps", action="store_true", help="play a little of every level too")
 	parser.add_argument ("--walk", action="store_true", help="go through every way out of every level too")
 	parser.add_argument ("--quake-player", action="store_true", help="with Quake's player in those levels")
+	parser.add_argument ("--quake3", type=Path, help="Quake III Arena installation, for its player in this campaign")
+	parser.add_argument ("--quake3-player", action="store_true", help="with Quake III's player in those levels")
 	parser.add_argument ("--timeout", type=float, default=90)
 	args = parser.parse_args ()
 	packs = smoke.content (args.data.resolve ())
@@ -448,7 +555,12 @@ def main ():
 	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
 	games = [("the campaign's first levels, and saves", fight (), check_campaign, loads ()),
 		("Quake's player in them", quakes (), check_quakes, None)]
-	first = "gameplay quake\n" if args.quake_player else ""
+	if args.quake3_player and not args.quake3:
+		parser.error ("--quake3-player needs --quake3")
+	if args.quake3:
+		games.append (("Quake III's player in them", arenas (), check_arenas, arenas_again ()))
+		games.append (("the ways its levels need of them", passages (), check_passages, None))
+	first = "gameplay quake3\n" if args.quake3_player else "gameplay quake\n" if args.quake_player else ""
 	if args.maps:
 		games += [(f"levels, part {i + 1}", first + tour (MAPS[i::SESSIONS]), check_tour (MAPS[i::SESSIONS]), None) for i in range (SESSIONS)]
 	if args.walk:

@@ -728,12 +728,12 @@ static void Ears (vec3_t out)
 	out[2] += ent->viewheight;
 }
 
-static void PositionedSound (vec3_t origin, edict_t *ent, int channel, int sound, float volume, float attenuation, float delay)
+static void PlaySound (const vec3_t origin, edict_t *ent, int channel, const char *name, float volume, float attenuation, float delay)
 {
 	vec3_t	at, ears;
 	int		i;
 
-	if (!ent || loading || !playing || sound <= 0 || sound >= MAX_SOUNDS || !strings[CS_SOUNDS+sound][0])
+	if (!ent || loading || !playing || !name[0])
 		return;
 	if (origin)
 		VectorCopy (origin, at);
@@ -748,7 +748,28 @@ static void PositionedSound (vec3_t origin, edict_t *ent, int channel, int sound
 		if (!host->Visible (ears, at, 1))
 			return;
 	}
-	host->Sound (ent - g_edicts, at, channel & 7, strings[CS_SOUNDS+sound], volume, attenuation, delay);
+	host->Sound (ent - g_edicts, at, channel & 7, name, volume, attenuation, delay);
+}
+
+static void PositionedSound (vec3_t origin, edict_t *ent, int channel, int sound, float volume, float attenuation, float delay)
+{
+	if (sound > 0 && sound < MAX_SOUNDS)
+		PlaySound (origin, ent, channel, strings[CS_SOUNDS+sound], volume, attenuation, delay);
+}
+
+void NamedSound (edict_t *ent, int channel, const char *name, float attenuation)
+{
+	PlaySound (NULL, ent, channel, name, 1, attenuation, 0);
+}
+
+const q3player_t *Quake3Player (void)
+{
+	return host->Quake3 ();
+}
+
+const q3pair_t *Quake3Pair (const char *classname)
+{
+	return host->Quake3Pair (classname, 0);
 }
 
 static void Sound (edict_t *ent, int channel, int sound, float volume, float attenuation, float delay)
@@ -971,26 +992,33 @@ static void View (q2gview_t *out)
 	for (i=0 ; i<Q2G_STATS ; i++)
 		out->stats[i] = ps->stats[i];
 	out->body = ent->s.frame;
-	if (quake_player)
+	if (quake_player || quake3_player)
 	{
 		const int	*have = ent->client->pers.inventory;
 
-		out->quake = true;
-		out->items = Quake_Items (ent);
-		out->weapon = Quake_GunBit (ent);
-		out->ammo[0] = have[ITEM_INDEX(FindItem ("Shells"))];
-		out->ammo[1] = have[ITEM_INDEX(FindItem ("Bullets"))];
-		out->ammo[2] = have[ITEM_INDEX(FindItem ("Rockets"))];
-		out->ammo[3] = have[ITEM_INDEX(FindItem ("Cells"))];
+		out->player = quake_player ? Q2G_PLAYER_QUAKE : Q2G_PLAYER_QUAKE3;
 		i = ArmorIndex (ent);
 		out->armor = i ? have[i] : 0;
-		out->flashes = ent->client->quake_flashes;
 		VectorCopy (ent->client->damage_from, out->hurtfrom);
 		out->picked = ent->client->pickup_msg_time;
 		for (i=1, num=0 ; i<game.num_items && num<(int)(sizeof(out->keys)/sizeof(out->keys[0])) ; i++)
 			if (have[i] && itemlist[i].flags & IT_KEY && itemlist[i].icon)
 				out->keys[num++] = ImageIndex (itemlist[i].icon);
 	}
+	if (quake_player)
+	{
+		const int	*have = ent->client->pers.inventory;
+
+		out->items = Quake_Items (ent);
+		out->weapon = Quake_GunBit (ent);
+		out->ammo[0] = have[ITEM_INDEX(FindItem ("Shells"))];
+		out->ammo[1] = have[ITEM_INDEX(FindItem ("Bullets"))];
+		out->ammo[2] = have[ITEM_INDEX(FindItem ("Rockets"))];
+		out->ammo[3] = have[ITEM_INDEX(FindItem ("Cells"))];
+		out->flashes = ent->client->quake_flashes;
+	}
+	else if (quake3_player)
+		Quake3_View (ent, &out->quake3);
 }
 
 static const char *Layout (void)
@@ -1008,6 +1036,8 @@ static int Command (int argc, const char *const *argv, const char *args)
 	ENTER;
 	if (!playing)
 		return 1;
+	if (quake3_player && Quake3_Command (EDICT_NUM (PLAYER), argc, argv, args))
+		return 1;
 	cmd_argc = argc;
 	cmd_argv = argv;
 	cmd_args = args;
@@ -1016,10 +1046,10 @@ static int Command (int argc, const char *const *argv, const char *args)
 	return 1;
 }
 
-static int Player (int quake)
+static int Player (int whose)
 {
 	ENTER;
-	Quake_Choose (quake != 0);
+	Quake_Choose (whose);
 	return 1;
 }
 

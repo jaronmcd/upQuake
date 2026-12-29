@@ -48,7 +48,9 @@ terms, and what they do to anyone goes through its T_Damage.
 /*
 What a shot of theirs does to one of Quake's, against what it does in its own
 game.  Everyone has a hundred health in both, and Quake's rocket launcher does
-as much as Quake III's, so it's the same.
+as much as Quake III's, so it's the same.  So it is against its monsters: in a
+second a machinegun does 70 to the nailgun's 90, a shotgun 110 to 80, a plasma
+gun 200 to 180 and a lightning gun 160 to 300.
 */
 #define	AGAINST_QUAKES	1.0f
 
@@ -976,7 +978,7 @@ static void TakeBackpack (edict_t *pack, edict_t *ent, player_t *p)
 			p->want = w;
 		}
 	AddAmmo (p, Q3W_SHOTGUN, pack->v.ammo_shells / 4);
-	AddAmmo (p, Q3W_MACHINEGUN, pack->v.ammo_nails);
+	AddAmmo (p, Q3W_MACHINEGUN, pack->v.ammo_nails + pack->v.ammo_shells * 2);
 	AddAmmo (p, Q3W_PLASMAGUN, pack->v.ammo_nails / 2);
 	AddAmmo (p, Q3W_ROCKETLAUNCHER, pack->v.ammo_rockets);
 	AddAmmo (p, Q3W_GRENADELAUNCHER, pack->v.ammo_rockets);
@@ -1182,6 +1184,7 @@ void SV_Q3BodyQueued (edict_t *ent, edict_t *body)
 }
 
 static void ApplySave (edict_t *ent, player_t *p);
+static cformat_t WorldKind (void);
 
 static void BeginLife (edict_t *ent, player_t *p)
 {
@@ -1201,12 +1204,16 @@ static void BeginLife (edict_t *ent, player_t *p)
 	p->carry = carry;
 	p->alive = true;
 	p->s.ammo[Q3W_GAUNTLET] = -1;
+	if (WorldKind () == COLLIDE_QUAKE && svs.serverflags && !strcmp (sv.name, "start"))
+		kept = false;		// QuakeC takes it all away for the next episode
 	if (kept && !deathmatch.value)
 	{
 		p->s.weapons = carry.weapons;
 		p->s.weapon = carry.weapon;
 		p->s.holdable = carry.holdable;
 		memcpy (p->s.ammo, carry.ammo, sizeof(p->s.ammo));
+		if (p->s.ammo[Q3W_MACHINEGUN] < 100)
+			p->s.ammo[Q3W_MACHINEGUN] = 100;	// as QuakeC sees to it that no level's begun without shells
 	}
 	else
 	{
@@ -1552,7 +1559,12 @@ static void Move (edict_t *ent, player_t *p, client_t *cl, qboolean attack, qboo
 	VectorCopy (p->s.velocity, ent->v.velocity);
 	VectorCopy (move.mins, ent->v.mins);
 	VectorCopy (move.maxs, ent->v.maxs);
-	VectorSubtract (move.maxs, move.mins, ent->v.size);
+	for (i=0 ; i<2 && WorldKind () == COLLIDE_QUAKE ; i++)
+	{	// as MoveTrace has them: one of another size is put beside the box its levels are hollowed for
+		ent->v.mins[i] = -16;
+		ent->v.maxs[i] = 16;
+	}
+	VectorSubtract (ent->v.maxs, ent->v.mins, ent->v.size);
 	ent->v.waterlevel = move.waterlevel;
 	ent->v.watertype = !move.waterlevel ? CONTENTS_EMPTY : move.watertype & Q3C_LAVA ? CONTENTS_LAVA
 		: move.watertype & Q3C_SLIME ? CONTENTS_SLIME : CONTENTS_WATER;
@@ -2055,6 +2067,14 @@ void SV_Q3WriteSave (FILE *f)
 			fprintf (f, "powerup %i %i\n", i, p->s.powerups[i]);
 	if (Quake3_Item (p->s.holdable))
 		fprintf (f, "holdable %s\n", Quake3_Item (p->s.holdable)->classname);
+	if (p->kept)
+	{	// what a restart of the level begins with
+		fprintf (f, "carry %i %i %s", p->carry.weapons, p->carry.weapon,
+			Quake3_Item (p->carry.holdable) ? Quake3_Item (p->carry.holdable)->classname : "-");
+		for (i=1 ; i<NUM_Q3WEAPONS ; i++)
+			fprintf (f, " %i", p->carry.ammo[i]);
+		fprintf (f, "\n");
+	}
 	for (i=1 ; i<MAX_MODELS && sv.model_precache[i] ; i++)
 		fprintf (f, "model %i %s\n", i, sv.model_precache[i]);
 	for (i=svs.maxclients+1 ; i<sv.num_edicts ; i++)
@@ -2111,6 +2131,22 @@ static qboolean ReadLine (const char *line, int *seen)
 			return false;
 		loaded->p.s.holdable = Quake3_ItemNamed (name);
 		return Quake3_Item (loaded->p.s.holdable) && Quake3_Item (loaded->p.s.holdable)->kind == Q3I_HOLDABLE;
+	}
+	if (!strcmp (word, "carry"))
+	{
+		int		*ammo = loaded->p.carry.ammo;
+
+		if (sscanf (line, "%*s %i %i %63s %i %i %i %i %i %i %i %i %i", &loaded->p.carry.weapons, &loaded->p.carry.weapon, name,
+			&ammo[1], &ammo[2], &ammo[3], &ammo[4], &ammo[5], &ammo[6], &ammo[7], &ammo[8], &ammo[9]) != NUM_Q3WEAPONS + 2)
+			return false;
+		loaded->p.carry.holdable = strcmp (name, "-") ? Quake3_ItemNamed (name) : 0;
+		if (strcmp (name, "-") && (!Quake3_Item (loaded->p.carry.holdable) || Quake3_Item (loaded->p.carry.holdable)->kind != Q3I_HOLDABLE))
+			return false;
+		for (i=1 ; i<NUM_Q3WEAPONS ; i++)
+			if (ammo[i] < -1 || ammo[i] > 999)
+				return false;
+		return loaded->p.carry.weapon > 0 && loaded->p.carry.weapon < NUM_Q3WEAPONS
+			&& loaded->p.carry.weapons & 1<<loaded->p.carry.weapon;
 	}
 	if (sscanf (line, "%*s %i", &num) != 1 || num < 1)
 		return false;
@@ -2201,6 +2237,8 @@ qboolean SV_Q3ReadSave (FILE *f, char *why, int size)
 		{
 			if (seen != NUM_FIELDS || (loaded->p.alive && !Whole (&loaded->p)))
 				break;
+			if (!loaded->p.carry.weapon)
+				loaded->p.kept = false;
 			return true;		// one saved before they'd begun begins anew
 		}
 		if (!ReadLine (line, &seen))

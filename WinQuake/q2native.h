@@ -74,7 +74,9 @@ typedef struct
 
 extern qboolean	q2n_active;					// a level of it's being played
 extern qboolean	q2n_quake;					// and by Quake's player, with their weapons, movement and status bar
+extern qboolean	q2n_quake3;					// or by Quake III's
 qboolean	Q2N_HaveQuake (void);				// says so if not
+qboolean	Q2N_Intermission (void);
 qboolean	Q2N_View (q2nview_t *out);		// false till the player's in
 int		Q2N_Entities (const q2nentity_t **out, float *blend);
 const q2game_t	*Q2N_Game (void);
@@ -103,7 +105,14 @@ const q2qlook_t	*CL_Q2QLook (const char *model);	// NULL if it's as Quake II has
 const char	*CL_Q2QModel (int n);				// all of Quake's in turn, then NULL
 const char	*CL_Q2QSound (const char *name);		// "" for none.  One of the player's own.
 int		CL_Q2QBody (int frame);						// Quake's for one of Quake II's
-void	CL_Q2QDrawHud (void);
+void	CL_Q2QDrawHud (int bottom, int right);	// with Quake III's too: what's over its own, and where the keys end
+
+/*
+cl_q2quake3.c: the same with Quake III's player
+*/
+const char	*CL_Q2Q3Look (const char *model);	// the name of what's to be seen for it, or NULL
+const char	*CL_Q2Q3Model (int n);
+const char	*CL_Q2Q3Sound (const char *name);
 
 /*
 cl_q2film.c.  While one shows, the server, the client and their time stand still.
@@ -124,7 +133,7 @@ void	CL_FilmDraw (void);
 #define	CL_FilmFrame()
 #define	q2n_active			false
 #define	q2n_quake			false
-#define	CL_Q2QDrawHud()
+#define	q2n_quake3			false
 #define	Q2N_Wanted()		false
 #define	Q2N_MapEntities()	NULL
 #define	Q2N_Spawn()

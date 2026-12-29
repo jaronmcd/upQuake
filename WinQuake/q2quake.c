@@ -37,7 +37,7 @@ got from, so a save, a trigger or a key bound to "use" knows it by that name.
 #include "q2gamelocal.h"
 #include "q2quake.h"
 
-qboolean	quake_player;
+qboolean	quake_player, quake3_player;
 
 extern gitem_armor_t	jacketarmor_info, combatarmor_info, bodyarmor_info;
 extern int	jacket_armor_index, combat_armor_index, body_armor_index;
@@ -721,6 +721,8 @@ static void Rules (void)
 	jacketarmor_info = idarmor[0];
 	combatarmor_info = idarmor[1];
 	bodyarmor_info = idarmor[2];
+	if (quake3_player)
+		Quake3_Rules ();
 	if (!quake_player)
 		return;
 
@@ -767,6 +769,8 @@ static void Rules (void)
 
 void Quake_Begins (gclient_t *client)
 {
+	if (quake3_player)
+		Quake3_Begins (client);
 	if (!quake_player)
 		return;
 	client->pers.max_shells = 100;
@@ -784,15 +788,18 @@ void Quake_Begins (gclient_t *client)
 Another player's weapons are no use to the one who comes next: they begin as
 new, with the keys they'd found, for the levels need those.
 */
-void Quake_Choose (qboolean quake)
+void Quake_Choose (int whose)
 {
+	static int			now;
 	gclient_t			*client = game.clients;
 	client_persistant_t	was;
 	int		i;
 
-	if (quake == quake_player && numids)
+	if (whose == now && numids)
 		return;
-	quake_player = quake;
+	now = whose;
+	quake_player = whose == Q2G_PLAYER_QUAKE;
+	quake3_player = whose == Q2G_PLAYER_QUAKE3;
 	Rules ();
 	if (!client || !client->pers.weapon)
 		return;						// there's nobody yet

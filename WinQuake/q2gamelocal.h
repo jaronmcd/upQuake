@@ -32,6 +32,9 @@ extern char		statusbar[4096];
 extern byte		portals[MAX_PORTALS];
 
 void	Fail (char *fmt, ...);			// doesn't return
+void	NamedSound (edict_t *ent, int channel, const char *name, float attenuation);	// without a number, of which there are few
+const q3player_t	*Quake3Player (void);
+const q3pair_t		*Quake3Pair (const char *classname);
 
 const char	*Save_WriteGame (void);			// good till the next
 const char	*Save_WriteLevel (qboolean player);

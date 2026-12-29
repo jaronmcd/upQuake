@@ -27,6 +27,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define	GAME_INCLUDE
 #include "game.h"
 
+#include "../../../q3player.h"
+
 // the "gameversion" client command will print this plus compile date
 #define	GAMEVERSION	"baseq2"
 
@@ -862,6 +864,10 @@ typedef struct
 	int			helpchanged;
 
 	qboolean	spectator;			// client is a spectator
+
+	// Quake III's player (q2quake3.c)
+	int			q3weapons, q3weapon, q3holdable;
+	int			q3ammo[NUM_Q3WEAPONS];
 } client_persistant_t;
 
 // client data that stays across deathmatch respawns
@@ -964,6 +970,18 @@ struct gclient_s
 	float		quake_attack;		// when the next shot may be
 	float		quake_hum;			// and the next of the lightning's sound
 	int			quake_flashes;		// shots, for the engine to light
+
+	// Quake III's player (q2quake3.c)
+	struct
+	{
+		q3pstate_t	s;
+		int			want;			// the weapon asked for
+		int			second;			// of the last second, what's gone
+		qboolean	use;			// what's held is to be used
+		qboolean	firing;
+		int			railhits;
+		int			hits, land, lands, pickup, pickups, reward, rewards;	// for the engine to show
+	} quake3;
 };
 
 

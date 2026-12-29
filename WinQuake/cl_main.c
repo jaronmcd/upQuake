@@ -728,7 +728,7 @@ void CL_RelinkEntities (void)
 		if (ent->model->type == mod_sprite && Q2_NAME (ent->model->name))
 			CL_Q2BfgTrail (ent);
 		if (ent->model->type == mod_quake3)
-			CL_Q3Trail (ent, oldorg);
+			CL_Q3Trail (ent, i, oldorg);
 		// a gib or a head splashes where it bounces, and pools where it rests
 		if (ent->model->flags & (EF_GIB | EF_ZOMGIB))
 			R_MarkGib (i, ent);

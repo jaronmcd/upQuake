@@ -34,7 +34,7 @@ extern cvar_t	crosshair;
 
 qboolean CL_Q3Active (void)
 {
-	return cls.state == ca_connected && !q2n_active && cl.stats[STAT_Q3MODE] && !cl.stats[STAT_SPECTATE];
+	return cls.state == ca_connected && (!q2n_active || q2n_quake3) && cl.stats[STAT_Q3MODE] && !cl.stats[STAT_SPECTATE];
 }
 
 // What happened when, on this side
@@ -398,7 +398,10 @@ void CL_Q3DrawHud (void)
 	Powerups ();
 	glColor4f (1, 1, 1, 1);
 	// what the level's own game has them carry, which id's has no place for: over the health
-	Sbar_DrawCarried ((int)vid.width / 2 - 41, vid.height - 48 * scale - 22, cl.items & ~IT_INVISIBILITY);
+	if (q2n_active)
+		CL_Q2QDrawHud (vid.height - 128 * scale, vid.width / 2 + 60);
+	else
+		Sbar_DrawCarried ((int)vid.width / 2 - 41, vid.height - 48 * scale - 22, cl.items & ~IT_INVISIBILITY);
 }
 
 /*
@@ -674,7 +677,7 @@ qboolean CL_Q3TempEntity (int type)
 /*
 Smoke for each twentieth of a second of a rocket's or a grenade's way, and a rocket's light
 */
-void CL_Q3Trail (entity_t *ent, vec3_t from)
+void CL_Q3Trail (entity_t *ent, int key, vec3_t from)
 {
 	const char	*name = ent->model->name;
 	int			weapon, i, num, step, last;
@@ -689,7 +692,7 @@ void CL_Q3Trail (entity_t *ent, vec3_t from)
 	weapon = atoi (name + strlen (Q3_MISSILES));
 	if (weapon == Q3W_ROCKETLAUNCHER)
 	{
-		dl = CL_AllocDlight (ent - cl_entities);
+		dl = CL_AllocDlight (key);
 		VectorCopy (ent->origin, dl->origin);
 		dl->radius = 200;
 		dl->die = cl.time + 0.01;

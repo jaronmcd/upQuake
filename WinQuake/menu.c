@@ -625,8 +625,6 @@ void M_SinglePlayer_Draw (void)
 		lacks = Gameplay_Lacks (gameplay.string);
 		if (lacks)
 			M_Print (48, PACKS_Y + GAMEPLAY_ROW*10 + 12, va ("Needs %s", lacks));
-		else if (!Q_strcasecmp (gameplay.string, "quake3"))
-			M_Print (48, PACKS_Y + GAMEPLAY_ROW*10 + 12, "Arenas only, not campaigns yet");
 	}
 
 	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)

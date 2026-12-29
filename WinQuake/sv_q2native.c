@@ -45,7 +45,7 @@ level changes it asks for.  cl_q2native.c shows it all.
 #define	MAX_PORTALS		1024
 #define	MAX_VISITED		32				// levels in a unit
 
-qboolean		q2n_active, q2n_quake;
+qboolean		q2n_active, q2n_quake, q2n_quake3;
 
 static const q2game_t	*game;
 static qboolean		started;			// the library has a game going
@@ -72,7 +72,8 @@ static char			*entry;
 static struct {char map[MAX_QPATH], *text;}	visited[MAX_VISITED];
 static int			numvisited;
 static char			*loading, *carrying;	// a save's level to begin in, and its game
-static qboolean		loadingquake;		// and whether its player's Quake's
+static int			loadingplayer;		// and whose its player is
+static int			told[NUM_Q3STATS];	// what the client has been told of Quake III's player
 
 /*
 ==============================================================================
@@ -147,7 +148,7 @@ static void HostCommand (const char *text)
 
 	if (!strncmp (text, "menu_loadgame", 13))
 	{
-		Cbuf_AddText ("restart\n");
+		Cbuf_InsertText ("restart\n");		// ahead of whatever a script has left to do
 		return;
 	}
 	if (sscanf (text, "gamemap \"%255[^\"]\"", arg) != 1)
@@ -449,7 +450,7 @@ One of Quake's own goes to the client the way Quake's server sends them.
 */
 static void HostEffect (const q2geffect_t *e)
 {
-	int		i, k;
+	int		i, k, type = e->type - Q2G_QUAKE;
 
 	if (e->type < Q2G_QUAKE)
 	{
@@ -459,19 +460,29 @@ static void HostEffect (const q2geffect_t *e)
 	if (sv.datagram.cursize > MAX_DATAGRAM - 64)
 		return;
 	MSG_WriteByte (&sv.datagram, svc_temp_entity);
-	MSG_WriteByte (&sv.datagram, e->type - Q2G_QUAKE);
-	if (e->numnum)
+	MSG_WriteByte (&sv.datagram, type);
+	if (type == TE_Q3IMPACT)
+	{
+		MSG_WriteByte (&sv.datagram, e->num[0]);
+		MSG_WriteByte (&sv.datagram, e->num[1]);
+	}
+	else if (e->numnum)
 		MSG_WriteShort (&sv.datagram, e->num[0]);
+	if (type == TE_Q3FIRE)
+		MSG_WriteByte (&sv.datagram, e->num[1]);
 	for (i=0 ; i<e->numpos ; i++)
 		for (k=0 ; k<3 ; k++)
 			MSG_WriteCoord (&sv.datagram, e->pos[i][k], sv.protocolflags);
+	for (k=0 ; k<3 && type == TE_Q3IMPACT ; k++)
+		MSG_WriteChar (&sv.datagram, (int)(e->dir[k] * 127));
 }
 
 static const q2ghost_t	host = {
 	Q2GAME_VERSION, sizeof(q2ghost_t),
 	HostPrint, HostCenterPrint, HostCommand, HostCvar, HostSetCvar,
 	HostNumModels, HostModelBounds, HostTrace, HostContents, HostVisible, HostBoxAreas, HostAreasConnected, HostSetPortal,
-	HostConfigString, CL_Q2NSound, HostEffect, CL_Q2NFlash
+	HostConfigString, CL_Q2NSound, HostEffect, CL_Q2NFlash,
+	Quake3_Rules, Gameplay_Pair3
 };
 
 // Only the one that came with this program, from beside it
@@ -609,24 +620,28 @@ qboolean Q2N_Wanted (void)
 	q2n_active = Load ();
 	// whose player it is stays the same till the next level, and is what it was in a saved game
 	if (come == COME_SAVED)
-		q2n_quake = loadingquake;
+	{
+		q2n_quake = loadingplayer == Q2G_PLAYER_QUAKE;
+		q2n_quake3 = loadingplayer == Q2G_PLAYER_QUAKE3;
+	}
 	else if (come != COME_AGAIN || !started)
 	{
 		q2n_quake = !Q_strcasecmp (gameplay.string, "quake") && Q2N_HaveQuake ();
-		if (q2n_active && !Q_strcasecmp (gameplay.string, "quake3"))
-			Con_Printf ("Quake III's gameplay is for arenas: against monsters it isn't ready. Playing Quake II's.\n");
+		q2n_quake3 = q2n_active && !Q_strcasecmp (gameplay.string, "quake3") && Q2N_HaveQuake () && Gameplay_HaveQuake3 ();
+		if (q2n_active && !Q_strcasecmp (gameplay.string, "quake3") && !q2n_quake3)
+			Con_Printf ("Playing Quake II's.\n");
 	}
 	if (!q2n_active)
-		q2n_quake = false;
+		q2n_quake = q2n_quake3 = false;
 	return q2n_active;
 }
 
-// Its player's own files.  Any of Quake's games has them.
+// Its player's own files, which this program's Quake III player needs too.  Any of Quake's games has them.
 qboolean Q2N_HaveQuake (void)
 {
 	if (!com_quake2alone)
 		return true;
-	Con_Printf ("Quake's gameplay needs Quake's own files beside Quake II's\n");
+	Con_Printf ("%s gameplay needs Quake's own files beside Quake II's\n", Q_strcasecmp (gameplay.string, "quake3") ? "Quake's" : "Quake III's");
 	return false;
 }
 
@@ -636,8 +651,8 @@ char *Q2N_MapEntities (void)
 	const char	*name;
 	int			i, k;
 
-	// Quake's models are made ready to draw as a level's begun, if it's named them
-	for (i=0 ; q2n_quake && (name = CL_Q2QModel (i)) != NULL ; i++)
+	// Quake's models, or Quake III's, are made ready to draw as a level's begun, if it's named them
+	for (i=0 ; (name = q2n_quake ? CL_Q2QModel (i) : q2n_quake3 ? CL_Q2Q3Model (i) : NULL) != NULL ; i++)
 	{
 		for (k=1 ; k<MAX_MODELS-1 && sv.model_precache[k] && strcmp (sv.model_precache[k], name) ; k++)
 			;
@@ -702,7 +717,7 @@ void Q2N_Stop (void)
 {
 	if (game)
 		game->Stop ();
-	started = begun = q2n_active = q2n_quake = false;
+	started = begun = q2n_active = q2n_quake = q2n_quake3 = false;
 	if (come != COME_SAVED)
 	{
 		come = COME_NEW;
@@ -727,6 +742,7 @@ void Q2N_Spawn (void)
 	portalschanged = begun = false;
 	owed = msecs = 0;
 	ticks = 0;
+	memset (told, 0, sizeof(told));
 	CL_Q2NNewMap ();
 
 	come = COME_NEW;			// whatever comes of this
@@ -736,7 +752,7 @@ void Q2N_Spawn (void)
 			Give_Up ();
 		started = true;
 	}
-	if (!game->Player (q2n_quake))
+	if (!game->Player (q2n_quake ? Q2G_PLAYER_QUAKE : q2n_quake3 ? Q2G_PLAYER_QUAKE3 : Q2G_PLAYER_QUAKE2))
 		Give_Up ();
 	if (how == COME_NEW)
 	{
@@ -819,6 +835,8 @@ const char *Q2N_Save (FILE *f)
 	Put (f, va ("map %s\n", sv.name + 3));
 	if (q2n_quake)
 		Put (f, "gameplay quake\n");
+	if (q2n_quake3)
+		Put (f, "gameplay quake3\n");
 	if (spot[0])
 		Put (f, va ("spot %s\n", spot));
 	for (i=0 ; i<2 ; i++)
@@ -840,7 +858,7 @@ static char			coming[MAX_QPATH], comingspot[MAX_QPATH];
 static char			*parts[3];			// the game, the level and the entry
 static struct {char map[MAX_QPATH], *text;}	levels[MAX_VISITED];
 static int			numlevels;
-static qboolean		comingquake;
+static int			comingplayer;
 
 static void DropLoad (void)
 {
@@ -854,7 +872,7 @@ static void DropLoad (void)
 	while (numlevels)
 		free (levels[--numlevels].text);
 	coming[0] = comingspot[0] = 0;
-	comingquake = false;
+	comingplayer = Q2G_PLAYER_QUAKE2;
 }
 
 static qboolean ReadPart (FILE *f, int length, char **part, char *problem, int size)
@@ -976,17 +994,22 @@ const char *Q2N_ReadSave (FILE *f, char *problem, int size)
 			strcpy (coming, text);
 		else if (!strcmp (kind, "gameplay"))
 		{
-			if (strcmp (text, "quake"))
+			if (strcmp (text, "quake") && strcmp (text, "quake3"))
 			{
 				snprintf (problem, size, "this version doesn't know %s's gameplay", text);
 				break;
 			}
 			if (com_quake2alone)
 			{
-				snprintf (problem, size, "its player is Quake's, whose own files aren't here");
+				snprintf (problem, size, "its player needs Quake's own files, which aren't here");
 				break;
 			}
-			comingquake = true;
+			if (!strcmp (text, "quake3") && Gameplay_Lacks ("quake3"))
+			{
+				snprintf (problem, size, "its player is Quake III's, who needs %s", Gameplay_Lacks ("quake3"));
+				break;
+			}
+			comingplayer = !strcmp (text, "quake3") ? Q2G_PLAYER_QUAKE3 : Q2G_PLAYER_QUAKE;
 		}
 		else if (!strcmp (kind, "spot"))
 			strcpy (comingspot, text);
@@ -1037,7 +1060,7 @@ void Q2N_TakeSave (void)
 	carrying = parts[0];
 	loading = parts[1];
 	entry = parts[2];
-	loadingquake = comingquake;
+	loadingplayer = comingplayer;
 	memset (parts, 0, sizeof(parts));
 	for (i=0 ; i<numlevels ; i++)
 	{
@@ -1145,7 +1168,16 @@ static void Impulse (int impulse)
 		"Grenade Launcher", "Rocket Launcher", "HyperBlaster", "Railgun"};
 	const char	*one[1] = {NULL};
 
-	if (impulse >= 1 && impulse <= 9)
+	if (q2n_quake3 && ((impulse >= 1 && impulse <= 9) || impulse == Q2IMP_BFG))
+	{
+		const char	*choice[2] = {"q3weapon", impulse == Q2IMP_BFG ? "9" : va ("%i", impulse)};
+
+		if (!game->Command (2, choice, choice[1]))
+			Give_Up ();
+	}
+	else if (q2n_quake3 && impulse > Q2IMP_BFG && impulse < Q2IMP_USEITEM)
+		;							// they've nothing of the kind
+	else if (impulse >= 1 && impulse <= 9)
 		Use (weapons[impulse]);
 	else switch (impulse)
 	{
@@ -1215,14 +1247,11 @@ static void MirrorQuake (edict_t *ent, const q2gview_t *v)
 		{IT_NAILGUN, "progs/v_nail.mdl", 1, -2}, {IT_SUPER_NAILGUN, "progs/v_nail2.mdl", 1, -2}, {IT_GRENADE_LAUNCHER, "progs/v_rock.mdl", 2, -2},
 		{IT_ROCKET_LAUNCHER, "progs/v_rock2.mdl", 2, -2}, {IT_LIGHTNING, "progs/v_light.mdl", 3, -2},
 	};
-	static int		flashes, health, armor;
-	static float	picked;
-	client_t		*client = &svs.clients[0];
+	static int		flashes;
 	float			kick = ent->v.punchangle[0];
-	int				i, taken;
+	int				i;
 
 	ent->v.items = v->items;
-	ent->v.armorvalue = v->armor;
 	ent->v.ammo_shells = v->ammo[0];
 	ent->v.ammo_nails = v->ammo[1];
 	ent->v.ammo_rockets = v->ammo[2];
@@ -1248,6 +1277,59 @@ static void MirrorQuake (edict_t *ent, const q2gview_t *v)
 	flashes = v->flashes;
 	ent->v.punchangle[0] = kick;
 	ent->v.punchangle[1] = ent->v.punchangle[2] = 0;
+}
+
+/*
+And one of Quake III's, whose status bar goes by its own numbers
+*/
+static void MirrorQuake3 (edict_t *ent, const q2gview_t *v)
+{
+	static char	*const bodies[NUM_Q3WEAPONS] = {"", Q3_BODIES "1", Q3_BODIES "2", Q3_BODIES "3", Q3_BODIES "4", Q3_BODIES "5",
+		Q3_BODIES "6", Q3_BODIES "7", Q3_BODIES "8", Q3_BODIES "9"};
+	const q2g3view_t	*q = &v->quake3;
+	client_t	*client = &svs.clients[0];
+	int			i, now[NUM_Q3STATS];
+
+	VectorCopy (vec3_origin, ent->v.punchangle);
+	ent->v.weaponframe = 0;
+	if (!v->dead && !v->intermission && q->weapon > 0 && q->weapon < NUM_Q3WEAPONS)
+		ent->v.weaponmodel = PR_SetEngineString (bodies[q->weapon]);	// the client knows how it's held
+	memset (now, 0, sizeof(now));
+#define	STAT(which)	now[(which) - STAT_Q3FIRST]
+	STAT (STAT_Q3MODE) = 1;
+	STAT (STAT_Q3WEAPON) = q->weapon;
+	STAT (STAT_Q3WEAPONS) = q->weapons;
+	for (i=1 ; i<NUM_Q3WEAPONS ; i++)
+		STAT (STAT_Q3AMMO + i) = q->ammo[i];
+	STAT (STAT_Q3TORSO) = q->torso;
+	STAT (STAT_Q3HOLDABLE) = q->holdable;
+	STAT (STAT_Q3PICKUP) = q->pickup | (q->pickups & 255) << 8;
+	for (i=1 ; i<NUM_Q3POWERUPS ; i++)
+		STAT (STAT_Q3POWERUP + i - 1) = q->powerups[i];
+	STAT (STAT_Q3HITS) = q->hits;
+	STAT (STAT_Q3FIRING) = q->firing;
+	STAT (STAT_Q3LAND) = q->land | (q->lands & 255) << 8;
+	STAT (STAT_Q3REWARD) = q->reward | (q->rewards & 255) << 8;
+#undef STAT
+	for (i=0 ; i<NUM_Q3STATS ; i++)
+		if (now[i] != told[i])
+		{
+			MSG_WriteByte (&client->message, svc_updatestat);
+			MSG_WriteByte (&client->message, STAT_Q3FIRST + i);
+			MSG_WriteLong (&client->message, now[i]);
+			told[i] = now[i];
+		}
+}
+
+// What either feels, by what's changed
+static void MirrorHurt (edict_t *ent, const q2gview_t *v)
+{
+	static int		health, armor;
+	static float	picked;
+	client_t		*client = &svs.clients[0];
+	int				i, taken;
+
+	ent->v.armorvalue = v->armor;
 	taken = armor - v->armor;
 	if (v->health < health && health > 0 && (health <= 100 || health - v->health > 1 || taken > 0))
 	{	// but not a megahealth wearing off
@@ -1259,7 +1341,7 @@ static void MirrorQuake (edict_t *ent, const q2gview_t *v)
 	}
 	health = v->health;
 	armor = v->armor;
-	if (v->picked > picked)
+	if (v->picked > picked && !q2n_quake3)
 	{
 		MSG_WriteByte (&client->message, svc_stufftext);
 		MSG_WriteString (&client->message, "bf\n");
@@ -1292,10 +1374,14 @@ static void Mirror (edict_t *ent, const q2gview_t *v)
 	ent->v.waterlevel = v->waterlevel;
 	ent->v.nextthink = 0;
 	ent->v.flags = FL_CLIENT | (v->onground ? FL_ONGROUND : 0);
-	if (v->quake)
+	if (v->player == Q2G_PLAYER_QUAKE)
 		MirrorQuake (ent, v);
+	else if (v->player == Q2G_PLAYER_QUAKE3)
+		MirrorQuake3 (ent, v);
 	else
 		VectorCopy (vec3_origin, ent->v.punchangle);
+	if (v->player != Q2G_PLAYER_QUAKE2)
+		MirrorHurt (ent, v);
 	SV_LinkEdict (ent, false);
 }
 
@@ -1427,6 +1513,11 @@ int Q2N_Entities (const q2nentity_t **out, float *blend)
 	return begun && q2n_active ? numpairs[which] : 0;
 }
 
+qboolean Q2N_Intermission (void)
+{
+	return begun && q2n_active && views[0].intermission;
+}
+
 qboolean Q2N_View (q2nview_t *out)
 {
 	float	b = Blend (), t = Through (), left;
@@ -1451,7 +1542,7 @@ qboolean Q2N_View (q2nview_t *out)
 
 void Q2N_Describe (void)
 {
-	Con_Printf ("Quake II's own game%s, in %s%s%s\n", q2n_quake ? " with Quake's player" : "", sv.name, spot[0] ? ", from " : "", spot);
+	Con_Printf ("Quake II's own game%s, in %s%s%s\n", q2n_quake ? " with Quake's player" : q2n_quake3 ? " with Quake III's player" : "", sv.name, spot[0] ? ", from " : "", spot);
 	if (begun)
 		Con_Printf ("health %i, at %i %i %i, %i entities, %i tenths of a second\n", views[0].health, (int)views[0].origin[0],
 			(int)views[0].origin[1], (int)views[0].origin[2], numpairs[0], ticks);

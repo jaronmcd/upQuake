@@ -133,7 +133,8 @@ const q2pair_t *Gameplay_Pair (const char *classname, int spawnflags)
 
 /*
 Quake's things, then Quake II's, as Quake III's.  Everyone has its machinegun
-from the start, so Quake's nailguns are two that nobody has.  Ammo is worth
+from the start, so Quake's nailguns are two that nobody has, and shells fit
+it too, as they fit what a player of Quake's starts with.  Ammo is worth
 about the damage it was.  Quake's Pentagram and what else has nothing like it
 stays Quake's; of Quake II's, that isn't there.
 */
@@ -145,16 +146,16 @@ static const q3pair_t	pairs3[] =
 	{"weapon_grenadelauncher", 0, 0, "weapon_grenadelauncher"},
 	{"weapon_rocketlauncher", 0, 0, "weapon_rocketlauncher"},
 	{"weapon_lightning", 0, 0, "weapon_lightning"},
-	{"item_shells", 1, 0, "ammo_shells", 5},
-	{"item_shells", 1, 1, "ammo_shells", 10},
+	{"item_shells", 1, 0, "ammo_shells", 5, {{Q3W_MACHINEGUN, 25}}},
+	{"item_shells", 1, 1, "ammo_shells", 10, {{Q3W_MACHINEGUN, 50}}},
 	{"item_spikes", 1, 0, "ammo_cells", 15, {{Q3W_MACHINEGUN, 25}, {Q3W_RAILGUN, 3}}},
 	{"item_spikes", 1, 1, "ammo_cells", 30, {{Q3W_MACHINEGUN, 50}, {Q3W_RAILGUN, 5}}},
 	{"item_rockets", 1, 0, "ammo_rockets", 5, {{Q3W_GRENADELAUNCHER, 5}}},
 	{"item_rockets", 1, 1, "ammo_rockets", 10, {{Q3W_GRENADELAUNCHER, 10}}},
 	{"item_cells", 1, 0, "ammo_lightning", 30},
 	{"item_cells", 1, 1, "ammo_lightning", 60},
-	{"item_weapon", 9, 1, "ammo_shells", 5},
-	{"item_weapon", 9, 9, "ammo_shells", 10},
+	{"item_weapon", 9, 1, "ammo_shells", 5, {{Q3W_MACHINEGUN, 25}}},
+	{"item_weapon", 9, 9, "ammo_shells", 10, {{Q3W_MACHINEGUN, 50}}},
 	{"item_weapon", 12, 4, "ammo_cells", 15, {{Q3W_MACHINEGUN, 25}, {Q3W_RAILGUN, 3}}},
 	{"item_weapon", 12, 12, "ammo_cells", 30, {{Q3W_MACHINEGUN, 50}, {Q3W_RAILGUN, 5}}},
 	{"item_weapon", 10, 2, "ammo_rockets", 5, {{Q3W_GRENADELAUNCHER, 5}}},
@@ -672,16 +673,6 @@ const char *Gameplay_Lacks (const char *choice)
 	return lacks;
 }
 
-
-/*
-Quake III's weapons do Quake's players the harm they do its own, but nobody
-has tried them on the campaigns' monsters.
-*/
-static qboolean HasMonsters (game_t game)
-{
-	return game == GAME_QUAKE && !deathmatch.value && strstr (sv.worldmodel->entities, "\"monster_");
-}
-
 void Gameplay_Choose (void)
 {
 	game_t	game;
@@ -706,11 +697,6 @@ void Gameplay_Choose (void)
 		if (game == GAME_QUAKE)
 			return;
 		asked = game == GAME_QUAKE3 ? "quake3" : "quake2";
-	}
-	if (!Q_strcasecmp (asked, "quake3") && HasMonsters (game))
-	{
-		Con_Printf ("Quake III's gameplay is for arenas: against monsters it isn't ready. Playing Quake's.\n");
-		return;
 	}
 	have = !Q_strcasecmp (asked, "quake3") ? Gameplay_HaveQuake3 () : Gameplay_HaveQuake2 ();
 	if (have)

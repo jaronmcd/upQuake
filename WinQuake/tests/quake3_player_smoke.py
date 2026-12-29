@@ -7,9 +7,9 @@
 # any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
 
 """Check in glquake that a player of Quake III's game can play the arenas of
-all three games: its pickups, weapons, saved games, and bots to fight. Also
-that maps of each game in turn each play as their own. Needs all three games'
-installations."""
+all three games, and Quake's campaign: its pickups, weapons, saved games, and
+bots to fight. Also that maps of each game in turn each play as their own.
+Needs all three games' installations."""
 
 import argparse
 import concurrent.futures
@@ -244,19 +244,45 @@ def check_rotation (output):
 	return None
 
 
-def refused ():
-	return ("deathmatch 0\ngameplay quake3\nmap e1m1\n" + wait (30) + "echo CAMPAIGN\ngameplay_info\ndisconnect\ndeathmatch 1\nmap dm4\n" + wait (60)
-		+ "+attack\n" + wait (60) + "-attack\necho SHOT\ngameplay_info\nkill\n" + wait (60) + "echo REBORN\ngameplay_info\n")
+def campaign ():
+	"""Quake's campaign: stairs, a fight, a level on, a restart, and a load and restart"""
+	return ("deathmatch 0\nskill 1\ngameplay quake3\nmap start\n" + wait (60) + "sv_setpos 544 700 -20 0 90\n" + wait (20) + "+forward\n" + wait (100)
+		+ "-forward\necho CLIMBED\nsv_setpos\n" + wait (5) + "map e1m1\n" + wait (60) + "echo CAMPAIGN\ngameplay_info\ngod\n+attack\n" + wait (60)
+		+ "-attack\ngive 5\ngive r 20\n" + wait (3) + "changelevel e1m2\n" + wait (60) + "echo NEXT\ngameplay_info\nsave anext\n"
+		+ "impulse 2\n" + wait (60) + "god\n+attack\n" + wait (60) + "-attack\nrestart\n" + wait (60) + "echo AGAIN\ngameplay_info\n"
+		+ "load anext\n" + wait (20) + "restart\n" + wait (60) + "echo LOADED\ngameplay_info\n")
 
 
-def check_refused (output):
-	first, _, rest = output.partition ("CAMPAIGN")
-	if "it isn't ready" not in first or "Playing Quake's gameplay" not in rest.partition ("SHOT")[0]:
-		return "a level with monsters wasn't refused with a reason"
-	shot = re.search (r"Machinegun (\d+), nothing", rest.partition ("SHOT")[2].partition ("REBORN")[0])
+def check_campaign (output):
+	climbed = re.search (r"CLIMBED\nsv_setpos (-?\d+) (-?\d+)", output)
+	if not climbed or int (climbed[2]) < 900:
+		return f"they didn't get up the stairs: {climbed and climbed.group ()}"
+	def told (name, until):
+		return output.partition (f"\n{name}\n")[2].partition (f"\n{until}\n")[0]
+	first, after, again, loaded = told ("CAMPAIGN", "NEXT"), told ("NEXT", "AGAIN"), told ("AGAIN", "LOADED"), told ("LOADED", "FINISHED")
+	for part in (first, after, again, loaded):
+		if "Playing Quake III's gameplay" not in part:
+			return "a level with monsters wasn't played with Quake III's gameplay"
+	if "Carried: Machinegun 100, nothing" not in first:
+		return "the campaign didn't begin with a machinegun"
+	kits = [re.search (r"^Carried:.*$", part, re.M) for part in (after, again, loaded)]
+	if not all (kits) or "Rocket Launcher" not in kits[0].group ():
+		return "the rocket launcher wasn't brought to the next level"
+	if len ({kit.group () for kit in kits}) != 1:
+		return f"a restart, or one after a load, didn't begin with what was brought: {[kit.group () for kit in kits]}"
+	return None
+
+
+def reborn ():
+	return ("deathmatch 1\ngameplay quake3\nmap dm4\n" + wait (60) + "+attack\n" + wait (60) + "-attack\necho SHOT\ngameplay_info\nkill\n" + wait (60)
+		+ "echo REBORN\ngameplay_info\n")
+
+
+def check_reborn (output):
+	shot = re.search (r"Machinegun (\d+), nothing", output.partition ("SHOT")[2].partition ("REBORN")[0])
 	if not shot or int (shot[1]) >= 100:
 		return "Quake's deathmatch map wasn't played with a machinegun"
-	if "Machinegun 100, nothing" not in rest.partition ("REBORN")[2]:
+	if "Machinegun 100, nothing" not in output.partition ("REBORN")[2]:
 		return "a new life didn't begin as the first did"
 	return None
 
@@ -369,7 +395,8 @@ def main ():
 		("a map of each game in turn", rotation (), check_rotation, {}, tuple (f"at{i}" for i in range (len (ROTATION)))),
 		("a saved game that fails halfway", halfway (), check_halfway, HALFWAY, ("once", "twice")),
 		("a body left behind", died (), check_died, {}, ()),
-		("a level with monsters, and a new life", refused (), check_refused, {}, ())]
+		("Quake's campaign", campaign (), check_campaign, {}, ()),
+		("a new life", reborn (), check_reborn, {}, ())]
 	for level, becomes in (("dm4", QUAKES), ("dm6", QUAKES), ("q2:q2dm1", QUAKE2S), ("q3:q3dm7", QUAKE3S), ("q3:q3dm12", QUAKE3S), ("q3:q3dm18", QUAKE3S), ("q3:q3tourney6", QUAKE3S)):
 		found = pickups (args, level, becomes)
 		games.append ((f"pickups on {level}: {len (found)}", collect (level, found), check_collect (found, becomes), {}, ()))

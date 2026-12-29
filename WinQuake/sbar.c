@@ -1081,10 +1081,10 @@ void Sbar_Draw (void)
 #ifdef GLQUAKE
 	if (q2n_active && q2n_quake)
 	{
-		CL_Q2QDrawHud ();
+		CL_Q2QDrawHud (vid.height - (sb_lines > 24 ? 48 : sb_lines), vid.width);
 		sb_updates = 0;
 	}
-	else if (q2n_active)
+	else if (q2n_active && (!q2n_quake3 || Q2N_Intermission ()))
 	{
 		CL_Q2NDrawHud ();
 		sb_updates = 0;
@@ -1095,6 +1095,13 @@ void Sbar_Draw (void)
 		CL_Q3DrawHud ();
 		sb_updates = 0;
 		return;
+	}
+	if (q2n_active && q2n_quake3)
+	{
+		CL_Q2QDrawHud (vid.height, vid.width);
+		sb_updates = 0;
+		if (!sb_showscores)
+			return;
 	}
 	if (CL_Q2Active () && !sb_showscores && cl.stats[STAT_HEALTH] > 0)
 	{

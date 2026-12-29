@@ -50,8 +50,8 @@ its own game's movement, weapons and status bar, or every arena as one game if
 you change **Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
 [Quake II's gameplay](docs/console.md#quake-iis-gameplay) and
 [Quake III's](docs/console.md#quake-iiis-gameplay).
-Set **Gameplay** to Quake II in **Single Player** to play Quake's own levels
-that way too.
+Set **Gameplay** in **Single Player** to play Quake's own levels, or Quake II's,
+as another game's player.
 
 ## Settings and saves
 
@@ -160,8 +160,8 @@ alone and with bots.
 python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II"
 ```
 
-With Quake III Arena's too, check its gameplay in all three games' arenas: every
-kind of pickup, saves, bots, a server's choice, and a map of each game in turn.
+With Quake III Arena's too, check its gameplay in all three games' arenas and
+Quake's campaign: every kind of pickup, saves, bots, a server's choice, and a map of each game in turn.
 
 ```sh
 python3 WinQuake/tests/quake3_player_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
@@ -169,7 +169,8 @@ python3 WinQuake/tests/quake3_player_smoke.py --data "/path/to/Quake" --quake2 "
 
 Check Quake II's campaign: a fight, level changes, saves, damaged saves and a
 restart. `--maps` also plays and saves a little of all 39 levels, and `--walk`
-goes through every exit of every level.
+goes through every exit of every level. With
+`--quake3 "/path/to/Quake III Arena"` it checks Quake III's player there too.
 
 ```sh
 python3 WinQuake/tests/native_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --maps --walk

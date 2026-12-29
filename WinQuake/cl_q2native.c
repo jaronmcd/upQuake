@@ -125,6 +125,10 @@ static model_t *IndexModel (int index)
 		drawn[index].model = i > 0 && i < sv.worldmodel->numsubmodels ? sv.models[i + 1] : NULL;
 	else if (!strncmp (name, "quake:", 6))
 		drawn[index].model = Mod_ForName ((char *)name + 6, false);
+	else if (IS_QUAKE3 (name))
+		drawn[index].model = Mod_ForName ((char *)name, false);
+	else if (q2n_quake3 && CL_Q2Q3Look (name) && (drawn[index].model = Mod_ForName ((char *)CL_Q2Q3Look (name), false)) != NULL)
+		;
 	else if (q2n_quake && (drawn[index].look = CL_Q2QLook (name)) != NULL
 		&& (drawn[index].model = Mod_ForName ((char *)drawn[index].look->quake, false)) != NULL)
 		;
@@ -140,6 +144,8 @@ static sfx_t *Sample (const char *name, qboolean looped)
 
 	if (!strncmp (name, "quake:", 6))
 		return S_PrecacheSound ((char *)name + 6);
+	if (IS_QUAKE3 (name))
+		return S_PrecacheSound ((char *)name);
 	if (!name[0] || snprintf (full, sizeof(full), "%s%s%s", looped ? Q2_PLAIN : "q2:", name[0] == '*' ? "player/male/" : "",
 		name + (name[0] == '*')) >= (int)sizeof(full))
 		return NULL;
@@ -209,6 +215,8 @@ static void PlayName (int ent, const vec3_t org, int channel, const char *name, 
 {
 	if (ent == PLAYER && q2n_quake)
 		name = CL_Q2QSound (name);
+	else if (ent == PLAYER && q2n_quake3)
+		name = CL_Q2Q3Sound (name);
 	Play (ent, org, channel, Sample (name, false), volume, attenuation, delay);
 }
 
@@ -912,6 +920,48 @@ static void Screen (const q2gentity_t *e, const vec3_t org, const vec3_t angles)
 	Show (ent);
 }
 
+/*
+Quake III's own: what its player fires, what's there for them, and their body.
+That's drawn as the one that Quake would have, by which it's known from the last.
+*/
+static void Thing3 (const q2nentity_t *p, model_t *m, const vec3_t org, const vec3_t angles)
+{
+	const q2gentity_t	*e = &p->now;
+	entity_t	*ent = e->number == PLAYER ? &cl_entities[cl.viewentity] : &things[e->number][0];
+	vec3_t		from;
+
+	if (ent->model != m && ent != &cl_entities[cl.viewentity])
+		memset (ent, 0, sizeof(*ent));
+	ent->model = m;
+	ent->colormap = vid.colormap;
+	VectorCopy (org, ent->origin);
+	VectorSet (ent->angles, -angles[0], angles[1], -angles[2]);
+	if (e->number == PLAYER)
+	{
+		q2nview_t	v;
+		int			i;
+
+		if (!Q2N_View (&v))
+			return;
+		ent->frame = (v.now.quake3.legs & 255) | (v.now.quake3.torso & 255) << 8;
+		for (i=1, ent->skinnum=0 ; i<NUM_Q3POWERUPS ; i++)
+			if (v.now.quake3.powerups[i])
+				ent->skinnum |= 1<<i;
+	}
+	else if (!strncmp (m->name, Q3_ITEMS, strlen (Q3_ITEMS)))
+		ent->origin[2] -= 15;			// it's by the floor that they're put there
+	else
+	{
+		if (trailtick[e->number] != frames - 1)
+			VectorCopy (org, trailfrom[e->number]);
+		VectorCopy (trailfrom[e->number], from);
+		VectorCopy (org, trailfrom[e->number]);
+		trailtick[e->number] = frames;
+		CL_Q3Trail (ent, LIGHT_KEYS + e->number, from);
+	}
+	Show (ent);
+}
+
 static void Thing (const q2nentity_t *p, float blend)
 {
 	const q2gentity_t	*e = &p->now;
@@ -946,6 +996,17 @@ static void Thing (const q2nentity_t *p, float blend)
 	m = IndexModel (e->model[0]);
 	if (e->number == PLAYER && q2n_quake)
 		m = Mod_ForName ("progs/player.mdl", false);
+	if (e->number == PLAYER && q2n_quake3)
+	{
+		q2nview_t	v;
+
+		m = Q2N_View (&v) && v.now.quake3.weapon > 0 && e->model[0] == 255 ? Mod_ForName (va (Q3_BODIES "%i", v.now.quake3.weapon), false) : m;
+	}
+	if (m && m->type == mod_quake3)
+	{
+		Thing3 (p, m, org, angles);
+		return;
+	}
 	quakes = m && m->type == mod_alias && !Q2_NAME (m->name);
 	if (quakes && m->flags & (EF_ROCKET|EF_GRENADE))
 		Trails (e, org, m);
@@ -1155,6 +1216,8 @@ void CL_Q2NRelink (void)
 
 	// the player's own body isn't Quake's, but it's where their sounds are heard from
 	body = &cl_entities[cl.viewentity];
+	if (!chase_active.value)
+		body->model = NULL;
 	VectorCopy (view.origin, body->origin);
 	VectorCopy (view.now.velocity, cl.velocity);
 	cl.onground = view.now.onground;
@@ -1240,7 +1303,7 @@ qboolean CL_Q2NView (void)
 
 	if (!q2n_active || !Q2N_View (&v))
 		return false;
-	if (q2n_quake && !v.now.intermission)
+	if ((q2n_quake || q2n_quake3) && !v.now.intermission)
 	{	// Quake's own, from where the last of its players' frames has them
 		cl_entities[cl.viewentity].angles[ROLL] = 0;
 		return false;
@@ -1304,7 +1367,7 @@ qboolean CL_Q2NBlend (float blend[4])
 	float		under, over;
 	int			i, contents, which;
 
-	if (!q2n_active || q2n_quake || !Q2N_View (&v))
+	if (!q2n_active || q2n_quake || q2n_quake3 || !Q2N_View (&v))
 		return false;
 	for (i=0 ; i<4 ; i++)
 		blend[i] = v.now.blend[i];
@@ -1504,17 +1567,17 @@ static void Inventory (const q2nview_t *v)
 What the level's own game has to say, over Quake's status bar: its keys at the
 right, one just found or a new objective at the left, and its screens
 */
-void CL_Q2QDrawHud (void)
+void CL_Q2QDrawHud (int bottom, int right)
 {
 	const q2game_t	*game = Q2N_Game ();
 	q2nview_t	v;
-	int			i, x, y = vid.height - (sb_lines > 24 ? 48 : sb_lines) - 26, icon;
+	int			i, x, y = bottom - 26, icon;
 	qboolean	key = false;
 
 	if (!Q2N_View (&v))
 		return;
 	icon = v.now.stats[Q2STAT_PICKUP_ICON];
-	for (i=0, x=vid.width-26 ; i<(int)(sizeof(v.now.keys)/sizeof(v.now.keys[0])) ; i++, x-=26)
+	for (i=0, x=right-26 ; i<(int)(sizeof(v.now.keys)/sizeof(v.now.keys[0])) ; i++, x-=26)
 		if (v.now.keys[i] > 0 && v.now.keys[i] < MAX_NAMES)
 		{
 			CL_Q2Picture (x, y, game->ConfigString (Q2G_CS_IMAGES + v.now.keys[i]));

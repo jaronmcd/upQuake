@@ -511,6 +511,8 @@ void P_FallingDamage (edict_t *ent)
 	if (ent->movetype == MOVETYPE_NOCLIP)
 		return;
 
+	if (quake3_player)
+		return;		// they've felt it as they landed
 	if (quake_player)
 	{
 		Quake_Falling (ent);

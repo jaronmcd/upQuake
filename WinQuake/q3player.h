@@ -137,6 +137,16 @@ typedef struct
 	void			(*AddEvent) (q3pstate_t *state, int event, int parm);
 } q3player_t;
 
+// a thing on another game's map, and which of Quake III's it is to a player of that
+typedef struct
+{
+	const char		*thing;			// Quake's classname, or Quake II's
+	int				mask, flags;
+	const char		*quake3;
+	int				count;			// 0: as many as id's has
+	struct {q3weapon_t weapon; int count;} also[2];	// and ammo for these
+} q3pair_t;
+
 typedef const q3player_t *(*q3popen_t) (void);
 
 #endif
