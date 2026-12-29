@@ -498,6 +498,123 @@ Use [lighting checks](../WinQuake/tests/lighting_smoke.py) and the
 frame time, memory and load time. Keep decorative geometry separate from
 gameplay collision and preserve the original look with enhancements off.
 
+## 9. Unify lighting across Q1, Q2 and Q3
+
+**Planned.** Use [upQuake's enhanced lighting](../WinQuake/gl_enhance.c)
+as the shared foundation. Keep each map's authored lightmaps and materials.
+Build the lighting interface before porting the remaining graphics effects.
+Ragdolls and living rigs can proceed in parallel.
+
+1. **Separate map input from rendering.** Have each loader describe the
+   world's static lighting, animated lights, sky and emissive surfaces to
+   one lighting system. Start with Q1 lightmaps, `.lit` colors and lightstyles.
+   Keep the Q1 software renderer working throughout.
+2. **Bring in Q2.** Read RGB lightmaps and surface emission. Check that
+   adding bounce and dynamic lights doesn't count baked light twice.
+3. **Bring in Q3.** Read light grids and shader stages, including animated,
+   emissive and transparent materials. Combine directional sampling from
+   nearby probes with `r_modelblend` over time. Reject samples across walls.
+   Use the same queries for players, monsters, weapons and ragdolls.
+4. **Share lights and shadows.** Route muzzle flashes, projectiles,
+   explosions and moving lights through one interface regardless of gameplay.
+   Apply dynamic and contact shadows, bounce, sunlight and sky lighting
+   consistently across world surfaces and models.
+5. **Light the environment.** Connect water, lava, caustics, underwater
+   lighting, sun shafts and pool mist. Respect authored fog volumes on Q3
+   maps and keep effects bounded by the rooms and liquids they belong to.
+6. **Integrate native Q3.** Connect its separate renderer to the same
+   lighting interface. Verify it with `baseq3` alone, independently of Q3
+   arenas loaded by upQuake.
+
+**Bring the gains back to Q1.** Test Q2-style colored emission and flowing
+surfaces and Q3-style directional probes, layered materials, local fog,
+flares and portal reflections on original Q1 assets. Use existing texture
+and entity information where possible. Leave surfaces unchanged when the
+map gives no reliable indication of flow or reflection. Check that dynamic
+lights affect fog, water and particles consistently.
+
+### Lighting modes and graphics presets
+
+Keep three lighting modes. Graphics presets select a starting mode and
+effect settings across the renderer.
+
+| Mode | Lighting |
+| --- | --- |
+| Classic | Each game's original lighting, with shared enhancements off |
+| Enhanced | Authored lighting plus selected upQuake effects |
+| Advanced | Full shared lighting, dynamic shadows, indirect light and atmosphere |
+
+Use **Classic** to bypass optional enhancements, **Balanced** for Enhanced
+lighting at modest cost and **Full** for Advanced lighting. Show **Custom**
+when the user changes individual settings. The master switch (`r_enhanced`)
+must restore the classic appearance without erasing the user's settings.
+Keep each game's authored lighting, fog and material animation in Classic.
+
+### Independent controls for steps 9 and 10
+
+Give each optional effect its own menu and console control wherever supported,
+including native Q3. Save choices between sessions. Apply changes immediately
+where possible and indicate when a rebake or reload is needed. Explain missing
+features and dependencies. Disabling a parent effect must preserve child
+settings. Apply the same rules to ragdolls, living rigs, particles, debris and
+environmental interactions. Visual settings must never change gameplay,
+collision or bot decisions.
+
+Reuse existing controls and ranges. Names for new controls are proposals.
+
+| Effect | Existing upQuake control |
+| --- | --- |
+| Enhanced lighting, automatic color, emissive surfaces | `r_enhancedlighting`, `r_lamphue`, `r_glowlights` |
+| Smooth model lighting, dynamic shadows | `r_modelblend`, `r_dynshadows` |
+| Pool mist, teleporter layers | `r_poolmist`, `r_teleportlayers` |
+
+| Proposed controls | Settings |
+| --- | --- |
+| `r_lightprobes`, `r_materiallayers`, `r_flowing` | Off / On |
+| `r_indirectlight`, `r_volumetricfog`, `r_reflections` | Off / Low / High |
+| `r_lightflares` | 0–2 |
+
+**Control checks.** Toggle each effect separately through both interfaces.
+Verify that the menu and console agree, Custom survives a restart and cycling
+the master switch restores the same settings. Repeat on each supported
+renderer and with unmodified game data.
+
+**Pass when** matched camera runs on Q1, Q2 and Q3 maps preserve the
+classic appearance with enhancements off. Check animated lights, doorway
+transitions, shadowing and fog boundaries in motion. Fire the same weapon
+on maps from all three games and check that its light follows the shot.
+Rotate Q1 → Q2 → Q3 → Q1 without stale lights, probes or shadows. Compare
+frame time, memory and map load time across modes and report native Q3
+results separately.
+
+## 10. Bring upQuake enhancements to Q2 and Q3
+
+**Planned.** Track the player model, the map and the renderer separately.
+Quake's player on a Q3 map can use a Quake rig. That doesn't give Sarge a
+rig. Native Q3 runs its own renderer and game modules, so test it separately
+from Q3 gameplay in upQuake.
+
+1. **Q2 bodies.** Start with the MD2 player and bots, then campaign monsters.
+   Feed hit and death events from both the campaign and arena games to
+   [the ragdoll system](../WinQuake/gl_ragdoll.c). Keep the original death
+   animation for unsupported models and when ragdolls are off.
+2. **Q3 bodies.** Join the MD3 legs, torso and head at their animated tags.
+   Carry their pose and velocity into a single ragdoll. Test weapon attachment,
+   gibbing, respawn and body removal. Handle native Q3 as a separate port.
+3. **Living rigs.** Add hit reactions, foot placement, leaning and weapon
+   inertia to supported rigs. Check model wounds, the kill camera and how
+   falling bodies move loose objects. Keep these effects cosmetic.
+4. **Maps and effects.** Use the [shared lighting system](#9-unify-lighting-across-q1-q2-and-q3)
+   for Q3 model shadows and lighting on living rigs and ragdolls. Add spent
+   shells for Q3 weapons.
+   Check marks, liquid effects, debris and positional audio per game before
+   deciding what else needs porting.
+
+**Pass when** the same hit, death and respawn scenarios work with each
+supported body in local play and bot matches, with enhancements on and off.
+Check that damage, collision, saves and bot decisions stay the same. Record
+frame time with several bodies active and list native Q3 coverage separately.
+
 ## Release checks
 
 - Verify Q1 regressions, both mixed-map milestones and native Q2 and Q3
