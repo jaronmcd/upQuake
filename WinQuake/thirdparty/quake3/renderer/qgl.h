@@ -56,6 +56,11 @@ upQuake, 2026-12-28: id's found every function itself, and logged them.)
 #define GL_TEXTURE0_ARB                     0x84C0
 #define GL_TEXTURE1_ARB                     0x84C1
 
+// id's compressed textures; the headers of Windows and macOS stop short of it
+#ifndef GL_RGB4_S3TC
+#define GL_RGB4_S3TC                        0x83A1
+#endif
+
 extern	void ( APIENTRY * qglMultiTexCoord2fARB )( GLenum texture, GLfloat s, GLfloat t );
 extern	void ( APIENTRY * qglActiveTextureARB )( GLenum texture );
 extern	void ( APIENTRY * qglClientActiveTextureARB )( GLenum texture );

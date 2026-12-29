@@ -75,7 +75,8 @@ THE LIBRARIES
 =============================================================================
 */
 
-static void *LoadModule (const char *name)
+// (windows.h has a LoadModule and a FreeModule of its own)
+static void *OpenModule (const char *name)
 {
 	char	path[MAX_OSPATH], *folder;
 	void	*module = NULL;
@@ -94,7 +95,7 @@ static void *Symbol (void *module, const char *name)
 	return (void *)SDL_LoadFunction (module, name);
 }
 
-static void FreeModule (void *module)
+static void CloseModule (void *module)
 {
 	SDL_UnloadObject (module);
 }
@@ -659,7 +660,7 @@ const char *Q3N_Run (const char *root)
 
 	for (i=0 ; i<3 ; i++)		// missed now, not when a match starts
 	{
-		library = LoadModule (needed[i]);
+		library = OpenModule (needed[i]);
 		if (!library)
 		{
 			snprintf (why, sizeof(why), "Quake III needs %s%s beside the program", needed[i], LIBRARY(""));
@@ -667,7 +668,7 @@ const char *Q3N_Run (const char *root)
 		}
 		SDL_UnloadObject (library);
 	}
-	library = LoadModule ("q3arena");
+	library = OpenModule ("q3arena");
 	if (!library)
 	{
 		snprintf (why, sizeof(why), "Quake III needs %s beside the program", LIBRARY("q3arena"));
@@ -689,9 +690,9 @@ const char *Q3N_Run (const char *root)
 	host.Milliseconds = Milliseconds;
 	host.Sleep = Sleep_;
 	host.FindPath = GameData_FindPath;
-	host.LoadModule = LoadModule;
+	host.LoadModule = OpenModule;
 	host.Symbol = Symbol;
-	host.FreeModule = FreeModule;
+	host.FreeModule = CloseModule;
 	host.Event = Event;
 	host.GrabMouse = GrabMouse;
 	host.Clipboard = Clipboard;
