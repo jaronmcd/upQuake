@@ -107,6 +107,18 @@ qboolean R_ModelCube (uintptr_t key, vec3_t p, float *cube);	// ...with the dyna
 extern float	r_modelcube[18];	// R_AliasLighting's
 extern qboolean	r_modelcubed;
 
+// gl_lightgrid.c: models lit by a Quake III map's own grid
+typedef struct
+{
+	vec3_t	ambient, directed;	// 1 is all of the model's own color
+	vec3_t	towards;			// the way the directed comes from
+} gridlight_t;
+qboolean R_GridLight (uintptr_t key, vec3_t p, gridlight_t *out);	// false for any other map
+qboolean R_GridEnhanced (void);			// other games' models are lit by it too
+void R_GridShade (const gridlight_t *light, const vec3_t n, vec3_t out, qboolean most);	// on a face turned n; most: 1 at most, as Quake III has it
+extern gridlight_t	r_modelgrid;		// R_AliasLighting's
+extern qboolean	r_modelgridded;
+
 // gl_ragdoll.c
 void Rag_Init (void);
 void Rag_NewMap (void);
@@ -307,7 +319,7 @@ void GLSL_SetModelWet (float amount, float line);
 void GLSL_SetModelBurn (float amount, float line, int contents);
 void GLSL_SetModelWounds (GLuint tex);
 void GLSL_UseLitter (void);
-void GLSL_SetModelLight (vec3_t light, float *cube);
+void GLSL_SetModelLight (vec3_t light, float *cube, const gridlight_t *grid);
 void GLSL_SetWorldTexture (const texture_t *texture);
 void GLSL_SetFence (qboolean fence);
 void GLSL_Disable (void);

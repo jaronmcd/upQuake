@@ -730,7 +730,12 @@ void GL_DrawAliasFrame (aliashdr_t *paliashdr, int pose0, int pose1, float blend
 	float 	l, d, *n0, *n1;
 	trivertx_t	*verts, *verts1;
 	int		*order;
-	int		count, strip;
+	int		count, strip, i;
+	vec3_t	square = {1, 1, 1};
+
+	// the matrix's scale undone, for light by the way a face is turned
+	for (i=0 ; i<3 && R_GridEnhanced () ; i++)
+		square[i] = paliashdr->scale[i];
 
 	lastposes[0] = pose0;
 	lastposes[1] = pose1;
@@ -779,8 +784,8 @@ void GL_DrawAliasFrame (aliashdr_t *paliashdr, int pose0, int pose1, float blend
 			glColor4f (l * shadetint[0], l * shadetint[1], l * shadetint[2], d * 0.5);
 			n0 = r_avertexnormals[verts->lightnormalindex];
 			n1 = r_avertexnormals[verts1->lightnormalindex];
-			glNormal3f (n0[0] + (n1[0] - n0[0]) * blend, n0[1] + (n1[1] - n0[1]) * blend,
-				n0[2] + (n1[2] - n0[2]) * blend);
+			glNormal3f ((n0[0] + (n1[0] - n0[0]) * blend) * square[0], (n0[1] + (n1[1] - n0[1]) * blend) * square[1],
+				(n0[2] + (n1[2] - n0[2]) * blend) * square[2]);
 			glVertex3f (verts->v[0] + (verts1->v[0] - verts->v[0]) * blend,
 				verts->v[1] + (verts1->v[1] - verts->v[1]) * blend,
 				verts->v[2] + (verts1->v[2] - verts->v[2]) * blend);
@@ -1088,6 +1093,8 @@ shadedots and shadevector, and the enhanced light
 */
 float		r_modelcube[18];	// the enhanced light on each side of the model R_AliasLighting lit
 qboolean	r_modelcubed;		// ...or none: the floor's, shaded as Quake shades
+gridlight_t	r_modelgrid;		// a Quake III map's own, if it's gridded
+qboolean	r_modelgridded;
 
 /*
 =================
@@ -1163,6 +1170,7 @@ void R_AliasLighting (entity_t *e, vec3_t enhlight)
 			VectorCopy (e->origin, p);
 	}
 	r_modelcubed = R_ModelCube ((uintptr_t)e, p, r_modelcube);
+	r_modelgridded = R_GridEnhanced () && R_GridLight ((uintptr_t)e, p, &r_modelgrid);
 
 	// allways give the gun some light
 	if (e == &cl.viewent && ambientlight < 24)
@@ -1209,12 +1217,15 @@ void R_AliasLighting (entity_t *e, vec3_t enhlight)
 	// HACK HACK HACK -- no fullbright colors, so make torches full light
 	if (!strcmp (clmodel->name, "progs/flame2.mdl")
 		|| !strcmp (clmodel->name, "progs/flame.mdl") )
+	{
 		ambientlight = shadelight = 256;
+		r_modelgridded = false;
+	}
 
 	if (e->q2draw & Q2DRAW_FULLBRIGHT)
 	{
 		ambientlight = shadelight = 256;
-		r_modelcubed = false;
+		r_modelcubed = r_modelgridded = false;
 		enhlight[0] = enhlight[1] = enhlight[2] = 1;
 	}
 
@@ -1226,6 +1237,8 @@ void R_AliasLighting (entity_t *e, vec3_t enhlight)
 		PulseLinear (enhlight, 3);
 		if (r_modelcubed)
 			PulseLinear (r_modelcube, 18);
+		for (i=0 ; i<3 && r_modelgridded ; i++)
+			r_modelgrid.ambient[i] = Pulsed (r_modelgrid.ambient[i], 0.1 * sin (cl.time * 7));
 	}
 
 	an = e->angles[1]/180*M_PI;
@@ -1315,7 +1328,7 @@ void R_DrawAliasModel (entity_t *e)
 		glHint (GL_PERSPECTIVE_CORRECTION_HINT, GL_FASTEST);
 
 	GLSL_UseAlias (mins, maxs);
-	GLSL_SetModelLight (enhlight, r_modelcubed ? r_modelcube : NULL);
+	GLSL_SetModelLight (enhlight, r_modelcubed ? r_modelcube : NULL, r_modelgridded ? &r_modelgrid : NULL);
 	// its wounds (gl_wounds.c), if it's one of the game's entities
 	i = e == &cl.viewent ? 0 : currententity - cl_entities;
 	R_ModelWet (i, e == &cl.viewent);

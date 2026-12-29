@@ -85,6 +85,7 @@ typedef struct
 	GLint	u_contrast;
 	GLint	u_enhlight;
 	GLint	u_cube;
+	GLint	u_grid;
 	GLint	u_texsize, u_animated;
 	GLint	u_fence;
 	int		fence, texwidth, texheight, animated;	// last values sent to this linked program
@@ -1485,6 +1486,7 @@ static const char *alias_fragment_source =
 	"varying vec3 worldnormal;\n"
 	"#if !LITTER\n"
 	"uniform vec3 cube[6];\n"		// the enhanced light on a face turned +x, -x, +y, -y, +z, -z; cube[0].x < 0: the floor's, shaded as Quake shades
+	"uniform vec3 gridlight[3];\n"	// a Quake III map's (gl_lightgrid.c): from all round, from one way, and that way; none if that's 0
 	"uniform vec3 campos;\n"
 	MODEL_FOG
 	"uniform vec2 wetfilm;\n"	// remaining water, highest wet point in world space
@@ -1512,6 +1514,12 @@ static const char *alias_fragment_source =
 	"	vec3 n2 = n * n;\n"
 	"	return n2.x * (n.x >= 0.0 ? cube[0] : cube[1]) + n2.y * (n.y >= 0.0 ? cube[2] : cube[3])\n"
 	"		+ n2.z * (n.z >= 0.0 ? cube[4] : cube[5]);\n"
+	"}\n"
+	"vec3 QuakeLight (vec3 n)\n"
+	"{\n"
+	"	if (dot (gridlight[2], gridlight[2]) < 0.5)\n"
+	"		return gl_Color.rgb * 2.0;\n"
+	"	return min (gridlight[0] + gridlight[1] * max (dot (n, gridlight[2]), 0.0), vec3 (1.0));\n"
 	"}\n"
 	"#endif\n"
 	"void main ()\n"
@@ -1543,7 +1551,12 @@ static const char *alias_fragment_source =
 	"		if (sunshare > 0.0 && dot (n, sundir) > 0.0)\n"
 	"			lit *= 1.0 - sunshare * SunShadow (worldpos);\n"
 	"	}\n"
-	"	vec3 c = mix (t.rgb * min (gl_Color.rgb * 2.0 * lit, vec3 (maxlight)), t.rgb, glow);\n"
+	"#if LITTER\n"
+	"	vec3 light = gl_Color.rgb * 2.0;\n"
+	"#else\n"
+	"	vec3 light = QuakeLight (normalize (worldnormal));\n"
+	"#endif\n"
+	"	vec3 c = mix (t.rgb * min (light * lit, vec3 (maxlight)), t.rgb, glow);\n"
 	"	if (enhanced > 0.5)\n"
 	"#if LITTER\n"
 	"		c = Enhance (t.rgb, glow, c, enhlight * gl_Color.a * 1.2 * lit);\n"
@@ -1561,7 +1574,7 @@ static const char *alias_fragment_source =
 	"		vec3 n = normalize (worldnormal), v = normalize (campos - worldpos);\n"
 	"		vec3 reflected = reflect (-v, n);\n"
 	"		float edge = 1.0 - clamp (dot (n, v), 0.0, 1.0);\n"
-	"		vec3 glint = enhanced > 0.5 ? ModelLight (reflected) : gl_Color.rgb;\n"
+	"		vec3 glint = enhanced > 0.5 ? ModelLight (reflected) : QuakeLight (reflected) * 0.5;\n"
 	"		c = c * (1.0 - 0.14 * film) + film * lit * (0.08 + 0.36 * edge * edge) * glint / (1.0 + glint);\n"
 	"	}\n"
 	"	if (burn.z > 0.5)\n"
@@ -1819,6 +1832,7 @@ static void GLSL_Locations (glprogram_t *prog)
 	prog->u_contrast = qglGetUniformLocation (prog->program, "contrast");
 	prog->u_enhlight = qglGetUniformLocation (prog->program, "enhlight");
 	prog->u_cube = qglGetUniformLocation (prog->program, "cube");
+	prog->u_grid = qglGetUniformLocation (prog->program, "gridlight");
 	prog->u_animated = qglGetUniformLocation (prog->program, "animated");
 	prog->animated = 0;
 	prog->u_texsize = qglGetUniformLocation (prog->program, "texsize");
@@ -2928,16 +2942,20 @@ void GLSL_SetModelWounds (GLuint tex)
 }
 
 // enhanced light at the model being drawn (linear RGB): on each side of a
-// cube round it (E_ModelLight), or where that's NULL, the floor's
-void GLSL_SetModelLight (vec3_t light, float *cube)
+// cube round it (E_ModelLight), or where that's NULL, the floor's.  grid is
+// a Quake III map's in place of Quake's own, or NULL
+void GLSL_SetModelLight (vec3_t light, float *cube, const gridlight_t *grid)
 {
 	static const float	none[18] = {-1};
+	static const gridlight_t	ungridded;
 
 	if (current_program != alias_program.program)
 		return;
 	qglUniform3f (alias_program.u_enhlight, light[0], light[1], light[2]);
 	if (alias_program.u_cube >= 0)
 		qglUniform3fv (alias_program.u_cube, 6, cube ? cube : none);
+	if (alias_program.u_grid >= 0)
+		qglUniform3fv (alias_program.u_grid, 3, grid ? grid->ambient : ungridded.ambient);
 }
 
 // shadow cubes are drawn with this, and the sun's map (along)

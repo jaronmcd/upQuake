@@ -4736,7 +4736,7 @@ static void AddProbe (probe_t *pr, float *cube)
 E_ModelLight
 
 The light on each side of a cube at p (+x, -x, +y, -y, +z, -z; linear RGB),
-for a model there; key tells one model's from another's.  False when
+for a model there; key tells one model's from another's, by 16 or more.  False when
 there's no bake, or with r_modellight 0: the model takes the floor's.
 ================
 */

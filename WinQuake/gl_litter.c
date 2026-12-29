@@ -373,6 +373,9 @@ typedef struct
 	float	shade;			// Quake's, as a model's shadelight
 	vec3_t	tint;			// its colour, from the map's .lit
 	vec3_t	enhanced;
+	gridlight_t	grid;		// a Quake III map's own, in place of shade
+	qboolean	gridded;
+	qboolean	hot;		// glowing: brighter than its own color
 } litlight_t;
 
 static void LightAt (vec3_t p, litlight_t *l)
@@ -390,6 +393,8 @@ static void LightAt (vec3_t p, litlight_t *l)
 	if (ambient + shade > 192)
 		shade = 192 - ambient;
 	l->shade = shade / 200.0f;
+	l->hot = false;
+	l->gridded = R_GridEnhanced () && R_GridLight (0, p, &l->grid);
 }
 
 // the shading factor of a normal in the world, as a model's vertex with
@@ -420,6 +425,7 @@ static void PlacePiece (int kind, vec3_t origin, vec3_t *axes, litlight_t *l, li
 	piece_t		*p = &pieces[kind];
 	piecevert_t	*pv;
 	litvert_t	*o;
+	vec3_t		shade;
 	float		d, c;
 	int			i, k;
 
@@ -433,9 +439,11 @@ static void PlacePiece (int kind, vec3_t origin, vec3_t *axes, litlight_t *l, li
 		o->st[0] = pv->st[0];
 		o->st[1] = pv->st[1];
 		d = ShadeDot (o->normal);
+		if (l->gridded)
+			R_GridShade (&l->grid, o->normal, shade, !l->hot);
 		for (k=0 ; k<3 ; k++)
 		{
-			c = d * l->shade * 0.5f * l->tint[k] * 255;
+			c = (l->gridded ? shade[k] : d * l->shade * l->tint[k]) * 0.5f * 255;
 			o->color[k] = c > 255 ? 255 : c;
 			o->light[k] = l->enhanced[k];
 		}
@@ -2002,10 +2010,14 @@ void R_DrawLitter (void)
 			litlight_t	hot = f->light;
 
 			t = f->heat * f->heat;
+			hot.hot = true;
 			hot.shade += t * 2;
 			hot.tint[0] += t * 1.5f;
 			hot.tint[1] += t * t * 0.9f;
 			hot.tint[2] += t * t * t * 0.3f;
+			hot.grid.ambient[0] += t * 3;
+			hot.grid.ambient[1] += t * t * 1.9f;
+			hot.grid.ambient[2] += t * t * t * 0.6f;
 			hot.enhanced[0] += t * 12;
 			hot.enhanced[1] += t * t * 6;
 			hot.enhanced[2] += t * t * t * 1.5f;

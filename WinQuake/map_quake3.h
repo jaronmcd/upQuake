@@ -125,6 +125,10 @@ void Quake3_FreeScene (q3scene_t *scene);
 void *Quake3_LoadImage (const q3files_t *files, const char *name, int *length);
 // The light at a point: from all round, and from dir more.  0 to 255 each.
 void Quake3_Light (const q3scene_t *scene, const float p[3], float ambient[3], float directed[3], float dir[3]);
+// The same without some of the eight places it's mixed from, a bit for each, unless that leaves none
+void Quake3_LightPast (const q3scene_t *scene, const float p[3], int hidden, float ambient[3], float directed[3], float dir[3]);
+// Where those places are and which have light, a bit for each.  cell tells these eight from any others: -1 with no grid.
+int Quake3_LightCorners (const q3scene_t *scene, const float p[3], float corners[8][3], int *cell);
 /*
 The velocity that takes what's at from to its highest at target, as a pad's
 does.  0 for a target that isn't above it.

@@ -666,11 +666,62 @@ static int PutLight (convert_t *c)
 	return 1;
 }
 
-void Quake3_Light (const q3scene_t *scene, const float p[3], float ambient[3], float directed[3], float dir[3])
+// Where p is in the grid: the place before it each way, and how far on from there
+static void GridCell (const q3scene_t *scene, const float p[3], int cell[3], float frac[3])
+{
+	float	at;
+	int		i;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		at = (p[i] - scene->gridorigin[i]) / scene->gridstep[i];
+		at = !(at > 0) ? 0 : at > scene->gridsize[i] - 1 ? scene->gridsize[i] - 1 : at;
+		cell[i] = (int)at;
+		frac[i] = at - cell[i];
+	}
+}
+
+// One of the eight places round p, by a bit for each way; NULL if it's off the edge or in a wall
+static const byte *GridPlace (const q3scene_t *scene, const int cell[3], int corner)
 {
 	const byte	*g;
-	float		at, frac[3], w, total = 0, pitch, yaw;
-	int			i, j, cell[3], n[3];
+	int			i, n[3];
+
+	for (i=0 ; i<3 ; i++)
+	{
+		n[i] = cell[i] + ((corner >> i) & 1);
+		if (n[i] >= scene->gridsize[i])
+			return NULL;
+	}
+	g = scene->grid + 8 * ((size_t)(n[2] * scene->gridsize[1] + n[1]) * scene->gridsize[0] + n[0]);
+	return g[0] + g[1] + g[2] ? g : NULL;
+}
+
+int Quake3_LightCorners (const q3scene_t *scene, const float p[3], float corners[8][3], int *number)
+{
+	float	frac[3];
+	int		i, j, cell[3], lit = 0;
+
+	*number = -1;
+	if (!scene->gridsize[0])
+		return 0;
+	GridCell (scene, p, cell, frac);
+	*number = (cell[2] * scene->gridsize[1] + cell[1]) * scene->gridsize[0] + cell[0];
+	for (j=0 ; j<8 ; j++)
+	{
+		for (i=0 ; i<3 ; i++)
+			corners[j][i] = scene->gridorigin[i] + (cell[i] + ((j >> i) & 1)) * scene->gridstep[i];
+		if (GridPlace (scene, cell, j))
+			lit |= 1<<j;
+	}
+	return lit;
+}
+
+void Quake3_LightPast (const q3scene_t *scene, const float p[3], int hidden, float ambient[3], float directed[3], float dir[3])
+{
+	const byte	*g;
+	float		frac[3], w, total = 0, pitch, yaw;
+	int			i, j, cell[3];
 
 	for (i=0 ; i<3 ; i++)
 	{
@@ -679,28 +730,14 @@ void Quake3_Light (const q3scene_t *scene, const float p[3], float ambient[3], f
 	}
 	if (!scene->gridsize[0])
 		return;
-	for (i=0 ; i<3 ; i++)
-	{
-		at = (p[i] - scene->gridorigin[i]) / scene->gridstep[i];
-		at = !(at > 0) ? 0 : at > scene->gridsize[i] - 1 ? scene->gridsize[i] - 1 : at;
-		cell[i] = (int)at;
-		frac[i] = at - cell[i];
-	}
+	GridCell (scene, p, cell, frac);
 	for (j=0 ; j<8 ; j++)
 	{
 		w = 1;
 		for (i=0 ; i<3 ; i++)
-		{
-			n[i] = cell[i] + ((j >> i) & 1);
 			w *= (j >> i) & 1 ? frac[i] : 1 - frac[i];
-			if (n[i] >= scene->gridsize[i])
-				w = 0;
-		}
-		if (w <= 0)
+		if (w <= 0 || (hidden & 1<<j) || !(g = GridPlace (scene, cell, j)))
 			continue;
-		g = scene->grid + 8 * ((size_t)(n[2] * scene->gridsize[1] + n[1]) * scene->gridsize[0] + n[0]);
-		if (!(g[0] + g[1] + g[2]))
-			continue;			// in a wall
 		total += w;
 		for (i=0 ; i<3 ; i++)
 		{
@@ -713,12 +750,22 @@ void Quake3_Light (const q3scene_t *scene, const float p[3], float ambient[3], f
 		dir[1] += w * sinf (yaw) * sinf (pitch);
 		dir[2] += w * cosf (pitch);
 	}
+	if (total <= 0 && hidden)
+	{	// nothing's left but what is
+		Quake3_LightPast (scene, p, 0, ambient, directed, dir);
+		return;
+	}
 	for (i=0 ; i<3 && total > 0 ; i++)
 	{
 		ambient[i] /= total;
 		directed[i] /= total;
 	}
 	Normalize (dir);
+}
+
+void Quake3_Light (const q3scene_t *scene, const float p[3], float ambient[3], float directed[3], float dir[3])
+{
+	Quake3_LightPast (scene, p, 0, ambient, directed, dir);
 }
 
 /*

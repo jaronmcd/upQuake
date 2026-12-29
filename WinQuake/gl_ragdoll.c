@@ -8875,6 +8875,8 @@ typedef struct
 	vec3_t		tint, enhlight;
 	float		cube[18];		// the enhanced light on each side (R_ModelCube)
 	qboolean	cubed;
+	gridlight_t	grid;			// a Quake III map's own
+	qboolean	gridded;
 	float		share[SHADOW_SLOTS + 1];
 } raglight_t;
 
@@ -8930,6 +8932,7 @@ static void BoxLight (raglight_t *g, uintptr_t key)
 		g->cubed = false;
 	else
 		g->cubed = R_ModelCube (key, center, g->cube);
+	g->gridded = R_GridEnhanced () && R_GridLight (key, center, &g->grid);
 	for (i=0 ; i<MAX_DLIGHTS && !g->cubed ; i++)		// the cube has them, from where they are
 		if (cl_dlights[i].die >= cl.time)
 		{
@@ -9055,7 +9058,7 @@ static void DrawRagdoll (ragdoll_t *r)
 	}
 	for (k=0, g=lights ; k<LIGHT_GROUPS ; k++, g++)
 		if (g->used)
-			BoxLight (g, (uintptr_t)r + k);
+			BoxLight (g, (uintptr_t)r + k * 16);		// (the caches go by keys 16 apart)
 	texnum = hdr->gl_texturenum[r->skinnum < hdr->numskins && r->skinnum >= 0 ? r->skinnum : 0][(int)(cl.time*10) & 3];
 	if (r->playerslot >= 0 && !gl_nocolors.value)
 		texnum = playertextures + r->playerslot;
@@ -9075,7 +9078,7 @@ static void DrawRagdoll (ragdoll_t *r)
 	{
 		if (!g->used || quake3)
 			continue;
-		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
+		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL, g->gridded ? &g->grid : NULL);
 		GLSL_SetModelShadow (g->share);
 		glBegin (GL_TRIANGLES);
 		for (i=0 ; i<r->numtris ; i++)
@@ -9110,7 +9113,7 @@ static void DrawRagdoll (ragdoll_t *r)
 	if (held >= 0 && !quake3)
 	{
 		g = &lights[held];
-		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
+		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL, g->gridded ? &g->grid : NULL);
 		GLSL_SetModelShadow (g->share);
 		R_HeldDrawPlaced (r->held, pose->heldplace, g->shadelight, g->tint, false);
 	}
@@ -9124,7 +9127,7 @@ static void DrawRagdoll (ragdoll_t *r)
 		{
 			if (!g->used)
 				continue;
-			GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
+			GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL, g->gridded ? &g->grid : NULL);
 			GLSL_SetModelShadow (g->share);
 			l = g->shadelight * 0.6f;
 			glColor4f (l * g->tint[0], l * g->tint[1], l * g->tint[2], 0.6f);
@@ -9217,7 +9220,7 @@ static void DrawLiveRig (ragdoll_t *r)
 	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	GLSL_UseAlias (mins, maxs);
 	R_ModelWet (q2n_active ? 0 : r->entnum, false);		// neither's kept for Quake II's own game
-	GLSL_SetModelLight (enhlight, r_modelcubed ? r_modelcube : NULL);
+	GLSL_SetModelLight (enhlight, r_modelcubed ? r_modelcube : NULL, r_modelgridded ? &r_modelgrid : NULL);
 	GLSL_SetModelShadow (share);
 	R_WoundsBind (q2n_active ? 0 : R_WoundsOf (r->entnum, r->model));
 

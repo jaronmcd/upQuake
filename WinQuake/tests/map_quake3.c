@@ -382,6 +382,46 @@ static float Apart (const q3map_t *map, const q3surface_t *s, int *checked, int 
 	return worst;
 }
 
+// Light from the eight places round a point, with some of them behind a wall
+static void CheckGrid (void)
+{
+	unsigned char	grid[2*2*2*8] = {0};
+	q3scene_t	scene = {0};
+	float		corners[8][3], all[3], one[3], dir[3], was[3], mid[3] = {32, 32, 64};
+	int			i, cell, other;
+
+	assert (!Quake3_LightCorners (&scene, mid, corners, &cell) && cell == -1);
+	Quake3_LightPast (&scene, mid, 255, all, one, dir);
+	assert (all[0] == 127 && one[0] == 127 && dir[2] == 1);
+
+	scene.grid = grid;
+	for (i=0 ; i<3 ; i++)
+	{
+		scene.gridsize[i] = 2;
+		scene.gridstep[i] = i == 2 ? 128 : 64;
+	}
+	for (i=0 ; i<8 ; i++)
+	{	// bright past x 64 and lit from the side, dim before it and lit from above
+		grid[i*8] = i & 1 ? 200 : 40;
+		grid[i*8 + 3] = 100;
+		grid[i*8 + 6] = i & 1 ? 64 : 0;
+	}
+	grid[6*8] = 0;					// in a wall
+	assert (Quake3_LightCorners (&scene, mid, corners, &cell) == (255 & ~(1<<6)));
+	assert (corners[5][0] == 64 && corners[5][1] == 0 && corners[5][2] == 128);
+	Quake3_LightCorners (&scene, (float[3]){70, 32, 64}, corners, &other);
+	assert (other != cell);
+	Quake3_LightPast (&scene, mid, 0, all, one, dir);
+	Quake3_Light (&scene, mid, was, one, dir);
+	assert (all[0] == was[0] && fabsf (all[0] - (4*200 + 3*40) / 7.0f) < 0.1f);
+	Quake3_LightPast (&scene, mid, 0xaa, all, one, dir);		// without the bright side
+	assert (fabsf (all[0] - 40) < 0.1f && fabsf (one[0] - 100) < 0.1f && dir[2] > 0.99f);
+	Quake3_LightPast (&scene, mid, 0x55, all, one, dir);
+	assert (fabsf (all[0] - 200) < 0.1f && dir[0] > 0.99f);
+	Quake3_LightPast (&scene, mid, 255, all, one, dir);			// with nothing left, as if there were no wall
+	assert (all[0] == was[0]);
+}
+
 static void CheckRoom (void)
 {
 	const q3scene_t	*s;
@@ -418,6 +458,7 @@ static void CheckRoom (void)
 
 	Quake3_Light (s, (float[3]){256, 128, 128}, all, one, dir);
 	assert (fabsf (all[0] - 16) < 1 && fabsf (one[0] - 80) < 1 && dir[2] > 0.99f);
+	CheckGrid ();
 }
 
 static void CheckEntities (void)

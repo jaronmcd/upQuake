@@ -365,14 +365,22 @@ static void Normal (const md3vert_t *v, vec3_t out)
 	out[2] = sines[(v->lng + 64) & 255];
 }
 
-void R_Q3Light (vec3_t at, q3paint_t *paint)
+void R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint)
 {
 	static const vec3_t	above = {0.35, 0.25, 0.9};
+	gridlight_t	grid;
 	vec3_t		tint, off;
 	dlight_t	*dl;
 	float		light, more, length;
 	int			i, j;
 
+	if (R_GridLight (key, at, &grid))
+	{	// as it is in Quake III
+		VectorCopy (grid.ambient, paint->ambient);
+		VectorCopy (grid.directed, paint->directed);
+		VectorCopy (grid.towards, paint->towards);
+		return;
+	}
 	light = R_LightPoint (at) / 200.0;
 	R_LightPointTint (tint);
 	for (j=0 ; j<3 ; j++)
@@ -759,11 +767,11 @@ static void DrawGun (int weapon, q3place_t place, q3paint_t *paint, actor_t *a, 
 	R_Q3DrawMd3 (GunPart (weapon, "_flash"), 0, 0, 0, &at, &flash);
 }
 
-static void Begin (q3paint_t *paint, vec3_t at)
+static void Begin (q3paint_t *paint, uintptr_t key, vec3_t at)
 {
 	memset (paint, 0, sizeof(*paint));
 	memset (paint->entity, 255, sizeof(paint->entity));
-	R_Q3Light (at, paint);
+	R_Q3Light (key, at, paint);
 }
 
 void R_Q3DrawGun (entity_t *gun)
@@ -800,7 +808,7 @@ void R_Q3DrawGun (entity_t *gun)
 	VectorCopy (gun->angles, angles);
 	angles[PITCH] = -angles[PITCH];
 	R_Q3Place (gun->origin, angles, &place);
-	Begin (&paint, gun->origin);
+	Begin (&paint, (uintptr_t)gun, gun->origin);
 	for (i=0 ; i<3 ; i++)
 		paint.ambient[i] = max (paint.ambient[i], 0.15f);
 	for (i=1 ; i<NUM_Q3POWERUPS ; i++)
@@ -998,7 +1006,7 @@ static void DrawBody (entity_t *e, int weapon)
 	if (!R_CullBox (mins, maxs))
 		e->viewseen = cl.time;
 
-	Begin (&paint, e->origin);
+	Begin (&paint, (uintptr_t)e, e->origin);
 	if (!BodyPlaces (a, e->origin, e->angles, dead, place))
 		return;
 	for (i=0 ; i<NUM_LAYERS ; i++)
@@ -1275,7 +1283,7 @@ void R_Q3RagDraw (vec3_t (*corners)[3], vec3_t (*normals)[3], const byte *shown,
 	if (!indexes[1])
 		for (i=0 ; i<RAG_TRIS*3 ; i++)
 			indexes[i] = i;
-	Begin (&paint, at);
+	Begin (&paint, (uintptr_t)corners + group * 16, at);
 	for (part=0, tri=0 ; part<3 ; part++)
 	{
 		paint.skins = skins[part];
@@ -1366,7 +1374,7 @@ void R_Q3LiveDraw (int entnum, entity_t *e, vec3_t *verts, vec3_t *normals, floa
 	if (!HaveBody () || entnum <= 0 || entnum >= MAX_EDICTS)
 		return;
 	pass = later ? PASS_LATER : PASS_SOLID;
-	Begin (&paint, e->origin);
+	Begin (&paint, (uintptr_t)e, e->origin);
 	for (layer=0 ; layer<NUM_LAYERS && verts ; layer++)
 	{
 		if (!Layer (layer, e->skinnum, &paint))
@@ -1475,7 +1483,7 @@ void R_Q3GunPlaced (int weapon, float place[3][4], qboolean caster)
 	if (parts[1] && !R_Q3Tag (parts[0], 0, 0, 0, "tag_barrel", &at[1]))
 		parts[1] = NULL;
 	if (!caster)
-		Begin (&paint, at[0].origin);
+		Begin (&paint, (uintptr_t)place, at[0].origin);
 	for (i=0 ; i<2 && parts[i] ; i++)
 		if (caster)
 			CastMd3 (parts[i], &at[i]);
@@ -1516,7 +1524,7 @@ static void DrawItem (entity_t *e, const char *name)
 		place.origin[1] += 16;
 	}
 	place.origin[2] += name[0] == '2' ? -9 : 15;
-	Begin (&paint, place.origin);
+	Begin (&paint, (uintptr_t)e, place.origin);
 	place.origin[2] += 4 + cos ((cl.time + 1) * (5 + num * 0.01)) * 4;
 	m = R_Q3Md3 (item->models[0]);
 	if (m && item->kind == Q3I_WEAPON)
@@ -1566,7 +1574,7 @@ static void DrawMissile (entity_t *e, int weapon)
 	turn[PITCH] = -turn[PITCH];
 	R_Q3Place (e->origin, turn, &place);
 	R_Q3Turn (&place, weapon == Q3W_GRENADELAUNCHER ? fmod (cl.time * 250, 360) : cl.time * 1000);
-	Begin (&paint, e->origin);
+	Begin (&paint, (uintptr_t)e, e->origin);
 	R_Q3DrawMd3 (R_Q3Md3 (models[weapon]), 0, 0, 0, &place, &paint);
 }
 

@@ -71,7 +71,7 @@ void		R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, co
 q3md3_t		*R_Q3Md3 (const char *name);		// NULL if it can't be had
 qboolean	R_Q3Tag (const q3md3_t *m, int frame, int old, float back, const char *name, q3place_t *place);	// in: the model's place.  out: the tag's
 void		R_Q3DrawMd3 (const q3md3_t *m, int frame, int old, float back, const q3place_t *place, const q3paint_t *paint);
-void		R_Q3Light (vec3_t at, q3paint_t *paint);
+void		R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint);	// key tells one model's from another's
 void		R_Q3Place (const vec3_t origin, const vec3_t angles, q3place_t *out);	// Quake's angles
 void		R_Q3Turn (q3place_t *place, float degrees);	// about its forward
 void		R_Q3Sprite (const q3skin_t *skin, const vec3_t at, float radius, float turn, const byte *color, double began);

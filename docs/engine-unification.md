@@ -514,14 +514,18 @@ Ragdolls and living rigs can proceed in parallel.
    **Done for lightmaps, `.lit` colors and lightstyles:** the loaders fill in
    [one description](../WinQuake/maplight.h), and both renderers, the enhanced
    light and the bots read it. Q2's lightmaps already arrive through it. Sky,
-   emissive surfaces, light entities and Q3's light are still read where
-   they were.
+   emissive surfaces and light entities are still read where they were.
 2. **Bring in Q2.** Read RGB lightmaps and surface emission. Check that
    adding bounce and dynamic lights doesn't count baked light twice.
 3. **Bring in Q3.** Read light grids and shader stages, including animated,
    emissive and transparent materials. Combine directional sampling from
    nearby probes with `r_modelblend` over time. Reject samples across walls.
    Use the same queries for players, monsters, weapons and ragdolls.
+   **Done for the light grid:** [every model on a Q3 map](../WinQuake/gl_lightgrid.c)
+   takes its direction and color, Q3's own always and by id's formula, Q1's
+   and Q2's with enhanced lighting on. That also leaves out samples behind
+   walls. Q3's player on Q1 and Q2 maps is still lit from a fixed direction,
+   and shader stages aren't read for light yet.
 4. **Share lights and shadows.** Route muzzle flashes, projectiles,
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting
