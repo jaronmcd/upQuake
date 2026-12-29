@@ -6,8 +6,8 @@
 # Software Foundation; either version 2 of the License, or (at your option)
 # any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
 
-"""Check in glquake that Quake II's player and bots fall as ragdolls on each
-game's maps and in the campaign: death, gibbing, respawning, bodies cleared
+"""Check in glquake that Quake II's player, bots and monsters flinch from what hits them and
+fall as ragdolls on each game's maps and in the campaign: death, gibbing, respawning, bodies cleared
 away, doors that turn, and the same game underneath with ragdolls or all enhancements off.
 Needs Quake's and Quake II's installations; Quake III's maps if it's given."""
 
@@ -39,6 +39,7 @@ def arena (level, settings=""):
 	text = HEAD + settings + f"deathmatch 1\ngameplay quake2\nmap {level}\n" + wait (60) + "give a\nimpulse 7\n" + wait (60) + look ("alive")
 	text += "sv_testkill self\n" + wait (3) + look ("dying") + wait (300) + look ("dead")
 	text += "+attack\n" + wait (4) + "-attack\n" + wait (10) + look ("back")
+	text += "sv_testkill self 10\n" + wait (5) + look ("hurt") + wait (260) + look ("over")
 	text += "sv_testkill self 300\n" + wait (4) + look ("gibbed") + wait (120) + "+attack\n" + wait (4) + "-attack\n" + wait (10)
 	for _ in range (DEATHS):
 		text += "sv_testkill self\n" + wait (150) + "+attack\n" + wait (4) + "-attack\n" + wait (10)
@@ -50,6 +51,8 @@ def campaign (settings=""):
 	# id's game doesn't hear "kill" for the first five seconds
 	text = HEAD + settings + "map q2:base1\nhost_framerate 0.06\n" + wait (110) + "host_framerate 0.0139\n" + look ("alive") + "kill\n" + wait (3) + look ("dying") + wait (300) + look ("dead")
 	text += "restart\n" + wait (110) + look ("back") + "give Rocket Launcher\ngive Rockets\nuse Rocket Launcher\n" + wait (110)
+	# hurt by one first, with health to spare, and left to recover from it
+	text += "give health 999\nsv_setpos 128 -320 24 80 0\n" + wait (10) + "+attack\n" + wait (6) + "-attack\n" + wait (6) + look ("hurt") + wait (260) + look ("over")
 	text += "give health 1\nsv_setpos 128 -320 24 80 0\n" + wait (10) + "+attack\n" + wait (12) + "-attack\n" + wait (20) + look ("gibbed")
 	return text + "restart\n" + wait (110) + look ("again")
 
@@ -70,6 +73,60 @@ def turning ():
 	text += "sv_setpos 200 -800 10 0 0\n" + wait (4) + "+forward\n" + wait (12) + "-forward\n" + die + wait (60) + probe ("during", BRIDGE)
 	text += wait (240) + probe ("after", BRIDGE) + "restart\n" + begin + "sv_setpos -870 264 -112 0 180\n+forward\n" + wait (8) + "-forward\n" + die
 	return text + wait (300) + probe ("after", HATCHES)
+
+
+# Every kind of monster, by how it goes: as a body, as one that then goes off, or by its own way alone
+BODIES = {"soldier_light": "soldier", "soldier": "soldier", "soldier_ss": "soldier", "infantry": "infantry", "gunner": "gunner",
+	"berserk": "berserk", "gladiator": "gladiatr", "chick": "bitch", "medic": "medic", "mutant": "mutant", "parasite": "parasite",
+	"brain": "brain", "tank": "tank", "tank_commander": "tank", "flipper": "flipper"}
+OTHERS = {"hover": "hover", "flyer": None, "floater": None, "supertank": None, "boss2": None, "jorg": None}
+KINDS = [*BODIES, *OTHERS]
+# What each lives through, hit unawares; and those with no rig, who only have id's own frames of it
+HURTS = {"soldier_light": 4, "soldier": 5, "soldier_ss": 6, "infantry": 20, "gunner": 30, "berserk": 40, "gladiator": 60, "chick": 30, "medic": 50,
+	"mutant": 50, "parasite": 30, "brain": 50, "tank": 90, "tank_commander": 120, "flipper": 10, "hover": 40, "flyer": 8, "floater": 30,
+	"supertank": 150, "boss2": 200, "jorg": 300}
+RIGID = ("supertank", "boss2", "jorg")
+GROUPS = 4
+SQUARE = "map q2:base1\n" + wait (40) + "god\nnotarget\nsv_testkill all 9999\nsv_setpos -904 780 -24 25 90\n" + wait (10)
+
+
+def monsters (kinds, settings=""):
+	"""Stand one of each before the player, kill it, and shoot what's left to pieces"""
+	text = HEAD.replace ("chase_active 1", "chase_active 0") + settings + SQUARE
+	for kind in kinds:
+		text += f"echo KIND {kind}\nsv_testkill spawn monster_{kind}\n" + wait (20) + "sv_testkill all\n" + wait (3) + f"echo LOOK {kind}1\ncl_raginfo\necho LOOKED\n"
+		text += wait (150) + f"echo LOOK {kind}2\ncl_raginfo\necho LOOKED\n"
+		text += wait (50) + f"echo LOOK {kind}later\ncl_raginfo\necho LOOKED\nsv_testkill bodies 9999\n" + wait (4) + f"echo LOOK {kind}3\ncl_raginfo\necho LOOKED\n"
+	return text
+
+
+def flinches (kinds, settings=""):
+	"""Hurt one of each, leave it to recover, then hurt it again and kill it as it flinches"""
+	text = HEAD.replace ("chase_active 1", "chase_active 0") + settings + SQUARE
+	for kind in kinds:
+		text += f"echo KIND {kind}\nsv_testkill spawn monster_{kind}\n" + wait (20) + f"sv_testkill all {HURTS[kind]}\n" + wait (6)
+		text += f"echo LOOK {kind}1\ncl_raginfo\necho LOOKED\n" + wait (270) + f"echo LOOK {kind}2\ncl_raginfo\necho LOOKED\n"
+		text += f"sv_testkill all {HURTS[kind]}\n" + wait (6) + "sv_testkill all\n" + wait (6) + f"echo LOOK {kind}3\ncl_raginfo\necho LOOKED\n"
+		text += "sv_testkill bodies 9999\n" + wait (10)		# or a medic may raise them
+	return text
+
+
+def thrown (settings=""):
+	"""Kill Jorg, then hurt and kill the Makron he throws off, who isn't a monster_makron by name; and shoot what's left of him"""
+	text = HEAD.replace ("chase_active 1", "chase_active 0") + settings + SQUARE + "sv_testkill spawn monster_jorg\n" + wait (20) + "sv_testkill all\n" + wait (520)
+	text += "echo LOOK thrown\ncl_raginfo\necho LOOKED\nsv_testkill all 200\n" + wait (6) + "echo LOOK hurt\ncl_raginfo\necho LOOKED\n" + wait (270)
+	text += "sv_testkill all\n" + wait (4) + "echo LOOK dying\ncl_raginfo\necho LOOKED\n" + wait (150) + "echo LOOK dead\ncl_raginfo\necho LOOKED\n"
+	return text + "sv_testkill all\nsv_testkill bodies 9999\n" + wait (4) + "echo LOOK burst\ncl_raginfo\necho LOOKED\n"
+
+
+def raised ():
+	"""A medic among four dead soldiers; and a saved game with a body in it"""
+	text = HEAD.replace ("chase_active 1", "chase_active 0") + SQUARE
+	for x in (-960, -930, -880, -850):
+		text += f"sv_setpos {x} 780 -24 25 90\n" + wait (3) + "sv_testkill spawn monster_soldier\n" + wait (20)
+	text += "sv_testkill all\n" + wait (150) + "echo LOOK dead\ncl_raginfo\necho LOOKED\nsave bodies\nsv_setpos -904 700 -24 25 90\n" + wait (3)
+	text += "sv_testkill spawn monster_medic\nhost_framerate 0.03\n" + wait (1500) + "echo LOOK raised\ncl_raginfo\necho LOOKED\nsv_testkill all 9999\n" + wait (5)
+	return text + "load bodies\n" + wait (40) + "echo LOOK loaded\ncl_raginfo\necho LOOKED\n"
 
 
 def match (level):
@@ -105,6 +162,11 @@ def bodies (output, name, ent=None):
 		if not m[1] and (ent is None or int (m[3]) == ent)]
 
 
+def living (output, name):
+	"""The living there on rigs, as (model, whose)"""
+	return [(m[2], int (m[3])) for m in BODY.finditer (looked (output, name)) if m[1]]
+
+
 def fallen (output, name):
 	"""What's wrong with how the player lies"""
 	found = bodies (output, name, 1)
@@ -126,9 +188,12 @@ def finished (output, names):
 
 
 def check_arena (output):
-	problem = finished (output, ("alive", "dying", "dead", "back", "gibbed", "often", "left"))
+	problem = finished (output, ("alive", "dying", "dead", "back", "hurt", "over", "gibbed", "often", "left"))
 	if problem:
 		return problem
+	for name in ("alive", "hurt", "over"):
+		if [n for model, n in living (output, name) if model.startswith ("q2:players/male/")] != ([1] if name == "hurt" else []):
+			return f"{name}, on rigs were {living (output, name)}"
 	if bodies (output, "alive"):
 		return "a body before anyone died"
 	if len (bodies (output, "dying", 1)) != 1:
@@ -155,9 +220,11 @@ def check_campaign (output):
 		return problem
 	if len (bodies (output, "dying", 1)) != 1:
 		return "no body on dying"
-	for name in ("alive", "back", "again"):
+	for name in ("alive", "back", "hurt", "over", "again"):
 		if bodies (output, name):
 			return f"a body while {name}"
+		if bool (living (output, name)) != (name == "hurt"):
+			return f"{name}, on rigs were {living (output, name)}"
 	return None if any ("gibbed" in b[3] for b in bodies (output, "gibbed", 1)) else "the rocket didn't gib"
 
 
@@ -181,6 +248,102 @@ def check_turning (output):
 	return None
 
 
+def check_monsters (kinds):
+	def check (output):
+		problem = finished (output, [f"{kind}{i}" for kind in kinds for i in (1, 2, "later", 3)])
+		if problem:
+			return problem
+		for kind in kinds:
+			number = re.search (rf"monster_{kind} is number ([1-9]\d*)", output)
+			if not number:
+				return f"there was no {kind}"
+			dying, dead, burst = (bodies (output, f"{kind}{i}", int (number[1])) for i in (1, 2, 3))
+			name = f"q2:=models/monsters/{BODIES.get (kind) or OTHERS.get (kind)}/tris.md2"
+			if kind in OTHERS:
+				if [b[0] for b in dying] != ([name] if OTHERS[kind] else []) or dead or burst:
+					return f"{kind} should go its own way: {dying}, {dead}, {burst}"
+				continue
+			if [b[0] for b in dying + dead + burst] != [name] * 3:
+				return f"{kind} wasn't a body throughout: {dying}, {dead}, {burst}"
+			# one may topple over late, just as it's looked at; but not both times
+			later = bodies (output, f"{kind}later", int (number[1]))
+			if not -15 < dead[0][1] < 100 or not later or min (dead[0][2], later[0][2]) > 20:
+				return f"{kind} lay badly: {dead}, {later}"
+			if "gibbed" in dead[0][3] or "gibbed" not in burst[0][3]:
+				return f"{kind} should burst only once it's shot again: {dead}, {burst}"
+			if ("gun loose" in burst[0][3]) != kind.startswith ("soldier"):
+				return f"only a soldier has a gun to drop: {burst}"
+		return None
+	return check
+
+
+def check_flinches (kinds):
+	def check (output):
+		problem = finished (output, [f"{kind}{i}" for kind in kinds for i in (1, 2, 3)])
+		if problem:
+			return problem
+		if "hit reaction lost" in output:
+			return "a rig lost its monster"
+		for kind in kinds:
+			said = output.partition (f"KIND {kind} ")[2].partition ("KIND ")[0]
+			number = re.search (rf"monster_{kind} is number ([1-9]\d*)", said)
+			if not number:
+				return f"there was no {kind}"
+			hurt, over = (living (output, f"{kind}{i}") for i in (1, 2))
+			if [n for _, n in hurt] != ([] if kind in RIGID else [int (number[1])]) or over:
+				return f"{kind} hurt was on {hurt}, and later on {over}"
+			# (but a barracuda out of water, whose own frames may have it in the floor by then)
+			if kind in BODIES and kind != "flipper" and (said.count ("from its rig") != 1 or len (bodies (output, f"{kind}3", int (number[1]))) != 1):
+				return f"{kind} didn't fall from how it flinched"
+			if len (re.findall (r"^hit reaction: part", said, re.M)) != (0 if kind in RIGID else 2):
+				return f"{kind} was hurt twice, and flinched {re.findall (r'^hit reaction: part.*', said, re.M)}"
+		return None
+	return check
+
+
+def check_thrown (output):
+	names = ("thrown", "hurt", "dying", "dead", "burst")
+	problem = finished (output, names)
+	if problem:
+		return problem
+	# after the square's own monsters: Jorg, him twice, and then nobody
+	if [int (n) for n in re.findall (r"sv_testkill: (\d+) hurt", output)][1:5] != [1, 1, 1, 0]:
+		return f"Jorg threw nobody to hurt and kill: {hurt (output)}"
+	if "hit reaction" in output.partition ("LOOK thrown")[2]:
+		return "the Makron Jorg threw flinched on a rig"
+	for name in names:
+		if bodies (output, name) or living (output, name):
+			return f"the Makron Jorg threw was a ragdoll too, {name}: {bodies (output, name)}, {living (output, name)}"
+	return None
+
+
+def check_still (output):
+	if "FINISHED" not in output:
+		return "the commands didn't all run"
+	return "they flinched" if "hit reaction" in output or "from its rig" in output else None
+
+
+def check_raised (output):
+	problem = finished (output, ("dead", "raised", "loaded"))
+	if problem:
+		return problem
+	if len (bodies (output, "dead")) != 4:
+		return f"{len (bodies (output, 'dead'))} bodies of four soldiers"
+	if len (bodies (output, "raised")) >= 4:
+		return "the medic raised nobody, or their bodies stayed"
+	return "a body came back with the saved game" if bodies (output, "loaded") else None
+
+
+def hurt (output):
+	return re.findall (r"sv_testkill: \d+ hurt", output)
+
+
+def check_monsters_off (output):
+	if "FINISHED" not in output:
+		return "the commands didn't all run"
+	return "there was a ragdoll" if "ragdoll:" in output or "hit reaction" in output else None
+
+
 def check_off (output):
 	"""It's as the game has it: no body, and on an arena its own frames of dying"""
 	names = re.findall (r"LOOK (\w+)", output)
@@ -192,10 +355,10 @@ def check_off (output):
 	frames = [re.findall (r"^frame +(\S+)", looked (output, name), re.M) for name in ("dying", "dead")]
 	if "Playing Quake II's gameplay" in output and frames[0] == frames[1]:
 		return f"the player stayed at frame {frames[0]}"
-	return "there was a ragdoll" if "ragdoll:" in output or any (bodies (output, name) for name in names) else None
+	return "there was a ragdoll" if "ragdoll:" in output or "hit reaction" in output or any (bodies (output, name) for name in names) else None
 
 
-OBITUARY = re.compile (r"^(?!You |\S+ is played)\w+ (?:was|ate|almost dodged|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank|visits"
+OBITUARY = re.compile (r"^(?!You |\S+ is (?:played|stuck))\w+ (?:was|ate|almost dodged|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank|visits"
 	r"|burst|fell|can't|discharges|suicides|died|gulped|sleeps|turned|melted|couldn't)\b.*$", re.M)
 
 
@@ -241,17 +404,28 @@ def main ():
 		games[f"bots on {level}"] = (match (level), check_match)
 	games["the campaign"] = (campaign (), check_campaign)
 	games["doors that turn"] = (turning (), check_turning)
+	for i in range (GROUPS):
+		games[f"monsters, part {i + 1}"] = (monsters (KINDS[i::GROUPS]), check_monsters (KINDS[i::GROUPS]))
+		games[f"no ragdolls, monsters, part {i + 1}"] = (monsters (KINDS[i::GROUPS], "cl_ragdolls 0\n"), check_monsters_off)
+		games[f"flinches, part {i + 1}"] = (flinches (KINDS[i::GROUPS]), check_flinches (KINDS[i::GROUPS]))
+	for name in ("cl_hitreactions", "cl_ragdolls", "r_enhanced"):
+		games[f"flinches with {name} 0"] = (flinches (("soldier", "tank", "flyer"), f"{name} 0\n"), check_still)
+	games["the Makron Jorg throws"] = (thrown (), check_thrown)
+	games["monsters raised, and saved"] = (raised (), check_raised)
 	for name, setting in (("ragdolls", "cl_ragdolls 0\n"), ("enhancements", "r_enhanced 0\n")):
 		games[f"no {name}, on dm4"] = (arena ("dm4", setting), check_off)
 		games[f"no {name}, in the campaign"] = (campaign (setting), check_off)
-	with concurrent.futures.ThreadPoolExecutor (min (6, os.cpu_count () or 1)) as pool:
+	with concurrent.futures.ThreadPoolExecutor (min (10, os.cpu_count () or 1)) as pool:
 		played = dict (zip (games, pool.map (lambda game: run (exe, args, packs, game[0]), games.values ())))
 
 	failed = False
 	for name, (_, check) in games.items ():
 		problem, output = played[name]
 		problem = problem or check (output)
-		if not problem and name.startswith ("no "):		# and the same game with them as without
+		if not problem and "monsters, part" in name and name.startswith ("no "):		# as many were there to be hurt each time
+			on = hurt (played[name.replace ("no ragdolls, ", "")][1])
+			problem = None if hurt (output) == on and on else f"those hurt were {hurt (output)}, and with ragdolls {on}"
+		elif not problem and name.startswith ("no "):		# and the same game with them as without
 			on = "deaths on dm4" if "dm4" in name else "the campaign"
 			moments = ("alive", "dying", "dead")
 			a, b = (state (text, moments, "dm4" in name) for text in (played[on][1], output))

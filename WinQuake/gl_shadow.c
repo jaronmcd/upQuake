@@ -69,6 +69,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <SDL.h>
 #include "quakedef.h"
+#include "q2native.h"
 
 cvar_t	r_dynshadows = {"r_dynshadows", "1", true};		// 0 off, 1 on, 2 finer
 cvar_t	r_shadowlights = {"r_shadowlights", SHADOW_SLOTS == 2 ? "2" : "8", true};
@@ -920,7 +921,7 @@ static void GatherCasters (void)
 			continue;
 		if (m->type == mod_alias)
 		{
-			if (e >= cl_entities && e < cl_entities + MAX_EDICTS && Rag_HidesEntity (e - cl_entities))
+			if (Rag_HidesEntity (Rag_NumberOf (e)))
 				continue;
 			if (!strncmp (m->name, "progs/flame", 11) || !strncmp (m->name, "progs/bolt", 10)
 				|| !strcmp (m->name, "progs/beam.mdl"))
@@ -976,7 +977,7 @@ static void GatherCasters (void)
 	{
 		if (mins[0] > maxs[0])
 			continue;
-		e = n > 0 && n < MAX_EDICTS ? &cl_entities[n] : NULL;
+		e = q2n_active ? CL_Q2NShown (n) : n > 0 && n < MAX_EDICTS ? &cl_entities[n] : NULL;
 		InitCaster (&casters[numcasters++], e, i, false, mins, maxs);
 	}
 }

@@ -295,7 +295,9 @@ Water drops thin blood where they hit a stained surface. Scorch marks clear some
 
 Quad explosions can move up to 12 pieces within 160 units, compared with six within 96 units for ordinary blasts. They give litter 50% more sideways speed with the same lift. With enhanced particles on, Quad adds up to 96 brief sparks in air or 48 extra particles underwater, subject to the available particle pool. Use `r_litterinfo` to inspect the most recent reaction.
 
-`cl_ragdolls` covers Quake II's player and bots too, on every game's maps and in Quake II's campaign. Bodies follow doors, lifts and fans that slide or turn. Campaign monsters and Quake III's players keep their own death animations. Hit reactions and living bodies don't apply to Quake II's or Quake III's players yet.
+`cl_ragdolls` covers Quake II's player and bots too, on every game's maps, and the player and monsters in Quake II's campaign. Bodies follow doors, lifts and fans that slide or turn. Campaign monsters that explode, its largest bosses and Quake III's players keep their own deaths. A body in a saved game loads as Quake II's own corpse.
+
+`cl_hitreactions` covers them as well. id's animation stays in charge, and the hit pushes the body off it: the part struck gives way, the torso leans with the blow, and the body returns to the animation in about a second. A shotgun blast lands as one blow. A monster killed while it flinches falls from that pose. The supertank, hornet, Jorg, Makron and prisoners on a cross keep id's own pain frames, and so do you unless you're seen from outside (`chase_active 1`). `cl_liverigs` doesn't apply to Quake II's bodies yet, and neither setting applies to Quake III's players.
 
 In locally hosted OpenGL games, `cl_monstermotion 1` (default) adds terrain contact, turning and landing motion to supported monsters. Dogs place four paws independently and Vores place three feet. Spawns stretch in flight and compress on landing. Scrags bank and Rotfish trail their tails through turns. Use `cl_monstermotion 0` to compare the original live rigs. Smooth animation, ragdolls, hit reactions and a positive `cl_liverigs` budget are needed for continuous motion.
 

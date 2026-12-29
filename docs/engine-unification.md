@@ -589,7 +589,8 @@ results separately.
 
 ## 10. Bring upQuake enhancements to Q2 and Q3
 
-**Started.** Quake II's player and bots fall as ragdolls. The rest is planned.
+**Started.** Quake II's player, bots and campaign monsters fall as
+ragdolls and react to hits. The rest is planned.
 Track the player model, the map and the renderer separately.
 Quake's player on a Q3 map can use a Quake rig. That doesn't give Sarge a
 rig. Native Q3 runs its own renderer and game modules, so test it separately
@@ -608,15 +609,30 @@ from Q3 gameplay in upQuake.
      which also stops Quake's own bodies falling through the floor.
    - **Movers.** Doors, lifts and fans carry and push bodies as they slide and
      turn, including the campaign's rotating doors.
-   - **Next: campaign monsters.** Their deaths need reporting from id's game, as
-     the player's are (`TellDeath` in [q2game.c](../WinQuake/q2game.c)), and
-     rigs for bodies that aren't human.
+   - **Campaign monsters: done.** `Killed` reports what each monster's own `die`
+     did (`DieTold` in [q2game.c](../WinQuake/q2game.c)), so id's gib limits
+     stand. A body gives way when a medic raises it or the game removes it. Only
+     soldiers drop a gun, as the others' are built in. These keep id's own
+     deaths: flyers and floaters, which explode, the supertank, hornet, Jorg and
+     Makron, whose deaths are scripted, and prisoners on a cross.
+   - Bodies get no push from Quake II weapons once they're down, short of gibbing.
 2. **Q3 bodies.** Join the MD3 legs, torso and head at their animated tags.
    Carry their pose and velocity into a single ragdoll. Test weapon attachment,
    gibbing, respawn and body removal. Handle native Q3 as a separate port.
 3. **Living rigs.** Add hit reactions, foot placement, leaning and weapon
    inertia to supported rigs. Check model wounds, the kill camera and how
    falling bodies move loose objects. Keep these effects cosmetic.
+   - **Quake II hit reactions: done**, for players and bots on every game's maps
+     and for the campaign's player and monsters. id's pain frames are the guide:
+     a rig follows them, the hit pushes it off them, and it fades out once it's
+     back. `T_Damage` reports each hit after armor (`TellHit` in
+     [q2game.c](../WinQuake/q2game.c)), and pellets of one frame count as one.
+     Knockdowns play as id drew them, and other pains lean toward the hit.
+     The MD2 parts slide on each other as they move, so the rig is steered where
+     its joints can reach and drawn with the pieces closed up.
+     The supertank, hornet, Jorg, Makron and prisoners on a cross have none.
+   - **Next:** keep Quake II's rigs on all the time, as `cl_liverigs` does for
+     Quake's, then add foot placement, leaning, landing and weapon weight.
 4. **Maps and effects.** Use the [shared lighting system](#9-unify-lighting-across-q1-q2-and-q3)
    for Q3 model shadows and lighting on living rigs and ragdolls. Add spent
    shells for Q3 weapons.

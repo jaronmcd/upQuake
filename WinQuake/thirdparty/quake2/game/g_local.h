@@ -702,6 +702,8 @@ void M_CheckGround (edict_t *ent);
 void ThrowHead (edict_t *self, char *gibname, int damage, int type);
 void ThrowClientHead (edict_t *self, int damage);
 void TellDeath (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point);	// q2game.c
+void DieTold (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point);		// and calls its die
+void TellHit (edict_t *self, edict_t *inflictor, vec3_t dir, vec3_t point, int damage, int dflags);
 void ThrowGib (edict_t *self, char *gibname, int damage, int type);
 void BecomeExplosion1(edict_t *self);
 

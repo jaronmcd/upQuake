@@ -481,7 +481,7 @@ static const q2ghost_t	host = {
 	Q2GAME_VERSION, sizeof(q2ghost_t),
 	HostPrint, HostCenterPrint, HostCommand, HostCvar, HostSetCvar,
 	HostNumModels, HostModelBounds, HostTrace, HostContents, HostVisible, HostBoxAreas, HostAreasConnected, HostSetPortal,
-	HostConfigString, CL_Q2NSound, HostEffect, CL_Q2NFlash, Rag_Q2Death,
+	HostConfigString, CL_Q2NSound, HostEffect, CL_Q2NFlash, Rag_Q2Death, Rag_Q2Hit,
 	Quake3_Rules, Gameplay_Pair3
 };
 
@@ -1501,6 +1501,26 @@ static float Blend (void)
 	float	b = (owed - (1 - Through ()) * lastframe) / TICK;
 
 	return b > 1 ? 1 : b;
+}
+
+int Q2N_Bring (const char *classname)
+{
+	return begun && q2n_active ? game->Bring (classname) : 0;
+}
+
+int Q2N_Hurt (int damage, qboolean bodies)
+{
+	return begun && q2n_active ? game->Hurt (damage, bodies) : 0;
+}
+
+qboolean Q2N_Dead (int number)
+{
+	return begun && q2n_active && game->Dead (number);
+}
+
+qboolean Q2N_Stands (int number)
+{
+	return begun && q2n_active && game->Stands (number);
 }
 
 int Q2N_Entities (const q2nentity_t **out, float *blend)

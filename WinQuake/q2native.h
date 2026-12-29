@@ -78,6 +78,10 @@ extern qboolean	q2n_quake3;					// or by Quake III's
 qboolean	Q2N_HaveQuake (void);				// says so if not
 qboolean	Q2N_Intermission (void);
 qboolean	Q2N_View (q2nview_t *out);		// false till the player's in
+int			Q2N_Bring (const char *classname);	// for sv_testkill: as Bring and Hurt in q2game.h
+int			Q2N_Hurt (int damage, qboolean bodies);
+qboolean	Q2N_Dead (int number);			// somebody's body, or what's left of it
+qboolean	Q2N_Stands (int number);		// on their feet, on the ground
 int		Q2N_Entities (const q2nentity_t **out, float *blend);
 const q2game_t	*Q2N_Game (void);
 qboolean	Q2N_Seen (const float mins[3], const float maxs[3], const int areas[2]);	// from where the player's eyes are
@@ -93,6 +97,7 @@ void	CL_Q2NFlash (int ent, int kind, int monster, const float origin[3], const f
 void	CL_Q2NSound (int ent, const float origin[3], int channel, const char *name, float volume, float attenuation, float delay);
 qboolean	CL_Q2NView (void);				// false if there's none to give
 void	CL_Q2NDrawHud (void);
+int		CL_Q2NNumber (const struct entity_s *ent);	// whose body that is to draw, 0 if it's something else
 struct entity_s	*CL_Q2NShown (int number);		// as it was just drawn, or would have been from outside; NULL if it wasn't
 void	CL_Q2NPlace (const q2nentity_t *p, float blend, float *origin, float *angles);	// where it's drawn
 struct model_s	*CL_Q2NModel (int index);		// from Q2G_CS_MODELS

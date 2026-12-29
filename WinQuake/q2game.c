@@ -762,24 +762,18 @@ void NamedSound (edict_t *ent, int channel, const char *name, float attenuation)
 	PlaySound (NULL, ent, channel, name, 1, attenuation, 0);
 }
 
-// Only told: nothing of the game's own changes for it
-void TellDeath (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point)
+static void Blow (q2gdeath_t *d, edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point)
 {
-	q2gdeath_t	d;
-	vec3_t		from, middle;
+	vec3_t		from;
 	int			i;
 
-	memset (&d, 0, sizeof(d));
-	d.number = self - g_edicts;
-	d.died = !self->deadflag;
-	d.gibbed = self->health < -40;
-	if (!d.died && !d.gibbed)
-		return;
-	d.damage = damage;
-	VectorCopy (self->velocity, d.velocity);
+	memset (d, 0, sizeof(*d));
+	d->number = self - g_edicts;
+	d->damage = damage;
+	d->skin = self->s.skinnum;
+	VectorCopy (self->velocity, d->velocity);
 	for (i=0 ; i<3 ; i++)
-		middle[i] = self->s.origin[i] + (self->mins[i] + self->maxs[i]) * 0.5;
-	VectorCopy (middle, d.point);
+		d->point[i] = self->s.origin[i] + (self->mins[i] + self->maxs[i]) * 0.5;
 	// what isn't anywhere pushes no way: the world, what hurts by being touched, themselves
 	if (inflictor && inflictor != self && inflictor != world && inflictor->solid != SOLID_BSP && inflictor->solid != SOLID_TRIGGER)
 	{
@@ -787,12 +781,95 @@ void TellDeath (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage
 		if (inflictor == attacker)
 		{	// a shot, or a blow
 			from[2] += inflictor->viewheight;
-			VectorCopy (point, d.point);
+			VectorCopy (point, d->point);
 		}
-		VectorSubtract (d.point, from, d.dir);
-		d.known = VectorNormalize (d.dir) > 0;
+		VectorSubtract (d->point, from, d->dir);
+		d->known = VectorNormalize (d->dir) > 0;
 	}
+}
+
+// Only told, by these two: nothing of the game's own changes for it
+void TellDeath (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point)
+{
+	q2gdeath_t	d;
+
+	Blow (&d, self, inflictor, attacker, damage, point);
+	d.died = !self->deadflag;
+	d.gibbed = self->health < -40;
+	d.head = gi.modelindex ("models/objects/gibs/skull/tris.md2");
+	if (d.died || d.gibbed)
+		host->Death (&d);
+}
+
+void gib_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point);
+
+void makron_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point);
+
+// Whose pains and death are scenes of their own: Makron, who leaves his legs behind, and has no classname when Jorg
+// throws him off; Jorg with him on his shoulders, who are two models; and one who hangs on a cross
+static qboolean Scripted (const edict_t *self)
+{
+	return !self->client && (self->die == makron_die || self->s.modelindex2
+		|| (!strcmp (self->classname, "misc_insane") && self->spawnflags & 8));
+}
+
+// Every monster has its own way to die, and its own idea of when it's blown apart.  What it did says which it was.
+void DieTold (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point)
+{
+	q2gdeath_t	d;
+	qboolean	monster = self->svflags & SVF_MONSTER, lived = self->deadflag != DEAD_DEAD, whole = self->die != gib_die,
+		scripted = Scripted (self);		// before it's changed
+
+	if (monster)
+		Blow (&d, self, inflictor, attacker, damage, point);
+	self->die (self, inflictor, attacker, damage, point);
+	if (!monster || !self->inuse || self->deadflag != DEAD_DEAD)
+		return;				// or it was a flyer, and went off
+	d.gibbed = whole && self->die == gib_die;
+	if (d.gibbed)
+		d.head = self->s.modelindex;
+	else
+	{
+		if (!lived || self->takedamage == DAMAGE_NO)
+			return;			// the largest shake themselves to pieces where they stand
+		if (scripted)
+			return;
+		d.skin = self->s.skinnum;
+	}
+	d.died = lived;
 	host->Death (&d);
+}
+
+// The same of what they live through
+void TellHit (edict_t *self, edict_t *inflictor, vec3_t dir, vec3_t point, int damage, int dflags)
+{
+	q2ghit_t	h;
+
+	if (self->deadflag || (!self->client && !(self->svflags & SVF_MONSTER)))
+		return;
+	if (Scripted (self))
+		return;
+	memset (&h, 0, sizeof(h));
+	h.number = self - g_edicts;
+	h.damage = damage;
+	h.health = self->health + damage;
+	VectorCopy (dir, h.dir);
+	VectorCopy (point, h.point);
+	h.known = inflictor != world && VectorNormalize (h.dir) > 0;	// a fall is the world's
+	h.direct = h.known && !(dflags & DAMAGE_RADIUS);
+	host->Hit (&h);
+}
+
+static int Dead (int number)
+{
+	return number > 0 && number < globals.num_edicts && g_edicts[number].inuse && g_edicts[number].deadflag == DEAD_DEAD;
+}
+
+static int Stands (int number)
+{
+	const edict_t	*ent = &g_edicts[number];
+
+	return number > 0 && number < globals.num_edicts && ent->inuse && ent->groundentity && !(ent->flags & (FL_FLY|FL_SWIM)) && ent->waterlevel < 2;
 }
 
 const q3player_t *Quake3Player (void)
@@ -1098,6 +1175,54 @@ static int Place (const float origin[3])
 	return 1;
 }
 
+void ED_CallSpawn (edict_t *ent);
+
+static int Bring (const char *classname)
+{
+	edict_t	*ent, *player = EDICT_NUM(1);
+	vec3_t	angles = {0, 0, 0}, forward, to;
+	trace_t	tr;
+
+	ENTER;
+	if (!playing)
+		return 0;
+	ent = G_Spawn ();
+	ent->classname = G_CopyString ((char *)classname);
+	angles[YAW] = player->client->v_angle[YAW];
+	AngleVectors (angles, forward, NULL, NULL);
+	VectorMA (player->s.origin, 140, forward, to);
+	tr = gi.trace (player->s.origin, NULL, NULL, to, player, MASK_SOLID);
+	VectorMA (tr.endpos, tr.fraction < 1 ? -40 : 0, forward, ent->s.origin);
+	ent->s.origin[2] += 8;
+	ent->s.angles[YAW] = angles[YAW] + 180;
+	ED_CallSpawn (ent);
+	return ent->inuse && ent->svflags & SVF_MONSTER ? ent - g_edicts : 0;
+}
+
+static int Hurt (int damage, int bodies)
+{
+	edict_t	*ent, *player = EDICT_NUM(1);
+	vec3_t	dir;
+	int		i, need, count = 0, num = globals.num_edicts;
+
+	ENTER;
+	if (!playing)
+		return 0;
+	for (i=2 ; i<num ; i++)
+	{
+		ent = EDICT_NUM (i);
+		if (!ent->inuse || !(ent->svflags & SVF_MONSTER) || !ent->takedamage || (ent->deadflag && !bodies))
+			continue;
+		VectorSubtract (ent->s.origin, player->s.origin, dir);
+		VectorNormalize (dir);
+		need = damage > 0 ? damage : ent->health < 1 ? 1 : ent->enemy ? ent->health : (ent->health + 1) / 2;	// it's double unawares
+		T_Damage (ent, player, player, dir, ent->s.origin, vec3_origin, need, 60,
+			DAMAGE_NO_ARMOR, MOD_UNKNOWN);
+		count++;
+	}
+	return count;
+}
+
 static int Think (const q2gcmd_t *cmd, float turned[3])
 {
 	usercmd_t	u;
@@ -1353,7 +1478,7 @@ EXPORT const q2game_t *Q2Game_Open (const q2ghost_t *from)
 {
 	static const q2game_t	table = {
 		Q2GAME_VERSION, sizeof(q2game_t),
-		Start, Stop, Player, Spawn, Begin, Think, Frame, Command, Place, View, Entities, String, Layout, Inventory,
+		Start, Stop, Player, Spawn, Begin, Think, Frame, Command, Place, Bring, Hurt, View, Entities, Dead, Stands, String, Layout, Inventory,
 		WriteOne, WriteAll, ReadAll, Check, Error
 	};
 

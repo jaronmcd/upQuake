@@ -39,7 +39,7 @@ from one thread.
 
 #include "q3player.h"
 
-#define	Q2GAME_VERSION		4		// goes up with any change below
+#define	Q2GAME_VERSION		5		// goes up with any change below
 #define	Q2GAME_ENTRY		"Q2Game_Open"
 
 #define	Q2G_MAXENTITIES		1024
@@ -139,15 +139,28 @@ typedef struct
 	int		lightlevel;
 } q2gcmd_t;
 
-// The player has died, or their body's been blown apart, or both at once.  It's told as it happens: after what
-// killed them pushed them, before anything else is changed.
+// The player or a monster has died, or their body's been blown apart, or both at once.  It's told as it happens: after
+// what killed them pushed them, before anything else of the player is changed.  A monster that goes off like a bomb, or
+// has a death that's a scene of its own, isn't told of.
 typedef struct q2gdeath_s
 {
 	int		number, died, gibbed, damage;
+	int		skin;					// what the body wears from now on
+	int		head;					// from Q2G_CS_MODELS: what's thrown in place of its head once it's gibbed
 	float	velocity[3];
 	int		known;					// whether it came from anywhere, for the next two
 	float	dir[3], point[3];		// the way it went, and where it struck
 } q2gdeath_t;
+
+// What a living monster or the player was hurt by, before they show their pain
+typedef struct q2ghit_s
+{
+	int		number, damage;
+	int		health;					// what they had before it
+	int		known;					// whether it came from anywhere, for the rest
+	int		direct;					// it struck them there itself, and isn't a blast from there
+	float	dir[3], point[3];
+} q2ghit_t;
 
 // what the engine does for the game
 typedef struct
@@ -177,6 +190,7 @@ typedef struct
 	void	(*Effect) (const q2geffect_t *effect);
 	void	(*Flash) (int ent, int kind, int monster, const float origin[3], const float angles[3], const float offset[3]);	// id's MZ_, or MZ2_
 	void	(*Death) (const q2gdeath_t *death);
+	void	(*Hit) (const q2ghit_t *hit);
 
 	// how Quake III's player moves, NULL if that isn't here, and what one of the game's things is to them
 	const q3player_t	*(*Quake3) (void);
@@ -200,9 +214,15 @@ typedef struct
 	int		(*Command) (int argc, const char *const *argv, const char *args);
 
 	int		(*Place) (const float origin[3]);	// puts the player there, still: for tests
+	// And these.  One of a kind of monster stood before the player: its number, or 0.  And that much damage from the
+	// player to every living monster, or just enough of it if it's 0; or to the bodies too: how many were hurt.
+	int		(*Bring) (const char *classname);
+	int		(*Hurt) (int damage, int bodies);
 
 	void	(*View) (q2gview_t *out);
 	int		(*Entities) (const q2gentity_t **out);		// how many, as they were after the last frame
+	int		(*Dead) (int ent);							// whether that's somebody's body, or what's left of it, at this moment
+	int		(*Stands) (int ent);						// or has its feet on the ground, and isn't swimming
 	const char	*(*ConfigString) (int index);
 	const char	*(*Layout) (void);
 	const int	*(*Inventory) (void);					// Q2G_ITEMS of them

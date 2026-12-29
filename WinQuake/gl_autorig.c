@@ -38,10 +38,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //   progs/foo.mdl drop 120-145     these vertices are a weapon
 //   progs/foo.mdl keep 80-91       these are never one
 //
-// Quake II's players come from two .md2s made into one .mdl (gameplay.c).
-// That has a vertex for every place on the skin, so those that lie together
-// in every frame are welded first, or each piece of the skin would be a loose
-// piece of mesh.  Which are the gun's is known, and takes no working out.
+// Quake II's models are .md2s made into .mdls, which have a vertex for every
+// place on the skin.  Those that lie together in every frame are welded first,
+// or each piece of the skin would be a loose piece of mesh.  Its players are
+// two of them in one (gameplay.c): which vertices are the gun's is known, and
+// takes no working out.
 
 #include "quakedef.h"
 #include "gameplay.h"
@@ -49,7 +50,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define	AR_MAXPOSES		32			// poses sampled from the animation
 #define	AR_MAXVERTS		512			// once welded
-#define	AR_MAXSOURCE	1024		// as the model has them
+#define	AR_MAXSOURCE	1280		// as the model has them
 #define	AR_MAXTRIS		1024
 #define	AR_MAXEDGES		(AR_MAXTRIS * 3 + 64)
 #define	AR_MAXATTACH	32
@@ -377,19 +378,19 @@ False if there are too many
 static qboolean WeldVertices (model_t *model, aliashdr_t *hdr)
 {
 	trivertx_t	*src = (trivertx_t *)((byte *)hdr + hdr->srcverts);
-	qboolean	body = !strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1);
-	int			i, v, pose, gun = body ? Quake2_BodyVerts (model->name) : 0;
+	qboolean	seams = Q2_NAME (model->name);
+	int			i, v, pose, gun = !strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1) ? Quake2_BodyVerts (model->name) : 0;
 
 	numgun = 0;
 	memset (gunv, 0, sizeof(gunv));
 	numsource = hdr->numverts;
-	if (numsource > (body ? AR_MAXSOURCE : AR_MAXVERTS))
+	if (numsource > (seams ? AR_MAXSOURCE : AR_MAXVERTS))
 		return false;
 	if (gun <= 0)
 		gun = numsource;
 	for (nv=0, v=0 ; v<numsource ; v++)
 	{
-		for (i=0 ; body && i<nv ; i++)
+		for (i=0 ; seams && i<nv ; i++)
 		{
 			if (gunv[i] != (v >= gun))
 				continue;
@@ -399,7 +400,7 @@ static qboolean WeldVertices (model_t *model, aliashdr_t *hdr)
 			if (pose == hdr->numposes)
 				break;
 		}
-		if (!body || i == nv)
+		if (!seams || i == nv)
 		{
 			if (nv == AR_MAXVERTS)
 				return false;
@@ -1262,7 +1263,8 @@ A loose piece of at least AR_MINWEAPON vertices is a weapon when it's one
 rigid thing (nearly all in one part), carried at the end of a limb, and
 swings about as much as the most mobile parts of the body; so are ranges
 ragdoll.txt names.  Where a gun is known to be one, no other piece is looked
-for.  A weapon that is all, or nearly all, of a part takes
+for, nor on Quake II's monsters but its soldiers: the others' guns and blades
+are built into them, and their feet and heads are loose pieces too.  A weapon that is all, or nearly all, of a part takes
 the part with it and hangs from the part before, so long as that keeps
 enough of its own for a box.
 ================
@@ -1271,7 +1273,7 @@ static void FindWeapons (char *modelname)
 {
 	int		verts[AR_MAXVERTS], list[AR_MAXVERTS], n, m, i, v, h, part, hand, own, mainisland, count, inpart, left;
 	float	mobile, most;
-	qboolean	drop;
+	qboolean	drop, search = !numgun && (!Q2_NAME (modelname) || strstr (modelname, "/soldier/"));
 
 	numweapons = 0;
 	for (v=0 ; v<nv ; v++)
@@ -1301,7 +1303,7 @@ static void FindWeapons (char *modelname)
 	}
 
 	// each candidate: a loose piece, or a range ragdoll.txt names
-	for (i=-numhints ; i<(numgun ? 0 : numislands) && numweapons < AR_MAXWEAPONS ; i++)
+	for (i=-numhints ; i<(search ? numislands : 0) && numweapons < AR_MAXWEAPONS ; i++)
 	{
 		n = 0;
 		mobile = 0;

@@ -113,7 +113,7 @@ void Killed (edict_t *targ, edict_t *inflictor, edict_t *attacker, int damage, v
 
 	if (targ->movetype == MOVETYPE_PUSH || targ->movetype == MOVETYPE_STOP || targ->movetype == MOVETYPE_NONE)
 	{	// doors, triggers, etc
-		targ->die (targ, inflictor, attacker, damage, point);
+		DieTold (targ, inflictor, attacker, damage, point);
 		return;
 	}
 
@@ -123,7 +123,7 @@ void Killed (edict_t *targ, edict_t *inflictor, edict_t *attacker, int damage, v
 		monster_death_use (targ);
 	}
 
-	targ->die (targ, inflictor, attacker, damage, point);
+	DieTold (targ, inflictor, attacker, damage, point);
 }
 
 
@@ -509,6 +509,7 @@ void T_Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t dir,
 			Killed (targ, inflictor, attacker, take, point);
 			return;
 		}
+		TellHit (targ, inflictor, dir, point, take, dflags);
 	}
 
 	if (targ->svflags & SVF_MONSTER)

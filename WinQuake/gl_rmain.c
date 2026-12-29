@@ -1418,12 +1418,14 @@ void R_DrawShells (void)
 			glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 			glDepthMask (GL_FALSE);
 		}
+		glColor4f (e->q2draw & Q2DRAW_RED ? 1 : 0, e->q2draw & Q2DRAW_GREEN ? 1 : 0, e->q2draw & Q2DRAW_BLUE ? 1 : 0, 0.3);
+		if (Rag_DrawShell (Rag_NumberOf (e), SHELL_OUT))
+			continue;
 		hdr = (aliashdr_t *)Mod_Extradata (e->model);
 		R_AliasLerp (e, hdr, &pose0, &pose1, &blend);
 		v0 = v1 = (trivertx_t *)((byte *)hdr + hdr->posedata);
 		v0 += pose0 * hdr->poseverts;
 		v1 += pose1 * hdr->poseverts;
-		glColor4f (e->q2draw & Q2DRAW_RED ? 1 : 0, e->q2draw & Q2DRAW_GREEN ? 1 : 0, e->q2draw & Q2DRAW_BLUE ? 1 : 0, 0.3);
 		glPushMatrix ();
 		R_RotateForEntity (e);
 		for (order=(int *)((byte *)hdr + hdr->commands) ; (count = *order++) != 0 ; )
@@ -1554,9 +1556,9 @@ void R_DrawTranslucentEntities (void)
 			R_DrawBrushModel (e);
 			break;
 		case mod_alias:
-			if (!Rag_HidesEntity (e - cl_entities))
+			if (!Rag_HidesEntity (Rag_NumberOf (e)))
 				R_DrawAliasModel (e);
-			Rag_DrawEntity (e - cl_entities);		// a body standing in for it, as see-through
+			Rag_DrawEntity (Rag_NumberOf (e));		// a body standing in for it, as see-through
 			break;
 		case mod_sprite:
 			R_DrawSpriteModel (e);
@@ -1588,7 +1590,7 @@ void R_DrawEntitiesOnList (void)
 		switch (currententity->model->type)
 		{
 		case mod_alias:
-			if (!Rag_HidesEntity (currententity - cl_entities))
+			if (!Rag_HidesEntity (Rag_NumberOf (currententity)))
 				R_DrawAliasModel (currententity);
 			break;
 

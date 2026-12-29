@@ -15,6 +15,8 @@ Changed from id's:
   their friction, speed, falls, names and first weapons.  g_local.h's client has three fields for it.
 - g_combat.c, p_client.c and p_view.c ask q2quake3.c the same of Quake III's, for what hurts them,
   how they move and fire, and their falls.  g_local.h's client has fields for it, and includes q3player.h.
-- p_client.c's player_die tells the engine first (q2game.c's TellDeath), for its ragdolls.
+- p_client.c's player_die tells the engine first (q2game.c's TellDeath), for its ragdolls,
+  and g_combat.c's Killed has q2game.c's DieTold call die, which tells it of monsters.  Its T_Damage
+  tells of what the living are hurt by (TellHit), for their hit reactions.
 
 After changing the code here, run names.py, which writes q2names.c.

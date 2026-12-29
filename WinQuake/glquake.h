@@ -114,13 +114,17 @@ void Rag_PlayerAim (int entnum, const vec3_t dir);
 qboolean Rag_LightningMuzzle (entity_t *ent, vec3_t point, vec3_t out);
 void Rag_ProcessEvents (void);
 struct q2gdeath_s;
+struct q2ghit_s;
 void Rag_Q2Death (const struct q2gdeath_s *d);	// from Quake II's own game (q2game.h)
+void Rag_Q2Hit (const struct q2ghit_s *hit);
 void Rag_Update (float dt);
+int Rag_NumberOf (const entity_t *e);		// of one to be drawn, for these; 0 if it's none of the game's own
 qboolean Rag_HidesEntity (int entnum);		// a ragdoll stands in for it, or it's eaten (R_PieceGone)
 qboolean Rag_DeadStandsIn (int entnum);		// the same, but not a living rig
 qboolean Rag_DrawnVerts (int entnum, model_t *model, vec3_t *out);
 void R_DrawRagdolls (void);
 void Rag_DrawEntity (int entnum);
+qboolean Rag_DrawShell (int entnum, float out);	// the outside of a living rig, that far out; false if it isn't on one
 float R_EntityAlpha (entity_t *e);
 void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *blend);
 float R_AliasBlend (entity_t *e);

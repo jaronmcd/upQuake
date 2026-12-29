@@ -722,6 +722,16 @@ void CL_Q2NNewMap (void)
 	eventtick = numlasers = 0;
 }
 
+int CL_Q2NNumber (const entity_t *ent)
+{
+	ptrdiff_t	i;
+
+	if (!q2n_active || ent < &things[0][0] || ent >= &things[Q2G_MAXENTITIES][0])
+		return 0;
+	i = ent - &things[0][0];
+	return i % Q2G_MODELS ? 0 : i / Q2G_MODELS;		// its first is its body
+}
+
 entity_t *CL_Q2NShown (int number)
 {
 	if (!q2n_active || number < 1 || number >= Q2G_MAXENTITIES || !thingframe[number] || frames - thingframe[number] > 1)
@@ -1031,13 +1041,15 @@ static void Thing (const q2nentity_t *p, float blend)
 	quakes = m && m->type == mod_alias && !Q2_NAME (m->name);
 	if (unseen)
 		;					// nor these, but how they stand is kept for when they fall (Rag_Q2Death)
+	else if (Rag_DeadStandsIn (e->number))
+		;					// the body bleeds by itself
 	else if (quakes && m->flags & (EF_ROCKET|EF_GRENADE))
 		Trails (e, org, m);
 	else if (e->effects & ~EF_Q2ROTATE)
 		Trails (e, org, NULL);
 	if (!e->model[0])
 		return;
-	if (e->number == PLAYER && Rag_DeadStandsIn (PLAYER))
+	if (Rag_DeadStandsIn (e->number))
 		return;				// the body's drawn by itself
 
 	if (renderfx & RF_FULLBRIGHT)
