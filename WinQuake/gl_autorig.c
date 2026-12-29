@@ -42,11 +42,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // place on the skin.  Those that lie together in every frame are welded first,
 // or each piece of the skin would be a loose piece of mesh.  Its players are
 // two of them in one (gameplay.c): which vertices are the gun's is known, and
-// takes no working out.
+// takes no working out.  Quake III's player is made into one from its three
+// models (gl_q3model.c), with no gun.
 
 #include "quakedef.h"
 #include "gameplay.h"
 #include "gl_ragdoll.h"
+
+#define	SEAMED(name)	(Q2_NAME (name) || IS_QUAKE3 (name))	// made from another game's, with its skin cut along seams
 
 #define	AR_MAXPOSES		32			// poses sampled from the animation
 #define	AR_MAXVERTS		512			// once welded
@@ -378,7 +381,7 @@ False if there are too many
 static qboolean WeldVertices (model_t *model, aliashdr_t *hdr)
 {
 	trivertx_t	*src = (trivertx_t *)((byte *)hdr + hdr->srcverts);
-	qboolean	seams = Q2_NAME (model->name);
+	qboolean	seams = SEAMED (model->name);
 	int			i, v, pose, gun = !strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1) ? Quake2_BodyVerts (model->name) : 0;
 
 	numgun = 0;
@@ -1264,7 +1267,8 @@ rigid thing (nearly all in one part), carried at the end of a limb, and
 swings about as much as the most mobile parts of the body; so are ranges
 ragdoll.txt names.  Where a gun is known to be one, no other piece is looked
 for, nor on Quake II's monsters but its soldiers: the others' guns and blades
-are built into them, and their feet and heads are loose pieces too.  A weapon that is all, or nearly all, of a part takes
+are built into them, and their feet and heads are loose pieces too.  Quake III's
+player has none in its model, but a cigar.  A weapon that is all, or nearly all, of a part takes
 the part with it and hangs from the part before, so long as that keeps
 enough of its own for a box.
 ================
@@ -1273,7 +1277,7 @@ static void FindWeapons (char *modelname)
 {
 	int		verts[AR_MAXVERTS], list[AR_MAXVERTS], n, m, i, v, h, part, hand, own, mainisland, count, inpart, left;
 	float	mobile, most;
-	qboolean	drop, search = !numgun && (!Q2_NAME (modelname) || strstr (modelname, "/soldier/"));
+	qboolean	drop, search = !numgun && (!SEAMED (modelname) || strstr (modelname, "/soldier/"));
 
 	numweapons = 0;
 	for (v=0 ; v<nv ; v++)
@@ -1841,7 +1845,7 @@ static qboolean BuildRig (model_t *model, aliashdr_t *hdr, autorig_t *ar)
 	p->numparts = numparts;
 	p->trunk = root;
 	p->gibcore = root;
-	p->head = ChooseHead (Q2_NAME (model->name));
+	p->head = ChooseHead (SEAMED (model->name));
 	p->headtop = p->head < 0 ? HeadTop () : -1;
 	if (p->headtop >= 0)
 		p->headtop = sourceof[p->headtop];

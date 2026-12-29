@@ -114,6 +114,7 @@ static func_t		f_damage, f_regen, f_null, f_targets, f_backpack, f_spot, f_telef
 
 static struct {qboolean active, self; mod_t mod; int piece;} obituary;
 static qboolean		hurting;			// Damage is doing it, and has seen to what T_Damage's hook would
+static struct {edict_t *targ; vec3_t point, dir;}	hurtat;	// what T_Damage isn't told
 
 typedef struct
 {
@@ -267,6 +268,15 @@ float SV_Q3Armor (edict_t *targ, edict_t *attacker, float damage)
 	return damage;
 }
 
+qboolean SV_Q3HurtAt (edict_t *targ, vec3_t point, vec3_t dir)
+{
+	if (!hurtat.targ || hurtat.targ != targ)
+		return false;
+	VectorCopy (hurtat.point, point);
+	VectorCopy (hurtat.dir, dir);
+	return true;
+}
+
 /*
 id's rules for how much, and how hard it pushes; QuakeC's for what comes of
 it.  A quad's part is in damage already.
@@ -279,7 +289,7 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, const 
 	player_t	*theirs = SV_Q3Plays (targ) ? PlayerOf (targ) : NULL;
 	player_t	*mine = attacker != sv.edicts && SV_Q3Plays (attacker) ? PlayerOf (attacker) : NULL;
 	qboolean	lived = targ->v.health > 0;
-	int			knockback, self;
+	int			knockback, self, i;
 	vec3_t		way = {0, 0, 0};
 
 	if (targ->free || !targ->v.takedamage || !f_damage)
@@ -339,6 +349,15 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, const 
 	obituary.self = targ == attacker;
 	obituary.mod = mod;
 	hurting = true;
+	hurtat.targ = targ;
+	VectorCopy (way, hurtat.dir);
+	if (point)
+	{
+		VectorCopy (point, hurtat.point);
+	}
+	else
+		for (i=0 ; i<3 ; i++)
+			hurtat.point[i] = targ->v.origin[i] + (targ->v.mins[i] + targ->v.maxs[i]) * 0.5f;
 	pr_global_struct->time = sv.time;
 	self = pr_global_struct->self;
 	G_INT (OFS_PARM0) = EDICT_TO_PROG (targ);
@@ -349,6 +368,7 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, const 
 	pr_global_struct->self = self;
 	obituary.active = false;
 	hurting = false;
+	hurtat.targ = NULL;
 
 	if (attacker != sv.edicts && quad)
 		quad->_float = oldquad;

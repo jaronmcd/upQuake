@@ -124,6 +124,7 @@ qboolean Rag_DeadStandsIn (int entnum);		// the same, but not a living rig
 qboolean Rag_DrawnVerts (int entnum, model_t *model, vec3_t *out);
 void R_DrawRagdolls (void);
 void Rag_DrawEntity (int entnum);
+void Rag_DrawQ3Later (int entnum);		// what's seen through of Quake III's living, on a rig (R_Q3DrawLater)
 qboolean Rag_DrawShell (int entnum, float out);	// the outside of a living rig, that far out; false if it isn't on one
 float R_EntityAlpha (entity_t *e);
 void R_AliasLerp (entity_t *e, aliashdr_t *hdr, int *pose0, int *pose1, float *blend);

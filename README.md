@@ -160,9 +160,9 @@ alone and with bots, and Quake II's in whichever of Quake's mission packs are th
 python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II"
 ```
 
-Check that Quake II's player, bots and monsters move, flinch and fall on their rigs in arenas
+Check that Quake II's and III's players and bots, and Quake II's monsters, move, flinch and fall on their rigs in arenas
 and in the campaign, and that nothing in the game changes with ragdolls off. `--quake3` is
-optional, and adds Quake III's maps.
+optional, and adds Quake III's maps, player and bots.
 
 ```sh
 python3 WinQuake/tests/ragdoll_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"

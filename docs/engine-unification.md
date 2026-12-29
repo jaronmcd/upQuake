@@ -590,7 +590,8 @@ results separately.
 ## 10. Bring upQuake enhancements to Q2 and Q3
 
 **Started.** Quake II's player, bots and campaign monsters fall as
-ragdolls, react to hits and stay on living rigs. The rest is planned.
+ragdolls, react to hits and stay on living rigs, and so do Quake III's player
+and bots in upQuake. The rest is planned.
 Track the player model, the map and the renderer separately.
 Quake's player on a Q3 map can use a Quake rig. That doesn't give Sarge a
 rig. Native Q3 runs its own renderer and game modules, so test it separately
@@ -616,9 +617,18 @@ from Q3 gameplay in upQuake.
      deaths: flyers and floaters, which explode, the supertank, hornet, Jorg and
      Makron, whose deaths are scripted, and prisoners on a cross.
    - Bodies get no push from Quake II weapons once they're down, short of gibbing.
-2. **Q3 bodies.** Join the MD3 legs, torso and head at their animated tags.
-   Carry their pose and velocity into a single ragdoll. Test weapon attachment,
-   gibbing, respawn and body removal. Handle native Q3 as a separate port.
+2. **Q3 bodies.**
+   - **Players and bots: done**, with Q3's gameplay on Q1, Q2 and Q3 arenas and
+     in both campaigns. [gl_q3model.c](../WinQuake/gl_q3model.c) joins the MD3
+     legs, torso and head at their tags into one mesh, in 30 poses, and the
+     automatic rig is worked out from those. A body starts from the pose last
+     shown, with the speed and hit that killed it, and is drawn with Q3's own
+     shaders and light. The gun falls from the hand as a separate piece.
+     [Tests](../WinQuake/tests/ragdoll_smoke.py) cover the same cases as Q2's.
+   - Shots leave no wounds on these bodies, as wounds are painted on a skin and
+     theirs is a shader. Team games show Quake's body, and its ragdoll.
+   - Four bodies in view added about 0.3 ms a frame on the development machine.
+   - **Native Q3** is a separate port, not started.
 3. **Living rigs.** Add hit reactions, foot placement, leaning and weapon
    inertia to supported rigs. Check model wounds, the kill camera and how
    falling bodies move loose objects. Keep these effects cosmetic.
@@ -639,6 +649,19 @@ from Q3 gameplay in upQuake.
      model's standing pose and rig, and takes the rest from how the body travels
      and turns, so arenas and the campaign share it. Weapons all trail alike:
      none is heavier than another yet.
+   - **Quake III hit reactions and living rigs: done**, for its player and bots
+     on Q1, Q2 and Q3 arenas and in Quake II's campaign. `R_Q3LivePose` in
+     [gl_q3model.c](../WinQuake/gl_q3model.c) gives the rig the joined body as
+     Q3's animation has it, and `Q2Motion` does the rest. Q3's torso and legs
+     already wait and then swing round after a turn, so the feet take no steps of
+     their own and the gun trails the torso's swing. Q3 has no pain frames for
+     the body: a hit bends it the way it went, further for a harder one. The gun
+     follows the hand, and power-up shells, muzzle flashes and spinning barrels
+     are Q3's own. One rig serves every weapon. Bodies on rigs also cast
+     shadows, unless they're invisible.
+     In a five-bot match on `dm4`, with about two on rigs at a time, frames took
+     about 0.6 ms more CPU time on the development machine, over half of it for
+     those shadows.
 4. **Maps and effects.** Use the [shared lighting system](#9-unify-lighting-across-q1-q2-and-q3)
    for Q3 model shadows and lighting on living rigs and ragdolls. Add spent
    shells for Q3 weapons.

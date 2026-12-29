@@ -1599,7 +1599,8 @@ void R_DrawEntitiesOnList (void)
 			break;
 
 		case mod_quake3:
-			R_Q3DrawEntity (currententity, false);
+			if (!Rag_HidesEntity (Rag_NumberOf (currententity)))
+				R_Q3DrawEntity (currententity, false);
 			break;
 
 		default:

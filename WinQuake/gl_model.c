@@ -441,7 +441,10 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 //
 // load the file
 //
-	if (IS_QUAKE3 (mod->name))
+	own = NULL;
+	if (!strcmp (mod->name, Q3_RAGDOLL))
+		own = R_Q3RagMdl ();
+	else if (IS_QUAKE3 (mod->name))
 	{
 		return R_Q3LoadModel (mod) ? mod : NULL;
 	}
@@ -453,7 +456,8 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 		if (game == GAME_QUAKE3)
 			return Mod_LoadQuake3 (mod, crash);
 	}
-	own = Q2_NAME (mod->name) ? Quake2_LoadModel (mod->name) : NULL;
+	if (Q2_NAME (mod->name))
+		own = Quake2_LoadModel (mod->name);
 	buf = own ? own : (unsigned *)COM_LoadStackFile (mod->name, stackbuf, sizeof(stackbuf));
 	if (!buf)
 	{

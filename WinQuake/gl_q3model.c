@@ -33,6 +33,7 @@ thing and not for a file: gameplay.h has the names.
 #include "quakedef.h"
 #include "gameplay.h"
 #include "gl_q3model.h"
+#include "gl_ragdoll.h"
 
 /*
 ==============================================================================
@@ -399,15 +400,37 @@ static byte Shade (float f)
 	return f >= 1 ? 255 : f <= 0 ? 0 : (byte)(f * 255);
 }
 
+static const q3skin_t *SkinOf (const md3surface_t *s, const q3paint_t *paint)
+{
+	const bodyskin_t	*b;
+
+	if (paint->skin)
+		return paint->skin;
+	for (b=paint->skins ; b && b->skin ; b++)
+		if (!strcmp (b->surface, s->name))
+			return b->skin;
+	return s->skin;
+}
+
+static void Lit (q3vert_t *v, const q3paint_t *paint)
+{
+	float	facing = DotProduct (v->normal, paint->towards);
+	int		k;
+
+	if (facing < 0)
+		facing = 0;
+	for (k=0 ; k<3 ; k++)
+		v->color[k] = Shade (paint->ambient[k] + paint->directed[k] * facing);
+	v->color[3] = 255;
+}
+
 void R_Q3DrawMd3 (const q3md3_t *m, int frame, int old, float back, const q3place_t *place, const q3paint_t *paint)
 {
 	const md3surface_t	*s;
-	const bodyskin_t	*b;
 	const md3vert_t		*to, *from;
 	const q3skin_t		*skin;
 	q3vert_t	*out;
 	vec3_t		at, na, nb;
-	float		facing;
 	int			i, j, k;
 
 	if (!m)
@@ -416,13 +439,7 @@ void R_Q3DrawMd3 (const q3md3_t *m, int frame, int old, float back, const q3plac
 	old = bound (0, old, m->numframes - 1);
 	for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
 	{
-		skin = paint->skin ? paint->skin : s->skin;
-		for (b=paint->skin ? NULL : paint->skins ; b && b->skin ; b++)
-			if (!strcmp (b->surface, s->name))
-			{
-				skin = b->skin;
-				break;
-			}
+		skin = SkinOf (s, paint);
 		if (!skin || (pass != PASS_ALL && R_Quake3SkinCovers (skin) != (pass == PASS_SOLID)))
 			continue;
 		out = Corners (s->numverts);
@@ -444,12 +461,7 @@ void R_Q3DrawMd3 (const q3md3_t *m, int frame, int old, float back, const q3plac
 			for (k=0 ; k<3 ; k++)
 				out->normal[k] = na[0]*place->axis[0][k] + na[1]*place->axis[1][k] + na[2]*place->axis[2][k];
 			VectorNormalize (out->normal);
-			facing = DotProduct (out->normal, paint->towards);
-			if (facing < 0)
-				facing = 0;
-			for (k=0 ; k<3 ; k++)
-				out->color[k] = Shade (paint->ambient[k] + paint->directed[k] * facing);
-			out->color[3] = 255;
+			Lit (out, paint);
 			out->st[0] = s->st[j][0];
 			out->st[1] = s->st[j][1];
 		}
@@ -836,20 +848,66 @@ static void Swing (float to, float tolerance, float clamp, float speed, float *a
 		*angle = to + (clamp - 1);
 }
 
-static void DrawBody (entity_t *e, int weapon)
+// The legs, and the torso and head on their tags
+static qboolean BodyPlaces (const actor_t *a, const vec3_t origin, const vec3_t angles, qboolean dead, q3place_t place[3])
+{
+	vec3_t	turn, by, forward, right, up;
+	float	pitch, speed;
+
+	pitch = dead ? 0 : -angles[PITCH] * 3;		// Quake shows a third of it
+	pitch = bound (-89, pitch, 89);
+	VectorCopy (vec3_origin, turn);
+	turn[YAW] = a->legsyaw;
+	if (!dead)
+	{	// a lean the way they go
+		VectorCopy (a->velocity, by);
+		speed = VectorNormalize (by) * 0.05;
+		AngleVectors (turn, forward, right, up);
+		turn[ROLL] += speed * DotProduct (by, right);
+		turn[PITCH] += speed * DotProduct (by, forward);
+	}
+	else
+		turn[YAW] = angles[YAW];
+	R_Q3Place (origin, turn, &place[0]);
+	place[1] = place[0];
+	if (!R_Q3Tag (lower, a->legs.frame, a->legs.old, a->legs.back, "tag_torso", &place[1]))
+		return false;
+	if (!dead)
+	{
+		by[YAW] = Apart (a->torsoyaw, a->legsyaw);
+		by[PITCH] = a->torsopitch - turn[PITCH];
+		by[ROLL] = -turn[ROLL];
+		TurnBy (&place[1], by);
+	}
+	place[2] = place[1];
+	if (!R_Q3Tag (upper, a->torso.frame, a->torso.old, a->torso.back, "tag_head", &place[2]))
+		return false;
+	if (!dead)
+	{
+		by[YAW] = Apart (angles[YAW], a->torsoyaw);
+		by[PITCH] = pitch - a->torsopitch;
+		by[ROLL] = 0;
+		TurnBy (&place[2], by);
+	}
+	return true;
+}
+
+static qboolean Dead (const entity_t *e)
+{
+	return (e->frame & 255 & ~Q3A_TOGGLE) <= Q3A_DEAD3;
+}
+
+// What it does now.  Asked again at the same time, it's as it was
+static actor_t *Act (int num, const entity_t *e)
 {
 	static actor_t	nobody;
-	int			num = e - cl_entities, legsanim = e->frame & 255, torsoanim = e->frame >> 8 & 255, powers = e->skinnum, i;
+	int			legsanim = e->frame & 255, torsoanim = e->frame >> 8 & 255, i;
 	int			which = legsanim & ~Q3A_TOGGLE;
 	actor_t		*a;
-	qboolean	dead = which <= Q3A_DEAD3;
-	q3place_t	legs, torso, top, hand;
-	q3paint_t	paint;
-	vec3_t		turn, by, forward, right, up;
-	float		pitch, move = 0, speed;
+	qboolean	dead = Dead (e);
+	vec3_t		turn, forward, right, up;
+	float		pitch, move = 0;
 
-	if (!Body ())
-		return;
 	if (num <= 0 || num >= MAX_EDICTS)
 		num = 0;
 	a = num ? &actors[num] : &nobody;
@@ -895,66 +953,543 @@ static void DrawBody (entity_t *e, int weapon)
 		Swing (pitch * 0.75, 15, 30, 0.1, &a->torsopitch, &a->torsotilt);
 	}
 	a->seen = cl.time;
-	pitch = dead ? 0 : -e->angles[PITCH] * 3;
-	pitch = bound (-89, pitch, 89);
+	return a;
+}
 
-	VectorCopy (vec3_origin, turn);
-	turn[YAW] = a->legsyaw;
-	if (!dead)
-	{	// a lean the way they go
-		VectorCopy (a->velocity, by);
-		speed = VectorNormalize (by) * 0.05;
-		AngleVectors (turn, forward, right, up);
-		turn[ROLL] += speed * DotProduct (by, right);
-		turn[PITCH] += speed * DotProduct (by, forward);
+#define	NUM_LAYERS	5
+
+// Themselves, and then what's over them: whether it's to be drawn, and with what
+static qboolean Layer (int i, int powers, q3paint_t *paint)
+{
+	static const char	*const over[NUM_LAYERS] = {NULL, "powerups/quad", "powerups/battleSuit", "powerups/invisibility", "powerups/regen"};
+	static const int	which[NUM_LAYERS] = {0, Q3P_QUAD, Q3P_BATTLESUIT, Q3P_INVIS, Q3P_REGEN};
+
+	if (!i ? powers & 1<<Q3P_INVIS : !(powers & 1<<which[i]) || (powers & 1<<Q3P_INVIS && which[i] != Q3P_INVIS)
+		|| (which[i] == Q3P_REGEN && (int)(cl.time * 10) % 10))
+		return false;
+	paint->skin = i ? R_Quake3Skin (over[i], false) : NULL;
+	return true;
+}
+
+static qboolean Firing (const actor_t *a, int weapon)
+{
+	return a->flash && a->weapon == weapon && cl.time - a->flash < 0.15;
+}
+
+static void DrawBody (entity_t *e, int weapon)
+{
+	int			num = e - cl_entities, i;
+	actor_t		*a;
+	qboolean	dead = Dead (e);
+	q3place_t	place[3], hand;
+	q3paint_t	paint;
+	vec3_t		mins, maxs;
+
+	if (!Body ())
+		return;
+	if (num <= 0 || num >= MAX_EDICTS)
+		num = 0;
+	a = Act (num, e);
+	for (i=0 ; i<3 ; i++)
+	{
+		mins[i] = e->origin[i] - e->model->radius;
+		maxs[i] = e->origin[i] + e->model->radius;
 	}
-	else
-		turn[YAW] = e->angles[YAW];
-	R_Q3Place (e->origin, turn, &legs);
+	if (!R_CullBox (mins, maxs))
+		e->viewseen = cl.time;
+
 	Begin (&paint, e->origin);
-	torso = legs;
-	if (!R_Q3Tag (lower, a->legs.frame, a->legs.old, a->legs.back, "tag_torso", &torso))
+	if (!BodyPlaces (a, e->origin, e->angles, dead, place))
 		return;
-	VectorCopy (vec3_origin, by);
-	if (!dead)
+	for (i=0 ; i<NUM_LAYERS ; i++)
 	{
-		by[YAW] = Apart (a->torsoyaw, a->legsyaw);
-		by[PITCH] = a->torsopitch - turn[PITCH];
-		by[ROLL] = -turn[ROLL];
-		TurnBy (&torso, by);
-	}
-	top = torso;
-	if (!R_Q3Tag (upper, a->torso.frame, a->torso.old, a->torso.back, "tag_head", &top))
-		return;
-	if (!dead)
-	{
-		by[YAW] = Apart (e->angles[YAW], a->torsoyaw);
-		by[PITCH] = pitch - a->torsopitch;
-		by[ROLL] = 0;
-		TurnBy (&top, by);
-	}
-	for (i=-1 ; i<4 ; i++)
-	{	// themselves, and then what's over them
-		static const char	*const over[4] = {"powerups/quad", "powerups/battleSuit", "powerups/invisibility", "powerups/regen"};
-		static const int	which[4] = {Q3P_QUAD, Q3P_BATTLESUIT, Q3P_INVIS, Q3P_REGEN};
-
-		if (i < 0 ? powers & 1<<Q3P_INVIS : !(powers & 1<<which[i]) || (powers & 1<<Q3P_INVIS && which[i] != Q3P_INVIS)
-			|| (which[i] == Q3P_REGEN && (int)(cl.time * 10) % 10))
+		if (!Layer (i, e->skinnum, &paint))
 			continue;
-		paint.skin = i < 0 ? NULL : R_Quake3Skin (over[i], false);
 		paint.skins = skins[0];
-		R_Q3DrawMd3 (lower, a->legs.frame, a->legs.old, a->legs.back, &legs, &paint);
+		R_Q3DrawMd3 (lower, a->legs.frame, a->legs.old, a->legs.back, &place[0], &paint);
 		paint.skins = skins[1];
-		R_Q3DrawMd3 (upper, a->torso.frame, a->torso.old, a->torso.back, &torso, &paint);
+		R_Q3DrawMd3 (upper, a->torso.frame, a->torso.old, a->torso.back, &place[1], &paint);
 		paint.skins = skins[2];
-		R_Q3DrawMd3 (head, 0, 0, 0, &top, &paint);
+		R_Q3DrawMd3 (head, 0, 0, 0, &place[2], &paint);
 	}
 	paint.skin = NULL;
 	paint.skins = NULL;
-	hand = torso;
+	hand = place[1];
 	if (!dead && R_Q3Tag (upper, a->torso.frame, a->torso.old, a->torso.back, "tag_weapon", &hand))
-		DrawGun (weapon, hand, &paint, a, num, a->flash && a->weapon == weapon && cl.time - a->flash < 0.15, powers);
+		DrawGun (weapon, hand, &paint, a, num, Firing (a, weapon), e->skinnum);
 }
+
+/*
+==============================================================================
+
+RAGDOLLS
+
+gl_ragdoll.c's bodies are .mdls.  Here the three of a body are made into one,
+posed on their tags in frames enough for gl_autorig.c to see what bends: the
+skin is a blank, as a body's drawn here, with its own shaders.  Its vertices
+and triangles are the legs' surfaces, then the torso's, then the head's.
+==============================================================================
+*/
+
+#define	RAG_VERTS		1280		// as many as gl_ragdoll.c takes
+#define	RAG_TRIS		1024
+#define	RAG_SKIN		4
+
+static const struct {byte legs, torso; float at; float yaw, pitch;} ragframes[] =
+{	// how far through each animation, and how far the torso's turned on the legs
+	{Q3A_LEGS_IDLE, Q3A_TORSO_STAND, 0, 0, 0},			// the first is what a rig's measured on
+	{Q3A_DEATH1, Q3A_DEATH1, 0.2, 0, 0}, {Q3A_DEATH1, Q3A_DEATH1, 0.4, 0, 0}, {Q3A_DEATH1, Q3A_DEATH1, 0.6, 0, 0},
+	{Q3A_DEATH1, Q3A_DEATH1, 0.8, 0, 0}, {Q3A_DEATH1, Q3A_DEATH1, 1, 0, 0},
+	{Q3A_DEATH2, Q3A_DEATH2, 0.2, 0, 0}, {Q3A_DEATH2, Q3A_DEATH2, 0.4, 0, 0}, {Q3A_DEATH2, Q3A_DEATH2, 0.6, 0, 0},
+	{Q3A_DEATH2, Q3A_DEATH2, 0.8, 0, 0}, {Q3A_DEATH2, Q3A_DEATH2, 1, 0, 0},
+	{Q3A_DEATH3, Q3A_DEATH3, 0.2, 0, 0}, {Q3A_DEATH3, Q3A_DEATH3, 0.4, 0, 0}, {Q3A_DEATH3, Q3A_DEATH3, 0.6, 0, 0},
+	{Q3A_DEATH3, Q3A_DEATH3, 0.8, 0, 0}, {Q3A_DEATH3, Q3A_DEATH3, 1, 0, 0},
+	{Q3A_LEGS_RUN, Q3A_TORSO_STAND, 0, 30, 0}, {Q3A_LEGS_RUN, Q3A_TORSO_STAND, 0.3, -30, 0}, {Q3A_LEGS_RUN, Q3A_TORSO_STAND, 0.7, 0, 25},
+	{Q3A_LEGS_WALKCR, Q3A_TORSO_STAND, 0, 0, 0}, {Q3A_LEGS_WALKCR, Q3A_TORSO_STAND, 0.5, 0, -25},
+	{Q3A_LEGS_SWIM, Q3A_TORSO_STAND, 0.2, 0, 0}, {Q3A_LEGS_SWIM, Q3A_TORSO_STAND, 0.7, 0, 0},
+	{Q3A_LEGS_JUMP, Q3A_TORSO_STAND, 0.5, 0, 0}, {Q3A_LEGS_LAND, Q3A_TORSO_STAND, 0.5, 0, 0},
+	{Q3A_LEGS_IDLE, Q3A_TORSO_GESTURE, 0.3, 0, 0}, {Q3A_LEGS_IDLE, Q3A_TORSO_GESTURE, 0.6, 0, 0},
+	{Q3A_LEGS_IDLE, Q3A_TORSO_ATTACK, 0.4, 0, 0}, {Q3A_LEGS_IDLE, Q3A_TORSO_DROP, 0.5, 0, 0}, {Q3A_LEGS_IDLE, Q3A_TORSO_DROP, 1, 0, 0},
+};
+
+#define	NUM_RAGFRAMES	((int)(sizeof(ragframes) / sizeof(ragframes[0])))
+
+// It's read with the first model of a player's.  Asking before there's a Quake III to read would settle that there's none
+static qboolean HaveBody (void)
+{
+	return lower && upper && head;
+}
+
+static q3md3_t *BodyPart (int part)
+{
+	return part == 0 ? lower : part == 1 ? upper : head;
+}
+
+static void BodySize (int *numverts, int *numtris)
+{
+	const q3md3_t	*m;
+	int		part, i;
+
+	*numverts = *numtris = 0;
+	for (part=0 ; part<3 ; part++)
+		for (i=0, m=BodyPart (part) ; i<m->numsurfaces ; i++)
+		{
+			*numverts += m->surfaces[i].numverts;
+			*numtris += m->surfaces[i].numindexes / 3;
+		}
+}
+
+static void BodyVerts (const actor_t *a, const q3place_t place[3], vec3_t *out, vec3_t *normals)
+{
+	const md3vert_t	*to, *from;
+	const q3md3_t	*m;
+	const q3lerp_t	*l;
+	const md3surface_t	*s;
+	vec3_t	at, na, nb;
+	int		part, i, j, k;
+
+	for (part=0 ; part<3 ; part++)
+	{
+		m = BodyPart (part);
+		l = part == 0 ? &a->legs : &a->torso;
+		for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
+		{
+			to = s->verts + (part == 2 ? 0 : bound (0, l->frame, m->numframes - 1)) * s->numverts;
+			from = s->verts + (part == 2 ? 0 : bound (0, l->old, m->numframes - 1)) * s->numverts;
+			for (j=0 ; j<s->numverts ; j++, to++, from++)
+			{
+				for (k=0 ; k<3 ; k++)
+					at[k] = (to->xyz[k] + (from->xyz[k] - to->xyz[k]) * l->back) / 64;
+				Along (&place[part], at, *out++);
+				if (!normals)
+					continue;
+				Normal (to, na);
+				Normal (from, nb);
+				for (k=0 ; k<3 ; k++)
+					na[k] += (nb[k] - na[k]) * l->back;
+				for (k=0 ; k<3 ; k++)
+					(*normals)[k] = na[0]*place[part].axis[0][k] + na[1]*place[part].axis[1][k] + na[2]*place[part].axis[2][k];
+				VectorNormalize (*normals++);
+			}
+		}
+	}
+}
+
+void *R_Q3RagMdl (void)
+{
+	vec3_t		*verts, mins = {1e9, 1e9, 1e9}, maxs = {-1e9, -1e9, -1e9}, angles;
+	actor_t		a;
+	q3place_t	place[3];
+	mdl_t		*mdl;
+	byte		*p, *out = NULL;
+	float		scale[3], reach = 0;
+	int			numverts, numtris, size, f, i, j, k, part, base;
+
+	if (!HaveBody ())
+		return NULL;
+	BodySize (&numverts, &numtris);
+	if (!numverts || !numtris || numverts > RAG_VERTS || numtris > RAG_TRIS)
+		return NULL;
+	verts = Room (numverts * NUM_RAGFRAMES, sizeof(*verts));
+	for (f=0 ; f<NUM_RAGFRAMES ; f++)
+	{
+		memset (&a, 0, sizeof(a));
+		a.legs.frame = a.legs.old = FrameAt (ragframes[f].legs, ragframes[f].at * (anims[ragframes[f].legs].num - 1) + 0.5);
+		a.torso.frame = a.torso.old = FrameAt (ragframes[f].torso, ragframes[f].at * (anims[ragframes[f].torso].num - 1) + 0.5);
+		a.torsoyaw = ragframes[f].yaw;
+		a.torsopitch = ragframes[f].pitch;
+		VectorCopy (vec3_origin, angles);
+		angles[YAW] = ragframes[f].yaw * 2;
+		angles[PITCH] = -ragframes[f].pitch * 2 / 3;
+		if (!BodyPlaces (&a, vec3_origin, angles, ragframes[f].legs <= Q3A_DEAD3, place))
+			goto done;
+		BodyVerts (&a, place, verts + f * numverts, NULL);
+	}
+	for (i=0 ; i<numverts*NUM_RAGFRAMES ; i++)
+		for (k=0 ; k<3 ; k++)
+		{
+			mins[k] = min (mins[k], verts[i][k]);
+			maxs[k] = max (maxs[k], verts[i][k]);
+		}
+	for (k=0 ; k<3 ; k++)
+	{
+		scale[k] = max ((maxs[k] - mins[k]) / 255, 1e-4f);
+		reach += max (mins[k]*mins[k], maxs[k]*maxs[k]);
+	}
+
+	size = sizeof(mdl_t) + sizeof(daliasskintype_t) + RAG_SKIN*RAG_SKIN + numverts * sizeof(stvert_t) + numtris * sizeof(dtriangle_t)
+		+ NUM_RAGFRAMES * (sizeof(daliasframetype_t) + sizeof(daliasframe_t) + numverts * sizeof(trivertx_t));
+	out = Room (1, size);
+	mdl = (mdl_t *)out;
+	mdl->ident = LittleLong (IDPOLYHEADER);
+	mdl->version = LittleLong (ALIAS_VERSION);
+	for (k=0 ; k<3 ; k++)
+	{
+		mdl->scale[k] = LittleFloat (scale[k]);
+		mdl->scale_origin[k] = LittleFloat (mins[k]);
+	}
+	mdl->boundingradius = LittleFloat (sqrt (reach));
+	mdl->numskins = LittleLong (1);
+	mdl->skinwidth = mdl->skinheight = LittleLong (RAG_SKIN);
+	mdl->numverts = LittleLong (numverts);
+	mdl->numtris = LittleLong (numtris);
+	mdl->numframes = LittleLong (NUM_RAGFRAMES);
+	mdl->size = LittleFloat (1);
+	p = out + sizeof(mdl_t) + sizeof(daliasskintype_t) + RAG_SKIN*RAG_SKIN + numverts * sizeof(stvert_t);
+	for (part=0, base=0 ; part<3 ; part++)
+		for (i=0 ; i<BodyPart (part)->numsurfaces ; i++)
+		{
+			const md3surface_t	*s = &BodyPart (part)->surfaces[i];
+
+			for (j=0 ; j<s->numindexes ; j+=3, p+=sizeof(dtriangle_t))
+			{
+				((dtriangle_t *)p)->facesfront = LittleLong (1);
+				for (k=0 ; k<3 ; k++)
+					((dtriangle_t *)p)->vertindex[k] = LittleLong (base + (int)s->indexes[j + k]);
+			}
+			base += s->numverts;
+		}
+	for (f=0 ; f<NUM_RAGFRAMES ; f++)
+	{
+		daliasframe_t	*frame = (daliasframe_t *)(p + sizeof(daliasframetype_t));
+		trivertx_t		*v = (trivertx_t *)(frame + 1);
+
+		snprintf (frame->name, sizeof(frame->name), "pose%i", f + 1);
+		memset (frame->bboxmin.v, 255, 3);
+		for (i=0 ; i<numverts ; i++, v++)
+			for (k=0 ; k<3 ; k++)
+			{
+				v->v[k] = bound (0, (int)((verts[f*numverts + i][k] - mins[k]) / scale[k] + 0.5f), 255);
+				frame->bboxmin.v[k] = min (frame->bboxmin.v[k], v->v[k]);
+				frame->bboxmax.v[k] = max (frame->bboxmax.v[k], v->v[k]);
+			}
+		p = (byte *)v;
+	}
+done:
+	free (verts);
+	return out;
+}
+
+struct model_s *R_Q3RagModel (void)
+{
+	model_t	*m = HaveBody () ? Mod_ForName (Q3_RAGDOLL, false) : NULL;
+
+	return m && m->type == mod_alias ? m : NULL;
+}
+
+/*
+================
+R_Q3RagPose
+
+Every vertex of a body, in the map, as it was last drawn; or if it hasn't
+been lately, standing as frame says.  What it holds a gun by is in hand:
+false if that can't be told.
+================
+*/
+qboolean R_Q3RagPose (int entnum, const vec3_t origin, const vec3_t angles, int frame, vec3_t *verts, q3place_t *hand)
+{
+	const actor_t	*a = entnum > 0 && entnum < MAX_EDICTS ? &actors[entnum] : NULL;
+	actor_t		standing;
+	q3place_t	place[3];
+	int			legs = frame & 255 & ~Q3A_TOGGLE, torso = frame >> 8 & 255 & ~Q3A_TOGGLE;
+
+	if (!HaveBody ())
+		return false;
+	if (!a || !a->seen || cl.time < a->seen || cl.time - a->seen > 0.1 || (a->legs.anim & ~Q3A_TOGGLE) <= Q3A_DEAD3)
+	{
+		memset (&standing, 0, sizeof(standing));
+		standing.legsyaw = standing.torsoyaw = angles[YAW];
+		if (legs <= Q3A_DEAD3 || legs >= NUM_Q3ANIMS)
+			legs = Q3A_LEGS_IDLE;
+		if (torso <= Q3A_DEAD3 || torso >= NUM_Q3ANIMS)
+			torso = Q3A_TORSO_STAND;
+		standing.legs.frame = standing.legs.old = FrameAt (legs, 0);
+		standing.torso.frame = standing.torso.old = FrameAt (torso, 0);
+		a = &standing;
+	}
+	if (!BodyPlaces (a, origin, angles, false, place))
+		return false;
+	BodyVerts (a, place, verts, NULL);
+	*hand = place[1];
+	return R_Q3Tag (upper, a->torso.frame, a->torso.old, a->torso.back, "tag_weapon", hand);
+}
+
+/*
+================
+R_Q3RagDraw
+
+Those of a body's triangles that are of this group, in the light at a point
+================
+*/
+void R_Q3RagDraw (vec3_t (*corners)[3], vec3_t (*normals)[3], const byte *shown, const byte *groups, int group, vec3_t at)
+{
+	static unsigned	indexes[RAG_TRIS*3];
+	const md3surface_t	*s;
+	const q3skin_t	*skin;
+	q3paint_t	paint;
+	q3vert_t	*out;
+	int			part, i, j, k, tri, num;
+
+	if (!HaveBody ())
+		return;
+	if (!indexes[1])
+		for (i=0 ; i<RAG_TRIS*3 ; i++)
+			indexes[i] = i;
+	Begin (&paint, at);
+	for (part=0, tri=0 ; part<3 ; part++)
+	{
+		paint.skins = skins[part];
+		for (i=0, s=BodyPart (part)->surfaces ; i<BodyPart (part)->numsurfaces ; i++, s++)
+		{
+			out = Corners (s->numindexes);
+			memset (out, 0, s->numindexes * sizeof(*out));
+			for (j=0, num=0 ; j<s->numindexes ; j+=3, tri++)
+			{
+				if (!shown[tri] || groups[tri] != group)
+					continue;
+				for (k=0 ; k<3 ; k++, num++)
+				{
+					VectorCopy (corners[tri][k], out[num].xyz);
+					VectorCopy (normals[tri][k], out[num].normal);
+					Lit (&out[num], &paint);
+					out[num].st[0] = s->st[s->indexes[j + k]][0];
+					out[num].st[1] = s->st[s->indexes[j + k]][1];
+				}
+			}
+			skin = SkinOf (s, &paint);
+			if (skin && num)
+				R_Quake3DrawMesh (skin, out, num, indexes, num, Look (), paint.entity, paint.began);
+		}
+	}
+}
+
+/*
+A gun out of anyone's hands.  Its place is a 3x4, as gl_held.c's are.
+*/
+static void GunPlace (float from[3][4], q3place_t *out)
+{
+	int		i, k;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		out->origin[i] = from[i][3];
+		for (k=0 ; k<3 ; k++)
+			out->axis[k][i] = from[i][k];
+	}
+}
+
+/*
+================
+R_Q3LivePose
+
+The living as they are now, for a rig to follow: R_Q3RagPose's, going on as it
+would if it were drawn, with its normals and which way its legs and torso face
+================
+*/
+qboolean R_Q3LivePose (int entnum, const entity_t *e, vec3_t *verts, vec3_t *normals, q3place_t *hand, float yaw[2], qboolean *shoots)
+{
+	const actor_t	*a;
+	q3place_t	place[3];
+	int			torso;
+
+	if (!HaveBody () || entnum <= 0 || entnum >= MAX_EDICTS)
+		return false;
+	a = Act (entnum, e);
+	if (!BodyPlaces (a, e->origin, e->angles, Dead (e), place))
+		return false;
+	BodyVerts (a, place, verts, normals);
+	yaw[0] = a->legsyaw;
+	yaw[1] = a->torsoyaw;
+	torso = a->torso.anim & ~Q3A_TOGGLE;
+	*shoots = torso == Q3A_TORSO_ATTACK || torso == Q3A_TORSO_ATTACK2;
+	*hand = place[1];
+	return R_Q3Tag (upper, a->torso.frame, a->torso.old, a->torso.back, "tag_weapon", hand);
+}
+
+/*
+================
+R_Q3LiveDraw
+
+And drawn where the rig has it, as DrawBody would.  Without verts it's out of
+sight, and only where its gun ends is wanted.
+================
+*/
+void R_Q3LiveDraw (int entnum, entity_t *e, vec3_t *verts, vec3_t *normals, float hand[3][4], qboolean later)
+{
+	const md3surface_t	*s;
+	const q3skin_t	*skin;
+	q3place_t	place;
+	q3paint_t	paint;
+	q3vert_t	*out;
+	int			layer, part, i, j, base, weapon = atoi (e->model->name + strlen (Q3_BODIES));
+
+	if (!HaveBody () || entnum <= 0 || entnum >= MAX_EDICTS)
+		return;
+	pass = later ? PASS_LATER : PASS_SOLID;
+	Begin (&paint, e->origin);
+	for (layer=0 ; layer<NUM_LAYERS && verts ; layer++)
+	{
+		if (!Layer (layer, e->skinnum, &paint))
+			continue;
+		for (part=0, base=0 ; part<3 ; part++)
+		{
+			paint.skins = skins[part];
+			for (i=0, s=BodyPart (part)->surfaces ; i<BodyPart (part)->numsurfaces ; base+=s->numverts, i++, s++)
+			{
+				skin = SkinOf (s, &paint);
+				if (!skin || R_Quake3SkinCovers (skin) == later)
+					continue;
+				out = Corners (s->numverts);
+				memset (out, 0, s->numverts * sizeof(*out));
+				for (j=0 ; j<s->numverts ; j++, out++)
+				{
+					VectorCopy (verts[base + j], out->xyz);
+					VectorCopy (normals[base + j], out->normal);
+					Lit (out, &paint);
+					out->st[0] = s->st[j][0];
+					out->st[1] = s->st[j][1];
+				}
+				R_Quake3DrawMesh (skin, Corners (0), s->numverts, s->indexes, s->numindexes, Look (), paint.entity, paint.began);
+			}
+		}
+	}
+	paint.skin = NULL;
+	paint.skins = NULL;
+	if (hand)
+	{
+		GunPlace (hand, &place);
+		DrawGun (weapon, place, &paint, &actors[entnum], entnum, Firing (&actors[entnum], weapon), e->skinnum);
+	}
+	pass = PASS_ALL;
+}
+
+qboolean R_Q3GunBox (int weapon, float place[3][4], vec3_t center, float rot[3][3], vec3_t half)
+{
+	const q3md3_t	*gun = weapon > 0 && weapon < NUM_Q3WEAPONS ? GunPart (weapon, "") : NULL, *barrel;
+	q3place_t	at;
+	vec3_t		mins, maxs, mid;
+	int			i, k;
+
+	if (!gun)
+		return false;
+	VectorCopy (gun->mins, mins);
+	VectorCopy (gun->maxs, maxs);
+	barrel = GunPart (weapon, "_barrel");
+	memset (&at, 0, sizeof(at));
+	at.axis[0][0] = at.axis[1][1] = at.axis[2][2] = 1;
+	if (barrel && R_Q3Tag (gun, 0, 0, 0, "tag_barrel", &at))
+		for (i=0 ; i<8 ; i++)
+		{	// each corner of its own box, where the gun has it
+			for (k=0 ; k<3 ; k++)
+				mid[k] = i & 1<<k ? barrel->maxs[k] : barrel->mins[k];
+			Along (&at, mid, half);
+			for (k=0 ; k<3 ; k++)
+			{
+				mins[k] = min (mins[k], half[k]);
+				maxs[k] = max (maxs[k], half[k]);
+			}
+		}
+	for (k=0 ; k<3 ; k++)
+	{
+		mid[k] = (mins[k] + maxs[k]) * 0.5f;
+		half[k] = max ((maxs[k] - mins[k]) * 0.5f, 1);
+	}
+	GunPlace (place, &at);
+	Along (&at, mid, center);
+	for (i=0 ; i<3 ; i++)
+		for (k=0 ; k<3 ; k++)
+			rot[i][k] = place[i][k];
+	return true;
+}
+
+static void CastMd3 (const q3md3_t *m, const q3place_t *place)
+{
+	const md3surface_t	*s;
+	vec3_t	at, out;
+	int		i, j, k;
+
+	glBegin (GL_TRIANGLES);
+	for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
+		for (j=0 ; j<s->numindexes ; j++)
+		{
+			for (k=0 ; k<3 ; k++)
+				at[k] = s->verts[s->indexes[j]].xyz[k] / 64.0f;
+			Along (place, at, out);
+			glVertex3fv (out);
+		}
+	glEnd ();
+}
+
+void R_Q3GunPlaced (int weapon, float place[3][4], qboolean caster)
+{
+	q3md3_t		*parts[2];
+	q3place_t	at[2];
+	q3paint_t	paint;
+	int			i;
+
+	if (weapon <= 0 || weapon >= NUM_Q3WEAPONS || !(parts[0] = GunPart (weapon, "")))
+		return;
+	GunPlace (place, &at[0]);
+	at[1] = at[0];
+	parts[1] = GunPart (weapon, "_barrel");
+	if (parts[1] && !R_Q3Tag (parts[0], 0, 0, 0, "tag_barrel", &at[1]))
+		parts[1] = NULL;
+	if (!caster)
+		Begin (&paint, at[0].origin);
+	for (i=0 ; i<2 && parts[i] ; i++)
+		if (caster)
+			CastMd3 (parts[i], &at[i]);
+		else
+			R_Q3DrawMd3 (parts[i], 0, 0, 0, &at[i], &paint);
+}
+
+/*
+==============================================================================
+
+THINGS
+
+==============================================================================
+*/
 
 static void DrawItem (entity_t *e, const char *name)
 {
@@ -1056,14 +1591,19 @@ void R_Q3DrawLater (void)
 	if (!r_drawentities.value)
 		return;
 	for (i=0 ; i<cl_numvisedicts ; i++)
-		if (cl_visedicts[i]->model->type == mod_quake3)
+		if (cl_visedicts[i]->model->type != mod_quake3)
+			continue;
+		else if (!Rag_HidesEntity (Rag_NumberOf (cl_visedicts[i])))
 			R_Q3DrawEntity (cl_visedicts[i], true);
+		else
+			Rag_DrawQ3Later (Rag_NumberOf (cl_visedicts[i]));
 }
 
 // Reads what it needs now, and not when it's first seen
 qboolean R_Q3LoadModel (model_t *mod)
 {
 	const char	*name = mod->name;
+	model_t		*body;
 	int			i, weapon;
 
 	mod->needload = false;		// until the next map
@@ -1103,6 +1643,9 @@ qboolean R_Q3LoadModel (model_t *mod)
 			GunPart (weapon, "_hand");
 			GunPart (weapon, "_flash");
 		}
+		body = R_Q3RagModel ();
+		if (body)
+			AR_Profile (body, (aliashdr_t *)Mod_Extradata (body));	// its rig too, and not as the first one falls
 	}
 	return true;
 }

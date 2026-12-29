@@ -948,7 +948,7 @@ static void Screen (const q2gentity_t *e, const vec3_t org, const vec3_t angles)
 Quake III's own: what its player fires, what's there for them, and their body.
 That's drawn as the one that Quake would have, by which it's known from the last.
 */
-static void Thing3 (const q2nentity_t *p, model_t *m, const vec3_t org, const vec3_t angles)
+static void Thing3 (const q2nentity_t *p, model_t *m, const vec3_t org, const vec3_t angles, qboolean unseen)
 {
 	const q2gentity_t	*e = &p->now;
 	entity_t	*ent = e->number == PLAYER ? &cl_entities[cl.viewentity] : &things[e->number][0];
@@ -971,6 +971,10 @@ static void Thing3 (const q2nentity_t *p, model_t *m, const vec3_t org, const ve
 		for (i=1, ent->skinnum=0 ; i<NUM_Q3POWERUPS ; i++)
 			if (v.now.quake3.powerups[i])
 				ent->skinnum |= 1<<i;
+		if (things[PLAYER][0].viewseen > ent->viewseen && things[PLAYER][0].viewseen <= cl.time)
+			ent->viewseen = things[PLAYER][0].viewseen;		// on its rig, that's the one seen
+		things[PLAYER][0] = *ent;		// for CL_Q2NShown: unseen, the other's model goes (CL_Q2NRelink)
+		thingframe[PLAYER] = frames;
 	}
 	else if (!strncmp (m->name, Q3_ITEMS, strlen (Q3_ITEMS)))
 		ent->origin[2] -= 15;			// it's by the floor that they're put there
@@ -983,7 +987,8 @@ static void Thing3 (const q2nentity_t *p, model_t *m, const vec3_t org, const ve
 		trailtick[e->number] = frames;
 		CL_Q3Trail (ent, LIGHT_KEYS + e->number, from);
 	}
-	Show (ent);
+	if (!unseen)
+		Show (ent);
 }
 
 void CL_Q2NPlace (const q2nentity_t *p, float blend, float *origin, float *angles)
@@ -1022,7 +1027,7 @@ static void Thing (const q2nentity_t *p, float blend)
 		return;
 	}
 	CL_Q2NPlace (p, blend, org, angles);
-	if (unseen && (q2n_quake || q2n_quake3))
+	if (unseen && q2n_quake)
 		return;				// their own eyes don't see them
 	m = IndexModel (e->model[0]);
 	if (e->number == PLAYER && q2n_quake)
@@ -1034,11 +1039,13 @@ static void Thing (const q2nentity_t *p, float blend)
 		m = Q2N_View (&v) && v.now.quake3.weapon > 0 && e->model[0] == 255 ? Mod_ForName (va (Q3_BODIES "%i", v.now.quake3.weapon), false) : m;
 	}
 	if (m && m->type == mod_quake3)
-	{
-		Thing3 (p, m, org, angles);
+	{	// nor this, but how they stand is kept for when they fall (Rag_Q2Death)
+		Thing3 (p, m, org, angles, unseen);
 		return;
 	}
 	quakes = m && m->type == mod_alias && !Q2_NAME (m->name);
+	if (unseen && q2n_quake3)
+		return;
 	if (unseen)
 		;					// nor these, but how they stand is kept for when they fall (Rag_Q2Death)
 	else if (Rag_DeadStandsIn (e->number))

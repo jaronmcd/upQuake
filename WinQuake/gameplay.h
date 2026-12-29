@@ -71,6 +71,7 @@ qboolean	Quake2_SoundLoops (const char *name);
 #define	Q3_ITEMS		"q3:item"			// "q3:item0:weapon_shotgun": a pickup, all of it.  The digit: what its origin is of the thing
 #define	Q3_MISSILES		"q3:missile:"		// "q3:missile:5": what that weapon fires
 #define	Q3_BODIES		"q3:body:"			// "q3:body:5": a player with that weapon
+#define	Q3_RAGDOLL		"q3:ragdoll"		// a player's body as one .mdl (gl_q3model.c)
 void	*Quake3_LoadFile (const char *name, int *length);	// free() it
 void	Quake3_ListFiles (const char *prefix, const char *suffix, void (*found) (const char *name, void *context), void *context);
 const q3player_t	*Quake3_Rules (void);		// the library q3player, or NULL
@@ -213,6 +214,7 @@ void	SV_Q2Arms (edict_t *ent, struct botarms_s *out);	// for bots (sv_bots.h)
 qboolean	SV_Q2ItemFor (edict_t *thing, edict_t *ent, struct botitem_s *out);
 void	SV_Q2Describe (void);					// what the player of this computer's game has
 void	SV_Q2BodyQueued (edict_t *ent, edict_t *body);
+qboolean	SV_Q3HurtAt (edict_t *targ, vec3_t point, vec3_t dir);	// the same of Quake III's; dir is 0 0 0 if it came from nowhere
 float	SV_Q2PowerArmor (edict_t *targ, edict_t *inflictor, edict_t *attacker, float damage);	// what's left for T_Damage
 
 /*

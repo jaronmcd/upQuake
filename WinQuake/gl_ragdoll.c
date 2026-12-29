@@ -41,6 +41,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "gameplay.h"
 #include "q2native.h"
+#include "gl_q3model.h"
 #include "gl_ragdoll.h"
 #include "gl_physics.h"
 
@@ -161,6 +162,7 @@ typedef struct
 	vec3_t		fast, slow;					// how it travels
 	vec3_t		lean, leanspeed;
 	float		trail, trailspeed, land, landspeed, bank, bankspeed;
+	vec3_t		flinch, flinchspeed;		// Quake III's, which has no frames of pain
 } q2pose_t;
 
 #define	Q2_STEP		0.15f		// seconds each foot takes to come round after a turn
@@ -209,6 +211,7 @@ typedef struct
 } balance_t;
 
 #define	MAX_RAGWEAPONS	4
+#define	MAX_GRIP		64
 #define	MAX_CAPTRIS		384
 #define	WEAPON_MASS		2.0f
 
@@ -253,6 +256,14 @@ typedef struct
 	int			held;			// its bit, 0 none
 	int			heldweapon;		// which of weapons carries it, -1 none
 	float		heldplace[3][4];	// from its pickup model to the captured pose
+	int			q3gun;			// Quake III's instead, 0 none: no model of its bodies has a gun
+	qboolean	q3holds, q3shoots;	// the living one: whether it can be told what's in its hand
+	q3place_t	q3hand;			// and where, in its animation
+	float		q3yaw[2];		// which way its legs and torso face
+	int			numgrip;		// the vertices of the hand, and where its animation has them
+	int			grip[MAX_GRIP];
+	vec3_t		gripfrom[MAX_GRIP];
+	vec3_t		animnormals[MAX_RAGVERTS];	// that animation's own
 
 	// liquids
 	float		waterdamage;	// cumulative submerged blast damage
@@ -542,6 +553,17 @@ static void Rag_RecordHit (edict_t *targ, edict_t *inflictor, edict_t *attacker,
 	h->known = true;
 	h->located = false;
 
+	// Quake III's weapons say where they hit and which way, and its falls and
+	// pools that it was no way
+	if (SV_Q3HurtAt (targ, h->point, from))
+	{
+		h->known = DotProduct (from, from) > 0;
+		h->located = h->known && inflictor == attacker;
+		if (h->known)
+			VectorCopy (from, h->dir);
+		return;
+	}
+
 	// Quake II's weapons say where they hit.  A fall or a pool, which are the
 	// world's, come from nowhere
 	if (SV_Q2HurtAt (from))
@@ -564,7 +586,7 @@ static void Rag_RecordHit (edict_t *targ, edict_t *inflictor, edict_t *attacker,
 ================
 AddHit
 
-Quake II hurts by the pellet: those of one frame land on a body as one blow,
+Quake II and Quake III hurt by the pellet: those of one frame land on a body as one blow,
 where most of the harm was
 ================
 */
@@ -612,7 +634,7 @@ static void Rag_FunctionHook (prhook_t hook)
 	ragevent_t	*ev;
 	int			n;
 	ddef_t		*def;
-	vec3_t		at;
+	vec3_t		at, dir;
 
 	R_WoundsHook (hook);
 	R_PowerupHook (hook);
@@ -632,7 +654,7 @@ static void Rag_FunctionHook (prhook_t hook)
 		{
 			if (e->v.health > vitality[n])
 				vitality[n] = e->v.health;
-			if (SV_Q2HurtAt (at))
+			if (SV_Q2HurtAt (at) || SV_Q3HurtAt (e, at, dir))
 			{
 				AddHit (n, &lasthit[n], G_FLOAT (OFS_PARM3));
 				break;
@@ -739,13 +761,14 @@ void Rag_Q2Death (const q2gdeath_t *d)
 	if (d->died)
 	{
 		shown = CL_Q2NShown (d->number);
-		if (!shown || shown->model->type != mod_alias || !Q2_NAME (shown->model->name) || !(ev = NewEvent (REV_DEATH, d->number)))
+		if (!shown || (shown->model->type != mod_quake3 && (shown->model->type != mod_alias || !Q2_NAME (shown->model->name)))
+			|| !(ev = NewEvent (REV_DEATH, d->number)))
 			return;
 		VectorCopy (d->velocity, ev->velocity);
 		ev->hit = *h;
 		ev->model = shown->model;
 		ev->frame = shown->frame;
-		ev->skinnum = d->number != cl.viewentity && d->skin >= 0 && d->skin < ((aliashdr_t *)Mod_Extradata (shown->model))->numskins ? d->skin : shown->skinnum;
+		ev->skinnum = shown->model->type == mod_alias && d->number != cl.viewentity && d->skin >= 0 && d->skin < ((aliashdr_t *)Mod_Extradata (shown->model))->numskins ? d->skin : shown->skinnum;
 		VectorCopy (shown->origin, ev->origin);
 		VectorCopy (shown->angles, ev->angles);
 	}
@@ -2228,6 +2251,18 @@ Turn the entity's last shown pose into a body.  False leaves Quake's own
 death frames to play.
 ================
 */
+// Quake II's and III's bodies are pieces, which their animations slide on each other (SteerJoints)
+static qboolean Slides (const model_t *model)
+{
+	return Q2_NAME (model->name) || IS_QUAKE3 (model->name);
+}
+
+// Their players, of all of those
+static qboolean PlayerBody (const model_t *model)
+{
+	return !strncmp (model->name, Q2_BODIES, sizeof(Q2_BODIES)-1) || IS_QUAKE3 (model->name);
+}
+
 /*
 ================
 BuildRig
@@ -2351,7 +2386,7 @@ static qboolean BuildRig (ragdoll_t *r, model_t *model, aliashdr_t *hdr, const r
 
 		MakeJoint (&profile->joints[i], distal);
 		VectorCopy (distal->anchor, r->anchor[profile->joints[i].distal]);
-		if (!lift && Q2_NAME (model->name) && distal->hinge)
+		if (!lift && Slides (model) && distal->hinge)
 		{	// its elbows turn aside of any one axis too: alive, they give that way as far as they're taken
 			distal->hinge = 0;
 			distal->twistlo = distal->lo;
@@ -2407,6 +2442,7 @@ static qboolean ShownPose (const entity_t *ent, model_t *model, int *pose0, int 
 }
 
 static void LiveDrawVerts (ragdoll_t *r, vec3_t *out);
+static qboolean LiveHand (ragdoll_t *r, vec3_t *drawn, float place[3][4]);
 
 // The entity as it's drawn now, by the number its game has for it: NULL if it isn't
 static entity_t *ShownEntity (int entnum)
@@ -2442,7 +2478,7 @@ static const rprofile_t *ProfileFor (model_t *model, aliashdr_t *hdr)
 // game, only its own, as how Quake's players move is read from Quake's game
 static qboolean RigsLiving (model_t *model)
 {
-	return !q2n_active || Q2_NAME (model->name);
+	return !q2n_active || Slides (model);
 }
 
 /*
@@ -2471,11 +2507,60 @@ void Rag_Carried (model_t *model, byte *out)
 				out[v] = 1;
 }
 
+/*
+================
+SetupQ3Gun
+
+What Quake III's player held falls as a box its size
+================
+*/
+static void SetupQ3Gun (ragdoll_t *r, int weapon, const q3place_t *hand)
+{
+	ragweapon_t	*w = &r->weapons[0];
+	vec3_t		d;
+	float		dist, bestd = 1e30f;
+	int			i, k, v;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		for (k=0 ; k<3 ; k++)
+			r->heldplace[i][k] = hand->axis[k][i];
+		r->heldplace[i][3] = hand->origin[i];
+	}
+	memset (w, 0, sizeof(*w));
+	if (!R_Q3GunBox (weapon, r->heldplace, w->startpos, w->startrot, w->half))
+		return;
+	for (v=0 ; v<r->numverts ; v++)
+	{	// the part that's nearest has it
+		VectorSubtract (r->verts[v], hand->origin, d);
+		dist = DotProduct (d, d);
+		if (dist < bestd)
+		{
+			bestd = dist;
+			w->hand = rb.follow[v];
+		}
+	}
+	w->body = -1;
+	w->release = cl.time + RandomRange (0.12f, 0.6f);
+	r->q3gun = weapon;
+	r->heldweapon = 0;
+	r->numweapons = 1;
+}
+
+// What an entity's model falls as: itself, but for Quake III's player, which is
+// three models and not one.  NULL if it can't
+static model_t *BodyModel (model_t *shown)
+{
+	if (shown && shown->type == mod_quake3)
+		return !strncmp (shown->name, Q3_BODIES, sizeof(Q3_BODIES)-1) ? R_Q3RagModel () : NULL;
+	return shown && shown->type == mod_alias ? shown : NULL;
+}
+
 static ragdoll_t *Rag_Start (ragevent_t *ev)
 {
 	static vec3_t	livepose[MAX_RAGVERTS];
 	int			entnum = ev->ent;
-	model_t		*model = ev->model;
+	model_t		*model = BodyModel (ev->model);
 	raghit_t	*hit = &ev->hit;
 	entity_t	posed;
 	const entity_t	*shown;
@@ -2487,8 +2572,11 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 	int			i, pose0, pose1, frame;
 	qboolean	fromlive = false, carrystride = false;
 	vec3_t		stride[RAG_MAXPARTS], mean;
+	q3place_t	hand;
+	qboolean	quake3 = model && model != ev->model, holds = false;
+	float		held[3][4];
 
-	if (!model || model->type != mod_alias)
+	if (!model)
 		return NULL;
 	hdr = (aliashdr_t *)Mod_Extradata (model);
 	profile = ProfileFor (model, hdr);
@@ -2502,6 +2590,13 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 		// as far as it had moved off the animation; the animation's own
 		// motion is the entity's, which the launch gives it
 		LiveDrawVerts (r, livepose);
+		if (quake3 && (holds = LiveHand (r, livepose, held)))
+			for (i=0 ; i<3 ; i++)
+			{
+				hand.origin[i] = held[i][3];
+				for (pose0=0 ; pose0<3 ; pose0++)
+					hand.axis[pose0][i] = held[i][pose0];
+			}
 		carrystride = r->balance.legs && r->driven && ENHANCED (cl_playerinertia) && ENHANCED (r_lerpmodels);
 		for (i=0 ; i<r->numparts ; i++)
 		{
@@ -2539,6 +2634,11 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 	{
 		memcpy (r->verts, livepose, hdr->numverts * sizeof(vec3_t));
 		fromlive = BuildRig (r, model, hdr, profile, entnum, true);
+		if (fromlive && holds)
+		{
+			VectorSubtract (r->verts[0], livepose[0], d);		// raised out of the floor
+			VectorAdd (hand.origin, d, hand.origin);
+		}
 		if (!fromlive)
 		{
 			carrystride = false;
@@ -2554,7 +2654,21 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 		shown = q2n_active ? CL_Q2NShown (entnum) : entnum > 0 && entnum < MAX_EDICTS ? &cl_entities[entnum] : NULL;
 		if (shown)
 			VectorSubtract (shown->origin, ev->origin, d);
-		if (shown && Length (d) < 64 && ShownPose (shown, model, &pose0, &pose1, &blend))
+		if (quake3)
+		{
+			vec3_t	raised;
+
+			if (shown && shown->model && shown->model->type == mod_quake3 && Length (d) < 64)
+				holds = R_Q3RagPose (entnum, shown->origin, shown->angles, ev->frame, r->verts, &hand);
+			else
+				holds = R_Q3RagPose (0, ev->origin, ev->angles, ev->frame, r->verts, &hand);
+			VectorCopy (r->verts[0], raised);
+			if (!BuildRig (r, model, hdr, profile, entnum, true))
+				return NULL;
+			VectorSubtract (r->verts[0], raised, raised);
+			VectorAdd (hand.origin, raised, hand.origin);
+		}
+		else if (shown && Length (d) < 64 && ShownPose (shown, model, &pose0, &pose1, &blend))
 		{
 			VectorCopy (shown->origin, posed.origin);
 			VectorCopy (shown->angles, posed.angles);
@@ -2569,17 +2683,22 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 			pose0 = pose1 = hdr->frames[frame].firstpose;
 			blend = 0;
 		}
-		CapturePose (&posed, hdr, pose0, pose1, blend, r->verts);
-		if (!BuildRig (r, model, hdr, profile, entnum, true))
-			return NULL;
+		if (!quake3)
+		{
+			CapturePose (&posed, hdr, pose0, pose1, blend, r->verts);
+			if (!BuildRig (r, model, hdr, profile, entnum, true))
+				return NULL;
+		}
 	}
 
 	Q_strncpy (r->ownermodel, ev->ownermodel, MAX_QPATH - 1);
-	r->skinnum = ev->skinnum;
-	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ev->colormapped && !Q2_NAME (model->name)) ? entnum - 1 : -1;
+	r->skinnum = quake3 ? 0 : ev->skinnum;
+	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ev->colormapped && !Q2_NAME (model->name) && !quake3) ? entnum - 1 : -1;
 	r->wounds = R_WoundsTake (entnum, model);
 	SetupWeapons (r);
 	SetupHeld (r, entnum);
+	if (holds)
+		SetupQ3Gun (r, atoi (ev->model->name + sizeof(Q3_BODIES)-1), &hand);
 	for (i=0 ; i<r->numparts ; i++)
 		r->lastgravity[i] = 1;
 	r->swims = ev->swims;
@@ -2634,8 +2753,6 @@ static void Rag_Events (void)
 	ragdoll_t	*r;
 	int			i, j;
 	qboolean	gibbed;
-	const rprofile_t	*p;
-	aliashdr_t	*hdr;
 
 	for (i=0 ; i<numevents ; i++)
 	{
@@ -2648,13 +2765,8 @@ static void Rag_Events (void)
 			for (j=i+1 ; j<numevents ; j++)
 				if (events[j].type == REV_GIB && events[j].ent == ev->ent)
 					gibbed = true;
-			if (gibbed || !ev->model || ev->model->type != mod_alias)
-				break;
-			hdr = (aliashdr_t *)Mod_Extradata (ev->model);
-			p = ProfileFor (ev->model, hdr);
-			if (!p)
-				break;
-			Rag_Start (ev);
+			if (!gibbed)
+				Rag_Start (ev);
 			break;
 
 		case REV_GIB:
@@ -3830,6 +3942,82 @@ static void Q2MotionUpper (ragdoll_t *r, aliashdr_t *hdr);
 
 /*
 ================
+LivePose3
+
+Quake III's body as its animation has it now, and what it holds
+================
+*/
+static void LivePose3 (ragdoll_t *r, int entnum, const entity_t *ent)
+{
+	int		i;
+
+	r->q3holds = R_Q3LivePose (entnum, ent, r->animverts, r->animnormals, &r->q3hand, r->q3yaw, &r->q3shoots);
+	r->q3gun = r->q3holds ? atoi (ent->model->name + sizeof(Q3_BODIES)-1) : 0;
+	for (i=0 ; i<r->numgrip ; i++)
+		VectorCopy (r->animverts[r->grip[i]], r->gripfrom[i]);
+}
+
+// The vertices of the part nearest to what's held: the gun goes as they do
+static void SetupGrip (ragdoll_t *r)
+{
+	vec3_t	d;
+	float	dist, best = 1e30f;
+	int		v, part = 0;
+
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		VectorSubtract (r->animverts[v], r->q3hand.origin, d);
+		dist = DotProduct (d, d);
+		if (dist < best)
+		{
+			best = dist;
+			part = r->influence[v].part[0];
+		}
+	}
+	for (v=0 ; v<r->numverts && r->numgrip < MAX_GRIP ; v++)
+		if (r->influence[v].part[0] == part)
+		{
+			VectorCopy (r->animverts[v], r->gripfrom[r->numgrip]);
+			r->grip[r->numgrip++] = v;
+		}
+}
+
+/*
+================
+LiveHand
+
+Where the gun is with the hand where it's drawn, as a 3x4
+================
+*/
+static qboolean LiveHand (ragdoll_t *r, vec3_t *drawn, float place[3][4])
+{
+	vec3_t	to[MAX_GRIP], cf, ct, d, e;
+	float	rot[3][3];
+	int		list[MAX_GRIP], i, k;
+
+	if (!r->q3holds || r->numgrip < 3)
+		return false;
+	for (i=0 ; i<r->numgrip ; i++)
+	{
+		VectorCopy (drawn[r->grip[i]], to[i]);
+		list[i] = i;
+	}
+	Rag_FitRigid (r->gripfrom, to, list, r->numgrip, rot, cf, ct);
+	for (k=0 ; k<3 ; k++)
+	{
+		MatVec (rot, r->q3hand.axis[k], d);
+		for (i=0 ; i<3 ; i++)
+			place[i][k] = d[i];
+	}
+	VectorSubtract (r->q3hand.origin, cf, d);
+	MatVec (rot, d, e);
+	for (i=0 ; i<3 ; i++)
+		place[i][3] = e[i] + ct[i];
+	return true;
+}
+
+/*
+================
 Rag_StartLive
 
 A rig for a living entity, from the pose it's shown in; only for what was
@@ -3870,15 +4058,16 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	aliashdr_t	*hdr;
 	const rprofile_t	*p;
 	ragdoll_t	*r;
-	int			i, k, pose0, pose1;
-	float		blend;
+	model_t		*model;
+	int			i, k, pose0 = 0, pose1 = 0;
+	float		blend = 0;
 
-	if (!cl.worldmodel || !(ent = ShownEntity (entnum)) || ent->model->type != mod_alias)
+	if (!cl.worldmodel || !(ent = ShownEntity (entnum)) || !(model = BodyModel (ent->model)))
 		return NULL;
-	if (!ShownPose (ent, ent->model, &pose0, &pose1, &blend))
+	if (model != ent->model ? cl.time - ent->viewseen > 0.1 : !ShownPose (ent, model, &pose0, &pose1, &blend))
 		return NULL;
-	hdr = (aliashdr_t *)Mod_Extradata (ent->model);
-	p = ProfileFor (ent->model, hdr);
+	hdr = (aliashdr_t *)Mod_Extradata (model);
+	p = ProfileFor (model, hdr);
 	if (!p || hdr->numverts > MAX_RAGVERTS || hdr->numtris > MAX_RAGTRIS)
 		return NULL;
 	r = Rag_Slot (true);
@@ -3886,14 +4075,22 @@ static ragdoll_t *Rag_StartLive (int entnum)
 		return NULL;
 	memset (r, 0, sizeof(*r));
 
-	CapturePose (ent, hdr, pose0, pose1, blend, r->verts);
-	if (!BuildRig (r, ent->model, hdr, p, entnum, false))
+	if (model != ent->model)
+	{
+		LivePose3 (r, entnum, ent);
+		memcpy (r->verts, r->animverts, hdr->numverts * sizeof(vec3_t));
+	}
+	else
+		CapturePose (ent, hdr, pose0, pose1, blend, r->verts);
+	if (!BuildRig (r, model, hdr, p, entnum, false))
 		return NULL;
 	SetupHeld (r, entnum);
+	if (r->q3holds)
+		SetupGrip (r);
 
 	r->live = true;
 	r->skinnum = ent->skinnum;
-	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ent->colormap != vid.colormap && !Q2_NAME (ent->model->name)) ? entnum - 1 : -1;
+	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ent->colormap != vid.colormap && !Slides (model)) ? entnum - 1 : -1;
 	r->recover = 0.4f;
 	r->lasthittime = cl.time;
 	r->painfirst = -1;
@@ -3904,7 +4101,7 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	if (entnum <= cl.maxclients && !Q_strcasecmp (r->model->name, "progs/player.mdl")
 		&& R_HeldParts (r->model))
 		PlayerBalanceInit (r, hdr);
-	else if (Q2_NAME (r->model->name))
+	else if (Slides (r->model))
 	{
 		Q2MotionInit (r, hdr);
 		Q2MotionUpper (r, hdr);
@@ -5299,6 +5496,7 @@ monsters (cl_monstermotion) have.
 
 #define	Q2_ALOFT		0.08f		// seconds for the feet to let go of the ground, or take hold
 #define	Q2_EASE			0.12f		// and for all of it to come and go
+#define	Q3_FLINCH		14.0f		// how quickly Quake III's come back from a hit
 
 // Toward a place as a spring would go, at any frame rate: its damping is
 // 1 where it only just doesn't pass it
@@ -5320,6 +5518,7 @@ static void Q2MotionInit (ragdoll_t *r, aliashdr_t *hdr)
 {
 	static const struct { const char *name; q2kind_t kind; int feet; } models[] = {
 		{Q2_BODIES, Q2M_WALKS, 2},
+		{Q3_RAGDOLL, Q2M_WALKS, 2},
 		{Q2_PLAIN "models/monsters/soldier/", Q2M_WALKS, 2},
 		{Q2_PLAIN "models/monsters/infantry/", Q2M_WALKS, 2},
 		{Q2_PLAIN "models/monsters/gunner/", Q2M_WALKS, 2},
@@ -5622,6 +5821,8 @@ static void Q2Feet (ragdoll_t *r, entity_t *ent, qboolean plant, float speed, fl
 	float		sole[4], base = ent->origin[2] + m->sole, yaw = DEG2RAD (ent->angles[YAW]), slow, most, lift[4] = {0}, out[4] = {0}, c, sn, h, bend, down;
 	int			count[4] = {0}, i, v;
 
+	if (IS_QUAKE3 (r->model->name))
+		yaw = DEG2RAD (r->q3yaw[0]);
 	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
 
 	// left behind by a turn, till each has its step
@@ -5729,7 +5930,7 @@ After the animation's put in animverts, and before the parts are fitted to it
 static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t travel, float dt)
 {
 	q2pose_t	*m = &r->q2;
-	qboolean	player = !strncmp (r->model->name, Q2_BODIES, sizeof(Q2_BODIES)-1), stands, plant, leans, lands, shoots;
+	qboolean	player = PlayerBody (r->model), quake3 = IS_QUAKE3 (r->model->name), stands, plant, leans, lands, shoots;
 	char		name[16];
 	float		yaw, turned, k, most, c, sn, h, s, drop, w, ground, rot[3][3], q[4];
 	vec3_t		vel, d, e, want, forward, side, pivot;
@@ -5737,7 +5938,9 @@ static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t trave
 
 	if (!m->kind || dt <= 0)
 		return;
-	yaw = DEG2RAD (ent->angles[YAW]);
+	// Quake III's torso waits for its view to turn some way and then swings
+	// round after it, and its legs after that: its gun trails the swing
+	yaw = DEG2RAD (quake3 ? r->q3yaw[1] : ent->angles[YAW]);
 	turned = m->began ? remainderf (yaw - m->yaw, 2 * M_PI) : 0;
 	m->yaw = yaw;
 	if (!m->began || dt > 0.1f || Length (travel) > 64)
@@ -5747,6 +5950,11 @@ static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t trave
 		VectorClear (m->slow);
 		VectorClear (m->lean);
 		VectorClear (m->leanspeed);
+		if (m->began)
+		{	// (one new here may be so for a hit)
+			VectorClear (m->flinch);
+			VectorClear (m->flinchspeed);
+		}
 		m->trail = m->trailspeed = m->land = m->landspeed = m->fall = m->bank = m->bankspeed = m->weight = 0;
 		m->grounded = false;
 		if (!m->began)
@@ -5767,7 +5975,7 @@ static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t trave
 	name[0] = 0;
 	if (ent->frame >= 0 && ent->frame < hdr->numframes)
 		FramePrefix (hdr->frames[ent->frame].name, name);
-	shoots = strstr (name, "att") || strstr (name, "fire") || strstr (name, "shoot") || strstr (name, "tak");
+	shoots = quake3 ? r->q3shoots : strstr (name, "att") || strstr (name, "fire") || strstr (name, "shoot") || strstr (name, "tak");
 	k = r->kept && ENHANCED (r_lerpmodels) && (player || ENHANCED (cl_monstermotion)) && !r->painwaiting && r->painfirst < 0
 		&& !strstr (name, "pain") && !strstr (name, "death") && strncmp (name, "cr_", 3) && strcmp (name, "crawl")
 		&& strcmp (name, "down") && strcmp (name, "uptodn");
@@ -5797,7 +6005,10 @@ static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t trave
 	if (leans && k && (stands || m->kind != Q2M_WALKS))
 		VectorScale (d, DEG2RAD (m->kind == Q2M_FLIES ? 14 : 8) / max (most, 2 * Length (d)), want);
 	for (i=0 ; i<2 ; i++)
+	{
 		Spring (&m->lean[i], &m->leanspeed[i], want[i], 17, 0.65f, dt);
+		Spring (&m->flinch[i], &m->flinchspeed[i], 0, Q3_FLINCH, 0.7f, dt);
+	}
 
 	// Its weapon and shoulders come round after its hips.  A shot goes
 	// where it's aimed, and so do they.
@@ -5830,12 +6041,12 @@ static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t trave
 	m->ground = Clamp (m->ground + (stands ? dt : -dt) / Q2_ALOFT, 0, 1);
 	if (!m->ground || !w)
 		Q2FeetFree (m);
-	if (!w)
+	if (!w && Length (m->flinch) < 0.001f)
 		return;
 
 	ground = w * m->ground;
 	if (m->feet && ground)
-		Q2Feet (r, ent, plant, hypotf (m->fast[0], m->fast[1]), leans ? turned : 0, ground, dt);
+		Q2Feet (r, ent, plant, hypotf (m->fast[0], m->fast[1]), leans && !quake3 ? turned : 0, ground, dt);	// (Quake III's own legs step round)
 	drop = m->feet ? w * Clamp (m->land, -0.02f * m->tall, 0.12f * m->tall) : 0;
 	if (drop)
 		for (v=0 ; v<r->numverts ; v++)
@@ -5849,6 +6060,7 @@ static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t trave
 	// The rest of it turns as one about its hips: over them into a change of
 	// speed or the give of a landing, and round them after a turn.
 	VectorScale (m->lean, w, d);
+	VectorAdd (d, m->flinch, d);
 	if (drop)
 		VectorMA (d, DEG2RAD (45) * drop / m->tall, forward, d);
 	if (m->kind != Q2M_WALKS)
@@ -6562,7 +6774,7 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 		VectorMA (hit->point, -96, hit->dir, start);
 		VectorMA (hit->point, 96, hit->dir, end);
 		located = hit->located && (!Q_strcasecmp (r->model->name, "progs/player.mdl")
-			|| !strncmp (r->model->name, Q2_BODIES, sizeof(Q2_BODIES)-1));
+			|| PlayerBody (r->model));
 		f = RayPart (r, start, end, &part, 0);
 		// The fitted boxes leave small gaps at the joints. Only for
 		// confirmed player hits, allow a two-unit margin on a miss.
@@ -6651,7 +6863,15 @@ static void LiveHit (ragdoll_t *r, raghit_t *hit, float damage)
 				r->balance.brace = Clamp ((r->hitseverity - 0.4f) / 0.6f, 0, 1);
 				r->balance.bracetime = 0;
 			}
-			r->painwaiting = true;
+			if (IS_QUAKE3 (r->model->name))
+			{	// no frames of it are to come: bent the way it went, by so much at the most
+				f = DEG2RAD (4 + 14 * r->hitseverity) * Q3_FLINCH / 0.46f;
+				VectorMA (r->q2.flinchspeed, f, r->hitdir, r->q2.flinchspeed);
+				if (Length (r->q2.flinchspeed) > f)
+					VectorScale (r->q2.flinchspeed, f / Length (r->q2.flinchspeed), r->q2.flinchspeed);
+			}
+			else
+				r->painwaiting = true;
 		}
 	}
 
@@ -6874,7 +7094,7 @@ static void LiveXforms (ragdoll_t *r, xform_t *parts)
 		parts[i].scale = 1;
 		parts[i].ok = true;
 	}
-	if (Q2_NAME (r->model->name))
+	if (Slides (r->model))
 		CloseJoints (r, parts);
 }
 
@@ -6899,15 +7119,20 @@ static void LiveDrive (ragdoll_t *r, float dt)
 
 	// gone, or something else now
 	ent = ShownEntity (r->entnum);
-	if (!ent || ent->model != r->model)
+	if (!ent || BodyModel (ent->model) != r->model)
 	{
 		Rag_Remove (r);
 		return;
 	}
 	hdr = (aliashdr_t *)Mod_Extradata (r->model);
 	oldpose = r->pose1;
-	R_AliasLerp (ent, hdr, &r->pose0, &r->pose1, &r->blend);
-	CapturePose (ent, hdr, r->pose0, r->pose1, r->blend, r->animverts);
+	if (IS_QUAKE3 (r->model->name))
+		LivePose3 (r, r->entnum, ent);
+	else
+	{
+		R_AliasLerp (ent, hdr, &r->pose0, &r->pose1, &r->blend);
+		CapturePose (ent, hdr, r->pose0, r->pose1, r->blend, r->animverts);
+	}
 	snapped = r->driven && r->pose1 != oldpose && r->pose0 == r->pose1;
 	VectorSubtract (ent->origin, r->lastorigin, travel);
 	VectorCopy (ent->origin, r->lastorigin);
@@ -6997,7 +7222,7 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	// pain frames turned toward the hit, inside those limits
 	CPU_Begin (CPU_PAIN);
 	PainSteer (r, ent, hdr, PainFollow (r, ent, hdr));
-	if (Q2_NAME (r->model->name))
+	if (Slides (r->model))
 		SteerJoints (r);
 	LiveFeet (r, dt);
 	balancing = PlayerBalance (r, ent, hdr, dt);
@@ -7153,7 +7378,7 @@ static void LiveSettle (ragdoll_t *r, float dt)
 	{
 		if (r->tone[i] < 0.999f)
 			full = false;
-		VectorSubtract (parts[i].to, Q2_NAME (r->model->name) ? r->targetpos[i] : r->steerpos[i], d);
+		VectorSubtract (parts[i].to, Slides (r->model) ? r->targetpos[i] : r->steerpos[i], d);
 		err = max (err, Length (d));
 	}
 	if (err > 128)
@@ -7161,7 +7386,7 @@ static void LiveSettle (ragdoll_t *r, float dt)
 		Con_DPrintf ("hit reaction lost: %.0f off\n", err);
 		Rag_Remove (r);			// lost it: a teleport, a lift it fell off
 	}
-	else if (r->kept && (r->balance.legs || r->monster.active || Q2_NAME (r->model->name)) && ENHANCED (r_lerpmodels))
+	else if (r->kept && (r->balance.legs || r->monster.active || Slides (r->model)) && ENHANCED (r_lerpmodels))
 	{
 		if (full && !pain)
 			SettleTargets (r, dt);
@@ -7922,6 +8147,7 @@ static void KeepLiving (void)
 	static float	dist[MAX_EDICTS];
 	entity_t	*ent;
 	aliashdr_t	*hdr;
+	model_t		*model;
 	ragdoll_t	*r;
 	vec3_t		d;
 	int			want, n, i, j, best, started, most = q2n_active ? Q2G_MAXENTITIES : min (cl.num_entities, MAX_EDICTS);
@@ -7937,8 +8163,8 @@ static void KeepLiving (void)
 	for (i=1 ; i<most ; i++)
 	{
 		ent = ShownEntity (i);
-		if (!ent || ent->model->type != mod_alias || (!q2n_active && ent->lerpmodel != ent->model)
-			|| cl.time - ent->viewseen > 0.1 || !Living (i) || !RigsLiving (ent->model))
+		if (!ent || !(model = BodyModel (ent->model)) || (!q2n_active && model == ent->model && ent->lerpmodel != model)
+			|| cl.time - ent->viewseen > 0.1 || !Living (i) || !RigsLiving (model))
 			continue;		// in sight lately: drawn in the view, not just posed for a shadow
 		// your own body only where it's seen (its shadow poses it too)
 		if (i == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
@@ -7946,8 +8172,8 @@ static void KeepLiving (void)
 		r = Rag_ForEntity (i);
 		if (r && !r->live)
 			continue;
-		hdr = (aliashdr_t *)Mod_Extradata (ent->model);
-		if (hdr->numverts > MAX_RAGVERTS || hdr->numtris > MAX_RAGTRIS || !ProfileFor (ent->model, hdr))
+		hdr = (aliashdr_t *)Mod_Extradata (model);
+		if (hdr->numverts > MAX_RAGVERTS || hdr->numtris > MAX_RAGTRIS || !ProfileFor (model, hdr))
 			continue;
 		VectorSubtract (ent->origin, r_refdef.vieworg, d);
 		cand[n] = i;
@@ -8369,6 +8595,28 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 				VectorAdd (pose->normals[tris[i].vertindex[j]], sum, pose->normals[tris[i].vertindex[j]]);
 		}
 		pose->anyvisible = true;
+		if (IS_QUAKE3 (r->model->name))
+		{	// lit by its own normals, turned with its parts: drawn as it would be without a rig
+			LiveXforms (r, parts);
+			for (v=0 ; v<r->numverts ; v++)
+			{
+				inf = &r->influence[v];
+				VectorClear (sum);
+				for (k=0 ; k<inf->count ; k++)
+				{
+					MatVec (parts[inf->part[k]].rot, r->animnormals[v], p);
+					VectorMA (sum, inf->weight[k], p, sum);
+				}
+				VectorNormalize (sum);
+				VectorCopy (sum, pose->normals[v]);
+			}
+			pose->heldok = LiveHand (r, r->drawverts, pose->heldplace);
+			for (k=0 ; k<3 && pose->heldok ; k++)
+			{
+				pose->mins[k] = min (pose->mins[k], pose->heldplace[k][3] - 40);
+				pose->maxs[k] = max (pose->maxs[k], pose->heldplace[k][3] + 40);
+			}
+		}
 		return pose;
 	}
 
@@ -8468,7 +8716,7 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 		for (v=0 ; v<r->numverts ; v++)
 			VectorCopy (pose->normals[Welded (r->profile, v)], pose->normals[v]);
 	pose->heldok = false;
-	if (r->held && r->heldweapon >= 0)
+	if ((r->held || r->q3gun) && r->heldweapon >= 0)
 		HeldXform (pose, &weapons[r->heldweapon], r->heldplace);
 	if (pose->heldok)
 		pose->anyvisible = true;
@@ -8556,7 +8804,9 @@ void Rag_DrawCaster (int i)
 			glDrawArrays (GL_TRIANGLES, first*3, (t - first)*3);
 	}
 	glDisableClientState (GL_VERTEX_ARRAY);
-	if (pose->heldok)
+	if (pose->heldok && r->q3gun)
+		R_Q3GunPlaced (r->q3gun, pose->heldplace, true);
+	else if (pose->heldok)
 		R_HeldDrawPlaced (r->held, pose->heldplace, 0, NULL, true);
 }
 
@@ -8576,7 +8826,8 @@ qboolean Rag_CasterBounds (int i, vec3_t mins, vec3_t maxs, int *entnum)
 	if (i < 0 || i >= MAX_RAGDOLLS || !ENHANCED (cl_ragdolls))
 		return false;
 	*entnum = ragdolls[i].active && ragdolls[i].live ? ragdolls[i].entnum : 0;
-	if (!ragdolls[i].active || BodyAlpha (&ragdolls[i]) <= 0)
+	if (!ragdolls[i].active || BodyAlpha (&ragdolls[i]) <= 0
+		|| (ragdolls[i].live && IS_QUAKE3 (ragdolls[i].model->name) && ragdolls[i].skinnum & 1<<Q3P_INVIS))
 	{
 		VectorSet (mins, 1, 1, 1);
 		VectorSet (maxs, -1, -1, -1);		// empty
@@ -8702,6 +8953,33 @@ static void BoxLight (raglight_t *g, uintptr_t key)
 	R_ShadowShares (lightsurf ? lightspot : center, g->enhlight, g->share);
 }
 
+// Quake III's: its skins are shaders, and its light its own
+static void DrawQ3Pieces (ragdoll_t *r, ragpose_t *pose, const byte *trigroup, const raglight_t *lights)
+{
+	static vec3_t	normals[MAX_RAGTRIS][3];
+	mtriangle_t	*tris;
+	aliashdr_t	*hdr = (aliashdr_t *)Mod_Extradata (r->model);
+	vec3_t		mid;
+	int			i, j, k;
+
+	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+	for (i=0 ; i<r->numtris ; i++)
+		for (j=0 ; j<3 && pose->visible[i] ; j++)
+		{
+			VectorCopy (pose->smooth[i] ? pose->normals[tris[i].vertindex[j]] : pose->facenormals[i], normals[i][j]);
+			VectorNormalize (normals[i][j]);
+		}
+	for (k=0 ; k<LIGHT_GROUPS ; k++)
+		if (lights[k].used)
+		{
+			VectorAdd (lights[k].mins, lights[k].maxs, mid);
+			VectorScale (mid, 0.5f, mid);
+			R_Q3RagDraw (pose->corners, normals, pose->visible, trigroup, k, mid);
+		}
+	if (pose->heldok)
+		R_Q3GunPlaced (r->q3gun, pose->heldplace, false);
+}
+
 static void DrawRagdoll (ragdoll_t *r)
 {
 	static raglight_t	lights[LIGHT_GROUPS];
@@ -8718,6 +8996,7 @@ static void DrawRagdoll (ragdoll_t *r)
 	vec3_t		n, lightdir = {0.577f, 0.0f, 0.816f};
 	float		s, t, dots, l;
 	int			i, j, k, v, texnum, held = -1;
+	qboolean	quake3 = IS_QUAKE3 (r->model->name);
 
 	hdr = (aliashdr_t *)Mod_Extradata (r->model);
 	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
@@ -8768,6 +9047,12 @@ static void DrawRagdoll (ragdoll_t *r)
 			}
 		lights[held].used = true;
 	}
+	if (quake3)
+	{
+		DrawQ3Pieces (r, pose, trigroup, lights);
+		if (!r->gibbed || !r->numcaps)
+			return;
+	}
 	for (k=0, g=lights ; k<LIGHT_GROUPS ; k++, g++)
 		if (g->used)
 			BoxLight (g, (uintptr_t)r + k);
@@ -8788,7 +9073,7 @@ static void DrawRagdoll (ragdoll_t *r)
 
 	for (k=0, g=lights ; k<LIGHT_GROUPS ; k++, g++)
 	{
-		if (!g->used)
+		if (!g->used || quake3)
 			continue;
 		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
 		GLSL_SetModelShadow (g->share);
@@ -8822,7 +9107,7 @@ static void DrawRagdoll (ragdoll_t *r)
 		}
 		glEnd ();
 	}
-	if (held >= 0)
+	if (held >= 0 && !quake3)
 	{
 		g = &lights[held];
 		GLSL_SetModelLight (g->enhlight, g->cubed ? g->cube : NULL);
@@ -8865,6 +9150,17 @@ static void DrawRagdoll (ragdoll_t *r)
 	glColor4f (1, 1, 1, 1);
 }
 
+// Quake III's own way: what covers, or later what's seen through
+static void DrawLive3 (ragdoll_t *r, entity_t *ent, qboolean later)
+{
+	ragpose_t	*pose = PoseRagdoll (r);
+	qboolean	culled = R_CullBox (pose->mins, pose->maxs);
+
+	if (!culled)
+		ent->viewseen = cl.time;
+	R_Q3LiveDraw (r->entnum, ent, culled ? NULL : r->drawverts, pose->normals, pose->heldok ? pose->heldplace : NULL, later);
+}
+
 /*
 ================
 DrawLiveRig
@@ -8886,6 +9182,11 @@ static void DrawLiveRig (ragdoll_t *r)
 
 	if (!ent)
 		return;
+	if (IS_QUAKE3 (r->model->name))
+	{
+		DrawLive3 (r, ent, false);
+		return;
+	}
 	hdr = (aliashdr_t *)Mod_Extradata (r->model);
 	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
 	st = (stvert_t *)((byte *)hdr + hdr->srcstverts);
@@ -8998,6 +9299,19 @@ void Rag_DrawEntity (int entnum)
 	if (!ENHANCED (cl_ragdolls) || !(r = Rag_ForEntity (entnum)))
 		return;
 	DrawBody (r);
+}
+
+void Rag_DrawQ3Later (int entnum)
+{
+	ragdoll_t	*r;
+	entity_t	*ent;
+
+	if (!ENHANCED (cl_ragdolls) || !(r = Rag_ForEntity (entnum)) || !r->live || !IS_QUAKE3 (r->model->name)
+		|| !(ent = ShownEntity (entnum)) || R_EntityAlpha (ent) < 1)
+		return;
+	if (entnum == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
+		return;
+	DrawLive3 (r, ent, true);
 }
 
 // Quake II's light around the powered up, about one on its rig (R_DrawShells)
@@ -9770,10 +10084,10 @@ static void Rag_Info_f (void)
 			Length (lin), awake, r->numparts, r->resting ? ", resting" : "", r->burn,
 			loose ? ", gun loose" : "", r->gibbed ? ", gibbed" : "");
 		if (r->live && r->q2.kind)
-			Con_Printf ("   motion %.2f, ground %.2f: feet %.1f %.1f %.1f %.1f, body %.1f, landing %.1f, lean %.1f %.1f, trail %.1f, bank %.1f, round %.0f %.0f\n",
+			Con_Printf ("   motion %.2f, ground %.2f: feet %.1f %.1f %.1f %.1f, body %.1f, landing %.1f, lean %.1f %.1f, trail %.1f, bank %.1f, round %.0f %.0f, flinch %.1f %.1f\n",
 				r->q2.weight, r->q2.ground, r->q2.floor[0], r->q2.floor[1], r->q2.floor[2], r->q2.floor[3], r->q2.drop, r->q2.land,
 				RAD2DEG (r->q2.lean[0]), RAD2DEG (r->q2.lean[1]), RAD2DEG (r->q2.trail), RAD2DEG (r->q2.bank),
-				RAD2DEG (r->q2.twist[0]), RAD2DEG (r->q2.twist[1]));
+				RAD2DEG (r->q2.twist[0]), RAD2DEG (r->q2.twist[1]), RAD2DEG (r->q2.flinch[0]), RAD2DEG (r->q2.flinch[1]));
 		if (r->live && r->chainlen)
 			PainInfo (r);
 	}

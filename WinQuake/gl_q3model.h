@@ -99,4 +99,15 @@ void		R_Q3NewMap (void);
 void		R_Q3FlashLight (int weapon, const vec3_t at, int key);
 #define		Q3_FLASHTIME	0.02
 
+// a body for gl_ragdoll.c: its three models as one
+void		*R_Q3RagMdl (void);				// as an .mdl; free() it.  NULL if it can't be had
+struct model_s	*R_Q3RagModel (void);		// the same, loaded
+qboolean	R_Q3RagPose (int entnum, const vec3_t origin, const vec3_t angles, int frame, vec3_t *verts, q3place_t *hand);
+void		R_Q3RagDraw (vec3_t (*corners)[3], vec3_t (*normals)[3], const byte *shown, const byte *groups, int group, vec3_t at);
+// the living on their rigs.  yaw is the legs' and the torso's; hand is a 3x4, as gl_held.c's
+qboolean	R_Q3LivePose (int entnum, const struct entity_s *e, vec3_t *verts, vec3_t *normals, q3place_t *hand, float yaw[2], qboolean *shoots);
+void		R_Q3LiveDraw (int entnum, struct entity_s *e, vec3_t *verts, vec3_t *normals, float hand[3][4], qboolean later);
+qboolean	R_Q3GunBox (int weapon, float place[3][4], vec3_t center, float rot[3][3], vec3_t half);
+void		R_Q3GunPlaced (int weapon, float place[3][4], qboolean caster);		// caster: bare triangles, for its shadow
+
 #endif

@@ -45,6 +45,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // where the hits landed, and blood starts from the nearest body's skin.
 
 #include "quakedef.h"
+#include "gameplay.h"
 
 #ifndef GL_GENERATE_MIPMAP
 #define	GL_GENERATE_MIPMAP	0x8191
@@ -1181,8 +1182,8 @@ int R_WoundsBody (int handle, model_t *model, int owner, vec3_t (*corners)[3], b
 	vec3_t		point, along;
 	int			tri;
 
-	if (!Shown () || model->type != mod_alias || !(wm = WoundModel (model)))
-		return handle;
+	if (!Shown () || model->type != mod_alias || IS_QUAKE3 (model->name) || !(wm = WoundModel (model)))
+		return handle;			// (Quake III's are drawn with shaders, not a skin to paint)
 	mesh.hdr = (aliashdr_t *)Mod_Extradata (model);
 	mesh.verts = NULL;
 	mesh.corners = corners;
