@@ -141,6 +141,12 @@ extern void NoAmmoWeaponChange ();
 extern void P_DamageFeedback ();
 extern void P_FallingDamage ();
 extern void PutClientInServer ();
+extern void Quake_Falling ();
+extern void Quake_GrenadeThink ();
+extern void Quake_GrenadeTouch ();
+extern void Quake_RocketTouch ();
+extern void Quake_SpikeTouch ();
+extern void Quake_Weapon ();
 extern void SP_CreateCoopSpots ();
 extern void SP_FixCoopSpots ();
 extern void SP_func_areaportal ();
@@ -1217,6 +1223,12 @@ const q2function_t q2functions[] = {
 	{"P_DamageFeedback", 't', P_DamageFeedback},
 	{"P_FallingDamage", 't', P_FallingDamage},
 	{"PutClientInServer", 't', PutClientInServer},
+	{"Quake_Falling", 't', Quake_Falling},
+	{"Quake_GrenadeThink", 't', Quake_GrenadeThink},
+	{"Quake_GrenadeTouch", 'c', Quake_GrenadeTouch},
+	{"Quake_RocketTouch", 'c', Quake_RocketTouch},
+	{"Quake_SpikeTouch", 'c', Quake_SpikeTouch},
+	{"Quake_Weapon", 't', Quake_Weapon},
 	{"SP_CreateCoopSpots", 't', SP_CreateCoopSpots},
 	{"SP_FixCoopSpots", 't', SP_FixCoopSpots},
 	{"SP_func_areaportal", 't', SP_func_areaportal},

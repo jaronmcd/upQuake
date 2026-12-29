@@ -959,6 +959,11 @@ struct gclient_s
 
 	edict_t		*chase_target;		// player we are chasing
 	qboolean	update_chase;		// need to update chase info?
+
+	// Quake's player (q2quake.c)
+	float		quake_attack;		// when the next shot may be
+	float		quake_hum;			// and the next of the lightning's sound
+	int			quake_flashes;		// shots, for the engine to light
 };
 
 

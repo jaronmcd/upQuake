@@ -885,6 +885,11 @@ static const struct {const char *name, *quake; int flags; float mins[3];} pickup
 	{"item_invis", "item_artifact_invisibility", 0, {-16, -16, -24}},
 };
 #define	NUM_PICKUPS		(sizeof(pickups) / sizeof(pickups[0]))
+// what there's nothing like, for a player of Quake III's alone (gameplay.h)
+static const char	*const others[] = {"item_health_small", "item_armor_shard", "item_haste", "item_regen", "item_flight",
+	"holdable_teleporter", "holdable_medkit"};
+#define	NUM_OTHERS		(sizeof(others) / sizeof(others[0]))
+static const float	other[3] = {-16, -16, 0};
 #define	ITEM_SUSPENDED	1
 
 int Quake3_Launch (const float from[3], const float target[3], float gravity, float velocity[3])
@@ -920,15 +925,37 @@ static int PutPickup (const convert_t *c, const entity_t *e, buf_t *out)
 {
 	float	origin[3];
 	size_t	k;
-	int		floats = e->flags & ITEM_SUSPENDED;
+	int		i, floats = e->flags & ITEM_SUSPENDED, quakes = 0;
+	cquery_t	fall;
+	ctrace_t	trace;
 
 	for (k=0 ; k<NUM_PICKUPS && strcmp (e->classname, pickups[k].name) ; k++)
 		;
-	if (k == NUM_PICKUPS || !Vector (e->origin, origin))
+	if (k == NUM_PICKUPS)
+		for (k=0 ; k<NUM_OTHERS && strcmp (e->classname, others[k]) ; k++)
+			;
+	else
+		quakes = 1;
+	if ((!quakes && k == NUM_OTHERS) || !Vector (e->origin, origin))
 		return 0;
-	if (!FitPickup (c->out->world, pickups[k].mins, origin, floats))
+	if (!FitPickup (c->out->world, quakes ? pickups[k].mins : other, origin, floats))
 		return 0;
-	PutClass (out, pickups[k].quake, pickups[k].flags);
+	if (!quakes && !floats)
+	{	// QuakeC won't drop it to the floor
+		memset (&fall, 0, sizeof(fall));
+		fall.mask = Collide_Mask (COLLIDE_QUAKE3, CLIP_PROJECTILE);
+		memcpy (fall.mins, other, sizeof(fall.mins));
+		for (i=0 ; i<3 ; i++)
+			fall.maxs[i] = fall.mins[i] + 32;
+		memcpy (fall.start, origin, sizeof(fall.start));
+		memcpy (fall.end, origin, sizeof(fall.end));
+		fall.end[2] -= 256;
+		Collide_TraceWorld (c->out->world, &fall, &trace);
+		if (!trace.allsolid && !trace.startsolid)
+			memcpy (origin, trace.endpos, sizeof(trace.endpos));
+	}
+	PutClass (out, quakes ? pickups[k].quake : "q3_pickup", quakes ? pickups[k].flags : 0);
+	PutPair (out, "_q3", e->classname);		// what it is in Quake III's game
 	PutVector (out, "origin", origin);
 	if (floats)
 		PutPair (out, "_floats", "1");		// what the engine's droptofloor leaves be

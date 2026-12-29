@@ -32,6 +32,7 @@ cmodel.c; the map itself is the engine's.
 #include "thirdparty/quake2/game/g_local.h"
 #include "q2game.h"
 #include "q2gamelocal.h"
+#include "q2quake.h"
 
 game_export_t	*GetGameAPI (game_import_t *import);
 void			Pmove (pmove_t *pmove);
@@ -936,7 +937,7 @@ static void View (q2gview_t *out)
 {
 	edict_t			*ent;
 	player_state_t	*ps;
-	int				i;
+	int				i, num;
 
 	memset (out, 0, sizeof(*out));
 	out->fov = 90;
@@ -969,6 +970,27 @@ static void View (q2gview_t *out)
 	out->intermission = level.intermissiontime != 0;
 	for (i=0 ; i<Q2G_STATS ; i++)
 		out->stats[i] = ps->stats[i];
+	out->body = ent->s.frame;
+	if (quake_player)
+	{
+		const int	*have = ent->client->pers.inventory;
+
+		out->quake = true;
+		out->items = Quake_Items (ent);
+		out->weapon = Quake_GunBit (ent);
+		out->ammo[0] = have[ITEM_INDEX(FindItem ("Shells"))];
+		out->ammo[1] = have[ITEM_INDEX(FindItem ("Bullets"))];
+		out->ammo[2] = have[ITEM_INDEX(FindItem ("Rockets"))];
+		out->ammo[3] = have[ITEM_INDEX(FindItem ("Cells"))];
+		i = ArmorIndex (ent);
+		out->armor = i ? have[i] : 0;
+		out->flashes = ent->client->quake_flashes;
+		VectorCopy (ent->client->damage_from, out->hurtfrom);
+		out->picked = ent->client->pickup_msg_time;
+		for (i=1, num=0 ; i<game.num_items && num<(int)(sizeof(out->keys)/sizeof(out->keys[0])) ; i++)
+			if (have[i] && itemlist[i].flags & IT_KEY && itemlist[i].icon)
+				out->keys[num++] = ImageIndex (itemlist[i].icon);
+	}
 }
 
 static const char *Layout (void)
@@ -991,6 +1013,13 @@ static int Command (int argc, const char *const *argv, const char *args)
 	cmd_args = args;
 	ge->ClientCommand (EDICT_NUM (PLAYER));
 	cmd_argc = 0;
+	return 1;
+}
+
+static int Player (int quake)
+{
+	ENTER;
+	Quake_Choose (quake != 0);
 	return 1;
 }
 
@@ -1261,7 +1290,7 @@ EXPORT const q2game_t *Q2Game_Open (const q2ghost_t *from)
 {
 	static const q2game_t	table = {
 		Q2GAME_VERSION, sizeof(q2game_t),
-		Start, Stop, Spawn, Begin, Think, Frame, Command, Place, View, Entities, String, Layout, Inventory,
+		Start, Stop, Player, Spawn, Begin, Think, Frame, Command, Place, View, Entities, String, Layout, Inventory,
 		WriteOne, WriteAll, ReadAll, Check, Error
 	};
 

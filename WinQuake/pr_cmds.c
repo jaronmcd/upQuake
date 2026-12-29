@@ -279,7 +279,7 @@ void PF_bprint (void)
 	char		*s;
 
 	s = PF_VarString(0);
-	SV_BroadcastPrintf ("%s", SV_Q2Obituary (s));
+	SV_BroadcastPrintf ("%s", SV_Q3Obituary (SV_Q2Obituary (s)));
 	Bot_Broadcast (s);		// a bot keeps score by the obituaries
 	if (cls.state == ca_dedicated)
 		Con_Printf ("%s", s);	// and a dedicated server's console shows them
@@ -625,7 +625,7 @@ void PF_sound (void)
 	if (channel < 0 || channel > 7)
 		Sys_Error ("SV_StartSound: channel = %i", channel);
 
-	SV_StartSound (entity, channel, SV_Q2Sound (entity, sample), volume, attenuation);
+	SV_StartSound (entity, channel, SV_Q3Sound (entity, SV_Q2Sound (entity, sample)), volume, attenuation);
 }
 
 /*

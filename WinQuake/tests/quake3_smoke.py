@@ -299,6 +299,8 @@ def main ():
 		games.append ((f"{level}'s pickups as Quake II's", collect (level, things), lambda output, _, things=things: check_collect (things, output), None))
 		games.append ((f"{level}'s pads with Quake II's movement", f"gameplay quake2\nmap q3:{level}\n" + wait (30) + jumps (found, STARTS[:1]),
 			lambda output, _, found=found: check_jumps (found, output, STARTS[:1]), None))
+		games.append ((f"{level}'s pads with Quake III's movement", f"gameplay quake3\nmap q3:{level}\n" + wait (30) + jumps (found, STARTS[:1]),
+			lambda output, _, found=found: check_jumps (found, output, STARTS[:1]), None))
 	failed = False
 	with concurrent.futures.ThreadPoolExecutor (4) as pool:
 		played = list (pool.map (lambda game: run (exe, args, packs["id1"], *game[1:]), games))

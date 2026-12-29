@@ -1364,6 +1364,7 @@ LOAD / SAVE GAME
 
 #define	SAVEGAME_VERSION	5
 #define	SAVEGAME_QUAKE2		6		// that, with a part on Quake II's gameplay
+#define	SAVEGAME_QUAKE3		8		// or on Quake III's
 #define	SAVEGAME_NATIVE		7		// Quake II's own game (sv_q2native.c)
 
 /*
@@ -1479,7 +1480,7 @@ void Host_Savegame_f (void)
 		return;
 	}
 	
-	fprintf (f, "%i\n", sv_gameplay == GAMEPLAY_QUAKE2 ? SAVEGAME_QUAKE2 : SAVEGAME_VERSION);
+	fprintf (f, "%i\n", sv_gameplay == GAMEPLAY_QUAKE2 ? SAVEGAME_QUAKE2 : sv_gameplay == GAMEPLAY_QUAKE3 ? SAVEGAME_QUAKE3 : SAVEGAME_VERSION);
 	Host_SavegameComment (comment);
 	fprintf (f, "%s\n", comment);
 	for (i=0 ; i<NUM_SPAWN_PARMS ; i++)
@@ -1489,6 +1490,8 @@ void Host_Savegame_f (void)
 	fprintf (f, "%f\n",sv.time);
 	if (sv_gameplay == GAMEPLAY_QUAKE2)
 		SV_Q2WriteSave (f);
+	if (sv_gameplay == GAMEPLAY_QUAKE3)
+		SV_Q3WriteSave (f);
 
 // write the light styles
 
@@ -1617,7 +1620,7 @@ void Host_Loadgame_f (void)
 		Host_LoadNative (name);
 		return;
 	}
-	if (version != SAVEGAME_VERSION && version != SAVEGAME_QUAKE2)
+	if (version != SAVEGAME_VERSION && version != SAVEGAME_QUAKE2 && version != SAVEGAME_QUAKE3)
 	{
 		fclose (f);
 		Con_Printf ("Savegame is version %i, not %i\n", version, SAVEGAME_VERSION);
@@ -1631,7 +1634,8 @@ void Host_Loadgame_f (void)
 	mapname[0] = 0;
 	fscanf (f, "%63s\n",mapname);
 	fscanf (f, "%f\n",&time);
-	if (version == SAVEGAME_QUAKE2 && !SV_Q2ReadSave (f, str, sizeof(str)))
+	if ((version == SAVEGAME_QUAKE2 && !SV_Q2ReadSave (f, str, sizeof(str)))
+		|| (version == SAVEGAME_QUAKE3 && !SV_Q3ReadSave (f, str, sizeof(str))))
 	{
 		fclose (f);
 		SCR_EndLoadingPlaque ();	// the menu puts it up before it asks
@@ -1639,11 +1643,13 @@ void Host_Loadgame_f (void)
 		return;
 	}
 	// looking for the map is what finds Quake II's files, so it's first
-	if (!Host_MapReady (mapname) || (version == SAVEGAME_QUAKE2 && !Gameplay_HaveQuake2 ()))
+	if (!Host_MapReady (mapname) || (version == SAVEGAME_QUAKE2 && !Gameplay_HaveQuake2 ())
+		|| (version == SAVEGAME_QUAKE3 && !Gameplay_HaveQuake3 ()))
 	{
 		fclose (f);
 		SCR_EndLoadingPlaque ();
 		SV_Q2DropSave ();
+		SV_Q3DropSave ();
 		return;
 	}
 	cls.demonum = -1;		// stop demo loop in case this fails
@@ -1662,7 +1668,7 @@ void Host_Loadgame_f (void)
 #ifdef QUAKE2
 	SV_SpawnServer (mapname, NULL);
 #else
-	Gameplay_Force (version == SAVEGAME_QUAKE2 ? GAMEPLAY_QUAKE2 : GAMEPLAY_QUAKE);		// it's what was saved
+	Gameplay_Force (version == SAVEGAME_QUAKE2 ? GAMEPLAY_QUAKE2 : version == SAVEGAME_QUAKE3 ? GAMEPLAY_QUAKE3 : GAMEPLAY_QUAKE);		// it's what was saved
 	SV_SpawnServer (mapname);
 	Gameplay_Force (GAMEPLAY_ASKED);
 #endif
@@ -1670,6 +1676,7 @@ void Host_Loadgame_f (void)
 	{
 		fclose (f);
 		SV_Q2DropSave ();
+		SV_Q3DropSave ();
 		Con_Printf ("Couldn't load map\n");
 		return;
 	}
@@ -1734,6 +1741,7 @@ void Host_Loadgame_f (void)
 	sv.num_edicts = entnum;
 	sv.time = time;
 	SV_Q2RestoreSave ();
+	SV_Q3RestoreSave ();
 
 	fclose (f);
 
@@ -2429,6 +2437,7 @@ void Host_Spawn_f (void)
 	MSG_WriteAngle (&host_client->message, 0, sv.protocolflags);
 
 	SV_Q2SendStats (host_client, true);
+	SV_Q3SendStats (host_client, true);
 	SV_WriteClientdataToMessage (sv_player, &host_client->message);
 
 	MSG_WriteByte (&host_client->message, svc_signonnum);
@@ -2571,7 +2580,7 @@ void Host_Give_f (void)
 
 	t = Cmd_Argv(1);
 	v = atoi (Cmd_Argv(2));
-	if (SV_Q2Give (sv_player, t, v))
+	if (SV_Q2Give (sv_player, t, v) || SV_Q3Give (sv_player, t, v))
 		return;
 	
 	switch (t[0])
@@ -2985,7 +2994,7 @@ void Host_DebugLoadout (void)
 			continue;
 		e = c->edict;
 		e->v.flags = (int)e->v.flags | FL_GODMODE;
-		if (e->v.health <= 0 || SV_Q2Loadout (e))
+		if (e->v.health <= 0 || SV_Q2Loadout (e) || SV_Q3Loadout (e))
 			continue;
 
 		// the weapon in hand comes back once the cheat has run

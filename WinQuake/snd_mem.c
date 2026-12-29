@@ -121,7 +121,9 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 
 //	Con_Printf ("loading %s\n",namebuffer);
 
-	if (Q2_NAME (s->name))
+	if (IS_QUAKE3 (s->name))
+		data = own = Quake3_LoadFile (va ("sound/%s", s->name + 3), &length);
+	else if (Q2_NAME (s->name))
 		data = own = Quake2_LoadFile (va ("q2:sound/%s", s->name + (s->name[3] == '=' ? 4 : 3)), &length);
 	else
 	{
@@ -136,7 +138,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	}
 
 	info = GetWavinfo (s->name, data, length);
-	if (own && Quake2_SoundLoops (s->name))
+	if (own && (IS_QUAKE3 (s->name) ? Quake3_SoundLoops (s->name) : Quake2_SoundLoops (s->name)))
 		info.loopstart = 0;
 	if (info.channels != 1)
 	{

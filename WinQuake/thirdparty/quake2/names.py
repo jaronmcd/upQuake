@@ -23,7 +23,7 @@ KINDS = [		# what a callback takes, and the letter q2save.c's fields ask for it 
 
 def main ():
 	functions, moves = {}, set ()
-	for path in sorted ((HERE / "game").glob ("*.c")):
+	for path in sorted ((HERE / "game").glob ("*.c")) + [HERE.parent.parent / "q2quake.c"]:
 		text = re.sub (r"/\*.*?\*/|//[^\n]*", "", path.read_text (encoding="latin-1"), flags=re.S)
 		text = re.sub (r"^#if 0.*?^#endif", "", text, flags=re.S | re.M)
 		for static, name in re.findall (r"^(static\s+)?mmove_t\s+(\w+)\s*=", text, re.M):
@@ -36,6 +36,8 @@ def main ():
 				if returns != kind or not re.fullmatch (pattern, args):
 					continue
 				if static:
+					if path.name == "q2quake.c":
+						continue		# its own helpers, which nothing's given
 					raise SystemExit (f"{path.name}: {name} is static, so a save can't name it")
 				functions[name] = letter
 	head = (HERE.parent.parent / "q2game.h").read_text ().split ("*/")[0] + "*/\n"

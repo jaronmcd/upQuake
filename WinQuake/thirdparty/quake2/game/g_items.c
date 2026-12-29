@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "g_local.h"
+#include "../../../q2quake.h"
 
 
 qboolean	Pickup_Weapon (edict_t *ent, edict_t *other);
@@ -2206,7 +2207,7 @@ void SetItemNames (void)
 	for (i=0 ; i<game.num_items ; i++)
 	{
 		it = &itemlist[i];
-		gi.configstring (CS_ITEMS+i, it->pickup_name);
+		gi.configstring (CS_ITEMS+i, Quake_ItemName (it));
 	}
 
 	jacket_armor_index = ITEM_INDEX(FindItem("Jacket Armor"));

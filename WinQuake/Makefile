@@ -103,7 +103,7 @@ COMMON_SRCS := \
 	gamedata.c gameplay.c host.c host_cmd.c keys.c launcher.c liquid.c map_quake2.c map_quake3.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
 	pr_cmds.c pr_edict.c pr_exec.c q2_art.c q2_pmove.c q3_shader.c rerelease.c \
-	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_quake2.c sv_user.c sv_botglue.c sv_spectate.c \
+	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_player.c sv_quake2.c sv_quake3.c sv_user.c sv_botglue.c sv_spectate.c \
 	view.c wad.c world.c zone.c \
 	snd_dma.c snd_mem.c snd_mix.c snd_rocket.c snd_world.c \
 	snd_music.c snd_vorbis.c \
@@ -120,7 +120,7 @@ SW_SRCS := $(COMMON_SRCS) \
 
 # OpenGL renderer
 GL_SRCS := $(COMMON_SRCS) \
-	cl_q2film.c q3native.c q3keys.c cl_q2native.c cl_quake2.c q2_film.c standin.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
+	cl_q2film.c q3native.c q3keys.c cl_q2native.c cl_q2quake.c cl_quake2.c cl_quake3.c gl_q3model.c q2_film.c standin.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
 	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c gl_quake3.c q3_image.c \
 	gl_shader.c gl_enhance.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
 
@@ -134,6 +134,7 @@ Q2GAME_CFLAGS := -std=gnu99 $(OPTFLAGS) -fno-strict-aliasing -fwrapv $(FPIC) -fv
                  -DC_ONLY -Dstricmp=strcasecmp -w -MMD -MP
 Q2GAME_SRCS   := $(wildcard $(Q2GAME_DIR)/*.c)
 Q2GAME_OBJS   := $(BUILDDIR)/q2game/q2game.o $(BUILDDIR)/q2game/q2save.o $(BUILDDIR)/q2game/q2names.o \
+                 $(BUILDDIR)/q2game/q2quake.o \
                  $(Q2GAME_SRCS:$(Q2GAME_DIR)/%.c=$(BUILDDIR)/q2game/%.o)
 
 # Quake III, vendored in thirdparty/: its engine is a library that glquake
@@ -147,13 +148,15 @@ Q3_ARENA   := $(patsubst $(Q3_DIR)/%,%,$(foreach d,qcommon server client rendere
 Q3_QAGAME  := $(patsubst $(Q3_DIR)/%,%,$(wildcard $(Q3_DIR)/game/*.c))
 Q3_CGAME   := $(patsubst $(Q3_DIR)/%,%,$(wildcard $(Q3_DIR)/cgame/*.c)) game/bg_misc.c game/bg_pmove.c game/bg_slidemove.c $(Q3_SHARED)
 Q3_UI      := $(patsubst $(Q3_DIR)/%,%,$(wildcard $(Q3_DIR)/q3_ui/*.c)) game/bg_misc.c $(Q3_SHARED)
-Q3_LIBS    := q3arena q3qagame q3cgame q3ui
+Q3_LIBS    := q3arena q3qagame q3cgame q3ui q3player
 q3objs      = $(patsubst %.c,$(BUILDDIR)/$(1)/%.o,$(2))
 Q3_ARENA_OBJS  := $(call q3objs,q3arena,$(Q3_ARENA) $(Q3_SHARED)) $(BUILDDIR)/q3arena/q3game.o $(BUILDDIR)/q3arena/q3video.o
 Q3_QAGAME_OBJS := $(call q3objs,q3qagame,$(Q3_QAGAME))
 Q3_CGAME_OBJS  := $(call q3objs,q3cgame,$(Q3_CGAME))
 Q3_UI_OBJS     := $(call q3objs,q3ui,$(Q3_UI))
-Q3_OBJS        := $(Q3_ARENA_OBJS) $(Q3_QAGAME_OBJS) $(Q3_CGAME_OBJS) $(Q3_UI_OBJS)
+# id's code for how a player moves, for one in a level of any of the games: q3player.h
+Q3_PLAYER_OBJS := $(call q3objs,q3player,game/bg_misc.c game/bg_pmove.c game/bg_slidemove.c $(Q3_SHARED)) $(BUILDDIR)/q3player/q3player.o
+Q3_OBJS        := $(Q3_PLAYER_OBJS) $(Q3_ARENA_OBJS) $(Q3_QAGAME_OBJS) $(Q3_CGAME_OBJS) $(Q3_UI_OBJS)
 
 SW_OBJS := $(SW_SRCS:%.c=$(BUILDDIR)/sw/%.o)
 GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/%.o)
@@ -195,6 +198,17 @@ $(BUILDDIR)/q3cgame$(LIB): $(Q3_CGAME_OBJS)
 
 $(BUILDDIR)/q3ui$(LIB): $(Q3_UI_OBJS)
 	$(CC) -shared $(filter -static-libgcc,$(LDFLAGS)) -o $@ $(Q3_UI_OBJS) -lm
+
+$(BUILDDIR)/q3player$(LIB): $(Q3_PLAYER_OBJS)
+	$(CC) -shared $(filter -static-libgcc,$(LDFLAGS)) -o $@ $(Q3_PLAYER_OBJS) -lm
+
+$(BUILDDIR)/q3player/q3player.o: q3player.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q3_CFLAGS) -DQAGAME -Wall -Wno-comment -c -o $@ $<
+
+$(BUILDDIR)/q3player/%.o: $(Q3_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(Q3_CFLAGS) -DQAGAME -c -o $@ $<
 
 $(BUILDDIR)/q3arena/q3%.o: q3%.c
 	@mkdir -p $(dir $@)

@@ -45,11 +45,11 @@ Arena. `glquake` plays Quake II's campaign, with or without Quake installed: see
 Arena by its own rules too: see
 [Quake III Arena by itself](docs/console.md#quake-iii-arena-by-itself). With Quake installed,
 **Multiplayer > Bot Match** lists Quake II's and
-[Quake III's arenas](docs/console.md#quake-iiis-arenas) too. You play Quake III's
-with Quake's movement and weapons, and Quake II's with
-Quake II's own movement, weapons and status bar, or with Quake's if you change
-**Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
-[Quake II's gameplay](docs/console.md#quake-iis-gameplay).
+[Quake III's arenas](docs/console.md#quake-iiis-arenas) too. You play each with
+its own game's movement, weapons and status bar, or every arena as one game if
+you change **Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
+[Quake II's gameplay](docs/console.md#quake-iis-gameplay) and
+[Quake III's](docs/console.md#quake-iiis-gameplay).
 Set **Gameplay** to Quake II in **Single Player** to play Quake's own levels
 that way too.
 
@@ -158,6 +158,13 @@ alone and with bots.
 
 ```sh
 python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II"
+```
+
+With Quake III Arena's too, check its gameplay in all three games' arenas: every
+kind of pickup, saves, bots, a server's choice, and a map of each game in turn.
+
+```sh
+python3 WinQuake/tests/quake3_player_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
 ```
 
 Check Quake II's campaign: a fight, level changes, saves, damaged saves and a

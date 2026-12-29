@@ -299,7 +299,7 @@ static void SCR_CalcRefdef (void)
 	else
 		sb_lines = 24+16+8;
 
-	if ((q2n_active || CL_Q2Active ()) && size >= 100)
+	if (((q2n_active && !q2n_quake) || CL_Q2Active () || CL_Q3Active ()) && size >= 100)
 		sb_lines = 0;		// its status bar's drawn over the view
 
 	if (scr_viewsize.value >= 100.0) {
@@ -911,9 +911,9 @@ void SCR_UpdateScreen (void)
 	{	// Quake II's status bar leaves the view the whole screen
 		static qboolean	oldquake2;
 
-		if (oldquake2 != (q2n_active || CL_Q2Active ()))
+		if (oldquake2 != ((q2n_active && !q2n_quake) || CL_Q2Active () || CL_Q3Active ()))
 		{
-			oldquake2 = q2n_active || CL_Q2Active ();
+			oldquake2 = (q2n_active && !q2n_quake) || CL_Q2Active () || CL_Q3Active ();
 			vid.recalc_refdef = true;
 		}
 	}
@@ -964,7 +964,7 @@ void SCR_UpdateScreen (void)
 	}
 	else
 	{
-		if (crosshair.value && !RagRev_HidesHud ())
+		if (crosshair.value && !RagRev_HidesHud () && !CL_Q3Active ())
 			Draw_Character (scr_vrect.x + scr_vrect.width/2, scr_vrect.y + scr_vrect.height/2, '+');
 		
 		SCR_DrawRam ();

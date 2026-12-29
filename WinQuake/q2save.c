@@ -104,7 +104,7 @@ static const savefield_t	clientfields2[] = {
 	F('f',3,oldviewangles), F('f',3,oldvelocity), F('f',1,next_drown_time), F('i',1,old_waterlevel), F('i',1,breather_sound),
 	F('i',1,machinegun_shots), F('i',1,anim_end), F('i',1,anim_priority), F('i',1,anim_duck), F('i',1,anim_run), F('f',1,quad_framenum),
 	F('f',1,invincible_framenum), F('f',1,breather_framenum), F('f',1,enviro_framenum), F('i',1,grenade_blew_up), F('f',1,grenade_time),
-	F('i',1,silencer_shots), F('2',1,weapon_sound), F('f',1,pickup_msg_time), F('f',1,respawn_time),
+	F('i',1,silencer_shots), F('2',1,weapon_sound), F('f',1,pickup_msg_time), F('f',1,respawn_time), F('f',1,quake_attack), F('f',1,quake_hum),
 	{0}
 };
 #undef THING

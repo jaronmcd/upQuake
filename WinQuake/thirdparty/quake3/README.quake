@@ -3,13 +3,19 @@ dbe4ddb10315479fc00086f08e25d968b4b43c49, under GPL version 2 or later (COPYING.
 notices.txt has the licences of the parts that came to id from others: zlib's unzip.c,
 RSA's md4.c and the ADPCM coder snd_adpcm.c. It holds no game data.
 
-It's built as four libraries, which glquake loads to play Quake III by itself:
+It's built as five libraries. glquake loads four to play Quake III by itself:
 
 - q3arena: qcommon, server, client, renderer and botlib, with q3game.c and q3video.c
   from upQuake as its system. It shows one name, Q3Game_Open (q3game.h), and is run by
   q3native.c.
 - q3qagame, q3cgame and q3ui: the game, the client game and the menus. They show
   vmMain and dllEntry, and are loaded afresh whenever a level or the menus start.
+
+and one for a player of Quake III's game in the other games' levels:
+
+- q3player: bg_pmove.c, bg_slidemove.c, bg_misc.c, q_math.c and q_shared.c, unchanged
+  from what q3qagame has, with q3player.c from upQuake. It shows one name,
+  Q3Player_Open (q3player.h), and is run by sv_quake3.c.
 
 What's here is code/'s botlib, cgame, client, game, q3_ui, qcommon, renderer and
 server, with ui_public.h and what it needs from code/ui, and menudef.h from ui/.

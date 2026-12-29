@@ -394,8 +394,27 @@ held powerups, power armor, player models and saves. On Q1 maps, one table in
 [gameplay.c](../WinQuake/gameplay.c) pairs Quake's pickups with Q2's, and
 QuakeC keeps the level, monsters, keys and runes. An automatic player has
 finished `e1m1`; nobody has played the campaign through. Still missing are the
-mission packs and Q1 gameplay on `base1`, which builds on step 5.
-[The console guide](console.md#quake-iis-gameplay) lists the limits.
+mission packs. [The console guide](console.md#quake-iis-gameplay) lists the limits.
+
+**Third part done:** Q1 gameplay in Q2's campaign. `gameplay quake` puts Q1's
+player, weapons, sounds and status bar in Q2's own game, which keeps the
+enemies, keys, objectives and saves. The pairing is in
+[q2quake.c](../WinQuake/q2quake.c). An automatic player has gone through every way
+out of every level; nobody has played it through.
+
+**Fourth part done:** Q3 gameplay in the arenas of all three games, and as
+Authentic in Q3's own. id's `bg_pmove.c` runs unchanged in the library
+`q3player`, and one table in [gameplay.c](../WinQuake/gameplay.c) pairs the other
+games' pickups with Q3's. A test collects each kind of pickup, saves, loads and
+fights bots on maps of all three games, uses every jump pad on `q3dm6` and
+`q3dm17`, and plays a Q1, a Q2, a Q3 and a Q1 map in turn under Authentic. A
+change of game begins a level with that game's loadout. A server announces its
+gameplay, and refuses a client without the files.
+[The console guide](console.md#quake-iiis-gameplay) lists the limits.
+
+**Left:** Q3 gameplay in either campaign, which `glquake` refuses with a reason
+until the weapons are balanced against monsters and each level's route is
+tested. Q2 gameplay in the mission packs. Bots that play the chosen game.
 
 It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)
 at revision `372afde`, under GPL version 2 or later:
@@ -405,6 +424,16 @@ at revision `372afde`, under GPL version 2 or later:
 | [q2_pmove.c](../WinQuake/q2_pmove.c) | `qcommon/pmove.c` |
 | [sv_quake2.c](../WinQuake/sv_quake2.c) | `game/p_weapon.c`, `g_weapon.c`, `g_combat.c`, `g_items.c`, `p_view.c` and `p_client.c` |
 | [cl_quake2.c](../WinQuake/cl_quake2.c) | `client/cl_scrn.c`, `client/cl_fx.c`, `game/p_view.c` and `g_spawn.c` |
+
+Q3's is from id's [Quake III Arena source](https://github.com/id-Software/Quake-III-Arena/tree/dbe4ddb10315479fc00086f08e25d968b4b43c49)
+at revision `dbe4ddb`, under GPL version 2 or later:
+
+| upQuake | From |
+| --- | --- |
+| [q3player.c](../WinQuake/q3player.c) | Runs `game/bg_pmove.c`, `bg_slidemove.c` and `bg_misc.c`, unchanged |
+| [sv_quake3.c](../WinQuake/sv_quake3.c) | `game/g_weapon.c`, `g_missile.c`, `g_combat.c`, `g_items.c` and `g_active.c` |
+| [cl_quake3.c](../WinQuake/cl_quake3.c) | `cgame/cg_draw.c`, `cg_view.c`, `cg_weapons.c`, `cg_localents.c` and `cg_playerstate.c` |
+| [gl_q3model.c](../WinQuake/gl_q3model.c) | `renderer/tr_model.c`, `tr_mesh.c`, `cgame/cg_players.c`, `cg_weapons.c` and `cg_ents.c` |
 
 **Pass when** each offered pairing completes its test level, a save restores
 the same gameplay, and Authentic behaves exactly as each game does alone.

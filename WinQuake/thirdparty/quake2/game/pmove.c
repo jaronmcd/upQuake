@@ -47,6 +47,8 @@ typedef struct
 	qboolean	ladder;
 } pml_t;
 
+extern qboolean	quake_player;	// they move as Quake's does, but for crouching and ladders, which these levels are made for
+
 pmove_t		*pm;
 pml_t		pml;
 
@@ -363,6 +365,30 @@ void PM_Friction (void)
 
 	drop = 0;
 
+	if (quake_player)
+	{	// Quake's SV_UserFriction, and in water its SV_WaterMove
+		vec3_t	start, stop;
+		trace_t	trace;
+
+		friction = 4;
+		if (pm->waterlevel >= 2 && !pml.ladder)
+			drop = speed*friction*pml.frametime;
+		else if ((pm->groundentity && pml.groundsurface && !(pml.groundsurface->flags & SURF_SLICK)) || pml.ladder)
+		{	// at the edge of a drop there's more
+			start[0] = stop[0] = pml.origin[0] + vel[0]/speed*16;
+			start[1] = stop[1] = pml.origin[1] + vel[1]/speed*16;
+			start[2] = pml.origin[2] + pm->mins[2];
+			stop[2] = start[2] - 34;
+			trace = pm->trace (start, vec3_origin, vec3_origin, stop);
+			if (trace.fraction == 1 && !pml.ladder)
+				friction *= 2;
+			control = speed < pm_stopspeed ? pm_stopspeed : speed;
+			drop = control*friction*pml.frametime;
+		}
+	}
+	else
+	{
+
 // apply ground friction
 	if ((pm->groundentity && pml.groundsurface && !(pml.groundsurface->flags & SURF_SLICK) ) || (pml.ladder) )
 	{
@@ -374,6 +400,7 @@ void PM_Friction (void)
 // apply water friction
 	if (pm->waterlevel && !pml.ladder)
 		drop += speed*pm_waterfriction*pm->waterlevel*pml.frametime;
+	}
 
 // scale the velocity
 	newspeed = speed - drop;
@@ -560,7 +587,7 @@ void PM_WaterMove (void)
 		VectorScale (wishvel, pm_maxspeed/wishspeed, wishvel);
 		wishspeed = pm_maxspeed;
 	}
-	wishspeed *= 0.5;
+	wishspeed *= quake_player ? 0.7 : 0.5;
 
 	PM_Accelerate (wishdir, wishspeed, pm_wateraccelerate);
 
@@ -653,7 +680,7 @@ void PM_AirMove (void)
 	}
 	else
 	{	// not on ground, so little effect on velocity
-		if (pm_airaccelerate)
+		if (pm_airaccelerate || quake_player)
 			PM_AirAccelerate (wishdir, wishspeed, pm_accelerate);
 		else
 			PM_Accelerate (wishdir, wishspeed, 1);
@@ -717,7 +744,7 @@ void PM_CatagorizePosition (void)
 			{	// just hit the ground
 				pm->s.pm_flags |= PMF_ON_GROUND;
 				// don't do landing time if we were just going down a slope
-				if (pml.velocity[2] < -200)
+				if (pml.velocity[2] < -200 && !quake_player)
 				{
 					pm->s.pm_flags |= PMF_TIME_LAND;
 					// don't allow another jump for a little while
@@ -1242,6 +1269,7 @@ Can be called by either the server or the client
 void Pmove (pmove_t *pmove)
 {
 	pm = pmove;
+	pm_maxspeed = quake_player ? 320 : 300;
 
 	// clear results
 	pm->numtouch = 0;

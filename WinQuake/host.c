@@ -689,6 +689,7 @@ void _Host_Frame (float time)
 	{
 		Gameplay_Force (GAMEPLAY_ASKED);	// a failed load can skip Host_Loadgame_f's cleanup
 		SV_Q2DropSave ();
+		SV_Q3DropSave ();
 		return;
 	}
 

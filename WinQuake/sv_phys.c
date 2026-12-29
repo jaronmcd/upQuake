@@ -160,7 +160,7 @@ void SV_Impact (edict_t *e1, edict_t *e2)
 {
 	int		old_self, old_other;
 	
-	if (SV_Q2Impact (e1, e2))
+	if (SV_Q2Impact (e1, e2) || SV_Q3Impact (e1, e2))
 		return;
 	old_self = pr_global_struct->self;
 	old_other = pr_global_struct->other;
@@ -1178,8 +1178,8 @@ void SV_Physics_Client (edict_t	*ent, int num)
 		Q2N_Physics (ent);
 		return;
 	}
-	if (SV_Q2ClientPhysics (ent))
-		return;		// they play Quake II's game
+	if (SV_Q2ClientPhysics (ent) || SV_Q3ClientPhysics (ent))
+		return;		// they play Quake II's game, or Quake III's
 
 //
 // call standard client pre-think
@@ -1841,6 +1841,8 @@ void SV_Physics (void)
 
 		if (i > 0 && i <= svs.maxclients)
 			SV_Physics_Client (ent, i);
+		else if (SV_Q3Missile (ent))
+			continue;
 		else if (ent->v.movetype == MOVETYPE_PUSH)
 			SV_Physics_Pusher (ent);
 		else if (ent->v.movetype == MOVETYPE_NONE)

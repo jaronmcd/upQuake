@@ -45,7 +45,7 @@ def main():
         extension = ".dll" if windows else ".dylib" if macos else ".so"
         libraries = [
             shutil.copy2(args.build / (library + extension), package)
-            for library in ("q2game", "q3arena", "q3qagame", "q3cgame", "q3ui")
+            for library in ("q2game", "q3arena", "q3qagame", "q3cgame", "q3ui", "q3player")
         ]
         if macos:
             for executable in [*executables, *libraries]:

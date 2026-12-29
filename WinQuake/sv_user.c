@@ -483,8 +483,8 @@ void SV_ClientThink (void)
 		angles[PITCH] = -v_angle[PITCH]/3;
 		angles[YAW] = v_angle[YAW];
 	}
-	if (sv_player->v.movetype == MOVETYPE_WALK && SV_Q2Plays (sv_player))
-		return;			// they move as Quake II has it, with everything else (sv_quake2.c)
+	if (sv_player->v.movetype == MOVETYPE_WALK && (SV_Q2Plays (sv_player) || SV_Q3Plays (sv_player)))
+		return;			// they move as their own game has it, with everything else (sv_quake2.c, sv_quake3.c)
 
 	if ( (int)sv_player->v.flags & FL_WATERJUMP )
 	{

@@ -355,9 +355,18 @@ void CL_ParseServerInfo (void)
 
 	for (i=1 ; i<nummodels ; i++)
 	{
+#ifdef GLQUAKE
+		if (Q2_NAME (model_precache[i]) || IS_QUAKE3 (model_precache[i]))
+			Host_FindGames ();		// a server's may ask for them before anything here has
+#endif
 		cl.model_precache[i] = Mod_ForName (model_precache[i], false);
 		if (cl.model_precache[i] == NULL)
 		{
+			if (Q2_NAME (model_precache[i]) || IS_QUAKE3 (model_precache[i]))
+			{
+				Con_Printf ("This server's game needs %s's own files, and glquake: there's no %s\n", IS_QUAKE3 (model_precache[i]) ? "Quake III Arena" : "Quake II", model_precache[i] + 3);
+				Host_EndGame ("the server's game isn't here\n");
+			}
 			Con_Printf("Model %s not found\n", model_precache[i]);
 			return;
 		}
@@ -378,6 +387,7 @@ void CL_ParseServerInfo (void)
 	
 #ifdef GLQUAKE
 	CL_Q2NewMap ();
+	CL_Q3NewMap ();
 #endif
 	R_NewMap ();
 

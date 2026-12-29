@@ -758,7 +758,7 @@ void SV_StartSound (edict_t *entity, int channel, char *sample, int volume,
 
 		for (i=0 ; i<3 ; i++)
 			org[i] = entity->v.origin[i]+0.5*(entity->v.mins[i]+entity->v.maxs[i]);
-		Bot_HeardSound (ent, SV_Q2HeardAs (sample), volume / 255.0f, attenuation, org);
+		Bot_HeardSound (ent, SV_Q3HeardAs (SV_Q2HeardAs (sample)), volume / 255.0f, attenuation, org);
 	}
 
 	if (sv.datagram.cursize > SV_DatagramRoom()-24)
@@ -838,6 +838,11 @@ void SV_WriteServerinfo (sizebuf_t *msg, int viewentity)
 	MSG_WriteByte (msg, svc_print);
 	sprintf (message, "%c\nVERSION %4.2f SERVER (%i CRC)", 2, VERSION, pr_crc);
 	MSG_WriteString (msg,message);
+	if (svs.maxclients > 1)
+	{	// it's the server's to choose, whatever a client's own says
+		MSG_WriteByte (msg, svc_print);
+		MSG_WriteString (msg, va ("\nThe server plays %s gameplay\n", Gameplay_Title (sv_gameplay)));
+	}
 
 	MSG_WriteByte (msg, svc_serverinfo);
 	MSG_WriteLong (msg, sv.protocol);
@@ -946,6 +951,7 @@ void SV_ConnectClient (int clientnum)
 	client->netconnection = netconnection;
 
 	SV_Q2Connected (clientnum);
+	SV_Q3Connected (clientnum);
 	strcpy (client->name, "unconnected");
 	client->active = true;
 	client->spawned = false;
@@ -1158,7 +1164,8 @@ static qboolean SV_WriteEntityUpdate (edict_t *ent, int e, qboolean own, sizebuf
 		return false;
 	}
 
-	SV_Q2Shown (ent, &model, &frame);
+	if (!SV_Q2Shown (ent, &model, &frame))
+		SV_Q3Shown (ent, &model, &frame);
 
 // send an update
 	bits = 0;
@@ -1726,7 +1733,10 @@ void SV_UpdateToReliableMessages (void)
 		if (!client->active)
 			continue;
 		if (client->spawned)
+		{
 			SV_Q2SendStats (client, false);
+			SV_Q3SendStats (client, false);
+		}
 		SZ_Write (&client->message, sv.reliable_datagram.data, sv.reliable_datagram.cursize);
 	}
 
@@ -2059,6 +2069,7 @@ void SV_SaveSpawnparms (void)
 
 	svs.serverflags = pr_global_struct->serverflags;
 	SV_Q2Leaving ();
+	SV_Q3Leaving ();
 	Q2N_Leaving ();
 
 	for (i=0, host_client = svs.clients ; i<svs.maxclients ; i++, host_client++)
@@ -2179,7 +2190,7 @@ void SV_SpawnServer (char *server)
 #endif
 {
 	edict_t		*ent;
-	int			i;
+	int			i, j, was;
 	qboolean	automatic, widen;
 	double		loadstart = CPU_Now ();
 
@@ -2279,10 +2290,12 @@ void SV_SpawnServer (char *server)
 	}
 	sv.models[1] = sv.worldmodel;
 
+	was = sv_gameplay;
 	Gameplay_Choose ();
 	SV_Q2NewMap ();
+	SV_Q3NewMap ();
 	sv.protocol = SV_ChooseProtocol (sv.worldmodel, &automatic);
-	if (automatic && sv_gameplay == GAMEPLAY_QUAKE2)
+	if (automatic && (sv_gameplay == GAMEPLAY_QUAKE2 || sv_gameplay == GAMEPLAY_QUAKE3))
 		sv.protocol = PROTOCOL_RMQ;		// a railgun's aim wants the finer angles
 	sv.protocolflags = 0;
 	if (sv.protocol == PROTOCOL_RMQ)
@@ -2329,8 +2342,19 @@ void SV_SpawnServer (char *server)
 
 // serverflags are for cross level information (sigils)
 	pr_global_struct->serverflags = svs.serverflags;
+
+// what's carried is of one game, and another's levels begin with its own
+	for (i=0 ; sv_gameplay != was && i<svs.maxclients ; i++)
+	{
+		if (!svs.clients[i].active)
+			continue;
+		PR_ExecuteProgram (pr_global_struct->SetNewParms);
+		for (j=0 ; j<NUM_SPAWN_PARMS ; j++)
+			svs.clients[i].spawn_parms[j] = (&pr_global_struct->parm1)[j];
+	}
 	
 	SV_Q2Precache ();
+	SV_Q3Precache ();
 	ED_LoadFromFile (sv_gameplay == GAMEPLAY_NATIVE ? Q2N_MapEntities () : sv.worldmodel->entities);
 #ifdef GLQUAKE
 	RagRev_MapLoading ();	// cl_ragreview: its subjects precached while that's allowed

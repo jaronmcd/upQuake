@@ -18,8 +18,11 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
-// gameplay.c -- whose game the player plays, and Quake II's own files for it
+// gameplay.c -- whose game the player plays, and the other games' own files for it
 
+#ifdef GLQUAKE
+#include <SDL.h>
+#endif
 #include "quakedef.h"
 #include "q2native.h"
 #include "gameplay.h"
@@ -125,6 +128,84 @@ const q2pair_t *Gameplay_Pair (const char *classname, int spawnflags)
 	for (i=0 ; i<(int)(sizeof(pairs)/sizeof(pairs[0])) ; i++)
 		if (!strcmp (pairs[i].quake, classname) && (spawnflags & pairs[i].mask) == pairs[i].flags)
 			return &pairs[i];
+	return NULL;
+}
+
+/*
+Quake's things, then Quake II's, as Quake III's.  Everyone has its machinegun
+from the start, so Quake's nailguns are two that nobody has.  Ammo is worth
+about the damage it was.  Quake's Pentagram and what else has nothing like it
+stays Quake's; of Quake II's, that isn't there.
+*/
+static const q3pair_t	pairs3[] =
+{
+	{"weapon_supershotgun", 0, 0, "weapon_shotgun"},
+	{"weapon_nailgun", 0, 0, "weapon_plasmagun"},
+	{"weapon_supernailgun", 0, 0, "weapon_railgun"},
+	{"weapon_grenadelauncher", 0, 0, "weapon_grenadelauncher"},
+	{"weapon_rocketlauncher", 0, 0, "weapon_rocketlauncher"},
+	{"weapon_lightning", 0, 0, "weapon_lightning"},
+	{"item_shells", 1, 0, "ammo_shells", 5},
+	{"item_shells", 1, 1, "ammo_shells", 10},
+	{"item_spikes", 1, 0, "ammo_cells", 15, {{Q3W_MACHINEGUN, 25}, {Q3W_RAILGUN, 3}}},
+	{"item_spikes", 1, 1, "ammo_cells", 30, {{Q3W_MACHINEGUN, 50}, {Q3W_RAILGUN, 5}}},
+	{"item_rockets", 1, 0, "ammo_rockets", 5, {{Q3W_GRENADELAUNCHER, 5}}},
+	{"item_rockets", 1, 1, "ammo_rockets", 10, {{Q3W_GRENADELAUNCHER, 10}}},
+	{"item_cells", 1, 0, "ammo_lightning", 30},
+	{"item_cells", 1, 1, "ammo_lightning", 60},
+	{"item_weapon", 9, 1, "ammo_shells", 5},
+	{"item_weapon", 9, 9, "ammo_shells", 10},
+	{"item_weapon", 12, 4, "ammo_cells", 15, {{Q3W_MACHINEGUN, 25}, {Q3W_RAILGUN, 3}}},
+	{"item_weapon", 12, 12, "ammo_cells", 30, {{Q3W_MACHINEGUN, 50}, {Q3W_RAILGUN, 5}}},
+	{"item_weapon", 10, 2, "ammo_rockets", 5, {{Q3W_GRENADELAUNCHER, 5}}},
+	{"item_weapon", 10, 10, "ammo_rockets", 10, {{Q3W_GRENADELAUNCHER, 10}}},
+	{"item_health", 3, 0, "item_health"},
+	{"item_health", 1, 1, "item_health", 15},
+	{"item_health", 3, 2, "item_health_mega"},
+	{"item_armor1", 0, 0, "item_armor_combat"},
+	{"item_armor2", 0, 0, "item_armor_combat", 75},
+	{"item_armorInv", 0, 0, "item_armor_body"},
+	{"item_artifact_super_damage", 0, 0, "item_quad"},
+	{"item_artifact_invisibility", 0, 0, "item_invis"},
+	{"item_artifact_envirosuit", 0, 0, "item_enviro"},
+
+	{"weapon_shotgun", 0, 0, "weapon_shotgun"},
+	{"weapon_machinegun", 0, 0, "weapon_machinegun"},
+	{"weapon_chaingun", 0, 0, "weapon_lightning"},
+	{"weapon_hyperblaster", 0, 0, "weapon_plasmagun"},
+	{"weapon_railgun", 0, 0, "weapon_railgun"},
+	{"weapon_bfg", 0, 0, "weapon_bfg"},
+	{"ammo_shells", 0, 0, "ammo_shells"},
+	{"ammo_bullets", 0, 0, "ammo_bullets", 50, {{Q3W_LIGHTNING, 50}}},
+	{"ammo_cells", 0, 0, "ammo_cells", 50, {{Q3W_BFG, 5}}},
+	{"ammo_grenades", 0, 0, "ammo_grenades"},
+	{"ammo_rockets", 0, 0, "ammo_rockets"},
+	{"ammo_slugs", 0, 0, "ammo_slugs"},
+	{"item_health_small", 0, 0, "item_health_small"},
+	{"item_health_medium", 0, 0, "item_health", 10},	// Quake II's item_health, whose name is Quake's too
+	{"item_health_large", 0, 0, "item_health"},
+	{"item_health_mega", 0, 0, "item_health_mega"},
+	{"item_armor_shard", 0, 0, "item_armor_shard"},
+	{"item_armor_jacket", 0, 0, "item_armor_combat", 25},
+	{"item_armor_combat", 0, 0, "item_armor_combat"},
+	{"item_armor_body", 0, 0, "item_armor_body"},
+	{"item_power_screen", 0, 0, "item_armor_combat"},
+	{"item_power_shield", 0, 0, "item_armor_body"},
+	{"item_adrenaline", 0, 0, "holdable_medkit"},
+	{"item_bandolier", 0, 0, "ammo_bullets", 50, {{Q3W_SHOTGUN, 10}, {Q3W_PLASMAGUN, 30}}},
+	{"item_pack", 0, 0, "ammo_bullets", 100, {{Q3W_ROCKETLAUNCHER, 10}, {Q3W_PLASMAGUN, 50}}},
+	{"item_quad", 0, 0, "item_quad"},
+	{"item_invulnerability", 0, 0, "item_enviro"},
+	{"item_enviro", 0, 0, "item_enviro"},
+};
+
+const q3pair_t *Gameplay_Pair3 (const char *classname, int spawnflags)
+{
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(pairs3)/sizeof(pairs3[0])) ; i++)
+		if (!strcmp (pairs3[i].thing, classname) && (spawnflags & pairs3[i].mask) == pairs3[i].flags)
+			return &pairs3[i];
 	return NULL;
 }
 
@@ -355,13 +436,134 @@ qboolean Quake2_SoundLoops (const char *name)
 /*
 ==============================================================================
 
+QUAKE III'S
+
+==============================================================================
+*/
+
+static gamedata_t	*q3data;
+static char			q3root[GAMEDATA_PATH];
+
+static qboolean OpenQuake3 (void)
+{
+	const char	*root = MapSource_Root (GAME_QUAKE3);
+
+	if (q3data && !strcmp (root, q3root))
+		return true;
+	GameData_Unmount (q3data);
+	q3data = NULL;
+	if (!root[0] || strlen (root) >= sizeof(q3root))
+		return false;
+	q3data = GameData_Mount (GAME_QUAKE3, root, NULL);
+	if (q3data)
+		strcpy (q3root, root);
+	return q3data != NULL;
+}
+
+void *Quake3_LoadFile (const char *name, int *length)
+{
+	*length = 0;
+	return OpenQuake3 () ? GameData_Load (q3data, IS_QUAKE3 (name) ? name + 3 : name, length) : NULL;
+}
+
+void Quake3_ListFiles (const char *prefix, const char *suffix, void (*found) (const char *name, void *context), void *context)
+{
+	if (OpenQuake3 ())
+		GameData_List (q3data, prefix, suffix, found, context);
+}
+
+// id's code says which go round, as Quake II's does
+qboolean Quake3_SoundLoops (const char *name)
+{
+	static const char	*const loops[] = {"q3:weapons/melee/fstrun.wav", "q3:weapons/melee/fsthum.wav", "q3:weapons/lightning/lg_hum.wav",
+		"q3:weapons/railgun/rg_hum.wav", "q3:weapons/bfg/bfg_hum.wav", "q3:weapons/rocket/rockfly.wav", "q3:weapons/plasma/lasfly.wav"};
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(loops)/sizeof(loops[0])) ; i++)
+		if (!strcmp (name, loops[i]))
+			return true;
+	return false;
+}
+
+#ifdef GLQUAKE
+#ifdef _WIN32
+#define	Q3PLAYER_FILE	"q3player.dll"
+#elif defined(__APPLE__)
+#define	Q3PLAYER_FILE	"q3player.dylib"
+#else
+#define	Q3PLAYER_FILE	"q3player.so"
+#endif
+#endif
+
+const q3player_t *Quake3_Rules (void)
+{
+#ifdef GLQUAKE
+	static const q3player_t	*rules;
+	static qboolean	tried;
+	char		name[MAX_OSPATH], *folder;
+	void		*library = NULL;
+	q3popen_t	entry;
+
+	if (tried)
+		return rules;
+	tried = true;
+	folder = SDL_GetBasePath ();
+	if (folder && snprintf (name, sizeof(name), "%s%s", folder, Q3PLAYER_FILE) < (int)sizeof(name))
+		library = SDL_LoadObject (name);
+	SDL_free (folder);
+	if (!library)
+	{
+		Con_Printf ("%s isn't beside the program\n", Q3PLAYER_FILE);
+		return NULL;
+	}
+	entry = (q3popen_t)SDL_LoadFunction (library, Q3PLAYER_ENTRY);
+	rules = entry ? entry () : NULL;
+	if (rules && (rules->version != Q3PLAYER_VERSION || rules->size != (int)sizeof(*rules)))
+		rules = NULL;
+	if (!rules)
+	{
+		Con_Printf ("%s is from another version of this program\n", name);
+		SDL_UnloadObject (library);
+	}
+	return rules;
+#else
+	return NULL;
+#endif
+}
+
+const q3pitem_t *Quake3_Item (int i)
+{
+	const q3player_t	*rules = Quake3_Rules ();
+
+	return rules && i > 0 && i < rules->numitems ? &rules->items[i] : NULL;
+}
+
+int Quake3_ItemNamed (const char *classname)
+{
+	const q3pitem_t	*item;
+	int		i;
+
+	for (i=1 ; (item = Quake3_Item (i)) != NULL ; i++)
+		if (item->classname && !strcmp (item->classname, classname))
+			return i;
+	return 0;
+}
+
+/*
+==============================================================================
+
 THE CHOICE
 
 ==============================================================================
 */
 
-static const char	*const choices[] = {"authentic", "quake", "quake2"};
-#define	NUM_CHOICES	3
+static const char	*const choices[] = {"authentic", "quake", "quake2", "quake3"};
+#define	NUM_CHOICES	4
+
+const char *Gameplay_Title (gameplay_t which)
+{
+	return which == GAMEPLAY_QUAKE3 ? "Quake III's" : which == GAMEPLAY_QUAKE ? "Quake's" : "Quake II's";
+}
 
 const char *Gameplay_Next (const char *now, int dir)
 {
@@ -393,44 +595,126 @@ static qboolean HaveFile (const char *name)
 }
 #endif
 
-qboolean Gameplay_HaveQuake2 (void)
+#ifdef GLQUAKE
+static qboolean HaveFile3 (const char *name)
+{
+	int		length;
+	void	*file = Quake3_LoadFile (name, &length);
+
+	if (!file)
+		return false;
+	free (file);
+	return true;
+}
+#endif
+
+static const char *LacksQuake2 (void)
 {
 #ifdef GLQUAKE
 	Host_FindGames ();
-	if (standard_quake && Quake2_Colors () && HaveFile ("q2:models/weapons/v_blast/tris.md2") && HaveFile ("q2:pics/num_0.pcx"))
-		return true;
-	Con_Printf ("Quake II's gameplay needs %s.\n", standard_quake ? "Quake II's own files" : "Quake without a mission pack");
+	if (!standard_quake)
+		return "Quake without a mission pack";
+	if (!Quake2_Colors () || !HaveFile ("q2:models/weapons/v_blast/tris.md2") || !HaveFile ("q2:pics/num_0.pcx"))
+		return "Quake II's own files";
+	return NULL;
 #else
-	Con_Printf ("Quake II's gameplay needs glquake.\n");
+	return "glquake";
 #endif
-	return false;
+}
+
+static const char *LacksQuake3 (void)
+{
+#ifdef GLQUAKE
+	Host_FindGames ();
+	if (!standard_quake)
+		return "Quake without a mission pack";
+	if (!HaveFile3 ("models/weapons2/machinegun/machinegun.md3") || !HaveFile3 ("gfx/2d/numbers/zero_32b.tga"))
+		return "Quake III Arena's own files";
+	if (!Quake3_Rules ())
+		return "the library q3player";
+	return NULL;
+#else
+	return "glquake";
+#endif
+}
+
+qboolean Gameplay_HaveQuake2 (void)
+{
+	const char	*lacks = LacksQuake2 ();
+
+	if (lacks)
+		Con_Printf ("Quake II's gameplay needs %s.\n", lacks);
+	return !lacks;
+}
+
+qboolean Gameplay_HaveQuake3 (void)
+{
+	const char	*lacks = LacksQuake3 ();
+
+	if (lacks)
+		Con_Printf ("Quake III's gameplay needs %s.\n", lacks);
+	return !lacks;
+}
+
+// For the menus, which ask at each frame
+const char *Gameplay_Lacks (const char *choice)
+{
+	static const char	*lacks;
+	static char			asked[16];
+	static double		until;
+
+	if (strcmp (asked, choice) || realtime >= until || realtime < until - 1)
+	{
+		Q_strncpy (asked, (char *)choice, sizeof(asked) - 1);
+		until = realtime + 1;
+		lacks = !Q_strcasecmp (asked, "quake2") ? LacksQuake2 () : !Q_strcasecmp (asked, "quake3") ? LacksQuake3 () : NULL;
+	}
+	return lacks;
+}
+
+
+/*
+Quake III's weapons do Quake's players the harm they do its own, but nobody
+has tried them on the campaigns' monsters.
+*/
+static qboolean HasMonsters (game_t game)
+{
+	return game == GAME_QUAKE && !deathmatch.value && strstr (sv.worldmodel->entities, "\"monster_");
 }
 
 void Gameplay_Choose (void)
 {
 	game_t	game;
 	char	*asked = gameplay.string;
+	qboolean	have;
 
 	sv_gameplay = GAMEPLAY_QUAKE;
 	MapSource_Split (sv.name, &game);
 	if (forced != GAMEPLAY_ASKED && forced != GAMEPLAY_NATIVE)
-		asked = forced == GAMEPLAY_QUAKE2 ? "quake2" : "quake";
-	if (!Q_strcasecmp (asked, "quake") && forced != GAMEPLAY_NATIVE && !com_quake2alone)
-		return;
+		asked = forced == GAMEPLAY_QUAKE2 ? "quake2" : forced == GAMEPLAY_QUAKE3 ? "quake3" : "quake";
 	if (game == GAME_QUAKE2 && (forced == GAMEPLAY_ASKED || forced == GAMEPLAY_NATIVE) && Q2N_Wanted ())
 	{
 		sv_gameplay = GAMEPLAY_NATIVE;
 		return;
 	}
-	if (Q_strcasecmp (asked, "quake2"))
+	if (!Q_strcasecmp (asked, "quake"))
+		return;
+	if (Q_strcasecmp (asked, "quake2") && Q_strcasecmp (asked, "quake3"))
 	{
 		if (Q_strcasecmp (asked, "authentic"))
-			Con_Printf ("gameplay %s is none of authentic, quake and quake2. Playing authentic.\n", asked);
-		if (game != GAME_QUAKE2)
+			Con_Printf ("gameplay %s is none of authentic, quake, quake2 and quake3. Playing authentic.\n", asked);
+		if (game == GAME_QUAKE)
 			return;
+		asked = game == GAME_QUAKE3 ? "quake3" : "quake2";
 	}
-	if (Gameplay_HaveQuake2 ())
-		sv_gameplay = GAMEPLAY_QUAKE2;
+	if (!Q_strcasecmp (asked, "quake3") && HasMonsters (game))
+	{
+		Con_Printf ("Quake III's gameplay is for arenas: against monsters it isn't ready. Playing Quake's.\n");
+		return;
+	}
+	have = !Q_strcasecmp (asked, "quake3") ? Gameplay_HaveQuake3 () : Gameplay_HaveQuake2 ();
+	if (have)
+		sv_gameplay = !Q_strcasecmp (asked, "quake3") ? GAMEPLAY_QUAKE3 : GAMEPLAY_QUAKE2;
 	else
 		Con_Printf ("Playing Quake's.\n");
 }
@@ -447,8 +731,16 @@ static void Gameplay_f (void)
 		Con_Printf ("Quake II's campaign isn't being played\n");
 		return;
 	}
-	Con_Printf ("Playing %s gameplay\n", sv_gameplay == GAMEPLAY_QUAKE2 ? "Quake II's" : "Quake's");
+#ifdef GLQUAKE
+	if (!sv.active && cls.state == ca_connected)
+	{	// the server's choice, not this side's
+		Con_Printf ("Playing %s gameplay\n", Gameplay_Title (cl.stats[STAT_Q3MODE] ? GAMEPLAY_QUAKE3 : cl.stats[STAT_Q2MODE] ? GAMEPLAY_QUAKE2 : GAMEPLAY_QUAKE));
+		return;
+	}
+#endif
+	Con_Printf ("Playing %s gameplay\n", Gameplay_Title (sv_gameplay));
 	SV_Q2Describe ();
+	SV_Q3Describe ();
 }
 
 void Gameplay_Init (void)
@@ -477,6 +769,8 @@ int CL_Q2KeyImpulse (int key, const char *binding)
 	if (q2n_active && cls.state == ca_connected && binding && (!strcmp (binding, "help") || !strcmp (binding, "+showscores")))
 		return !strcmp (binding, "help") ? Q2IMP_HELP : Q2IMP_INVENTORY;
 #endif
+	if (cls.state == ca_connected && cl.stats[STAT_Q3MODE])
+		return key == K_ENTER && (!binding || !strcmp (binding, "impulse 0")) ? Q2IMP_USEITEM : 0;
 	if (cls.state != ca_connected || (!q2n_active && !cl.stats[STAT_Q2MODE]) || (binding && strcmp (binding, "impulse 0")))
 		return 0;
 	for (i=0 ; i<(int)(sizeof(keys)/sizeof(keys[0])) ; i++)

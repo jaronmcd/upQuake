@@ -557,7 +557,7 @@ static void Rag_FunctionHook (prhook_t hook)
 			{
 				int		model = 0, frame = 0;
 
-				if (SV_Q2Shown (e, &model, &frame) && sv.models[model])
+				if ((SV_Q2Shown (e, &model, &frame) || SV_Q3Shown (e, &model, &frame)) && sv.models[model])
 				{
 					ev->model = sv.models[model];
 					ev->frame = frame;

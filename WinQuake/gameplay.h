@@ -18,23 +18,27 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 /*
-gameplay.h -- whose game the player plays: Quake's, or Quake II's
+gameplay.h -- whose game the player plays: Quake's, Quake II's or Quake III's
 
 The map is one game's and the player can be another's.  What's the level's
 stays the level's: its walls, lifts and doors, and QuakeC's rules for the
 match.  What's the player's is here: how they move, what they shoot, what
 they pick up and what they see of it.  Bots play Quake's either way.
 
-The server chooses when a map starts (gameplay.c), runs it (sv_quake2.c) and
-tells the client by STAT_Q2MODE, which draws it (cl_quake2.c).
+The server chooses when a map starts (gameplay.c), runs it (sv_quake2.c,
+sv_quake3.c) and tells the client by STAT_Q2MODE or STAT_Q3MODE, which draws
+it (cl_quake2.c, cl_quake3.c).
 */
 
 #ifndef GAMEPLAY_H
 #define GAMEPLAY_H
 
-typedef enum {GAMEPLAY_QUAKE, GAMEPLAY_QUAKE2, GAMEPLAY_NATIVE} gameplay_t;	// the last is Quake II's own game, level and all (q2native.h)
+#include "q3player.h"
 
-extern cvar_t		gameplay;		// "authentic", "quake" or "quake2"
+typedef enum {GAMEPLAY_QUAKE, GAMEPLAY_QUAKE2, GAMEPLAY_NATIVE,	// the last is Quake II's own game, level and all (q2native.h)
+	GAMEPLAY_QUAKE3} gameplay_t;
+
+extern cvar_t		gameplay;		// "authentic", "quake", "quake2" or "quake3"
 extern gameplay_t	sv_gameplay;	// what the map being played started with
 
 void	Gameplay_Init (void);
@@ -42,7 +46,10 @@ void	Gameplay_Choose (void);				// for the map just loaded
 #define	GAMEPLAY_ASKED	-1
 void	Gameplay_Force (int which);			// a saved game's, whatever is asked for; GAMEPLAY_ASKED ends it
 qboolean	Gameplay_HaveQuake2 (void);	// and says why not
+qboolean	Gameplay_HaveQuake3 (void);
 const char	*Gameplay_Next (const char *now, int dir);	// for the menus
+const char	*Gameplay_Lacks (const char *choice);	// what it needs that isn't here, or NULL
+const char	*Gameplay_Title (gameplay_t which);			// "Quake III's"
 
 // Quake II's own files, whatever map is played: names begin "q2:".
 #define	Q2_NAME(name)	(!strncmp (name, "q2:", 3))
@@ -55,6 +62,18 @@ FILE	*Quake2_OpenFile (const char *name, int *length);	// as a stream, named wit
 byte	*Quake2_LoadPicture (const char *name, int *width, int *height);	// free() it
 const byte	*Quake2_Colors (void);				// 768 bytes; NULL if they can't be had
 qboolean	Quake2_SoundLoops (const char *name);
+
+// Quake III's, whose names begin "q3:"
+#define	IS_QUAKE3(name)	(!strncmp (name, "q3:", 3))
+#define	Q3_ITEMS		"q3:item"			// "q3:item0:weapon_shotgun": a pickup, all of it.  The digit: what its origin is of the thing
+#define	Q3_MISSILES		"q3:missile:"		// "q3:missile:5": what that weapon fires
+#define	Q3_BODIES		"q3:body:"			// "q3:body:5": a player with that weapon
+void	*Quake3_LoadFile (const char *name, int *length);	// free() it
+void	Quake3_ListFiles (const char *prefix, const char *suffix, void (*found) (const char *name, void *context), void *context);
+const q3player_t	*Quake3_Rules (void);		// the library q3player, or NULL
+const q3pitem_t		*Quake3_Item (int i);
+int		Quake3_ItemNamed (const char *classname);		// 0 for none
+qboolean	Quake3_SoundLoops (const char *name);
 
 /*
 What there is to carry
@@ -110,6 +129,18 @@ typedef struct
 
 const q2pair_t	*Gameplay_Pair (const char *classname, int spawnflags);	// NULL: it stays Quake's
 
+// a thing on another game's map, and which of Quake III's it is to a player of that
+typedef struct
+{
+	const char		*thing;			// Quake's classname, or Quake II's
+	int				mask, flags;
+	const char		*quake3;
+	int				count;			// 0: as many as id's has
+	struct {q3weapon_t weapon; int count;} also[2];	// and ammo for these
+} q3pair_t;
+
+const q3pair_t	*Gameplay_Pair3 (const char *classname, int spawnflags);
+
 /*
 What the client's told, in cl.stats
 */
@@ -125,6 +156,24 @@ What the client's told, in cl.stats
 #define	STAT_Q2FIRST		STAT_Q2MODE
 #define	NUM_Q2STATS			9
 
+#define	STAT_Q3MODE			32		// 1: Quake III's gameplay
+#define	STAT_Q3WEAPON		33
+#define	STAT_Q3WEAPONS		34		// a bit for each q3weapon_t
+#define	STAT_Q3AMMO			35		// and one for each after it
+#define	STAT_Q3TORSO		45		// what the arms are doing
+#define	STAT_Q3HOLDABLE		46		// its place in id's items
+#define	STAT_Q3PICKUP		47		// the same of what was just picked up, and 256 more for each
+#define	STAT_Q3POWERUP		48		// seconds left of each after Q3P_NONE
+#define	STAT_Q3HITS			54		// shots that have hurt someone
+#define	STAT_Q3FIRING		55		// 1 while the trigger's held and it does something
+#define	STAT_Q3LAND			56		// how far the last landing threw the view, and 256 for each
+#define	STAT_Q3REWARD		57		// a q3reward_t, and 256 for each
+#define	STAT_Q3HURTBY		58		// who last did, by their entity
+#define	STAT_Q3FIRST		STAT_Q3MODE
+#define	NUM_Q3STATS			27
+
+typedef enum {Q3R_NONE, Q3R_IMPRESSIVE, Q3R_EXCELLENT, Q3R_HUMILIATION} q3reward_t;
+
 // and shown.  Past every number QuakeC's sent.
 #define	TE_Q2ROCKET			40		// place
 #define	TE_Q2GRENADE		41		// place
@@ -134,6 +183,10 @@ What the client's told, in cl.stats
 #define	TE_Q2BFGBLAST		45		// place
 #define	TE_Q2BFGLASER		46		// start, end
 #define	TE_Q2SPARKS			47		// place, direction in bytes, color: power armor's
+#define	TE_Q3FIRE			48		// entity (short), weapon: its flash
+#define	TE_Q3IMPACT			49		// weapon, 1 for someone hit and 2 for metal, place, the way it faces in bytes
+#define	TE_Q3RAIL			50		// start, end
+#define	TE_Q3BEAM			51		// entity (short), end: the lightning gun's
 
 /*
 sv_quake2.c
@@ -171,6 +224,54 @@ void	SV_Q2WriteSave (FILE *f);
 qboolean	SV_Q2ReadSave (FILE *f, char *why, int size);
 void	SV_Q2RestoreSave (void);				// once the map and its edicts are in
 void	SV_Q2DropSave (void);
+
+/*
+sv_quake3.c, the same for the most part
+*/
+void	SV_Q3NewMap (void);
+void	SV_Q3Precache (void);
+qboolean	SV_Q3Plays (edict_t *ent);
+qboolean	SV_Q3ClientPhysics (edict_t *ent);
+qboolean	SV_Q3Missile (edict_t *ent);			// one of theirs, which moves by itself
+void	SV_Q3Spawned (edict_t *ent);
+void	SV_Q3Connected (int clientnum);
+void	SV_Q3Leaving (void);
+void	SV_Q3SendStats (struct client_s *client, qboolean all);
+qboolean	SV_Q3Impact (edict_t *ent, edict_t *other);
+qboolean	SV_Q3Touch (edict_t *item, edict_t *ent);
+void	SV_Q3EdictKey (edict_t *ent, const char *item, qboolean own);	// "_q3", or "_q2" of another map
+qboolean	SV_Q3SpawnPickup (edict_t *ent);
+void	SV_Q3DressPickup (edict_t *ent);
+void	SV_Q3EdictCleared (edict_t *ent);
+char	*SV_Q3Obituary (char *text);
+char	*SV_Q3Sound (edict_t *ent, char *sample);
+const char	*SV_Q3HeardAs (const char *sample);
+qboolean	SV_Q3Give (edict_t *ent, const char *what, int count);
+qboolean	SV_Q3Loadout (edict_t *ent);
+qboolean	SV_Q3Shown (edict_t *ent, int *model, int *frame);
+void	SV_Q3Describe (void);
+void	SV_Q3BodyQueued (edict_t *ent, edict_t *body);
+float	SV_Q3Armor (edict_t *targ, edict_t *attacker, float damage);
+void	SV_Q3WriteSave (FILE *f);
+qboolean	SV_Q3ReadSave (FILE *f, char *why, int size);
+void	SV_Q3RestoreSave (void);
+void	SV_Q3DropSave (void);
+
+/*
+cl_quake3.c, and gl_q3model.c for what's drawn of it
+*/
+#ifdef GLQUAKE
+qboolean	CL_Q3Active (void);
+void	CL_Q3NewMap (void);
+void	CL_Q3DrawHud (void);
+void	CL_Q3View (entity_t *gun);
+qboolean	CL_Q3TempEntity (int type);
+void	CL_Q3Trail (entity_t *ent, vec3_t from);	// what one of its missiles leaves behind it
+void	CL_Q3DrawEffects (void);
+void	CL_Q3DrawGun (entity_t *gun);
+#else
+#define	CL_Q3Active()	false
+#endif
 
 /*
 cl_quake2.c

@@ -1017,15 +1017,15 @@ Sbar_Draw
 Sbar_DrawCarried
 ===============
 */
-void Sbar_DrawCarried (int x, int y)
+void Sbar_DrawCarried (int x, int y, int items)
 {
 	int		i;
 
 	for (i=0 ; i<3 ; i++)
-		if (cl.items & (IT_KEY1<<i))
+		if (items & (IT_KEY1<<i))
 			Draw_TransPic (x + i*16, y, sb_items[i]);
 	for (i=0 ; i<4 ; i++)
-		if (cl.items & (1<<(28+i)))
+		if (items & (1<<(28+i)))
 			Draw_TransPic (x + 50 + i*8, y, sb_sigil[i]);
 }
 
@@ -1079,9 +1079,20 @@ void Sbar_Draw (void)
 	sb_updates++;
 
 #ifdef GLQUAKE
-	if (q2n_active)
+	if (q2n_active && q2n_quake)
+	{
+		CL_Q2QDrawHud ();
+		sb_updates = 0;
+	}
+	else if (q2n_active)
 	{
 		CL_Q2NDrawHud ();
+		sb_updates = 0;
+		return;
+	}
+	if (CL_Q3Active () && !sb_showscores && cl.stats[STAT_HEALTH] > 0)
+	{
+		CL_Q3DrawHud ();
 		sb_updates = 0;
 		return;
 	}

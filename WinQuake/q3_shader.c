@@ -267,9 +267,10 @@ static void RgbGen (q3shader_t *s, q3stage_t *g, text_t *t)
 		Triple (t, g->color);
 	}
 	else
-	{	// lightingDiffuse, entity: for models
+	{	// for models, and done for those (gl_q3model.c): on a map it's the corners' own
 		Undone (s, "rgbGen", t->word);
-		g->rgbgen = Q3RGB_VERTEX;
+		g->rgbgen = Same (t->word, "lightingDiffuse") ? Q3RGB_LIGHTING : Same (t->word, "entity") ? Q3RGB_ENTITY
+			: Same (t->word, "oneMinusEntity") ? Q3RGB_ONE_MINUS_ENTITY : Q3RGB_VERTEX;
 	}
 }
 
@@ -295,7 +296,13 @@ static void AlphaGen (q3shader_t *s, q3stage_t *g, text_t *t)
 		g->alpha = Number (t);
 	}
 	else
+	{
 		Undone (s, "alphaGen", t->word);
+		if (Same (t->word, "entity"))
+			g->alphagen = Q3A_ENTITY;
+		else if (Same (t->word, "oneMinusEntity"))
+			g->alphagen = Q3A_ONE_MINUS_ENTITY;
+	}
 }
 
 static void TcGen (q3shader_t *s, q3stage_t *g, text_t *t)

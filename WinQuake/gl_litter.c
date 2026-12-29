@@ -1351,8 +1351,8 @@ static int ShellsFor (int i, entity_t *ent)
 {
 	aliashdr_t	*hdr;
 
-	if (i == CL_ViewBody () && CL_Q2Active ())
-		return 0;		// Quake II's guns throw none out
+	if (i == CL_ViewBody () && (CL_Q2Active () || CL_Q3Active ()))
+		return 0;		// only Quake's own guns throw any out
 	if (i == CL_ViewBody ())
 		return cl.stats[STAT_ACTIVEWEAPON] == IT_SHOTGUN ? 1 : cl.stats[STAT_ACTIVEWEAPON] == IT_SUPER_SHOTGUN ? 2 : 0;
 	if (!strcmp (ent->model->name, "progs/soldier.mdl"))

@@ -73,6 +73,8 @@ typedef struct
 } q2nview_t;
 
 extern qboolean	q2n_active;					// a level of it's being played
+extern qboolean	q2n_quake;					// and by Quake's player, with their weapons, movement and status bar
+qboolean	Q2N_HaveQuake (void);				// says so if not
 qboolean	Q2N_View (q2nview_t *out);		// false till the player's in
 int		Q2N_Entities (const q2nentity_t **out, float *blend);
 const q2game_t	*Q2N_Game (void);
@@ -94,6 +96,16 @@ int		CL_Q2NLightLevel (const float eyes[3]);
 qboolean	CL_Q2NBlend (float blend[4]);	// the screen's color
 
 /*
+cl_q2quake.c: its things, sounds and what its status bar hasn't, with Quake's player
+*/
+typedef struct {const char *quake2, *quake; int skin; vec3_t offset;} q2qlook_t;
+const q2qlook_t	*CL_Q2QLook (const char *model);	// NULL if it's as Quake II has it
+const char	*CL_Q2QModel (int n);				// all of Quake's in turn, then NULL
+const char	*CL_Q2QSound (const char *name);		// "" for none.  One of the player's own.
+int		CL_Q2QBody (int frame);						// Quake's for one of Quake II's
+void	CL_Q2QDrawHud (void);
+
+/*
 cl_q2film.c.  While one shows, the server, the client and their time stand still.
 */
 void	CL_FilmInit (void);
@@ -111,6 +123,8 @@ void	CL_FilmDraw (void);
 #define	CL_FilmKey()		false
 #define	CL_FilmFrame()
 #define	q2n_active			false
+#define	q2n_quake			false
+#define	CL_Q2QDrawHud()
 #define	Q2N_Wanted()		false
 #define	Q2N_MapEntities()	NULL
 #define	Q2N_Spawn()

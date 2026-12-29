@@ -50,7 +50,8 @@ def main():
         extension = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
         # (in processes of their own: Windows can't delete a library that's in use)
         for library, entry in (("q2game", "Q2Game_Open"), ("q3arena", "Q3Game_Open"),
-                               ("q3qagame", "vmMain"), ("q3cgame", "vmMain"), ("q3ui", "vmMain")):
+                               ("q3qagame", "vmMain"), ("q3cgame", "vmMain"), ("q3ui", "vmMain"),
+                               ("q3player", "Q3Player_Open")):
             subprocess.run([sys.executable, "-c", "import ctypes, sys; getattr(ctypes.CDLL(sys.argv[1]), sys.argv[2])",
                             str(build / (library + extension)), entry], check=True)
 

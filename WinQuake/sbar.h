@@ -32,7 +32,7 @@ void Sbar_Changed (void);
 // call whenever any of the client stats represented on the sbar changes
 
 void Sbar_Draw (void);
-void Sbar_DrawCarried (int x, int y);	// keys, the Ring of Shadows and runes, for another game's status bar
+void Sbar_DrawCarried (int x, int y, int items);	// keys, the Ring of Shadows and runes, for another game's status bar
 void Sbar_DrawCTF (void);		// the rerelease CTF's team scores and flags
 void Sbar_ResetCTFScores (void);
 // called every frame by screen

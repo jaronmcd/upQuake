@@ -515,7 +515,9 @@ static qboolean	havecampaign;
 static char *M_GameplayTitle (void)
 {
 	return !Q_strcasecmp (gameplay.string, "quake") ? "Quake"
-		: !Q_strcasecmp (gameplay.string, "quake2") ? "Quake II" : "as each map's own";
+		: !Q_strcasecmp (gameplay.string, "quake2") ? Gameplay_Lacks ("quake2") ? "Quake II (missing)" : "Quake II"
+		: !Q_strcasecmp (gameplay.string, "quake3") ? Gameplay_Lacks ("quake3") ? "Quake III (missing)" : "Quake III"
+		: "as each map's own";
 }
 
 static const struct
@@ -604,6 +606,7 @@ void M_SinglePlayer_Draw (void)
 {
 	int		f, i;
 	qpic_t	*p;
+	const char	*lacks;
 
 	M_DrawTransPic (16, 4, Draw_CachePic ("gfx/qplaque.lmp") );
 	p = Draw_CachePic ("gfx/ttl_sgl.lmp");
@@ -619,6 +622,11 @@ void M_SinglePlayer_Draw (void)
 	{
 		M_Print (74, PACKS_Y + GAMEPLAY_ROW*10, "Gameplay");
 		M_PrintWhite (154, PACKS_Y + GAMEPLAY_ROW*10, M_GameplayTitle ());
+		lacks = Gameplay_Lacks (gameplay.string);
+		if (lacks)
+			M_Print (48, PACKS_Y + GAMEPLAY_ROW*10 + 12, va ("Needs %s", lacks));
+		else if (!Q_strcasecmp (gameplay.string, "quake3"))
+			M_Print (48, PACKS_Y + GAMEPLAY_ROW*10 + 12, "Arenas only, not campaigns yet");
 	}
 
 	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)

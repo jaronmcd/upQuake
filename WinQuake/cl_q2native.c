@@ -91,7 +91,7 @@ ITS FILES
 
 #define	MAX_NAMES		256
 
-static struct {char name[MAX_QPATH]; model_t *model; qboolean asked;}	drawn[MAX_NAMES];
+static struct {char name[MAX_QPATH]; model_t *model; qboolean asked; const q2qlook_t *look;}	drawn[MAX_NAMES];
 static struct {char name[MAX_QPATH]; sfx_t *sfx;}						loops[MAX_NAMES];
 
 static model_t *FileModel (const char *name)
@@ -116,12 +116,18 @@ static model_t *IndexModel (int index)
 	if (drawn[index].asked && !strcmp (drawn[index].name, name))
 		return drawn[index].model;
 	drawn[index].asked = true;
+	drawn[index].look = NULL;
 	snprintf (drawn[index].name, sizeof(drawn[0].name), "%s", name);
 	i = atoi (name + (name[0] == '*'));
 	if (name[0] == '#')
 		return NULL;			// not a model: a gun a player's body can have
 	if (name[0] == '*')
 		drawn[index].model = i > 0 && i < sv.worldmodel->numsubmodels ? sv.models[i + 1] : NULL;
+	else if (!strncmp (name, "quake:", 6))
+		drawn[index].model = Mod_ForName ((char *)name + 6, false);
+	else if (q2n_quake && (drawn[index].look = CL_Q2QLook (name)) != NULL
+		&& (drawn[index].model = Mod_ForName ((char *)drawn[index].look->quake, false)) != NULL)
+		;
 	else
 		drawn[index].model = strstr (name, ".md2") || strstr (name, ".sp2") ? FileModel (name) : NULL;
 	return drawn[index].model;
@@ -132,6 +138,8 @@ static sfx_t *Sample (const char *name, qboolean looped)
 {
 	char	full[MAX_QPATH];
 
+	if (!strncmp (name, "quake:", 6))
+		return S_PrecacheSound ((char *)name + 6);
 	if (!name[0] || snprintf (full, sizeof(full), "%s%s%s", looped ? Q2_PLAIN : "q2:", name[0] == '*' ? "player/male/" : "",
 		name + (name[0] == '*')) >= (int)sizeof(full))
 		return NULL;
@@ -199,6 +207,8 @@ static void Play (int ent, const vec3_t org, int channel, sfx_t *sfx, float volu
 
 static void PlayName (int ent, const vec3_t org, int channel, const char *name, float volume, float attenuation, float delay)
 {
+	if (ent == PLAYER && q2n_quake)
+		name = CL_Q2QSound (name);
 	Play (ent, org, channel, Sample (name, false), volume, attenuation, delay);
 }
 
@@ -804,7 +814,24 @@ static void Flies (int num, const vec3_t org)
 	}
 }
 
-static void Trails (const q2gentity_t *e, const vec3_t org)
+// What Quake's own missiles leave, and a rocket's light
+static void QuakeTrail (const model_t *m, int number, const vec3_t from, const vec3_t org)
+{
+	vec3_t	a, b;
+
+	VectorCopy (from, a);
+	VectorCopy (org, b);
+	if (m->flags & EF_ROCKET)
+	{
+		R_RocketTrail (a, b, 0);
+		R_LitterRocket (a, b);
+		Light (org, number, 200, 0.01, 0, 1, 1, 1);
+	}
+	else if (m->flags & EF_GRENADE)
+		R_RocketTrail (a, b, 1);
+}
+
+static void Trails (const q2gentity_t *e, const vec3_t org, const model_t *m)
 {
 	vec3_t	from;
 
@@ -814,7 +841,9 @@ static void Trails (const q2gentity_t *e, const vec3_t org)
 	VectorCopy (org, trailfrom[e->number]);
 	trailtick[e->number] = frames;
 
-	if (e->effects & EF_Q2ROCKET)
+	if (m)
+		QuakeTrail (m, e->number, from, org);
+	else if (e->effects & EF_Q2ROCKET)
 	{
 		Trail (from, org, 3, 4, 7, 1, 5, 20, 1);
 		Trail (from, org, 8, 0xdc, 3, 5, 20, -1, 1);
@@ -891,6 +920,8 @@ static void Thing (const q2nentity_t *p, float blend)
 	model_t		*m;
 	float		alpha = 1;
 	int			i, k, from, draw = Q2DRAW_NATIVE, renderfx = e->renderfx;
+	qboolean	quakes;
+	const q2qlook_t	*look;
 
 	if (renderfx & RF_BEAM)
 	{
@@ -912,8 +943,14 @@ static void Thing (const q2nentity_t *p, float blend)
 		VectorSet (angles, 0, anglemod (cl.time * 100), 0);
 	if (e->number == PLAYER && !chase_active.value)
 		return;				// their own eyes don't see them
-	if (e->effects & ~EF_Q2ROTATE)
-		Trails (e, org);
+	m = IndexModel (e->model[0]);
+	if (e->number == PLAYER && q2n_quake)
+		m = Mod_ForName ("progs/player.mdl", false);
+	quakes = m && m->type == mod_alias && !Q2_NAME (m->name);
+	if (quakes && m->flags & (EF_ROCKET|EF_GRENADE))
+		Trails (e, org, m);
+	else if (e->effects & ~EF_Q2ROTATE)
+		Trails (e, org, NULL);
 	if (!e->model[0])
 		return;
 
@@ -933,6 +970,28 @@ static void Thing (const q2nentity_t *p, float blend)
 	if (e->effects & EF_Q2BFG)
 		alpha = 0.3;
 
+	look = e->model[0] > 0 && e->model[0] < 255 ? drawn[e->model[0]].look : NULL;
+	if (quakes || (look && m && m->type == mod_brush))
+	{	// drawn as Quake draws it
+		ent = &things[e->number][0];
+		if (ent->model != m)
+			memset (ent, 0, sizeof(*ent));
+		ent->model = m;
+		ent->colormap = vid.colormap;
+		VectorCopy (org, ent->origin);
+		VectorSet (ent->angles, -angles[0], angles[1], -angles[2]);
+		if (look)
+		{
+			VectorAdd (ent->origin, look->offset, ent->origin);
+			ent->skinnum = look->skin;
+			if (m->type == mod_brush)
+				VectorCopy (vec3_origin, ent->angles);
+		}
+		if (e->number == PLAYER)
+			ent->frame = CL_Q2QBody (e->frame);
+		Show (ent);
+		return;
+	}
 	for (k=0 ; k<Q2G_MODELS ; k++)
 	{
 		m = IndexModel (e->model[k]);
@@ -1181,6 +1240,11 @@ qboolean CL_Q2NView (void)
 
 	if (!q2n_active || !Q2N_View (&v))
 		return false;
+	if (q2n_quake && !v.now.intermission)
+	{	// Quake's own, from where the last of its players' frames has them
+		cl_entities[cl.viewentity].angles[ROLL] = 0;
+		return false;
+	}
 	for (i=0 ; i<3 ; i++)
 		if (fabs (v.now.origin[i] - v.before.origin[i]) > 256)
 			jumped = true;
@@ -1240,7 +1304,7 @@ qboolean CL_Q2NBlend (float blend[4])
 	float		under, over;
 	int			i, contents, which;
 
-	if (!q2n_active || !Q2N_View (&v))
+	if (!q2n_active || q2n_quake || !Q2N_View (&v))
 		return false;
 	for (i=0 ; i<4 ; i++)
 		blend[i] = v.now.blend[i];
@@ -1434,6 +1498,41 @@ static void Inventory (const q2nview_t *v)
 		if (items[i] == selected && (int)(realtime * 10) & 1)
 			Draw_Character (x + 16, y, 13);
 	}
+}
+
+/*
+What the level's own game has to say, over Quake's status bar: its keys at the
+right, one just found or a new objective at the left, and its screens
+*/
+void CL_Q2QDrawHud (void)
+{
+	const q2game_t	*game = Q2N_Game ();
+	q2nview_t	v;
+	int			i, x, y = vid.height - (sb_lines > 24 ? 48 : sb_lines) - 26, icon;
+	qboolean	key = false;
+
+	if (!Q2N_View (&v))
+		return;
+	icon = v.now.stats[Q2STAT_PICKUP_ICON];
+	for (i=0, x=vid.width-26 ; i<(int)(sizeof(v.now.keys)/sizeof(v.now.keys[0])) ; i++, x-=26)
+		if (v.now.keys[i] > 0 && v.now.keys[i] < MAX_NAMES)
+		{
+			CL_Q2Picture (x, y, game->ConfigString (Q2G_CS_IMAGES + v.now.keys[i]));
+			key |= icon == v.now.keys[i];
+		}
+	if (key)
+	{
+		CL_Q2Picture (2, y, game->ConfigString (Q2G_CS_IMAGES + icon));
+		i = v.now.stats[Q2STAT_PICKUP_STRING];
+		if (i > 0 && i < Q2G_CS_MAX)
+			Text (30, y + 8, game->ConfigString (i), 0, 0);
+	}
+	else if (v.now.stats[Q2STAT_HELPICON] > 0 && v.now.stats[Q2STAT_HELPICON] < MAX_NAMES)
+		CL_Q2Picture (2, y, game->ConfigString (Q2G_CS_IMAGES + v.now.stats[Q2STAT_HELPICON]));
+	if (v.now.stats[Q2STAT_LAYOUTS] & 1)
+		Layout (game->Layout (), &v);
+	if (v.now.stats[Q2STAT_LAYOUTS] & 2)
+		Inventory (&v);
 }
 
 void CL_Q2NDrawHud (void)

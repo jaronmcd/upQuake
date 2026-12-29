@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "q2native.h"
 #include "gameplay.h"
+#include "gl_q3model.h"
 
 entity_t	r_worldentity;
 
@@ -1595,6 +1596,10 @@ void R_DrawEntitiesOnList (void)
 			R_DrawBrushModel (currententity);
 			break;
 
+		case mod_quake3:
+			R_Q3DrawEntity (currententity, false);
+			break;
+
 		default:
 			break;
 		}
@@ -1633,13 +1638,21 @@ void R_DrawViewModel (void)
 	if (!r_drawentities.value)
 		return;
 
-	if (cl.items & IT_INVISIBILITY)
-		return;
-
 	if (cl.stats[STAT_HEALTH] <= 0)
 		return;
 
 	currententity = &cl.viewent;
+	if (CL_Q3Active () && currententity->model && currententity->model->type == mod_quake3)
+	{	// one that can't be seen has a skin of its own
+		glDepthRange (gldepthmin, gldepthmin + 0.3*(gldepthmax-gldepthmin));
+		CL_Q3DrawGun (currententity);
+		glDepthRange (gldepthmin, gldepthmax);
+		return;
+	}
+
+	if (cl.items & IT_INVISIBILITY)
+		return;
+
 	if (!currententity->model)
 		return;
 
@@ -2060,6 +2073,8 @@ void R_RenderScene (void)
 	R_DrawParticles ();
 	CL_Q2DrawBeams ();
 	CL_Q2NDrawBeams ();
+	R_Q3DrawLater ();
+	CL_Q3DrawEffects ();
 
 #ifdef GLTEST
 	Test_Draw ();

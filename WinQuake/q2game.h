@@ -37,7 +37,7 @@ from one thread.
 #ifndef Q2GAME_H
 #define Q2GAME_H
 
-#define	Q2GAME_VERSION		1		// goes up with any change below
+#define	Q2GAME_VERSION		2		// goes up with any change below
 #define	Q2GAME_ENTRY		"Q2Game_Open"
 
 #define	Q2G_MAXENTITIES		1024
@@ -64,7 +64,8 @@ typedef struct
 	int		contents, surfaceflags;
 } q2gtrace_t;
 
-// something to see or hear once: an svc_temp_entity, as its parts came
+// something to see or hear once: an svc_temp_entity, as its parts came.  From Q2G_QUAKE on it's one of Quake's.
+#define	Q2G_QUAKE			200
 typedef struct
 {
 	int		type;				// id's TE_
@@ -99,6 +100,15 @@ typedef struct
 	int		flags;					// id's RDF_
 	int		intermission;
 	short	stats[Q2G_STATS];
+
+	// with Quake's player, what they have as Quake numbers it: its IT_ bits, and shells, nails, rockets and cells
+	int		quake;
+	int		items, weapon, ammo[4], armor;
+	int		flashes;				// shots so far
+	int		keys[8];				// pictures of the keys and other things the level's to be got through with
+	float	hurtfrom[3];			// where the last harm came from
+	float	picked;					// changes as something's picked up
+	int		body;					// their body's frame, one of id's
 } q2gview_t;
 
 typedef struct
@@ -146,6 +156,8 @@ typedef struct
 
 	int		(*Start) (void);		// a new game
 	void	(*Stop) (void);			// frees everything
+	// between levels: whether the player's Quake's.  One who takes over from another has only the keys.
+	int		(*Player) (int quake);
 	// a level, from the map's own entities, or as WriteLevel had it: left, and so gone on with for a while, or not
 	int		(*Spawn) (const char *map, const char *entities, const char *spawnpoint, const char *was, int left);
 	int		(*Begin) (const char *name);	// the player comes in

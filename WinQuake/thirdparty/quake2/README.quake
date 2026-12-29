@@ -11,5 +11,7 @@ Changed from id's:
 - m_boss31.c: SP_monster_makron's declaration has its type.
 - g_items.c, g_misc.c, g_monster.c and g_weapon.c: functions a save may have to name
   aren't static.
+- pmove.c, g_items.c, p_client.c and p_view.c ask q2quake.c whether the player is Quake's, for
+  their friction, speed, falls, names and first weapons.  g_local.h's client has three fields for it.
 
 After changing the code here, run names.py, which writes q2names.c.

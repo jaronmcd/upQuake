@@ -14,11 +14,11 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `mapinfo q2:q2dm1` | Show a map's format and whether upQuake can play it. `q2:` and `q3:` look in an installed Quake II or Quake III Arena. Also list what an arena holds and what is left out. |
 | `map q2:q2dm1` | Play a Quake II map (`glquake` only), with Quake II's movement, weapons and status bar unless `gameplay` says otherwise. Campaign levels play with [Quake II's own game](#quake-iis-campaign), enemies and all. |
 | `campaign` / `campaign 2` | Start Quake II's campaign with its opening film (`glquake` only), at the current skill or one from 0 to 3. |
-| `map q3:q3dm17` | Play a [Quake III arena](#quake-iiis-arenas) (`glquake` only), with Quake's movement, weapons and status bar. |
+| `map q3:q3dm17` | Play a [Quake III arena](#quake-iiis-arenas) (`glquake` only), with Quake III's movement, weapons and status bar unless `gameplay` says otherwise. |
 | `map q2:base1` | Start the campaign without the film. |
 | `film ntro` | Show one of Quake II's films. `film` alone passes over the one that's on, as any key does. |
-| `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere and `quake2` plays Quake II everywhere. See [Quake II's gameplay](#quake-iis-gameplay). |
-| `gameplay_info` | Say which gameplay the current map is using and, for Quake II's, what you carry. |
+| `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere, `quake2` plays Quake II everywhere and `quake3` plays Quake III in every arena. See [Quake II's gameplay](#quake-iis-gameplay) and [Quake III's](#quake-iiis-gameplay). On someone else's server, theirs counts. |
+| `gameplay_info` | Say which gameplay the current map is using and, for Quake II's and Quake III's, what you carry. |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `launcher` | Restart into the launcher to choose another installation, game or map. |
 | `path` | List the folders and archives in use, and where settings and saves are written. |
@@ -393,6 +393,63 @@ Not there yet:
   or Quake's player in team games, where its colors tell the teams apart.
 - Quake II's gameplay in the software renderer, or in Quake's mission packs.
 
+## Quake III's gameplay
+
+In Quake III's arenas you get Quake III's own movement, weapons, armor,
+pickups, sounds and status bar, taken from id's released source and your
+installed copy of the game. Set **Gameplay** to Quake III in Multiplayer > Bot
+Match, or type `gameplay quake3`, to play Quake's and Quake II's deathmatch maps
+that way too: `gameplay quake3`, then `botmatch 4 dm4`.
+
+| Key | Weapon |
+| --- | --- |
+| 1 | Gauntlet |
+| 2, 3 | Machinegun, shotgun |
+| 4, 5 | Grenade launcher, rocket launcher |
+| 6, 7 | Lightning gun, railgun |
+| 8 | Plasma gun |
+| 9 | BFG10K |
+| Enter | Use the medkit or personal teleporter you carry (`impulse 24`) |
+
+Enter and 9 work only if they aren't bound to something else. Quake binds Enter
+to jump: `bind f "impulse 24"` puts it on a free key.
+
+What you find on the other games' maps becomes:
+
+| Quake | Quake II | Quake III |
+| --- | --- | --- |
+| Double-barrelled shotgun | Shotgun, super shotgun | Shotgun |
+| | Machinegun | Machinegun |
+| Nailgun | Hyperblaster | Plasma gun |
+| Super nailgun | Railgun | Railgun |
+| Grenade and rocket launchers | The same | The same |
+| Thunderbolt | Chaingun | Lightning gun |
+| | BFG10K | BFG10K |
+| Green, yellow and red armor | Jacket, combat and body armor, power screen and shield | Combat or body armor, for less if it was worth less |
+| Megahealth | Mega health | Mega health |
+| | Adrenaline | Medkit |
+| Quad damage | Quad damage | Quad damage |
+| Biosuit | Invulnerability, environment suit | Battle suit |
+| Ring of Shadows | | Invisibility |
+
+Ammo and health follow the same pairs. In single player, `give a` hands out
+every weapon, `give 1` to `give 9` one of them, and `give p` the powerups and a
+medkit. Saved games keep all of this, and load with Quake III's gameplay whatever
+`gameplay` says. Older versions of upQuake refuse them.
+
+A dedicated `glquake` server, or one started with `-listen`, chooses the gameplay
+for everyone and says which when you join and at each new map. If you don't
+have that game's files, it tells you so and you leave.
+
+Not there yet:
+
+- Campaigns. Quake III's weapons haven't been tried on either game's monsters, so
+  Quake's levels play as Quake there and Quake II's as Quake II. The console says so.
+- Bots that play as you do. They keep Quake's movement, weapons and looks.
+- A choice of player. Others see Sarge, or Quake's player in team games.
+- Quake III's models cast no shadows and throw out no empty shells.
+- Quake III's gameplay in the software renderer, or in Quake's mission packs.
+
 ## Quake II's campaign
 
 In `glquake`, choose **Single Player > Quake II** and a skill, or type
@@ -418,8 +475,12 @@ in this unit too, and loads in other versions of upQuake that know everything
 it names. If something in it is unknown or damaged, upQuake says what and the
 game you're playing goes on.
 
-With `gameplay quake`, more than one player, or `q2game` missing from beside
-`glquake`, these levels play as they did before, without enemies.
+With `gameplay quake`, you play these levels as Quake's player, with Quake's
+movement, weapons, sounds and status bar. Quake II's pickups become Quake's,
+[matched as in its arenas](#pickups-in-quake-ii-maps) but for the shotgun, which
+is Quake's own, and its keys and objectives show over the status bar. A save goes on with the player it was made
+with. With more than one player, or `q2game` missing from beside `glquake`, the
+levels play without enemies.
 
 Not there yet:
 
@@ -538,14 +599,16 @@ launcher, or start it with `-rules quake3`. If only `baseq3` is in the folder
 ## Quake III's arenas
 
 With Quake and Quake III Arena installed, `glquake` plays Quake III's maps with
-Quake's movement, weapons, status bar and bots: `map q3:q3dm17`, or
-`botmatch 4 q3:q3dm17` for a match. Multiplayer > Bot Match lists them after
+[Quake III's movement, weapons and status bar](#quake-iiis-gameplay) and Quake's
+bots: `map q3:q3dm17`, or `botmatch 4 q3:q3dm17` for a match. Multiplayer > Bot Match lists them after
 Quake's maps. When a match ends, the next arena by name follows. If Quake III
 isn't found, name its folder with `-quake3dir`.
 
-Jump pads throw you where they do in Quake III, though you fall as in Quake.
+Jump pads throw you where they do in Quake III. With `gameplay quake` you fall as in Quake.
 Until you land you can steer as Quake III lets you. Bots use the pads too, and
 take a few seconds to find their way round a new arena.
+
+With `gameplay quake`, and for bots always, Quake's own weapons and items stand in:
 
 | Quake III | Quake |
 | --- | --- |
@@ -564,8 +627,8 @@ take a few seconds to find their way round a new arena.
 | Battle suit | Biosuit |
 | Invisibility | Ring of Shadows |
 
-Armor shards, small health, flags and the other powerups are left out, with the
-maps' own sounds and music. With `gameplay quake2` you play the arenas with
+Armor shards, small health, held items and the other powerups are there only with
+Quake III's gameplay. Flags are left out, with the maps' own sounds and music. With `gameplay quake2` you play the arenas with
 Quake II's movement and weapons instead, and these pickups become Quake II's as
 they do [on Quake's maps](#quake-iis-gameplay-on-quake-maps). Fog, mirrors, portals' views and lamps' flares
 aren't drawn. `mapinfo` lists what a map loses.

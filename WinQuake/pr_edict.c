@@ -138,6 +138,7 @@ void ED_ClearEdict (edict_t *e)
 	e->thrown = false;
 	SV_NewEdictGeneration (e);
 	SV_Q2EdictCleared (e);
+	SV_Q3EdictCleared (e);
 }
 
 /*
@@ -924,7 +925,12 @@ if (!strcmp(com_token, "light"))
 // keynames with a leading underscore are used for utility comments,
 // and are immediately discarded by quake
 		if (!strcmp (keyname, "_q2"))
-			SV_Q2EdictKey (ent, com_token);
+			{
+				SV_Q2EdictKey (ent, com_token);
+				SV_Q3EdictKey (ent, com_token, false);
+			}
+			else if (!strcmp (keyname, "_q3"))
+				SV_Q3EdictKey (ent, com_token, true);
 		else if (!strcmp (keyname, "_floats"))
 			ent->floats = true;
 		if (keyname[0] == '_')
@@ -1030,9 +1036,9 @@ void ED_LoadFromFile (char *data)
 			continue;
 		}
 
-		if (!strcmp (PR_GetString (ent->v.classname), "q2_pickup"))
+		if (!strcmp (PR_GetString (ent->v.classname), "q2_pickup") || !strcmp (PR_GetString (ent->v.classname), "q3_pickup"))
 		{	// QuakeC has nothing like it
-			if (!SV_Q2SpawnPickup (ent))
+			if (!SV_Q2SpawnPickup (ent) && !SV_Q3SpawnPickup (ent))
 				ED_Free (ent);
 			continue;
 		}
@@ -1052,6 +1058,7 @@ void ED_LoadFromFile (char *data)
 		SV_SignonRoom (512);	// what it writes to the signon goes in one part
 		PR_ExecuteProgram (func - pr_functions);
 		SV_Q2DressPickup (ent);
+		SV_Q3DressPickup (ent);
 	}	
 
 	Con_DPrintf ("%i entities inhibited\n", inhibit);

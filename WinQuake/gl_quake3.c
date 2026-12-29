@@ -31,7 +31,9 @@ rest after the things in it.
 #include <stddef.h>
 #include <stdint.h>
 #include "quakedef.h"
+#include "gameplay.h"
 #include "q3_image.h"
+#include "gl_q3model.h"
 
 static PFNGLGENBUFFERSPROC		qglGenBuffers;
 static PFNGLDELETEBUFFERSPROC	qglDeleteBuffers;
@@ -71,11 +73,17 @@ typedef struct
 	int			paint;			// the stage a passing light shows up: -1 for none
 } drawshader_t;
 
+// pictures already read: a map's go with it, and those of what's in any map stay
+typedef struct
+{
+	picture_t	*list;
+	int			num, max;
+	void		*(*load) (void *context, const char *name, int *length);
+} pictures_t;
+
 static model_t		*world;			// whose surfaces these are
 static q3scene_t	*scene;
 static drawshader_t	*shaders;
-static picture_t	*pictures;
-static int			numpictures, maxpictures;
 static GLuint		*lightpages, whitetexture, buffers[2];
 static int			*seen;			// the frame each surface was last in sight
 static int			frame;
@@ -111,6 +119,14 @@ static void *LoadFile (void *context, const char *name, int *length)
 	(void)context;
 	return MapSource_Load (name, length);
 }
+
+static void *LoadOwn (void *context, const char *name, int *length)
+{
+	(void)context;
+	return Quake3_LoadFile (name, length);
+}
+
+static pictures_t	mapspics = {NULL, 0, 0, LoadFile}, ownpics = {NULL, 0, 0, LoadOwn};
 
 static GLuint Upload (const byte *rgba, int width, int height, int clamp, int nomipmaps)
 {
@@ -148,25 +164,25 @@ static GLuint Upload (const byte *rgba, int width, int height, int clamp, int no
 }
 
 // 0 for one that can't be had
-static GLuint FindPicture (const char *name, int clamp, int nomipmaps)
+static GLuint FindPicture (pictures_t *from, const char *name, int clamp, int nomipmaps)
 {
-	q3files_t	files = {LoadFile, NULL, NULL};
+	q3files_t	files = {from->load, NULL, NULL};
 	picture_t	*p;
 	void		*file;
 	byte		*rgba;
 	int			i, length, width, height;
 
-	for (i=0, p=pictures ; i<numpictures ; i++, p++)
+	for (i=0, p=from->list ; i<from->num ; i++, p++)
 		if (!Q_strcasecmp (p->name, (char *)name) && p->clamp == clamp && p->nomipmaps == nomipmaps)
 			return p->texture;
-	if (numpictures == maxpictures)
+	if (from->num == from->max)
 	{
-		maxpictures = maxpictures * 2 + 64;
-		pictures = realloc (pictures, maxpictures * sizeof(*pictures));
-		if (!pictures)
+		from->max = from->max * 2 + 64;
+		from->list = realloc (from->list, from->max * sizeof(*from->list));
+		if (!from->list)
 			Sys_Error ("Quake III pictures: out of memory");
 	}
-	p = &pictures[numpictures++];
+	p = &from->list[from->num++];
 	snprintf (p->name, sizeof(p->name), "%s", name);
 	p->clamp = clamp;
 	p->nomipmaps = nomipmaps;
@@ -194,18 +210,16 @@ static void FreeAll (void)
 {
 	int		i;
 
-	for (i=0 ; i<numpictures ; i++)
-		if (pictures[i].texture)
-			glDeleteTextures (1, &pictures[i].texture);
-	numpictures = 0;
+	for (i=0 ; i<mapspics.num ; i++)
+		if (mapspics.list[i].texture)
+			glDeleteTextures (1, &mapspics.list[i].texture);
+	mapspics.num = 0;
 	if (scene && lightpages)
 		glDeleteTextures (scene->numlightmaps, lightpages);
-	if (whitetexture)
-		glDeleteTextures (1, &whitetexture);
 	if (buffers[0])
 		qglDeleteBuffers (2, buffers);
 	currenttexture = -1;
-	whitetexture = buffers[0] = buffers[1] = 0;
+	buffers[0] = buffers[1] = 0;
 	free (lightpages);
 	free (shaders);
 	free (seen);
@@ -306,7 +320,7 @@ static void MakeLightProgram (void)
 	light_color = qglGetUniformLocation (light_program, "color");
 }
 
-static void PrepareShader (const q3shader_t *s, drawshader_t *d)
+static void PrepareShader (const q3shader_t *s, drawshader_t *d, pictures_t *from)
 {
 	static const char	*sides[6] = {"_rt", "_lf", "_bk", "_ft", "_up", "_dn"};
 	const q3stage_t	*g;
@@ -318,9 +332,10 @@ static void PrepareShader (const q3shader_t *s, drawshader_t *d)
 	for (i=0, g=s->stages ; i<s->numstages ; i++, g++)
 	{
 		for (j=0 ; j<g->numframes ; j++)
-			d->stages[i].frames[j] = FindPicture (g->frames[j], g->clamp, s->nomipmaps);
+			d->stages[i].frames[j] = FindPicture (from, g->frames[j], g->clamp, s->nomipmaps);
 		d->stages[i].lit = g->tcgen == Q3TC_ENVIRONMENT || g->tcgen == Q3TC_VECTOR || g->alphagen == Q3A_SPECULAR
 			|| g->rgbgen == Q3RGB_ONE_MINUS_VERTEX || g->alphagen == Q3A_ONE_MINUS_VERTEX
+			|| g->rgbgen >= Q3RGB_LIGHTING || g->alphagen >= Q3A_ENTITY
 			|| (g->alphagen == Q3A_VERTEX) != (g->rgbgen == Q3RGB_VERTEX);
 		for (j=0 ; j<g->numtcmods ; j++)
 			d->stages[i].moves |= g->tcmods[j].type == Q3TM_TURB;
@@ -330,7 +345,7 @@ static void PrepareShader (const q3shader_t *s, drawshader_t *d)
 	}
 	if (s->farbox[0])
 		for (i=0 ; i<6 ; i++)
-			d->farbox[i] = FindPicture (va ("%s%s", s->farbox, sides[i]), true, true);
+			d->farbox[i] = FindPicture (from, va ("%s%s", s->farbox, sides[i]), true, true);
 }
 
 void R_Quake3NewMap (void)
@@ -363,7 +378,8 @@ void R_Quake3NewMap (void)
 	if (!shaders || !lightpages || !seen || !drawn || !counts || !offsets || !indexes || !page)
 		Sys_Error ("R_Quake3NewMap: out of memory");
 	frame = 0;
-	whitetexture = Upload (white, 1, 1, false, true);
+	if (!whitetexture)
+		whitetexture = Upload (white, 1, 1, false, true);
 	for (i=0 ; i<scene->numlightmaps ; i++)
 	{
 		for (j=0 ; j<Q3_LIGHTMAP*Q3_LIGHTMAP ; j++)
@@ -376,7 +392,7 @@ void R_Quake3NewMap (void)
 	free (page);
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
 		if (s->numindexes && !shaders[s->shader].ready)
-			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader]);
+			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
 
 	// each surface's corners by their place in the whole
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
@@ -408,6 +424,9 @@ static float Unit (float f)
 	return f < 0 ? 0 : f > 1 ? 1 : f;
 }
 
+static float		shadertime;		// which what's drawn goes by: a model's starts when it did
+static const byte	*entitycolor;	// a model's, NULL for a map's surfaces
+
 static GLuint StagePicture (const q3stage_t *g, const drawstage_t *d, int lightmap)
 {
 	int		i;
@@ -416,7 +435,7 @@ static GLuint StagePicture (const q3stage_t *g, const drawstage_t *d, int lightm
 		return lightmap >= 0 ? lightpages[lightmap] : whitetexture;
 	if (g->map == Q3MAP_WHITE)
 		return whitetexture;
-	i = g->numframes > 1 ? (int)fmod (cl.time * g->fps, g->numframes) : 0;
+	i = g->numframes > 1 ? (int)fmod (shadertime * g->fps, g->numframes) : 0;
 	return d->frames[i > 0 ? i : 0];
 }
 
@@ -445,11 +464,11 @@ static void StageState (const q3shader_t *s, const q3stage_t *g, GLint depthfunc
 	glDepthFunc (g->depthequal ? GL_EQUAL : depthfunc);
 	for (i=0 ; i<3 ; i++)
 		if (g->rgbgen == Q3RGB_WAVE)
-			rgb[i] = Unit (Q3Shader_Wave (&g->rgbwave, cl.time));
+			rgb[i] = Unit (Q3Shader_Wave (&g->rgbwave, shadertime));
 		else if (g->rgbgen == Q3RGB_CONST)
 			rgb[i] = Unit (g->color[i]);
 	if (g->alphagen == Q3A_WAVE)
-		alpha = Unit (Q3Shader_Wave (&g->alphawave, cl.time));
+		alpha = Unit (Q3Shader_Wave (&g->alphawave, shadertime));
 	else if (g->alphagen == Q3A_CONST)
 		alpha = Unit (g->alpha);
 	glColor4f (rgb[0], rgb[1], rgb[2], alpha);
@@ -461,9 +480,9 @@ static void StageMatrix (const q3stage_t *g)
 	float	o[2] = {0, 0}, s[2] = {1, 0}, t[2] = {0, 1}, m[16] = {0};
 	vec3_t	none = {0, 0, 0};
 
-	Q3Shader_Move (g, cl.time, none, o);
-	Q3Shader_Move (g, cl.time, none, s);
-	Q3Shader_Move (g, cl.time, none, t);
+	Q3Shader_Move (g, shadertime, none, o);
+	Q3Shader_Move (g, shadertime, none, s);
+	Q3Shader_Move (g, shadertime, none, t);
 	m[0] = s[0] - o[0];
 	m[1] = s[1] - o[1];
 	m[4] = t[0] - o[0];
@@ -495,16 +514,16 @@ static void Bend (const q3deforms_t *d, q3vert_t *v, int num)
 				q3wave_t	w = d->wave;
 
 				w.phase += (v->xyz[0] + v->xyz[1] + v->xyz[2]) * d->spread;
-				f = Q3Shader_Wave (&w, cl.time);
+				f = Q3Shader_Wave (&w, shadertime);
 				VectorMA (v->xyz, f, v->normal, v->xyz);
 			}
 			break;
 		case Q3D_BULGE:
-			f = sinf ((float)M_PI * 0.25f * v->st[0] * d->bulge[0] + cl.time * d->bulge[2]) * d->bulge[1];
+			f = sinf ((float)M_PI * 0.25f * v->st[0] * d->bulge[0] + shadertime * d->bulge[2]) * d->bulge[1];
 			VectorMA (v->xyz, f, v->normal, v->xyz);
 			break;
 		case Q3D_MOVE:
-			f = Q3Shader_Wave (&d->wave, cl.time);
+			f = Q3Shader_Wave (&d->wave, shadertime);
 			VectorMA (v->xyz, f, (float *)d->move, v->xyz);
 			break;
 		default:
@@ -630,11 +649,16 @@ static void LiveStage (const q3stage_t *g, int num, const vec3_t eye)
 			memcpy (out->st, g->tcgen == Q3TC_LIGHTMAP ? v->light : v->st, sizeof(out->st));
 			break;
 		}
-		Q3Shader_Move (g, cl.time, v->xyz, out->st);
+		Q3Shader_Move (g, shadertime, v->xyz, out->st);
 		for (k=0 ; k<3 ; k++)
-			out->color[k] = g->rgbgen == Q3RGB_VERTEX ? v->color[k] : g->rgbgen == Q3RGB_ONE_MINUS_VERTEX ? 255 - v->color[k]
+			out->color[k] = g->rgbgen == Q3RGB_VERTEX || g->rgbgen == Q3RGB_LIGHTING ? v->color[k]
+				: g->rgbgen == Q3RGB_ONE_MINUS_VERTEX ? 255 - v->color[k]
+				: g->rgbgen == Q3RGB_ENTITY ? (entitycolor ? entitycolor : v->color)[k]
+				: g->rgbgen == Q3RGB_ONE_MINUS_ENTITY ? 255 - (entitycolor ? entitycolor : v->color)[k]
 				: (byte)(color[k] * 255);
 		out->color[3] = g->alphagen == Q3A_VERTEX ? v->color[3] : g->alphagen == Q3A_ONE_MINUS_VERTEX ? 255 - v->color[3]
+			: g->alphagen == Q3A_ENTITY ? (entitycolor ? entitycolor : v->color)[3]
+			: g->alphagen == Q3A_ONE_MINUS_ENTITY ? 255 - (entitycolor ? entitycolor : v->color)[3]
 			: g->alphagen == Q3A_SPECULAR ? (byte)(Specular (v, eye) * 255) : (byte)(color[3] * 255);
 	}
 }
@@ -673,6 +697,39 @@ static void PointAt (const void *verts, int tcgen, qboolean colors)
 	glTexCoordPointer (2, GL_FLOAT, sizeof(q3vert_t), (const void *)(at + (tcgen == Q3TC_LIGHTMAP ? offsetof(q3vert_t, light) : offsetof(q3vert_t, st))));
 	if (colors)
 		glColorPointer (4, GL_UNSIGNED_BYTE, sizeof(q3vert_t), (const void *)(at + offsetof(q3vert_t, color)));
+}
+
+// What every stage is drawn with, and the depth test to draw it by
+static GLint BeginStages (void)
+{
+	GLint	depthfunc;
+
+	GLSL_Disable ();
+	GL_DisableMultitexture ();
+	currenttexture = -1;
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT | GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT);
+	glPushClientAttrib (GL_CLIENT_VERTEX_ARRAY_BIT);
+	glGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
+	glEnable (GL_TEXTURE_2D);
+	glShadeModel (GL_SMOOTH);
+	glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	glEnableClientState (GL_VERTEX_ARRAY);
+	glEnableClientState (GL_TEXTURE_COORD_ARRAY);
+	glDisableClientState (GL_COLOR_ARRAY);
+	glDisableClientState (GL_NORMAL_ARRAY);
+	glMatrixMode (GL_TEXTURE);
+	glPushMatrix ();
+	glLoadIdentity ();
+	return depthfunc;
+}
+
+static void EndStages (void)
+{
+	glPopMatrix ();
+	glMatrixMode (GL_MODELVIEW);
+	glPopClientAttrib ();
+	glPopAttrib ();
+	currenttexture = -1;
 }
 
 // Surfaces of one shader and one page of light
@@ -888,6 +945,8 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 
 	if (!numdrawn)
 		return;
+	shadertime = cl.time;
+	entitycolor = NULL;
 	qsort (drawn, numdrawn, sizeof(*drawn), InOrder);
 	VectorCopy (r_refdef.vieworg, view.origin);
 	VectorCopy (vpn, view.forward);
@@ -905,22 +964,7 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 #undef OWN
 	}
 
-	GLSL_Disable ();
-	GL_DisableMultitexture ();
-	currenttexture = -1;
-	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT | GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT);
-	glPushClientAttrib (GL_CLIENT_VERTEX_ARRAY_BIT);
-	glGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
-	glEnable (GL_TEXTURE_2D);
-	glShadeModel (GL_SMOOTH);
-	glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-	glEnableClientState (GL_VERTEX_ARRAY);
-	glEnableClientState (GL_TEXTURE_COORD_ARRAY);
-	glDisableClientState (GL_COLOR_ARRAY);
-	glDisableClientState (GL_NORMAL_ARRAY);
-	glMatrixMode (GL_TEXTURE);
-	glPushMatrix ();
-	glLoadIdentity ();
+	depthfunc = BeginStages ();
 	for (i=0 ; i<numdrawn ; i=j)
 	{
 		for (j=i+1 ; j<numdrawn && scene->surfaces[drawn[j]].shader == scene->surfaces[drawn[i]].shader
@@ -930,11 +974,189 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 	}
 	if (lights)
 		DrawLights (e, depthfunc);
-	glPopMatrix ();
-	glMatrixMode (GL_MODELVIEW);
-	glPopClientAttrib ();
-	glPopAttrib ();
-	currenttexture = -1;
+	EndStages ();
+}
+
+/*
+==============================================================================
+
+WHAT'S IN ANY MAP
+
+Models and pictures for a player of Quake III's game, from its own files
+whatever the map is of: gl_q3model.c and cl_quake3.c.
+
+==============================================================================
+*/
+
+struct q3skin_s
+{
+	q3shader_t		shader;
+	drawshader_t	draw;
+	qboolean		flat;
+	char			name[Q3_NAME];
+	struct q3skin_s	*next;
+};
+
+static char	*scripts;
+static int	scriptslength;
+
+static void FoundScript (const char *name, void *to)
+{
+	int		length;
+	char	*text = Quake3_LoadFile (name, &length), *more;
+
+	(void)to;
+	more = text ? realloc (scripts, scriptslength + length + 2) : NULL;
+	if (more)
+	{
+		scripts = more;
+		memcpy (scripts + scriptslength, text, length);
+		scriptslength += length;
+		scripts[scriptslength++] = '\n';
+		scripts[scriptslength] = 0;
+	}
+	free (text);
+}
+
+static const char *Scripts (void)
+{
+	if (!scripts)
+	{
+		Quake3_ListFiles ("scripts/", ".shader", FoundScript, NULL);
+		if (!scripts)
+			scripts = calloc (1, 1);
+		if (!scripts)
+			Sys_Error ("R_Quake3Skin: out of memory");
+	}
+	return scripts;
+}
+
+qboolean R_Quake3HasShader (const char *name)
+{
+	q3shader_t	s;
+
+	return Q3Shader_Find (Scripts (), name, &s);
+}
+
+// flat: it's drawn on the screen, where a picture with no script is seen through
+q3skin_t *R_Quake3Skin (const char *name, qboolean flat)
+{
+	static q3skin_t	*skins;
+	q3skin_t	*s;
+	char		plain[Q3_NAME];
+	int			i;
+
+	for (s=skins ; s ; s=s->next)
+		if (s->flat == flat && !strcmp (s->name, name))
+			return s;
+	if (!whitetexture)
+	{
+		byte	white[4] = {255, 255, 255, 255};
+
+		whitetexture = Upload (white, 1, 1, false, true);
+	}
+	Scripts ();
+	s = calloc (1, sizeof(*s));
+	if (!s)
+		Sys_Error ("R_Quake3Skin: out of memory");
+	snprintf (s->name, sizeof(s->name), "%s", name);
+	s->flat = flat;
+	snprintf (plain, sizeof(plain), "%s", name);
+	i = strlen (plain);
+	if (i > 4 && plain[i-4] == '.')
+		plain[i-4] = 0;
+	if (!Q3Shader_Find (scripts, plain, &s->shader))
+	{
+		Q3Shader_Plain (plain, false, &s->shader);
+		if (flat)
+		{
+			s->shader.nomipmaps = true;
+			s->shader.stages[0].clamp = true;
+			s->shader.stages[0].blends = true;
+			s->shader.stages[0].src = Q3B_SRC_ALPHA;
+			s->shader.stages[0].dst = Q3B_ONE_MINUS_SRC_ALPHA;
+			s->shader.stages[0].rgbgen = Q3RGB_VERTEX;
+			s->shader.stages[0].alphagen = Q3A_VERTEX;
+		}
+	}
+	PrepareShader (&s->shader, &s->draw, &ownpics);
+	s->next = skins;
+	skins = s;
+	return s;
+}
+
+qboolean R_Quake3SkinCovers (const q3skin_t *skin)
+{
+	return skin->shader.sort <= Q3SORT_DECAL;
+}
+
+/*
+A mesh as it is now, its corners' light in their colors.  look says where from
+in the mesh's own space; entity is what its shader's rgbGen entity asks for;
+began when its shader's time starts.
+*/
+void R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, const unsigned *indexes, int numindexes,
+	const q3look_t *look, const byte *entity, double began)
+{
+	const q3shader_t	*s = &skin->shader;
+	const q3stage_t		*g;
+	GLint		depthfunc;
+	GLuint		texture;
+	int			i, vertroom, bentroom;
+	qboolean	turned = skin->flat;
+
+	if (num <= 0 || numindexes <= 0 || s->nodraw)
+		return;
+	depthfunc = BeginStages ();
+	shadertime = cl.time - began;
+	entitycolor = entity;
+	vertroom = bentroom = maxlive;
+	live = Room (live, &vertroom, num, sizeof(*live));
+	bent = Room (bent, &bentroom, num, sizeof(*bent));
+	maxlive = vertroom;
+	liveindexes = Room (liveindexes, &maxliveindexes, numindexes, sizeof(*liveindexes));
+	memcpy (bent, verts, num * sizeof(*bent));
+	memcpy (liveindexes, indexes, numindexes * sizeof(*liveindexes));
+	for (i=0 ; i<s->numdeforms ; i++)
+		if (s->deforms[i].type == Q3D_AUTOSPRITE || s->deforms[i].type == Q3D_AUTOSPRITE2)
+		{
+			turned = true;
+			Face (bent, num, liveindexes, numindexes, look->forward, look->right, look->up, s->deforms[i].type == Q3D_AUTOSPRITE2);
+		}
+		else
+			Bend (&s->deforms[i], bent, num);
+	if (turned || s->cull == Q3CULL_NONE)
+		glDisable (GL_CULL_FACE);
+	else
+	{
+		glEnable (GL_CULL_FACE);
+		glCullFace (s->cull == Q3CULL_FRONT ? GL_FRONT : GL_BACK);
+	}
+	if (s->offset)
+	{
+		glEnable (GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
+	}
+	for (i=0, g=s->stages ; i<s->numstages ; i++, g++)
+	{
+		texture = StagePicture (g, &skin->draw.stages[i], -1);
+		if (!texture)
+			continue;
+		GL_Bind (texture);
+		StageState (s, g, depthfunc);
+		if (skin->flat)
+			glDisable (GL_ALPHA_TEST);
+		LiveStage (g, num, look->origin);
+		glVertexPointer (3, GL_FLOAT, sizeof(*live), live->xyz);
+		glTexCoordPointer (2, GL_FLOAT, sizeof(*live), live->st);
+		glColorPointer (4, GL_UNSIGNED_BYTE, sizeof(*live), live->color);
+		glEnableClientState (GL_COLOR_ARRAY);
+		glDrawElements (GL_TRIANGLES, numindexes, GL_UNSIGNED_INT, liveindexes);
+	}
+	if (s->offset)
+		glDisable (GL_POLYGON_OFFSET_FILL);
+	entitycolor = NULL;
+	EndStages ();
 }
 
 /*

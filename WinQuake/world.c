@@ -374,7 +374,7 @@ void SV_TouchLinks ( edict_t *ent, areanode_t *node )
 		|| ent->v.absmax[1] < touch->v.absmin[1]
 		|| ent->v.absmax[2] < touch->v.absmin[2] )
 			continue;
-		if (SV_Q2Touch (touch, ent))
+		if (SV_Q2Touch (touch, ent) || SV_Q3Touch (touch, ent))
 		{
 			next = StillNext (&node->trigger_edicts, l, next);
 			continue;

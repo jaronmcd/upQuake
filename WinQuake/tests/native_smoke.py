@@ -7,8 +7,9 @@
 # any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
 
 """Check in glquake that Quake II's campaign plays with its own game: a fight,
-a level change and back, saves, death and a restart. With --maps, that every
-level of it plays, saves and loads. Needs both games' installations."""
+a level change and back, saves, death and a restart, and with Quake's player in
+it. With --maps, that every level of it plays, saves and loads. Needs both
+games' installations."""
 
 import argparse
 import concurrent.futures
@@ -42,6 +43,16 @@ def fight ():
 		+ wait (100) + "echo NEXT\ngameplay_info\nsave next\nsv_setpos 840 2292 -40\n" + wait (15)
 		+ wait (100) + "echo BACK\ngameplay_info\nsave back\n" + wait (400) + "kill\n" + wait (60)
 		+ "echo DEAD\ngameplay_info\nsave dead\nrestart\n" + wait (100) + "echo AGAIN\ngameplay_info\n")
+
+
+def quakes ():
+	"""Quake's player in it: a fight, a level on, Quake II's player back with only the key, and the save"""
+	return ("skill 1\ngameplay quake\nmap q2:base1\n" + wait (100) + "echo QBEGUN\ngameplay_info\ngive Machinegun\ngive Bullets\ngive Railgun\n"
+		+ "give Combat Armor\ngive Blue Key\nsv_setpos -2140 1536 -8\n" + wait (30) + "impulse 4\nsv_setpos -904 780 -24 0 90\n" + wait (60)
+		+ "save qlast\n+attack\n" + wait (120) + "save qfight\n" + wait (60) + "-attack\nsv_setpos -1776 1540 0\n" + wait (115)
+		+ "echo QNEXT\ngameplay_info\nsave qnext\ngameplay authentic\nrestart\n" + wait (60) + "echo QAGAIN\ngameplay_info\n"
+		+ "sv_setpos 840 2292 -40\n" + wait (115) + "echo QBACK\ngameplay_info\nsave qback\nload qfight\n" + wait (60)
+		+ "echo QLOADED\ngameplay_info\nsave qkept\n")
 
 
 BROKEN = {
@@ -383,10 +394,37 @@ def check_campaign (output, saves):
 	return None
 
 
+def check_quakes (output, saves):
+	blocks = said (output, "QBEGUN", "QNEXT", "QAGAIN", "QBACK", "QLOADED")
+	if not blocks or "FINISHED" not in output:
+		return "the commands didn't all run"
+	for block, quake, level in zip (blocks, (True, True, True, False, True), ("base1", "base2", "base2", "base1", "base1")):
+		if f"Quake II's own game{' with Quake\'s player' if quake else ''}, in q2:{level}" not in block:
+			return f"the wrong player was in {level}: {block[:200]}"
+	for name, quake in (("qlast", True), ("qfight", True), ("qnext", True), ("qback", False), ("qkept", True)):
+		if name not in saves:
+			return f"{name} wasn't saved"
+		if ("\ngameplay quake\n" in saves[name]) != quake:
+			return f"{name} doesn't say who its player is"
+		carried = dict ((item, int (n)) for n, item in re.findall (r'(?m)^pers.inventory (\d+) "(.*)"$', saves[name].partition ("\nentry ")[0]))
+		if carried.get ("Blue Key") != 1:
+			return f"the key was lost: {name}"
+		if quake and (not 0 < carried.get ("Combat Armor", 0) <= 150 or carried.get ("Machinegun") != 1 or carried.get ("Rockets") != 5
+				or carried.get ("Cells") != 15 or carried.get ("HyperBlaster") != 1 or "Railgun" in carried or "Grenades" in carried):
+			return f"Quake's player doesn't have what it was given: {name} {carried}"
+		if not quake and sorted (carried) != ["Blaster", "Blue Key"]:
+			return f"Quake II's player came with Quake's things: {carried}"
+	if saves["qfight"].count ("Quake_SpikeTouch") < 1:
+		return "no nail was in the air"
+	if not re.search (r"^killed_monsters [1-9]", saves["qnext"].partition ("\nleft ")[2], re.M):
+		return "the nails did the soldier no harm"
+	return None
+
+
 def check_tour (maps):
 	def check (output, saves):
 		for name in maps:
-			if f"Quake II's own game, in q2:{name}\n" not in output.partition (f"TOUR {name} ")[2][:200]:
+			if f", in q2:{name}\n" not in output.partition (f"TOUR {name} ")[2][:200]:
 				return f"{name} didn't play"
 			if name not in saves:
 				return f"{name} wasn't saved"
@@ -401,21 +439,24 @@ def main ():
 	parser.add_argument ("--build-dir", type=Path, default=smoke.HERE / "build")
 	parser.add_argument ("--maps", action="store_true", help="play a little of every level too")
 	parser.add_argument ("--walk", action="store_true", help="go through every way out of every level too")
+	parser.add_argument ("--quake-player", action="store_true", help="with Quake's player in those levels")
 	parser.add_argument ("--timeout", type=float, default=90)
 	args = parser.parse_args ()
 	packs = smoke.content (args.data.resolve ())
 	if not packs:
 		parser.error ("no id1/pak0.pak there")
 	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
-	games = [("the campaign's first levels, and saves", fight (), check_campaign, loads ())]
+	games = [("the campaign's first levels, and saves", fight (), check_campaign, loads ()),
+		("Quake's player in them", quakes (), check_quakes, None)]
+	first = "gameplay quake\n" if args.quake_player else ""
 	if args.maps:
-		games += [(f"levels, part {i + 1}", tour (MAPS[i::SESSIONS]), check_tour (MAPS[i::SESSIONS]), None) for i in range (SESSIONS)]
+		games += [(f"levels, part {i + 1}", first + tour (MAPS[i::SESSIONS]), check_tour (MAPS[i::SESSIONS]), None) for i in range (SESSIONS)]
 	if args.walk:
 		entities = levels (args.quake2.resolve ())
 		maps = {name: ways (entities[name]) for name in entities}
 		for units in WALKS:
 			text, steps = walk (maps, units)
-			games.append ((f"the ways out from {units[0][0]}", text, check_walk (maps, entities, steps), None))
+			games.append ((f"the ways out from {units[0][0]}", first + text, check_walk (maps, entities, steps), None))
 	with concurrent.futures.ThreadPoolExecutor (SESSIONS + 1) as pool:
 		played = list (pool.map (lambda game: run (exe, args, packs["id1"], game[1], game[3]), games))
 	failed = False

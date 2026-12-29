@@ -169,7 +169,7 @@ void CL_Q2DrawHud (void)
 		CL_Q2Number (x + 246, y, cl.stats[STAT_Q2SECONDS], 2, false);
 		CL_Q2Picture (x + 296, y, timers[kind]);
 	}
-	Sbar_DrawCarried (x + 160, y + 4);		// what the level's own game has them carry
+	Sbar_DrawCarried (x + 160, y + 4, cl.items);		// what the level's own game has them carry
 	if (cl.gametype == GAME_DEATHMATCH && cl.viewentity > 0 && cl.viewentity <= cl.maxclients)
 		CL_Q2Number (vid.width - 50, 2, cl.scores[cl.viewentity - 1].frags, 3, false);
 }

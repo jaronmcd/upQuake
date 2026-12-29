@@ -181,7 +181,7 @@ void CL_ParseTEnt (void)
 
 	type = MSG_ReadByte ();
 #ifdef GLQUAKE
-	if (CL_Q2TempEntity (type))
+	if (CL_Q2TempEntity (type) || CL_Q3TempEntity (type))
 		return;
 #endif
 	switch (type)

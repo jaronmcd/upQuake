@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gameplay.h"
+#include "gl_q3model.h"
 
 model_t	*loadmodel;
 char	loadname[32];	// for hunk tags
@@ -440,6 +441,10 @@ model_t *Mod_LoadModel (model_t *mod, qboolean crash)
 //
 // load the file
 //
+	if (IS_QUAKE3 (mod->name))
+	{
+		return R_Q3LoadModel (mod) ? mod : NULL;
+	}
 	if (!strncmp (mod->name, "maps/", 5))
 	{
 		MapSource_Split (mod->name + 5, &game);

@@ -45,7 +45,7 @@ level changes it asks for.  cl_q2native.c shows it all.
 #define	MAX_PORTALS		1024
 #define	MAX_VISITED		32				// levels in a unit
 
-qboolean		q2n_active;
+qboolean		q2n_active, q2n_quake;
 
 static const q2game_t	*game;
 static qboolean		started;			// the library has a game going
@@ -72,6 +72,7 @@ static char			*entry;
 static struct {char map[MAX_QPATH], *text;}	visited[MAX_VISITED];
 static int			numvisited;
 static char			*loading, *carrying;	// a save's level to begin in, and its game
+static qboolean		loadingquake;		// and whether its player's Quake's
 
 /*
 ==============================================================================
@@ -443,11 +444,34 @@ static void HostConfigString (int index, const char *text)
 	MSG_WriteString (&client->message, styles[style]);
 }
 
+/*
+One of Quake's own goes to the client the way Quake's server sends them.
+*/
+static void HostEffect (const q2geffect_t *e)
+{
+	int		i, k;
+
+	if (e->type < Q2G_QUAKE)
+	{
+		CL_Q2NEffect (e);
+		return;
+	}
+	if (sv.datagram.cursize > MAX_DATAGRAM - 64)
+		return;
+	MSG_WriteByte (&sv.datagram, svc_temp_entity);
+	MSG_WriteByte (&sv.datagram, e->type - Q2G_QUAKE);
+	if (e->numnum)
+		MSG_WriteShort (&sv.datagram, e->num[0]);
+	for (i=0 ; i<e->numpos ; i++)
+		for (k=0 ; k<3 ; k++)
+			MSG_WriteCoord (&sv.datagram, e->pos[i][k], sv.protocolflags);
+}
+
 static const q2ghost_t	host = {
 	Q2GAME_VERSION, sizeof(q2ghost_t),
 	HostPrint, HostCenterPrint, HostCommand, HostCvar, HostSetCvar,
 	HostNumModels, HostModelBounds, HostTrace, HostContents, HostVisible, HostBoxAreas, HostAreasConnected, HostSetPortal,
-	HostConfigString, CL_Q2NSound, CL_Q2NEffect, CL_Q2NFlash
+	HostConfigString, CL_Q2NSound, HostEffect, CL_Q2NFlash
 };
 
 // Only the one that came with this program, from beside it
@@ -565,11 +589,6 @@ static void Campaign_f (void)
 	Host_ShutdownServer (false);
 	Cvar_SetValue ("deathmatch", 0);
 	Cvar_SetValue ("coop", 0);
-	if (!Q_strcasecmp (gameplay.string, "quake"))
-	{
-		Con_Printf ("gameplay is authentic again: the campaign's Quake II's own\n");
-		Cvar_Set ("gameplay", "authentic");
-	}
 	Cvar_SetValue ("skill", Cmd_Argc () > 1 ? Q_atoi (Cmd_Argv (1)) : was);
 	Cbuf_InsertText ("maxplayers 1\n");
 	CL_FilmStart ("ntro.cin", "map q2:base1");
@@ -588,12 +607,47 @@ qboolean Q2N_Wanted (void)
 	if (!maptext)
 		return false;
 	q2n_active = Load ();
+	// whose player it is stays the same till the next level, and is what it was in a saved game
+	if (come == COME_SAVED)
+		q2n_quake = loadingquake;
+	else if (come != COME_AGAIN || !started)
+	{
+		q2n_quake = !Q_strcasecmp (gameplay.string, "quake") && Q2N_HaveQuake ();
+		if (q2n_active && !Q_strcasecmp (gameplay.string, "quake3"))
+			Con_Printf ("Quake III's gameplay is for arenas: against monsters it isn't ready. Playing Quake II's.\n");
+	}
+	if (!q2n_active)
+		q2n_quake = false;
 	return q2n_active;
+}
+
+// Its player's own files.  Any of Quake's games has them.
+qboolean Q2N_HaveQuake (void)
+{
+	if (!com_quake2alone)
+		return true;
+	Con_Printf ("Quake's gameplay needs Quake's own files beside Quake II's\n");
+	return false;
 }
 
 char *Q2N_MapEntities (void)
 {
 	const char	*end = strchr (sv.worldmodel->entities, '}');
+	const char	*name;
+	int			i, k;
+
+	// Quake's models are made ready to draw as a level's begun, if it's named them
+	for (i=0 ; q2n_quake && (name = CL_Q2QModel (i)) != NULL ; i++)
+	{
+		for (k=1 ; k<MAX_MODELS-1 && sv.model_precache[k] && strcmp (sv.model_precache[k], name) ; k++)
+			;
+		if (sv.model_precache[k] || k == MAX_MODELS-1)
+			continue;
+		sv.model_precache[k] = (char *)name;
+		sv.models[k] = Mod_ForName ((char *)name, false);
+		if (!sv.models[k])
+			sv.model_precache[k] = NULL;
+	}
 
 	// the first is the world, with its name and its sky
 	snprintf (world, sizeof(world), "%.*s}\n{\n\"classname\" \"info_player_start\"\n\"origin\" \"0 0 0\"\n}\n",
@@ -648,7 +702,7 @@ void Q2N_Stop (void)
 {
 	if (game)
 		game->Stop ();
-	started = begun = q2n_active = false;
+	started = begun = q2n_active = q2n_quake = false;
 	if (come != COME_SAVED)
 	{
 		come = COME_NEW;
@@ -682,6 +736,8 @@ void Q2N_Spawn (void)
 			Give_Up ();
 		started = true;
 	}
+	if (!game->Player (q2n_quake))
+		Give_Up ();
 	if (how == COME_NEW)
 	{
 		Forget ();
@@ -761,6 +817,8 @@ const char *Q2N_Save (FILE *f)
 	}
 	sum = 2166136261u;
 	Put (f, va ("map %s\n", sv.name + 3));
+	if (q2n_quake)
+		Put (f, "gameplay quake\n");
 	if (spot[0])
 		Put (f, va ("spot %s\n", spot));
 	for (i=0 ; i<2 ; i++)
@@ -782,6 +840,7 @@ static char			coming[MAX_QPATH], comingspot[MAX_QPATH];
 static char			*parts[3];			// the game, the level and the entry
 static struct {char map[MAX_QPATH], *text;}	levels[MAX_VISITED];
 static int			numlevels;
+static qboolean		comingquake;
 
 static void DropLoad (void)
 {
@@ -795,6 +854,7 @@ static void DropLoad (void)
 	while (numlevels)
 		free (levels[--numlevels].text);
 	coming[0] = comingspot[0] = 0;
+	comingquake = false;
 }
 
 static qboolean ReadPart (FILE *f, int length, char **part, char *problem, int size)
@@ -914,6 +974,20 @@ const char *Q2N_ReadSave (FILE *f, char *problem, int size)
 		}
 		if (!strcmp (kind, "map") && !strpbrk (text, "/\\\";:"))
 			strcpy (coming, text);
+		else if (!strcmp (kind, "gameplay"))
+		{
+			if (strcmp (text, "quake"))
+			{
+				snprintf (problem, size, "this version doesn't know %s's gameplay", text);
+				break;
+			}
+			if (com_quake2alone)
+			{
+				snprintf (problem, size, "its player is Quake's, whose own files aren't here");
+				break;
+			}
+			comingquake = true;
+		}
 		else if (!strcmp (kind, "spot"))
 			strcpy (comingspot, text);
 		else if (!strcmp (kind, "left"))
@@ -963,6 +1037,7 @@ void Q2N_TakeSave (void)
 	carrying = parts[0];
 	loading = parts[1];
 	entry = parts[2];
+	loadingquake = comingquake;
 	memset (parts, 0, sizeof(parts));
 	for (i=0 ; i<numlevels ; i++)
 	{
@@ -1130,6 +1205,69 @@ qboolean Q2N_Command (void)
 }
 
 /*
+What a player of Quake's has, where its status bar and its view look for it
+*/
+static void MirrorQuake (edict_t *ent, const q2gview_t *v)
+{
+	static const struct {int bit; char *model; int ammo; float kick;} guns[] =
+	{
+		{IT_AXE, "progs/v_axe.mdl", -1, 0}, {IT_SHOTGUN, "progs/v_shot.mdl", 0, -2}, {IT_SUPER_SHOTGUN, "progs/v_shot2.mdl", 0, -4},
+		{IT_NAILGUN, "progs/v_nail.mdl", 1, -2}, {IT_SUPER_NAILGUN, "progs/v_nail2.mdl", 1, -2}, {IT_GRENADE_LAUNCHER, "progs/v_rock.mdl", 2, -2},
+		{IT_ROCKET_LAUNCHER, "progs/v_rock2.mdl", 2, -2}, {IT_LIGHTNING, "progs/v_light.mdl", 3, -2},
+	};
+	static int		flashes, health, armor;
+	static float	picked;
+	client_t		*client = &svs.clients[0];
+	float			kick = ent->v.punchangle[0];
+	int				i, taken;
+
+	ent->v.items = v->items;
+	ent->v.armorvalue = v->armor;
+	ent->v.ammo_shells = v->ammo[0];
+	ent->v.ammo_nails = v->ammo[1];
+	ent->v.ammo_rockets = v->ammo[2];
+	ent->v.ammo_cells = v->ammo[3];
+	ent->v.weapon = v->weapon;
+	ent->v.currentammo = 0;
+	kick = kick < -10 * host_frametime ? kick + 10 * host_frametime : 0;
+	for (i=0 ; i<(int)(sizeof(guns)/sizeof(guns[0])) && guns[i].bit!=v->weapon ; i++)
+		;
+	if (i < (int)(sizeof(guns)/sizeof(guns[0])))
+	{
+		if (guns[i].ammo >= 0)
+			ent->v.currentammo = v->ammo[guns[i].ammo];
+		if (!v->dead && !v->intermission)
+			ent->v.weaponmodel = PR_SetEngineString (guns[i].model);
+		ent->v.weaponframe = v->gunframe;
+		if (v->flashes != flashes && !v->dead)
+		{
+			ent->v.effects = EF_MUZZLEFLASH;
+			kick = guns[i].kick;
+		}
+	}
+	flashes = v->flashes;
+	ent->v.punchangle[0] = kick;
+	ent->v.punchangle[1] = ent->v.punchangle[2] = 0;
+	taken = armor - v->armor;
+	if (v->health < health && health > 0 && (health <= 100 || health - v->health > 1 || taken > 0))
+	{	// but not a megahealth wearing off
+		MSG_WriteByte (&client->message, svc_damage);
+		MSG_WriteByte (&client->message, taken > 0 && taken < 256 ? taken : 0);
+		MSG_WriteByte (&client->message, health - v->health < 256 ? health - v->health : 255);
+		for (i=0 ; i<3 ; i++)
+			MSG_WriteCoord (&client->message, v->hurtfrom[i], sv.protocolflags);
+	}
+	health = v->health;
+	armor = v->armor;
+	if (v->picked > picked)
+	{
+		MSG_WriteByte (&client->message, svc_stufftext);
+		MSG_WriteString (&client->message, "bf\n");
+	}
+	picked = v->picked;
+}
+
+/*
 Quake's own player, for what of the engine asks after them.  They have no
 body there, and nothing QuakeC does to them is run.
 */
@@ -1154,7 +1292,10 @@ static void Mirror (edict_t *ent, const q2gview_t *v)
 	ent->v.waterlevel = v->waterlevel;
 	ent->v.nextthink = 0;
 	ent->v.flags = FL_CLIENT | (v->onground ? FL_ONGROUND : 0);
-	VectorCopy (vec3_origin, ent->v.punchangle);
+	if (v->quake)
+		MirrorQuake (ent, v);
+	else
+		VectorCopy (vec3_origin, ent->v.punchangle);
 	SV_LinkEdict (ent, false);
 }
 
@@ -1310,7 +1451,7 @@ qboolean Q2N_View (q2nview_t *out)
 
 void Q2N_Describe (void)
 {
-	Con_Printf ("Quake II's own game, in %s%s%s\n", sv.name, spot[0] ? ", from " : "", spot);
+	Con_Printf ("Quake II's own game%s, in %s%s%s\n", q2n_quake ? " with Quake's player" : "", sv.name, spot[0] ? ", from " : "", spot);
 	if (begun)
 		Con_Printf ("health %i, at %i %i %i, %i entities, %i tenths of a second\n", views[0].health, (int)views[0].origin[0],
 			(int)views[0].origin[1], (int)views[0].origin[2], numpairs[0], ticks);

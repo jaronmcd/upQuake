@@ -488,7 +488,7 @@ V_CalcPowerupCshift
 */
 void V_CalcPowerupCshift (void)
 {
-	if (CL_FreeSpectating ())
+	if (CL_FreeSpectating () || CL_Q3Active ())		// Quake III's leave the view clear
 		cl.cshifts[CSHIFT_POWERUP].percent = 0;
 	else if (cl.items & IT_QUAD)
 	{
@@ -860,7 +860,7 @@ void V_CalcViewRoll (void)
 	float		side;
 		
 	side = V_CalcRoll (cl_entities[cl.viewentity].angles, cl.velocity);
-	if (!CL_Q2Active ())
+	if (!CL_Q2Active () && !CL_Q3Active ())
 		r_refdef.viewangles[ROLL] += side;
 
 	if (v_dmg_time > 0)
@@ -979,7 +979,7 @@ void V_CalcRefdef (void)
 										// the view dir
 										
 	
-	bob = CL_Q2Active () ? 0 : V_CalcBob ();
+	bob = CL_Q2Active () || CL_Q3Active () ? 0 : V_CalcBob ();
 	
 // refresh position
 	VectorCopy (ent->origin, r_refdef.vieworg);
@@ -1077,6 +1077,8 @@ else
 #ifdef GLQUAKE
 	if (CL_Q2Active ())
 		CL_Q2View (view);
+	if (CL_Q3Active ())
+		CL_Q3View (view);
 #endif
 
 	if (chase_active.value)

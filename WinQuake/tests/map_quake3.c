@@ -432,6 +432,7 @@ static void CheckEntities (void)
 		"{ classname item_quad origin \"400 200 120\" spawnflags 1 }"
 		"{ classname weapon_railgun origin \"400 60 30\" }"
 		"{ classname item_armor_body origin \"200 60 30\" notfree 1 }"
+		"{ classname item_haste origin \"300 60 60\" }"
 		"{ classname team_CTF_redflag origin \"200 60 30\" }");
 	const char	*pad = strstr (e, "trigger_push"), *quad = strstr (e, "item_artifact_super_damage");
 	float		v[3], speed, angles[3];
@@ -444,6 +445,8 @@ static void CheckEntities (void)
 	assert (strstr (e, "\"trigger_hurt\"\n\"dmg\" \"10000\""));
 	assert (quad && strstr (quad, "\"_floats\" \"1\""));
 	assert (strstr (e, "weapon_") == NULL || Used ("weapon_railgun", MAPENT_USED) == 1);
+	assert (strstr (e, "\"_q3\" \"weapon_railgun\"") && strstr (e, "\"_q3\" \"item_quad\""));		// what each is in its own game
+	assert (strstr (e, "\"q3_pickup\"") && strstr (e, "\"_q3\" \"item_haste\""));				// and one Quake has nothing like
 	assert (Used ("item_armor_body", MAPENT_LEFT) == 1 && Used ("team_CTF_redflag", MAPENT_LEFT) == 1);
 	assert (strstr (e, "\"info_player_start\""));			// Quake can't do without one
 

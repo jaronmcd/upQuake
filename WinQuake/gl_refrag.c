@@ -211,6 +211,7 @@ void R_StoreEfrags (efrag_t **ppefrag)
 		case mod_alias:
 		case mod_brush:
 		case mod_sprite:
+		case mod_quake3:
 			pent = pefrag->entity;
 
 			if ((pent->visframe != r_framecount) &&

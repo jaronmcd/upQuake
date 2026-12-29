@@ -326,20 +326,29 @@ int PR_EnterFunction (dfunction_t *f)
 
 	if (sv.active && pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER]
 		&& f == pr_functions + pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER])
+	{
 		SV_Q2Spawned (PROG_TO_EDICT (pr_global_struct->self));
+		SV_Q3Spawned (PROG_TO_EDICT (pr_global_struct->self));
+	}
 
-	if (sv_gameplay == GAMEPLAY_QUAKE2 && sv.active)
+	if ((sv_gameplay == GAMEPLAY_QUAKE2 || sv_gameplay == GAMEPLAY_QUAKE3) && sv.active)
 	{
 		int		fnum = f - pr_functions;
 
 		if (fnum == pr_hookfunctions[PRHOOK_T_DAMAGE] && f->numparms >= 4)
+		{
 			G_FLOAT (OFS_PARM3) = SV_Q2PowerArmor (G_EDICT (OFS_PARM0), G_EDICT (OFS_PARM1), G_EDICT (OFS_PARM2), G_FLOAT (OFS_PARM3));
+			G_FLOAT (OFS_PARM3) = SV_Q3Armor (G_EDICT (OFS_PARM0), G_EDICT (OFS_PARM2), G_FLOAT (OFS_PARM3));
+		}
 		else if (fnum && fnum == pr_hookfunctions[PRHOOK_COPYTOBODYQUE])
 		{
 			ddef_t	*def = ED_FindGlobal ("bodyque_head");
 
 			if (def)
+			{
 				SV_Q2BodyQueued (G_EDICT (OFS_PARM0), PROG_TO_EDICT (((int *)pr_globals)[def->ofs]));
+				SV_Q3BodyQueued (G_EDICT (OFS_PARM0), PROG_TO_EDICT (((int *)pr_globals)[def->ofs]));
+			}
 		}
 	}
 
