@@ -480,6 +480,19 @@ toggles in enhanced GL and compare the same camera paths with classic GL.
 | Q3 light grid interpolation | Blend samples from [our model lighting](../WinQuake/gl_enhance.c) as a monster crosses a doorway. Check for light leaking through walls |
 | Q3 material stages and local fog | Test moving teleporter layers and bounded mist above a pool in DM3. Keep nearby rooms clear and opponents readable |
 
+**Done:** Each has its own setting, and `r_enhanced 0` turns them all off.
+
+- `.lit` color, fullbrights and E2M1's lit panels were already in. No Quake or
+  mission pack map tried has flowing faces or currents, so flow wasn't brought
+  back. Q2's own flowing faces are still drawn still.
+- `r_modelblend`: a model's light goes smoothly from one sample to the next. The
+  samples are taken where the model has been, not on a grid as Q3's are, so none
+  comes from behind a wall.
+- `r_teleportlayers`: two more turning swirls over a teleporter's own.
+- `r_poolmist`: mist bounded by the pool under it, in
+  [gl_mist.c](../WinQuake/gl_mist.c). It never hides more than 42% of what's
+  behind it.
+
 Use [lighting checks](../WinQuake/tests/lighting_smoke.py) and the
 [benchmark](../WinQuake/benchmark.py). Compare image quality in motion,
 frame time, memory and load time. Keep decorative geometry separate from

@@ -41,6 +41,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+cvar_t	r_teleportlayers = {"r_teleportlayers", "1", true};	// how much of two more swirls, turning over it (0: Quake's one, to 2)
 cvar_t	r_teleportviews = {"r_teleportviews", "1", true};	// how much a teleporter shows where it leads (0: Quake's look)
 
 // how the world's lit, which the pictures are taken with
@@ -555,6 +556,7 @@ const glteleview_t *R_TeleportView (msurface_t *s)
 void R_TeleportInit (void)
 {
 	Cvar_RegisterVariable (&r_teleportviews);
+	Cvar_RegisterVariable (&r_teleportlayers);
 
 	qglGenFramebuffers = SDL_GL_GetProcAddress ("glGenFramebuffers");
 	qglBindFramebuffer = SDL_GL_GetProcAddress ("glBindFramebuffer");

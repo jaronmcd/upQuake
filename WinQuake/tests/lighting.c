@@ -1,10 +1,11 @@
 // Run from WinQuake with
-// cc -I. $(sdl2-config --cflags) -DGLQUAKE -ffunction-sections -fdata-sections tests/lighting.c -Wl,--gc-sections -lm -o /tmp/lighting && /tmp/lighting
+// cc -I. $(sdl2-config --cflags) -DGLQUAKE -ffunction-sections -fdata-sections tests/lighting.c mathlib.c -Wl,--gc-sections -lm -o /tmp/lighting && /tmp/lighting
 #include "gl_enhance.c"
 #include <assert.h>
 
 client_state_t cl;
 texture_t *r_notexture_mip;
+cvar_t r_enhanced = {"r_enhanced", "1"};
 
 static void TestPanels (void)
 {
@@ -75,9 +76,71 @@ static void TestBounce (void)
 	assert (result[0] <= 1 && result[1] >= 0 && result[2] >= 0);
 }
 
+// A model going past the edge of a lamp's reach: its light changes a little
+// each frame rather than all at once, and comes to the same in the end
+static float Passing (float blend, float *last)
+{
+	static mleaf_t	leaf;
+	static model_t	world;
+	static float	pool[3];
+	float	cube[18], before = 0, most = 0;
+	vec3_t	p = {0, 0, 0};
+
+	leaf.contents = CONTENTS_EMPTY;
+	world.nodes = (mnode_t *)&leaf;
+	cl.worldmodel = &world;
+	sample_pool = pool;
+	r_enhanced.value = r_enhancedlighting.value = r_modellight.value = 1;
+	r_modelblend.value = blend;
+	for (int i=0 ; i<256 ; i++)
+		enh_stylescale[i] = 1;
+	num_elights = 1;
+	memset (elights, 0, sizeof(elights[0]));
+	VectorSet (elights[0].origin, 100, 0, 0);
+	VectorSet (elights[0].color, 1, 1, 1);
+	elights[0].intensity = 1;
+	elights[0].exponent = 1;
+	elights[0].radius = 100;
+	bakecount++;		// lit afresh
+	cl.time = 1;
+	for (int i=0 ; i<200 ; i++)
+	{
+		cl.time += 0.01;
+		if (i < 30)
+			p[0] += 3;
+		assert (E_ModelLight (16, p, cube));
+		if (i)
+			most = fmaxf (most, fabsf (cube[0] - before));
+		before = cube[0];
+	}
+	*last = before;
+	return most;
+}
+
+static void TestModelBlend (void)
+{
+	float	smooth, step, a, b, sum = 0;
+
+	step = Passing (0, &a);
+	smooth = Passing (1, &b);
+	assert (a > 0.5f && fabsf (a - b) < 0.001f);
+	assert (smooth < step * 0.6f);
+	for (int i=0 ; i<PROBE_SLOTS ; i++)
+		if (probes[i].key == 16)
+			for (int k=0 ; k<probes[i].count ; k++)
+				sum += probes[i].kept[k].weight;
+	assert (fabsf (sum - 1) < 0.001f);
+	// carried somewhere else at once, it's lit as it is there
+	vec3_t	far = {-500, 0, 0};
+	float	cube[18];
+	cl.time += 0.01;
+	assert (E_ModelLight (16, far, cube) && cube[0] == 0);
+}
+
 int main (void)
 {
 	TestPanels ();
 	TestBounce ();
+	TestModelBlend ();
 	return 0;
 }

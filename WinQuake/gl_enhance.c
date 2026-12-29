@@ -75,6 +75,7 @@ cvar_t	r_bounce = {"r_bounce", "0.5", true};		// light bounced once off the wall
 cvar_t	r_bouncemovers = {"r_bouncemovers", "1", true};	// ...and off doors and lifts, where they are (rebakes)
 cvar_t	r_pixellight = {"r_pixellight", "1", true};	// each texel shading as one, its centre's (0-1)
 cvar_t	r_modellight = {"r_modellight", "1", true};	// models lit by the lights round them, each side its own (0: by the floor's)
+cvar_t	r_modelblend = {"r_modelblend", "1", true};	// that light changing smoothly as they move (0: a step every PROBE_MOVE units)
 
 // light styles beyond the map's 64, one per kind of baked light
 #define	STYLE_GLOW		64
@@ -4489,6 +4490,12 @@ Which lights reach a model is worked out again only when it moves
 (PROBE_MOVE) or the map is baked again; their styles are applied each
 frame, so they flicker as the walls do.
 
+Each time they're worked out the light would step, most of all through a
+doorway.  So the last few samples are kept, and the light goes from one to
+the next over about PROBE_BLEND seconds (r_modelblend).  Quake III mixes the
+samples of a grid round a model instead; those can be the far side of a
+wall, where these are only ever from where the model has been.
+
 =============================================================================
 */
 
@@ -4496,6 +4503,10 @@ frame, so they flicker as the walls do.
 #define	PROBE_TRACES	48		// tried for them at most, strongest first
 #define	PROBE_SLOTS		1024
 #define	PROBE_MOVE		8
+#define	PROBE_KEPT		8		// samples kept for each model
+#define	PROBE_BLEND		0.06f	// seconds for the light to go most of the way to the newest
+#define	PROBE_JUMP		64		// moved this far at once, or unseen this long, it's lit afresh
+#define	PROBE_UNSEEN	0.25f
 #define	PROBE_SKY		(SKY_RAYS / 2)
 #define	PROBE_BOUNCE	48		// rays all round for the light off the walls
 #define	PROBE_WRAP		0.5f	// how far a lamp reaches round a model (CubeSides)
@@ -4509,9 +4520,8 @@ typedef struct
 
 typedef struct
 {
-	uintptr_t		key;
-	int				bake;
 	vec3_t			at;
+	float			weight;		// its share of the light; a model's add up to 1
 	int				numlights;
 	probelight_t	lights[PROBE_LIGHTS];
 	float			sun[6];		// the sun's, if it's seen, before its colour
@@ -4519,7 +4529,16 @@ typedef struct
 	vec3_t			bounce[6];	// off the walls round it, before r_bounce
 } probe_t;
 
-static probe_t	*probes;
+typedef struct
+{
+	uintptr_t	key;
+	int			bake;
+	float		time;			// when it was last lit
+	int			newest, count;
+	probe_t		kept[PROBE_KEPT];
+} modelprobe_t;
+
+static modelprobe_t	*probes;
 static vec3_t	probe_rays[PROBE_BOUNCE];	// spread evenly over the sphere
 
 // how much light coming from way d (a unit vector) gives each side; with
@@ -4688,6 +4707,34 @@ static void FindProbe (probe_t *pr, vec3_t p)
 	}
 }
 
+// a sample's share of the light, as its lights are now, added to a cube
+static void AddProbe (probe_t *pr, float *cube)
+{
+	probelight_t	*pl;
+	float			s;
+	int				i, k;
+
+	s = enh_stylescale[STYLE_BOUNCE] * pr->weight;
+	for (k=0 ; k<6 ; k++)
+		VectorMA (cube + k*3, s, pr->bounce[k], cube + k*3);
+	for (i=0, pl=pr->lights ; i<pr->numlights ; i++, pl++)
+	{
+		s = enh_stylescale[pl->style] * pr->weight;
+		if (s <= 0)
+			continue;
+		for (k=0 ; k<6 ; k++)
+			VectorMA (cube + k*3, pl->side[k] * s, pl->color, cube + k*3);
+	}
+	s = enh_stylescale[STYLE_SUN] * pr->weight;
+	if (s > 0)
+		for (k=0 ; k<6 ; k++)
+			VectorMA (cube + k*3, pr->sun[k] * s, sun_color, cube + k*3);
+	s = enh_stylescale[STYLE_SKY] * pr->weight;
+	if (s > 0)
+		for (k=0 ; k<6 ; k++)
+			VectorMA (cube + k*3, pr->sky[k] * s, sky_color, cube + k*3);
+}
+
 /*
 ================
 E_ModelLight
@@ -4699,17 +4746,18 @@ there's no bake, or with r_modellight 0: the model takes the floor's.
 */
 qboolean E_ModelLight (uintptr_t key, vec3_t p, float *cube)
 {
+	modelprobe_t	*m;
 	probe_t			*pr;
-	probelight_t	*pl;
 	vec3_t			d;
-	float			s;
-	int				i, k;
+	float			s, moved, passed;
+	int				i;
+	qboolean		afresh;
 
 	if (!r_modellight.value || !E_Active ())
 		return false;
 	if (!probes)
 	{
-		probes = calloc (PROBE_SLOTS, sizeof (probe_t));
+		probes = calloc (PROBE_SLOTS, sizeof (modelprobe_t));
 		if (!probes)
 			return false;
 		for (i=0 ; i<PROBE_BOUNCE ; i++)
@@ -4718,35 +4766,45 @@ qboolean E_ModelLight (uintptr_t key, vec3_t p, float *cube)
 			VectorSet (probe_rays[i], sqrtf (1 - s*s) * cosf (i * 2.399963f), sqrtf (1 - s*s) * sinf (i * 2.399963f), s);
 		}
 	}
-	pr = &probes[(unsigned)((key >> 4) * 2654435761u) % PROBE_SLOTS];
+	m = &probes[(unsigned)((key >> 4) * 2654435761u) % PROBE_SLOTS];
+	pr = &m->kept[m->newest];
 	VectorSubtract (p, pr->at, d);
-	if (pr->key != key || pr->bake != bakecount || DotProduct (d, d) > PROBE_MOVE * PROBE_MOVE)
+	moved = DotProduct (d, d);
+	passed = cl.time - m->time;
+	m->time = cl.time;
+	afresh = !m->count || m->key != key || m->bake != bakecount || !r_modelblend.value
+		|| moved > PROBE_JUMP * PROBE_JUMP || passed < 0 || passed > PROBE_UNSEEN;
+	if (afresh ? m->count != 1 || m->key != key || m->bake != bakecount || moved > PROBE_MOVE * PROBE_MOVE
+		: moved > PROBE_MOVE * PROBE_MOVE)
 	{
-		pr->key = key;
-		pr->bake = bakecount;
+		if (afresh)
+			m->newest = m->count = 0;
+		else
+			m->newest = (m->newest + 1) % PROBE_KEPT;
+		pr = &m->kept[m->newest];
+		if (m->count == PROBE_KEPT)		// the oldest goes, its share to the next oldest
+			m->kept[(m->newest + 1) % PROBE_KEPT].weight += pr->weight;
+		else
+			m->count++;
+		pr->weight = afresh ? 1 : 0;
+		m->key = key;
+		m->bake = bakecount;
 		VectorCopy (p, pr->at);
 		FindProbe (pr, p);
 	}
 
-	s = enh_stylescale[STYLE_BOUNCE];
-	for (k=0 ; k<6 ; k++)
-		VectorScale (pr->bounce[k], s, cube + k*3);
-	for (i=0, pl=pr->lights ; i<pr->numlights ; i++, pl++)
+	// the newest's share grows as the others' fade
+	if (m->count > 1)
 	{
-		s = enh_stylescale[pl->style];
-		if (s <= 0)
-			continue;
-		for (k=0 ; k<6 ; k++)
-			VectorMA (cube + k*3, pl->side[k] * s, pl->color, cube + k*3);
+		s = expf (-passed / PROBE_BLEND);
+		for (i=0 ; i<m->count ; i++)
+			m->kept[i].weight *= s;
+		pr->weight += 1 - s;
 	}
-	s = enh_stylescale[STYLE_SUN];
-	if (s > 0)
-		for (k=0 ; k<6 ; k++)
-			VectorMA (cube + k*3, pr->sun[k] * s, sun_color, cube + k*3);
-	s = enh_stylescale[STYLE_SKY];
-	if (s > 0)
-		for (k=0 ; k<6 ; k++)
-			VectorMA (cube + k*3, pr->sky[k] * s, sky_color, cube + k*3);
+	memset (cube, 0, 18 * sizeof (float));
+	for (i=0 ; i<m->count ; i++)
+		if (m->kept[i].weight > 0.002f || i == m->newest)
+			AddProbe (&m->kept[i], cube);
 	return true;
 }
 
@@ -4975,6 +5033,7 @@ void E_Init (void)
 	Cvar_RegisterVariable (&r_bounce);
 	Cvar_RegisterVariable (&r_bouncemovers);
 	Cvar_RegisterVariable (&r_modellight);
+	Cvar_RegisterVariable (&r_modelblend);
 	Cvar_RegisterVariable (&r_pixellight);
 	Cmd_AddCommand ("r_rebake", E_Rebake_f);
 	Cmd_AddCommand ("r_lightinfo", E_LightInfo_f);

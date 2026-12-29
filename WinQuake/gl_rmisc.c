@@ -187,6 +187,7 @@ void R_Init (void)
 	R_ReliefInit ();
 	R_TexelInit ();
 	R_AtmosphereInit ();
+	R_MistInit ();
 	Fog_Init ();
 	Sky_Init ();
 	R_LiquidsInit ();
@@ -446,6 +447,7 @@ void R_NewMap (void)
 	Rag_NewMap ();
 	R_ShadowNewMap ();
 	R_LiquidsNewMap ();
+	R_MistNewMap ();
 	R_TeleportNewMap ();
 	R_WaterLightNewMap ();
 	R_WaterBloodNewMap ();

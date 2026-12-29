@@ -2264,6 +2264,7 @@ void R_RenderView (void)
 		R_DrawShells ();
 	}
 	GpuStamp (GPU_LIQUIDS);
+	R_DrawMist ();				// over the pools, and what's in it
 	R_DrawAtmosphere ();		// sunlight in the air, before the gun too
 	GpuStamp (GPU_ATMOSPHERE);
 	if (ENHANCED (r_liquids))

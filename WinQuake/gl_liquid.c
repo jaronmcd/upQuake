@@ -122,6 +122,7 @@ typedef struct
 
 #define	MAX_LIQUID_TEXTURES	64
 static liquidtexture_t	liquidtextures[MAX_LIQUID_TEXTURES];
+static liquidtexture_t	*LiquidTexture (texture_t *t);
 static int				numliquidtextures;
 
 // The liquid surfaces of brush entities in sight this frame, set aside as
@@ -193,6 +194,21 @@ static float *HangBox (int i)
 	box[2] = bodyspan[surfbody[i]*2];
 	box[5] = bodyspan[surfbody[i]*2 + 1];
 	return box;
+}
+
+// the body of water or slime world surface s is the top of, and which; -1
+// for anything else, or liquid hanging over air
+int R_LiquidPool (msurface_t *s, int *contents)
+{
+	int		i = s - cl.worldmodel->surfaces, kind;
+
+	if (!surfbody || i < 0 || i >= numsurfbody || surfbody[i] < 0 || BodyHangs (i) || fabs (s->plane->normal[2]) < 0.9f)
+		return -1;
+	kind = LiquidTexture (s->texinfo->texture)->kind;
+	if (kind != LIQUID_WATER && kind != LIQUID_SLIME)
+		return -1;
+	*contents = kind == LIQUID_SLIME ? CONTENTS_SLIME : CONTENTS_WATER;
+	return surfbody[i];
 }
 
 static GLuint	scenetex, depthtex;

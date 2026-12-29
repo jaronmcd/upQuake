@@ -103,6 +103,12 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   a brief blue pulse through nearby water. With `r_splashes` enabled,
   the lightning gun throws a spray of Quake particles where the beam
   crosses water or slime. The spray catches the light at the surface.
+- `r_poolmist` controls the mist lying over pools of water and slime in
+  Quake's maps, from `0` for none to `2`. It ends at the pool's edge, shows
+  only where the room is lit, and never hides more than about two fifths of
+  what's behind it. The Balanced preset turns it off.
+- `r_teleportlayers` controls two more swirls turning over a teleporter's own,
+  from `0` for none to `2`. `r_teleportviews 0` hides the place it leads to.
 - `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
   With enhanced lighting, the wet surface above water catches highlights
   as the viewing angle changes. The same setting controls the sheen on
@@ -154,6 +160,7 @@ live**, **Light once a texel**, and **Glints**.
 | Sunlight | `r_sun` | `0` to `1.6` |
 | Sky light | `r_skylight` | `0` to `2` |
 | Light on models | `r_modellight` | Toggle |
+| Smooth model light | `r_modelblend` | Toggle |
 | Shadows | `r_dynshadows` | `0` off, `1` on, `2` finer |
 | Shadowed lights | `r_shadowlights` | `0`, `2`, `4`, `6`, `8`. On macOS use `0`, `1`, or `2`. |
 | Every light live | `r_livelights` | Toggle |
@@ -205,6 +212,10 @@ standard Quake flicker patterns. White flames and flames with a map-defined
 color keep their hue. Set `r_fireflicker 0` to keep the softer falloff and
 use only the map's own animation. Switches and custom sequences keep their
 original timing at every setting.
+
+With Smooth model light enabled, the light on a monster, player or weapon
+changes over about a tenth of a second as it moves between lit and dark
+places. Set `r_modelblend 0` to have it change in steps.
 
 For world lighting, `r_pixellight 1` shades on the texture grid and
 `r_pixellight 0` gives smooth shading.

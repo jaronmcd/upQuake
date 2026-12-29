@@ -176,6 +176,7 @@ static GLuint		current_direct;	// their light in the bake, bound beside the ligh
 static float		slotpos[SHADOW_SLOTS][4];	// where this frame's shadow lights are, and their reach
 
 static void GLSL_InitLiquids (void);
+static void GLSL_InitMist (void);
 static void GLSL_InitShafts (void);
 static void GLSL_InitContacts (void);
 static void GLSL_InitGamma (void);
@@ -2216,6 +2217,7 @@ void GLSL_Init (void)
 	GLSL_CreateProgram (&picture_program, picture_vertex_source, picture_fragment_source, "place pictured");
 	particle_ready = GLSL_TryProgram (&particle_program, particle_vertex_source, particle_fragment_source, "particles", false);
 	GLSL_InitLiquids ();
+	GLSL_InitMist ();
 	GLSL_InitSim ();
 	GLSL_InitShafts ();
 	GLSL_InitContacts ();
@@ -3413,6 +3415,20 @@ viewport (x, y, width, height).
 #define QUAKE_TURB(st, time) \
 	"(8.0 + 8.0 * sin (mod ((" st ").yx + (" time ") * 20.0, 128.0) * (6.2831853 / 128.0)))"
 
+// Two more of a teleporter's swirl over its own, as Quake III's portals
+// stack their stages: larger and smaller, turned, each sliding its own way,
+// adding their light (linear), as much as layers says
+#define TELEPORT_LAYERS \
+	"uniform float layers;\n" \
+	"vec3 Layers (vec2 st, float time)\n" \
+	"{\n" \
+	"	vec2 a = mat2 (0.45, 0.31, -0.31, 0.45) * st + time * vec2 (5.0, -3.0);\n" \
+	"	vec2 b = mat2 (0.93, -1.17, 1.17, 0.93) * st + time * vec2 (-6.0, 9.0);\n" \
+	"	a += " QUAKE_TURB ("a", "time * 0.6") ";\n" \
+	"	b += " QUAKE_TURB ("b", "time * 1.3") ";\n" \
+	"	return (1.5 * pow (texture2D (tex, a / 64.0).rgb, vec3 (2.2)) + 0.9 * pow (texture2D (tex, b / 64.0).rgb, vec3 (2.2))) * layers;\n" \
+	"}\n"
+
 // A body of liquid moving as a whole (gl_liquidsim.c), for the liquid
 // shader, the caustics under it and the wet stone beside it (the world
 // shader's own): its texture holds the slope of its level in the world's x
@@ -3502,6 +3518,7 @@ static const char *liquid_fragment_source =
 	// broader fields carrying the texture about, slowly, a few texels this
 	// way and that rather than round in a swirl
 	LIQUID_SWELL
+	TELEPORT_LAYERS
 	"vec3 Drift (vec2 p, out vec2 carry)\n"
 	"{\n"
 	"	carry = vec2 (0.0);\n"
@@ -3613,6 +3630,9 @@ static const char *liquid_fragment_source =
 	"		w = mix (snapped * waterpixels, w, smoothstep (0.5, 1.0, max (width.x, width.y)));\n"
 	"	}\n"
 	"	vec3 surf = texture2D (tex, w / 64.0).rgb * gl_Color.rgb * (1.0 + clamp (dot (slope, vec2 (1.6, 1.1)), -0.5, 0.6));\n"
+
+	"	if (layers > 0.0)\n"		// a teleporter with no view in it
+	"		surf = pow (pow (surf, vec3 (2.2)) + Layers (st, time) * gl_Color.rgb, vec3 (1.0 / 2.2));\n"
 
 	// the air's fog (gl_fog.c), over what's of the liquid itself: what's
 	// behind it, copied from the scene, has its own already; from under
@@ -3861,10 +3881,12 @@ static const char *teleport_fragment_source =
 	"uniform float time, under;\n"
 	"varying vec3 wpos;\n"
 	"varying vec2 st;\n"
+	TELEPORT_LAYERS
 	"void main ()\n"
 	"{\n"
 	// Quake's swirl (QUAKE_TURB), as on lava
 	"	vec3 warp = pow (texture2D (tex, (st + " QUAKE_TURB ("st", "time") ") / 64.0).rgb * gl_Color.rgb, vec3 (2.2));\n"
+	"	if (layers > 0.0) warp += Layers (st, time) * gl_Color.rgb;\n"
 	"	vec3 look = wpos - eye;\n"
 	"	float dist = length (look);\n"
 	"	vec3 way = turn * (look / dist), from = turn * (wpos - middle);\n"
@@ -3891,6 +3913,72 @@ static const char *underwater_vertex_source =
 	"{\n" \
 	"	return exp (-distance * density);\n" \
 	"}\n"
+
+// The mist over a pool (gl_mist.c), drawn on the far sides of its box: a
+// few steps along the view through its cells (field: how thick, how light),
+// from where that enters the box to where it leaves it or meets what's
+// drawn.  Noise drifting two ways makes it lie in wisps, and each pixel's
+// steps start a different way in, so they don't show as bands.  near keeps
+// it off the eye; MIST_MOST is the most it hides.
+#define MIST_MOST "0.42"
+static const char *mist_vertex_source =
+	"#version 120\n"
+	"varying vec3 wpos;\n"
+	"void main ()\n"
+	"{\n"
+	"	gl_Position = ftransform ();\n"
+	"	wpos = gl_Vertex.xyz;\n"
+	"}\n";
+
+static const char *mist_fragment_source =
+	LIQUID_COMMON
+	"uniform sampler3D field;\n"
+	"uniform vec3 eye, viewforward, boxmin, boxmax, color;\n"
+	"uniform float time, amount;\n"
+	"varying vec3 wpos;\n"
+	"float Hash (vec2 p)\n"
+	"{\n"
+	"	vec3 q = fract (p.xyx * 0.1031);\n"
+	"	q += dot (q, q.yzx + 33.33);\n"
+	"	return fract ((q.x + q.y) * q.z);\n"
+	"}\n"
+	"float Noise (vec2 p)\n"
+	"{\n"
+	"	vec2 i = floor (p), f = p - i;\n"
+	"	f = f * f * (3.0 - 2.0 * f);\n"
+	"	return mix (mix (Hash (i), Hash (i + vec2 (1.0, 0.0)), f.x), mix (Hash (i + vec2 (0.0, 1.0)), Hash (i + 1.0), f.x), f.y);\n"
+	"}\n"
+	"void main ()\n"
+	"{\n"
+	"	vec3 way = normalize (wpos - eye);\n"
+	"	vec3 inv = 1.0 / mix (vec3 (1e-5), way, step (1e-5, abs (way)));\n"
+	"	vec3 a = (boxmin - eye) * inv, b = (boxmax - eye) * inv, near = min (a, b), far = max (a, b);\n"
+	"	float from = max (max (max (near.x, near.y), near.z), 0.0), to = min (min (far.x, far.y), far.z);\n"
+	"	vec2 uv = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
+	"	to = min (to, EyeDepth (texture2D (scenedepth, uv).r) / max (dot (way, viewforward), 0.01));\n"
+	"	if (to <= from) discard;\n"
+	"	float len = (to - from) / 7.0, t = from + len * fract (52.9829189 * fract (dot (gl_FragCoord.xy, vec2 (0.06711056, 0.00583715))));\n"
+	"	float thick = 0.0, light = 0.0;\n"
+	// the finer wisps once, halfway: they only break up the broad ones
+	"	float fine = 0.35 * Noise ((eye.xy + way.xy * 0.5 * (from + to)) * 0.047 - time * vec2 (0.06, 0.13));\n"
+	"	for (int i = 0; i < 7; i++)\n"
+	"	{\n"
+	"		vec3 p = eye + way * t;\n"
+	"		vec2 cell = texture3D (field, (p - boxmin) / (boxmax - boxmin)).rg;\n"
+	"		if (cell.r > 0.0)\n"
+	"		{\n"
+	"			float wisps = 0.65 * Noise (p.xy * 0.018 + time * vec2 (0.09, 0.05) + p.z * 0.01) + fine;\n"
+	"			float d = cell.r * smoothstep (0.15, 0.85, wisps) * smoothstep (32.0, 160.0, t) * len;\n"
+	"			thick += d;\n"
+	"			light += d * cell.g;\n"
+	"		}\n"
+	"		t += len;\n"
+	"	}\n"
+	"	if (thick <= 0.0) discard;\n"
+	"	light /= thick;\n"
+	"	float kept = exp (-pow (gl_Fog.density * from, 2.0));\n"	// the air's fog in front of it
+	"	gl_FragColor = vec4 (color * (0.08 + 0.92 * light), " MIST_MOST " * (1.0 - exp (-thick * amount * 0.006)) * kept);\n"
+	"}\n";
 
 // The view from inside a liquid: the scene swims a little (warp), and
 // fades into the murk with distance, with the light in the water along the
@@ -4151,6 +4239,7 @@ typedef struct
 	GLint	u_flashpos, u_flashcol;
 	GLint	u_shpos, u_shcol, u_shspot, u_shmore, u_shcount, u_shadowsize, u_glints;		// glints
 	GLint	u_turn, u_middle, u_portal;		// a teleporter's view
+	GLint	u_layers;
 } glliquidprogram_t;
 
 static PFNGLUNIFORM4FVPROC		qglUniform4fv;
@@ -4263,6 +4352,7 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_turn = qglGetUniformLocation (prog->program, "turn");
 	prog->u_middle = qglGetUniformLocation (prog->program, "middle");
 	prog->u_portal = qglGetUniformLocation (prog->program, "portal");
+	prog->u_layers = qglGetUniformLocation (prog->program, "layers");
 	prog->u_waves = qglGetUniformLocation (prog->program, "waves");
 	prog->u_shorefoam = qglGetUniformLocation (prog->program, "shorefoam");
 	prog->u_waterquality = qglGetUniformLocation (prog->program, "waterQuality");
@@ -4310,6 +4400,53 @@ static void GLSL_InitLiquids (void)
 	}
 }
 
+static struct
+{
+	GLuint	program;
+	GLint	u_viewport, u_depthrange, u_time, u_eye, u_viewforward, u_amount, u_boxmin, u_boxmax, u_color;
+} mist_program;
+
+static void GLSL_InitMist (void)
+{
+	glliquidprogram_t	made;
+
+	GLSL_CreateLiquidProgram (&made, mist_vertex_source, mist_fragment_source, "mist", true);
+	mist_program.program = made.program;
+	mist_program.u_viewport = made.u_viewport;
+	mist_program.u_depthrange = made.u_depthrange;
+	mist_program.u_time = made.u_time;
+	mist_program.u_eye = made.u_eye;
+	mist_program.u_viewforward = made.u_viewforward;
+	mist_program.u_boxmin = made.u_boxmin;
+	mist_program.u_boxmax = made.u_boxmax;
+	mist_program.u_amount = qglGetUniformLocation (made.program, "amount");
+	mist_program.u_color = qglGetUniformLocation (made.program, "color");
+	qglUseProgram (made.program);
+	qglUniform1i (qglGetUniformLocation (made.program, "field"), 0);
+	qglUseProgram (0);
+}
+
+// for a frame's mist over pools (gl_mist.c)
+void GLSL_UseMist (float *viewport, float *depthrange, float time, vec3_t eye, vec3_t forward, float amount)
+{
+	qglUseProgram (mist_program.program);
+	current_program = mist_program.program;
+	qglUniform4f (mist_program.u_viewport, viewport[0], viewport[1], viewport[2], viewport[3]);
+	qglUniform4f (mist_program.u_depthrange, depthrange[0], depthrange[1], depthrange[2], depthrange[3]);
+	qglUniform1f (mist_program.u_time, time);
+	qglUniform3f (mist_program.u_eye, eye[0], eye[1], eye[2]);
+	qglUniform3f (mist_program.u_viewforward, forward[0], forward[1], forward[2]);
+	qglUniform1f (mist_program.u_amount, amount);
+}
+
+// for each pool in turn, its cells bound
+void GLSL_SetMist (vec3_t mins, vec3_t maxs, vec3_t color)
+{
+	qglUniform3f (mist_program.u_boxmin, mins[0], mins[1], mins[2]);
+	qglUniform3f (mist_program.u_boxmax, maxs[0], maxs[1], maxs[2]);
+	qglUniform3f (mist_program.u_color, color[0], color[1], color[2]);
+}
+
 static void GLSL_UseLiquidProgram (glliquidprogram_t *prog, float *viewport, float *depthrange, float time)
 {
 	qglUseProgram (prog->program);
@@ -4317,6 +4454,11 @@ static void GLSL_UseLiquidProgram (glliquidprogram_t *prog, float *viewport, flo
 	qglUniform4f (prog->u_viewport, viewport[0], viewport[1], viewport[2], viewport[3]);
 	qglUniform4f (prog->u_depthrange, depthrange[0], depthrange[1], depthrange[2], depthrange[3]);
 	qglUniform1f (prog->u_time, time);
+}
+
+static float TeleportLayers (void)
+{
+	return fminf (2, fmaxf (0, ENHANCED (r_teleportlayers)));
 }
 
 // for a frame's liquid surfaces; glints: how strongly the lights glint
@@ -4372,6 +4514,7 @@ void GLSL_UseTeleporter (float time, vec3_t eye, qboolean under, vec3_t fog)
 	qglUniform3f (p->u_eye, eye[0], eye[1], eye[2]);
 	qglUniform1f (p->u_under, under ? 1.0 : 0.0);
 	qglUniform3f (p->u_fog, fog[0], fog[1], fog[2]);
+	qglUniform1f (p->u_layers, TeleportLayers ());
 }
 
 // for each teleporter's face in turn: the view into it, and how quickly the
@@ -4489,6 +4632,7 @@ void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float
 	qglUniform4f (liquid_program.u_body, body[0], body[1], body[2], body[3]);
 	qglUniform4f (liquid_program.u_texaxes, texvecs[0][0], texvecs[0][1], texvecs[1][0], texvecs[1][1]);
 	qglUniform1i (liquid_program.u_contents, contents);
+	qglUniform1f (liquid_program.u_layers, contents < CONTENTS_LAVA ? TeleportLayers () : 0);
 	qglUniform1f (liquid_program.u_waterdepth, contents == CONTENTS_WATER ? 0 : -1);
 	qglUniform1f (liquid_program.u_waterpixels, contents == CONTENTS_WATER ?
 		floorf (fminf (4, fmaxf (0, r_waterpixels.value)) + 0.5f) : 0);

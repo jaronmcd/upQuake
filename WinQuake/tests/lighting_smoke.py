@@ -25,9 +25,9 @@ def main():
         test = base / "lighting"
         flags = subprocess.check_output(["sdl2-config", "--cflags"], text=True).split()
         subprocess.run(["cc", "-I.", *flags, "-DGLQUAKE", "-ffunction-sections", "-fdata-sections",
-                        "tests/lighting.c", "-Wl,--gc-sections", "-lm", "-o", test], cwd=ROOT, check=True)
+                        "tests/lighting.c", "mathlib.c", "-Wl,--gc-sections", "-lm", "-o", test], cwd=ROOT, check=True)
         subprocess.run([test], check=True)
-        print("PASS panel timing and bounce color")
+        print("PASS panel timing, bounce color and model light blending")
         stage(base / "id1", packs)
         env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", MESA_DEBUG="1")
         cmd = [str(ROOT / "build/glquake"), "-basedir", tmp, "-userdir", str(base / "user"), "-window", "-width", "641", "-height",
@@ -36,10 +36,13 @@ def main():
         script = (
             "map e2m1\nwait signon 30\nr_lightinfo 4096\n"
             f"r_glowlights 0\n{wait}r_glowlights 1\n{wait}"
+            f"r_modelblend 0\n{wait}r_modelblend 1\n{wait}"
             "map dm3\nwait signon 30\ngod\nnoclip\n"
             f"sv_setpos 1660 400 -40 35 290\n+right\n{wait}-right\nfov 105\n{wait}"
             f"sv_setpos 1600 240 -260 15 0\n{wait}screenshot\n"
             f"sv_setpos 1660 400 -40 35 280\n{wait}screenshot\n"
+            f"r_poolmist 0\nr_teleportlayers 0\n{wait}r_poolmist 2\nr_teleportlayers 2\n{wait}"
+            f"sv_setpos 1290 -904 0 0 180\n{wait}r_teleportviews 0\n{wait}r_teleportviews 1\n{wait}"
             "wait\ntoggleconsole\nquit\n"
         )
         problem, log = run_script(cmd, base, base / "id1", env, script, 150)

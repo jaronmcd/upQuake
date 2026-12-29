@@ -337,6 +337,7 @@ qboolean GLSL_UseParticles (void);	// enhanced particles (gl_part.c)
 void GLSL_SetPictureSurface (int width, int height, GLuint lit, qboolean fence);
 void R_TeleportInit (void);
 void R_TeleportNewMap (void);
+extern cvar_t	r_teleportlayers;
 void R_TeleportFrame (void);
 const glteleview_t *R_TeleportView (msurface_t *s);
 void R_DrawPicture (vec3_t eye);		// gl_rsurf.c: the world as its own light shows it
@@ -664,6 +665,15 @@ void GLSL_UseSpread (float *viewport, float *depthrange);
 void GLSL_SetAir (GLuint tex, GLuint thick, const float *from, const float *per, float color, const float *skyglow);
 void R_DrawAtmosphere (void);
 qboolean R_AtmosphereBeforeWater (void);
+
+// mist over pools (gl_mist.c)
+extern cvar_t	r_poolmist;
+void R_MistInit (void);
+void R_MistNewMap (void);
+void R_DrawMist (void);
+void GLSL_UseMist (float *viewport, float *depthrange, float time, vec3_t eye, vec3_t forward, float amount);
+void GLSL_SetMist (vec3_t mins, vec3_t maxs, vec3_t color);
+int R_LiquidPool (msurface_t *s, int *contents);	// gl_liquid.c: the body of water or slime this is the top of, or -1
 void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshadowslot_t *slots, glsunshadow_t *sun,
 	glflash_t *flashes, float flashsize, float flashscale);
 
