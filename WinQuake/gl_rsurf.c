@@ -273,6 +273,11 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 	int			i;
 	int			smax, tmax;
 	mtexinfo_t	*tex;
+	float		tint[3];
+	// in the lights' own colors and as bright as r_maplights has them, as
+	// those with shadows are there
+	qboolean	foreign = R_ForeignLit ();
+	float		level = 256 * R_ForeignScale ();
 
 	smax = (surf->extents[0]>>4)+1;
 	tmax = (surf->extents[1]>>4)+1;
@@ -294,6 +299,8 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 		if (rad < minlight)
 			continue;
 		minlight = rad - minlight;
+		for (i=0 ; i<3 ; i++)
+			tint[i] = foreign ? cl_dlights[lnum].color[i]*level : level;
 
 		for (i=0 ; i<3 ; i++)
 		{
@@ -323,13 +330,13 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 					dist = td + (sd>>1);
 				if (dist < minlight)
 				{
-					blocklights[t*smax + s] += (rad - dist)*256;
+					blocklights[t*smax + s] += (rad - dist)*level;
 					if (lit_on)
 					{
 						i = (t*smax + s) * 3;
-						blocklit[i] += (rad - dist)*256;
-						blocklit[i+1] += (rad - dist)*256;
-						blocklit[i+2] += (rad - dist)*256;
+						blocklit[i] += (rad - dist)*tint[0];
+						blocklit[i+1] += (rad - dist)*tint[1];
+						blocklit[i+2] += (rad - dist)*tint[2];
 					}
 				}
 			}
@@ -2312,6 +2319,11 @@ void R_DrawWorldSphere (vec3_t origin, float radius)
 	static float	lastradius;
 	qboolean		gathered;
 
+	if (R_Quake3World ())
+	{
+		R_Quake3CastWorld (origin, radius);
+		return;
+	}
 	if (castsphereframe == r_framecount && VectorCompare (origin, lastorigin) && radius == lastradius)
 	{
 		DrawCastBatch (&castsphere, 0);
@@ -2330,6 +2342,11 @@ void R_DrawBrushCaster (entity_t *e)
 	model_t		*m = e->model;
 	qboolean	gathered;
 
+	if (m->quake3)
+	{
+		R_Quake3CastMover (e);
+		return;
+	}
 	if (!m->nummodelsurfaces)
 		return;
 	casteralpha = ENTALPHA_DECODE (e->alpha);

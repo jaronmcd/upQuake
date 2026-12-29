@@ -495,7 +495,8 @@ toggles in enhanced GL and compare the same camera paths with classic GL.
 
 Use [matched views](../WinQuake/tests/lighting_baseline.py) of all three
 games' maps from before and after a change,
-[lighting checks](../WinQuake/tests/lighting_smoke.py) and the
+[lighting checks](../WinQuake/tests/lighting_smoke.py), the
+[flash checks](../WinQuake/tests/flash_smoke.py) and the
 [benchmark](../WinQuake/benchmark.py). Compare image quality in motion,
 frame time, memory and load time. Keep decorative geometry separate from
 gameplay collision and preserve the original look with enhancements off.
@@ -538,6 +539,15 @@ Ragdolls and living rigs can proceed in parallel.
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting
    consistently across world surfaces and models.
+   **Done for flashes and contact shadows:** muzzle flashes, projectiles and
+   explosions of all three games use one list of lights. With enhanced
+   lighting on, they [cast shadows](../WinQuake/gl_shadow.c) on Q2 and Q3 maps
+   as on Q1's, keep their own color, and don't light models through walls. The
+   shooter doesn't block their own light. Contact shadows run on every map.
+   Still to do on Q2 and Q3 maps: bounce from flashes, and moving things'
+   shadows from the maps' own lamps and sun. Q3's items and players without
+   rigs don't cast yet, and four lights at a time have shadows. On Q2 maps
+   those four look somewhat brighter than lights without.
 5. **Light the environment.** Connect water, lava, caustics, underwater
    lighting, sun shafts and pool mist. Respect authored fog volumes on Q3
    maps and keep effects bounded by the rooms and liquids they belong to.

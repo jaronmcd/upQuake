@@ -396,7 +396,7 @@ void R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint)
 		VectorSubtract (dl->origin, at, off);
 		length = Length (off);
 		more = (dl->radius - length) / 200;
-		if (more > 0)
+		if (more > 0 && (more *= R_FlashSeen (dl, at)) > 0)
 			for (j=0 ; j<3 ; j++)
 				paint->ambient[j] += more * (dl->color[0] || dl->color[1] || dl->color[2] ? dl->color[j] : 1);
 	}

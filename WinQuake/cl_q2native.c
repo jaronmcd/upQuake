@@ -732,6 +732,21 @@ int CL_Q2NNumber (const entity_t *ent)
 	return i % Q2G_MODELS ? 0 : i / Q2G_MODELS;		// its first is its body
 }
 
+int CL_Q2NLit (int key, const entity_t *ent)
+{
+	ptrdiff_t	i;
+
+	if (!q2n_active || !ent)
+		return false;
+	if (ent >= &things[0][0] && ent < &things[Q2G_MAXENTITIES][0])
+		i = (ent - &things[0][0]) / Q2G_MODELS;
+	else if (ent == &cl_entities[cl.viewentity])
+		i = PLAYER;
+	else
+		return false;
+	return key == LIGHT_KEYS + i || (i == PLAYER && key == cl.viewentity);
+}
+
 entity_t *CL_Q2NShown (int number)
 {
 	if (!q2n_active || number < 1 || number >= Q2G_MAXENTITIES || !thingframe[number] || frames - thingframe[number] > 1)

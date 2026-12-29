@@ -8938,7 +8938,7 @@ static void BoxLight (raglight_t *g, uintptr_t key)
 		{
 			VectorSubtract (center, cl_dlights[i].origin, a);
 			l = cl_dlights[i].radius - Length (a);
-			if (l > 0)
+			if (l > 0 && (l *= R_FlashSeen (&cl_dlights[i], center)) > 0)
 			{
 				ambient += l;
 				g->shadelight += l;

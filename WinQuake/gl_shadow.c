@@ -41,6 +41,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // redrawn every frame (it moves), but for its own entity: a rocket's light
 // isn't swallowed by the rocket, nor a muzzle flash by whoever fired.
 //
+// Quake II's and III's maps aren't baked, so theirs is all of the above that
+// they have: the same few lights with the same cubes, whichever game's
+// gameplay lit them, drawn on Quake II's surfaces by the world shader and on
+// Quake III's by its own (gl_quake3.c).  Models take each light by how much
+// of it gets to them past the world (R_FlashSeen), on any map.
+//
 // Where it can, the map's lights' cubes are kept as layers of two cube-map
 // arrays, one of the static world's cubes (a layer for each the cache
 // keeps) and one of the moving things' (a layer for each slot, and with
@@ -71,6 +77,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "q2native.h"
 
+extern cvar_t	r_enhancedlighting;
 cvar_t	r_dynshadows = {"r_dynshadows", "1", true};		// 0 off, 1 on, 2 finer
 cvar_t	r_shadowlights = {"r_shadowlights", SHADOW_SLOTS == 2 ? "2" : "8", true};
 cvar_t	r_flashshadows = {"r_flashshadows", "1", true};	// Quake's dynamic lights with shadows
@@ -634,9 +641,9 @@ static qboolean InFace (int face, vec3_t c, caster_t *caster)
 	return true;
 }
 
-// the casters a light's cube can hold, but the one skipped, and the faces
+// the casters a light's cube can hold, but whose light it is by its key, and the faces
 // each is in: found once for the light, not again for each face
-static void ReachCasters (vec3_t origin, float radius, entity_t *skip)
+static void ReachCasters (vec3_t origin, float radius, int key)
 {
 	caster_t	*c;
 	vec3_t		d;
@@ -646,7 +653,7 @@ static void ReachCasters (vec3_t origin, float radius, entity_t *skip)
 	numreached = 0;
 	for (i=0, c=casters ; i<numcasters ; i++, c++)
 	{
-		if (skip && c->e == skip)
+		if (key && c->e && ((key > 0 && key < MAX_EDICTS && c->e == &cl_entities[key]) || CL_Q2NLit (key, c->e)))
 			continue;
 		VectorSubtract (c->center, origin, d);
 		dist = Length (d);
@@ -780,7 +787,7 @@ static qboolean DrawCube (GLuint tex, int layer, int size, vec3_t origin, float 
 
 	numreached = 0;
 	if (!world && faces)
-		ReachCasters (origin, radius, NULL);
+		ReachCasters (origin, radius, 0);
 	for (face=0 ; face<6 ; face++)
 	{
 		// a face with nothing moving in it, empty already, is left alone
@@ -919,6 +926,8 @@ static void GatherCasters (void)
 			continue;
 		if (e->alpha == ENTALPHA_ZERO)
 			continue;
+		if (e->q2draw & (Q2DRAW_SHELL | Q2DRAW_FULLBRIGHT))
+			continue;		// light itself, as a blast's fire is
 		if (m->type == mod_alias)
 		{
 			if (Rag_HidesEntity (Rag_NumberOf (e)))
@@ -2204,6 +2213,91 @@ DYNAMIC LIGHTS
 =============================================================================
 */
 
+// enhanced lighting on a map that isn't baked: Quake II's or III's
+qboolean R_ForeignLit (void)
+{
+	return cl.worldmodel && cl.worldmodel->brushes && ENHANCED (r_enhancedlighting);
+}
+
+// how bright they are there, for r_maplights: that's of light as it adds up,
+// and there it's of light as it's shown.  1 is what the lightmaps give it
+float R_ForeignScale (void)
+{
+	return R_ForeignLit () ? powf (fmaxf (r_maplights.value, 0) / 0.5f, 1 / 2.2f) : 1;
+}
+
+// the cube dynamic light i has this frame, and how strong its shadows are; 0 for none
+GLuint R_FlashCube (int i, float *strength, float *size)
+{
+	int		k;
+
+	for (k=0 ; k<numflashslots && shadow_ok ; k++)
+		if (flashes[k].index == i && flashes[k].tex)
+		{
+			*strength = flashhistory[i].strength;
+			*size = flashes[k].size;
+			return flashes[k].tex;
+		}
+	*strength = 0;
+	*size = 1;
+	return 0;
+}
+
+/*
+================
+R_FlashSeen
+
+How much of a dynamic light gets to a model at p past the world, by three
+points up it.  All of it from a light inside a wall, as a gun's is when it's
+held against one, and wherever flashes have no shadows
+================
+*/
+#define	FLASH_POINTS	3
+#define	FLASH_RISE		14
+
+float R_FlashSeen (const dlight_t *dl, const vec3_t p)
+{
+	const cworld_t	*world = cl.worldmodel->brushes;
+	hull_t		*hull = &cl.worldmodel->hulls[0];
+	cquery_t	query;
+	ctrace_t	found;
+	trace_t		tr;
+	vec3_t		from, to;
+	int			i, seen = 0, tried = 0;
+
+	if (!shadow_ok || !ENHANCED (r_dynshadows) || !ENHANCED (r_flashshadows) || !ENHANCED (r_enhancedlighting) || gl_flashblend.value)
+		return 1;
+	VectorCopy (dl->origin, from);
+	for (i=0 ; i<FLASH_POINTS ; i++)
+	{
+		VectorCopy (p, to);
+		to[2] += (i == 1 ? FLASH_RISE : i == 2 ? -FLASH_RISE : 0);
+		if (Mod_PointInLeaf (to, cl.worldmodel)->contents == CONTENTS_SOLID)
+			continue;
+		tried++;
+		if (world)
+		{
+			memset (&query, 0, sizeof(query));
+			query.mask = Collide_Mask (Collide_Format (world), CLIP_SIGHT);
+			VectorCopy (from, query.start);
+			VectorCopy (to, query.end);
+			if (!Collide_TraceWorld (world, &query, &found) || found.startsolid)
+				return 1;
+			seen += found.fraction == 1;
+			continue;
+		}
+		memset (&tr, 0, sizeof(tr));
+		tr.fraction = 1;
+		tr.allsolid = true;
+		VectorCopy (to, tr.endpos);
+		SV_RecursiveHullCheck (hull, hull->firstclipnode, 0, 1, from, to, &tr);
+		if (tr.startsolid || tr.allsolid)
+			return 1;
+		seen += tr.fraction == 1;
+	}
+	return tried ? (float)seen / tried : 1;
+}
+
 /*
 ================
 R_ShadowChooseFlashes
@@ -2225,7 +2319,7 @@ void R_ShadowChooseFlashes (void)
 
 	flashtime = cl.time;
 	r_flashshadowmask = 0;
-	if (!shadow_ok || !ENHANCED (r_dynshadows) || !ENHANCED (r_flashshadows) || !E_Active () || gl_flashblend.value
+	if (!shadow_ok || !ENHANCED (r_dynshadows) || !ENHANCED (r_flashshadows) || (!E_Active () && !R_ForeignLit ()) || gl_flashblend.value
 		|| !numflashslots || !cl.worldmodel)
 	{
 		for (i=0 ; i<FLASH_SLOTS ; i++)
@@ -2317,7 +2411,6 @@ void R_ShadowChooseFlashes (void)
 static void DrawFlashCube (flashslot_t *fs)
 {
 	dlight_t	*dl = &cl_dlights[fs->index];
-	entity_t	*owner = NULL;
 	int			face, size = ENHANCED (r_dynshadows) >= 2 ? 256 : 128;
 
 	if (fs->tex && fs->size != size)
@@ -2330,8 +2423,6 @@ static void DrawFlashCube (flashslot_t *fs)
 		fs->tex = NewCube (size);
 		fs->size = size;
 	}
-	if (dl->key > 0 && dl->key < MAX_EDICTS)
-		owner = &cl_entities[dl->key];
 
 	qglBindFramebuffer (GL_FRAMEBUFFER, fbo);
 	AttachDepth (size);
@@ -2340,7 +2431,7 @@ static void DrawFlashCube (flashslot_t *fs)
 	glLoadIdentity ();
 	glFrustum (-1, 1, -1, 1, 1, dl->radius + 64);
 	GLSL_UseShadowDistance (false);
-	ReachCasters (dl->origin, dl->radius, owner);		// what fires it casts none
+	ReachCasters (dl->origin, dl->radius, dl->key);		// what fires it casts none
 	for (face=0 ; face<6 ; face++)
 	{
 		AttachFace (fs->tex, -1, face);
@@ -2349,6 +2440,37 @@ static void DrawFlashCube (flashslot_t *fs)
 		R_DrawWorldSphere (dl->origin, dl->radius);
 		DrawCasters (face, dl->origin, dl->radius);
 	}
+}
+
+// drawing distances into cubes, from here to EndCubes
+static void BeginCubes (float *clear)
+{
+	glGetFloatv (GL_COLOR_CLEAR_VALUE, clear);
+	glClearColor (SHADOW_CLEAR, 0, 0, 0);
+	glDisable (GL_CULL_FACE);
+	glDisable (GL_BLEND);
+	glDisable (GL_ALPHA_TEST);
+	glEnable (GL_DEPTH_TEST);
+	glDepthMask (GL_TRUE);
+	glDepthFunc (GL_LEQUAL);
+	GL_DisableMultitexture ();
+	GLSL_UseShadowDistance (false);
+}
+
+static void EndCubes (float *clear)
+{
+	qglBindFramebuffer (GL_FRAMEBUFFER, 0);
+	GLSL_Disable ();
+	glClearColor (clear[0], clear[1], clear[2], clear[3]);
+}
+
+static void DrawFlashCubes (void)
+{
+	int		i;
+
+	for (i=0 ; i<numflashslots && shadow_ok ; i++)
+		if (flashes[i].index >= 0)
+			DrawFlashCube (&flashes[i]);
 }
 
 /*
@@ -2375,6 +2497,16 @@ void R_ShadowFrame (void)
 			slots[i].strength = 0;
 		sunstrength = 0;
 		r_livedirect = livewas = false;
+		for (i=0, want=0 ; i<numflashslots ; i++)
+			want |= flashes[i].index >= 0;
+		if (want && shadow_ok && !envmap && R_ForeignLit ())
+		{
+			fenceframe = (int)(cl.time * 10) / TEXTURE_ANIM_CYCLE;
+			GatherCasters ();
+			BeginCubes (clear);
+			DrawFlashCubes ();
+			EndCubes (clear);
+		}
 		return;
 	}
 	if (numlightleafs != E_NumLights () || layerbake != E_BakeCount ())
@@ -2415,16 +2547,7 @@ void R_ShadowFrame (void)
 	}
 	SendLayers ();
 
-	glGetFloatv (GL_COLOR_CLEAR_VALUE, clear);
-	glClearColor (SHADOW_CLEAR, 0, 0, 0);
-	glDisable (GL_CULL_FACE);
-	glDisable (GL_BLEND);
-	glDisable (GL_ALPHA_TEST);
-	glEnable (GL_DEPTH_TEST);
-	glDepthMask (GL_TRUE);
-	glDepthFunc (GL_LEQUAL);
-	GL_DisableMultitexture ();
-	GLSL_UseShadowDistance (false);
+	BeginCubes (clear);
 	if (gl_cubearrays)
 		CubeArrays (size);
 
@@ -2500,13 +2623,8 @@ void R_ShadowFrame (void)
 
 	if (shadow_ok)
 		SunFrame ();
-	for (i=0 ; i<numflashslots && shadow_ok ; i++)
-		if (flashes[i].index >= 0)
-			DrawFlashCube (&flashes[i]);
-
-	qglBindFramebuffer (GL_FRAMEBUFFER, 0);
-	GLSL_Disable ();
-	glClearColor (clear[0], clear[1], clear[2], clear[3]);
+	DrawFlashCubes ();
+	EndCubes (clear);
 }
 
 /*
@@ -2606,7 +2724,7 @@ void R_ShadowView (void)
 	}
 	GLSL_SetLive (r_livedirect, cubeatlas, rowdata, numrows, cubesize, cubeacross);
 	GLSL_SetShadows (inv, r_origin, ENHANCED (r_dynshadows) >= 2 ? 512 : 256, gs, &sun,
-		fl, ENHANCED (r_dynshadows) >= 2 ? 256 : 128, r_maplights.value);
+		fl, ENHANCED (r_dynshadows) >= 2 ? 256 : 128, !E_Active () && R_ForeignLit () ? R_ForeignScale () : r_maplights.value);
 }
 
 /*

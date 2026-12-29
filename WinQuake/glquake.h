@@ -292,6 +292,29 @@ qboolean GLSL_LitUnit (void);	// enough texture units for it
 GLuint R_ShadowLayer (int which, int block);
 GLuint R_ShadowSunLayer (int block);
 void R_DrawWorldSphere (vec3_t origin, float radius);
+
+// gl_shadow.c: the dynamic lights with shadows, on any game's map
+qboolean R_ForeignLit (void);			// enhanced lighting on a map of Quake II's or III's, which isn't baked
+float R_ForeignScale (void);			// how bright those lights are on its surfaces, 1 as they came
+GLuint R_FlashCube (int i, float *strength, float *size);	// cl_dlights[i]'s this frame, 0 for none
+float R_FlashSeen (const dlight_t *dl, const vec3_t p);		// 0 to 1: how much of it gets to a model at p
+// how much of a light is seen from dir (dist long) off it, its cube's faces flsize across
+#define	FLASH_SEEN \
+	"float Seen (samplerCube c, vec3 dir, float dist)\n" \
+	"{\n" \
+	"	vec3 a = normalize (cross (dir, abs (dir.z) < 0.9 * dist ? vec3 (0.0, 0.0, 1.0) : vec3 (1.0, 0.0, 0.0)));\n" \
+	"	vec3 b = normalize (cross (dir, a));\n" \
+	"	float k = 1.2 * dist / flsize;\n" \
+	"	vec4 d = vec4 (textureCube (c, dir + a * k).r, textureCube (c, dir - a * k).r,\n" \
+	"		textureCube (c, dir + b * k).r, textureCube (c, dir - b * k).r);\n" \
+	"	return dot (smoothstep (vec4 (-1.0), vec4 (1.0), d - (dist - 3.0 - 0.03 * dist)), vec4 (0.25));\n" \
+	"}\n"
+// ...and what it gives a face of a map that isn't baked, facing it by slope, far from it: 1 is all the face's own color
+#define	FLASH_GIVES \
+	"float Gives (float reach, float far, float slope)\n" \
+	"{\n" \
+	"	return min (max (reach - far, 0.0) / 128.0 * (0.4 + 0.6 * slope), 1.5);\n" \
+	"}\n"
 void R_AliasLighting (entity_t *e, vec3_t enhlight);
 extern float	shadelight, *shadedots;
 void Rag_KillCam (void);
@@ -735,6 +758,8 @@ void R_Quake3Forget (void);
 qboolean R_Quake3World (void);		// whether the map's one of Quake III's
 void R_Quake3DrawWorld (void);
 void R_Quake3DrawMover (entity_t *e);
+void R_Quake3CastWorld (vec3_t origin, float radius);	// what's solid of it near there, for a light's shadows
+void R_Quake3CastMover (entity_t *e);
 void R_Quake3DrawLater (void);
 int R_Quake3Light (vec3_t p, vec3_t tint);
 int R_LightPointBox (vec3_t mins, vec3_t maxs);	// for what lies on something: the floor nearest its underside

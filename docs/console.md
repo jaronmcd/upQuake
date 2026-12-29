@@ -232,10 +232,11 @@ With `r_flashshadows` enabled, rockets, muzzle flashes and explosions
 share up to four shadow maps (one on macOS). Close calls favor lights
 already selected. When a stronger light takes over, the outgoing shadow
 fades out and the incoming shadow fades in. The light itself stays on
-for the duration of the effect.
+for the duration of the effect. This works on Quake II and Quake III maps
+too, where `r_maplights` sets how bright the flashes are.
 
-Contact shadows gently darken visible corners and places where objects
-meet the floor or a wall. They use the current view's depth buffer, so
+On every game's maps, contact shadows gently darken visible corners and
+places where objects meet the floor or a wall. They use the current view's depth buffer, so
 objects outside the view have no effect. The Full preset sets them to
 `1` and Balanced turns them off to save GPU time.
 
@@ -478,7 +479,8 @@ Not there yet:
   which hasn't been tried with all four runes. Nobody has played them through.
 - Bots' rocket jumps. They make those only with Quake's gameplay.
 - A choice of player. Others see Sarge, or Quake's player in team games.
-- Quake III's models cast no shadows and throw out no empty shells.
+- Quake III's items, and its players without a rig, cast no shadows. Its guns
+  throw out no empty shells.
 - Quake III's gameplay in the software renderer, or in Quake's mission packs.
 
 ## Quake II's campaign

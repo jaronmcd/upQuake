@@ -99,6 +99,7 @@ void	CL_Q2NSound (int ent, const float origin[3], int channel, const char *name,
 qboolean	CL_Q2NView (void);				// false if there's none to give
 void	CL_Q2NDrawHud (void);
 int		CL_Q2NNumber (const struct entity_s *ent);	// whose body that is to draw, 0 if it's something else
+int		CL_Q2NLit (int key, const struct entity_s *ent);	// whether the dynamic light of that key is ent's own
 struct entity_s	*CL_Q2NShown (int number);		// as it was just drawn, or would have been from outside; NULL if it wasn't
 void	CL_Q2NPlace (const q2nentity_t *p, float blend, float *origin, float *angles);	// where it's drawn
 struct model_s	*CL_Q2NModel (int index);		// from Q2G_CS_MODELS

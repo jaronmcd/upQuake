@@ -96,7 +96,7 @@ typedef struct
 	GLint	u_shpos, u_shcol, u_shspot, u_shmore, u_shcount, u_shmask;	// a slot each
 	GLint	u_shshare[2];		// four slots each
 	GLint	u_sunpos, u_sundir, u_sunu, u_sunv, u_suncol, u_sunshare, u_sunplane, u_along;
-	GLint	u_flpos[FLASH_SLOTS], u_flcol[FLASH_SLOTS], u_flminlight, u_flsize, u_flscale;
+	GLint	u_flpos[FLASH_SLOTS], u_flcol[FLASH_SLOTS], u_flminlight, u_flsize, u_flscale, u_flforeign;
 	GLint	u_flplane, u_flsaxis, u_fltaxis, u_fllm;
 	GLint	u_shlayered;
 	GLint	u_livelist, u_livecount, u_livescale, u_liveatlas;	// every map light drawn live, world only
@@ -729,16 +729,21 @@ static const char *world_fragment_source =
 	"varying vec3 worldnormal;\n"
 	"#endif\n"
 	LIQUID_SWELL
-	"float Seen (samplerCube c, vec3 dir, float dist)\n"
-	"{\n"
-	"	vec3 a = normalize (cross (dir, abs (dir.z) < 0.9 * dist ? vec3 (0.0, 0.0, 1.0) : vec3 (1.0, 0.0, 0.0)));\n"
-	"	vec3 b = normalize (cross (dir, a));\n"
-	"	float k = 1.2 * dist / flsize;\n"
-	"	vec4 d = vec4 (textureCube (c, dir + a * k).r, textureCube (c, dir - a * k).r,\n"
-	"		textureCube (c, dir + b * k).r, textureCube (c, dir - b * k).r);\n"
-	"	return dot (smoothstep (vec4 (-1.0), vec4 (1.0), d - (dist - 3.0 - 0.03 * dist)), vec4 (0.25));\n"
-	"}\n"
+	FLASH_SEEN
 	"#if FLASHES\n"
+	// on Quake II's maps, which have no bake: a light at each pixel, on the
+	// side of the surface that's seen
+	"uniform float flforeign;\n"
+	FLASH_GIVES
+	"vec3 ForeignFlash (vec4 pos, vec4 col, samplerCube c, vec3 p)\n"
+	"{\n"
+	"	vec3 n = dot (flplane.xyz, campos) < flplane.w ? -flplane.xyz : flplane.xyz, d = pos.xyz - p;\n"
+	"	float far = length (d), slope = dot (n, d) / max (far, 0.001);\n"
+	"	if (far >= pos.w || slope <= 0.0)\n"
+	"		return vec3 (0.0);\n"
+	"	vec3 q = n * (2.0 * far / flsize) - d;\n"
+	"	return col.rgb * (flscale * Gives (pos.w, far, slope) * mix (1.0, Seen (c, q, length (q)), col.a));\n"
+	"}\n"
 	// the four lightmap samples round g (in samples, the nearer at a whole
 	// number), each one's weight
 	"vec4 FlashWeights (vec2 g)\n"
@@ -1285,6 +1290,18 @@ static const char *world_fragment_source =
 	"	}\n"
 	"	vec3 classic = classiclit > 0.5 ? texture2D (litmap, lc).rgb : vec3 (lm.a);\n"
 	"	vec3 c = mix (t.rgb * min (min (classic * keep + flash, 1.0) * 2.0, maxlight), t.rgb, glow);\n"
+	"#if FLASHES\n"
+	"	if (flforeign > 0.5)\n"
+	"	{\n"
+	"		vec3 more = ForeignFlash (flpos0, flcol0, flcube0, worldpos);\n"
+	"#if FLASH_SLOTS > 1\n"
+	"		more += ForeignFlash (flpos1, flcol1, flcube1, worldpos);\n"
+	"		more += ForeignFlash (flpos2, flcol2, flcube2, worldpos);\n"
+	"		more += ForeignFlash (flpos3, flcol3, flcube3, worldpos);\n"
+	"#endif\n"
+	"		c += t.rgb * more * (1.0 - glow);\n"
+	"	}\n"
+	"#endif\n"
 	"	if (enhanced > 0.5)\n"
 	"		c = Enhance (t.rgb, glow, c, light);\n"
 	// a worn corner catches the light, and its wear shows paler stone or
@@ -1750,6 +1767,7 @@ static void GLSL_Locations (glprogram_t *prog)
 	prog->u_flminlight = qglGetUniformLocation (prog->program, "flminlight");
 	prog->u_flsize = qglGetUniformLocation (prog->program, "flsize");
 	prog->u_flscale = qglGetUniformLocation (prog->program, "flscale");
+	prog->u_flforeign = qglGetUniformLocation (prog->program, "flforeign");
 	prog->u_flplane = qglGetUniformLocation (prog->program, "flplane");
 	prog->u_flsaxis = qglGetUniformLocation (prog->program, "flsaxis");
 	prog->u_fltaxis = qglGetUniformLocation (prog->program, "fltaxis");
@@ -3115,6 +3133,7 @@ void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshado
 			qglUniform4fv (p->u_flminlight, 1, minlight);
 			qglUniform1f (p->u_flsize, flashsize);
 			qglUniform1f (p->u_flscale, flashscale);
+			qglUniform1f (p->u_flforeign, !E_Active () && R_ForeignLit ());
 		}
 	}
 
@@ -5353,7 +5372,7 @@ void GLSL_DrawContacts (void)
 	GLint vp[4];
 	float focal, strength = fminf (2, fmaxf (0, r_contactshadows.value));
 
-	if (!contact_program.program || !strength || !E_Active () || r_fullbright.value || mirror || envmap)
+	if (!contact_program.program || !strength || (!E_Active () && !R_ForeignLit ()) || r_fullbright.value || mirror || envmap)
 		return;
 	glGetIntegerv (GL_VIEWPORT, vp);
 	if (vp[2] <= 0 || vp[3] <= 0)

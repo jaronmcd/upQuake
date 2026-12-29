@@ -1123,7 +1123,7 @@ qboolean R_ModelCube (uintptr_t key, vec3_t p, float *cube)
 		if (add <= 0)
 			continue;
 		// as bright as the walls get it (gl_enhance.c)
-		VectorScale (cl_dlights[lnum].color, r_maplights.value * pow (add / 128.0, 2.2), c);
+		VectorScale (cl_dlights[lnum].color, r_maplights.value * pow (add / 128.0, 2.2) * R_FlashSeen (&cl_dlights[lnum], p), c);
 		if (dist > 0.001f)
 			VectorScale (d, 1 / dist, d);
 		E_CubeAdd (cube, d, dist, c);
@@ -1189,7 +1189,7 @@ void R_AliasLighting (entity_t *e, vec3_t enhlight)
 							dist);
 			add = cl_dlights[lnum].radius - Length(dist);
 
-			if (add > 0) {
+			if (add > 0 && (add *= R_FlashSeen (&cl_dlights[lnum], p)) > 0) {
 				ambientlight += add;
 				//ZOID models should be affected by dlights as well
 				shadelight += add;

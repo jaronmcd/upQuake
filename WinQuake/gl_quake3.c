@@ -49,6 +49,9 @@ static PFNGLGETPROGRAMIVPROC	qglGetProgramiv;
 static PFNGLUSEPROGRAMPROC		qglUseProgram;
 static PFNGLGETUNIFORMLOCATIONPROC	qglGetUniformLocation;
 static PFNGLUNIFORM4FPROC		qglUniform4f;
+static PFNGLUNIFORM1IPROC		qglUniform1i;
+static PFNGLMULTIDRAWELEMENTSPROC	qglMultiDrawElements;
+static PFNGLACTIVETEXTUREPROC	qglActiveTexture;
 
 typedef struct
 {
@@ -104,7 +107,7 @@ static unsigned		*liveindexes;
 static int			maxlive, maxliveindexes;
 
 static GLuint		light_program;
-static int			light_at, light_color, light_tried;
+static int			light_at, light_color, light_shadow, light_turn[3], light_tried;
 
 /*
 ==============================================================================
@@ -260,6 +263,9 @@ static qboolean HaveBuffers (void)
 		qglUseProgram = SDL_GL_GetProcAddress ("glUseProgram");
 		qglGetUniformLocation = SDL_GL_GetProcAddress ("glGetUniformLocation");
 		qglUniform4f = SDL_GL_GetProcAddress ("glUniform4f");
+		qglUniform1i = SDL_GL_GetProcAddress ("glUniform1i");
+		qglMultiDrawElements = SDL_GL_GetProcAddress ("glMultiDrawElements");
+		qglActiveTexture = SDL_GL_GetProcAddress ("glActiveTexture");
 	}
 	return qglGenBuffers && qglDeleteBuffers && qglBindBuffer && qglBufferData;
 }
@@ -279,13 +285,24 @@ static void MakeLightProgram (void)
 	static const char	*fragment =
 		"uniform sampler2D tex;\n"
 		"uniform vec4 light, color;\n"
+		"uniform samplerCube cube;\n"
+		"uniform vec4 shadow;\n"				// how strong its shadows are, and its cube's faces' size
+		"uniform vec4 turnx, turny, turnz;\n"	// a mover's axes in the world, where the cube is
 		"varying vec3 at, facing;\n"
+		"#define flsize shadow.y\n"
+		FLASH_SEEN
+		FLASH_GIVES
 		"void main ()\n"
 		"{\n"
-		"	vec3 d = light.xyz - at;\n"
-		"	float far = length (d), reach = max (light.w - far, 0.0) / 128.0;\n"
-		"	float slope = max (dot (normalize (facing), d / max (far, 0.001)), 0.0);\n"
-		"	gl_FragColor = vec4 (texture2D (tex, gl_TexCoord[0].xy).rgb * color.rgb * min (reach * (0.4 + 0.6 * slope), 1.5), 1.0);\n"
+		"	vec3 d = light.xyz - at, n = normalize (facing);\n"
+		"	float far = length (d), slope = max (dot (n, d / max (far, 0.001)), 0.0), s = 1.0;\n"
+		"	if (shadow.x > 0.0)\n"
+		"	{\n"
+		"		vec3 q = n * (2.0 * far / flsize) - d;\n"
+		"		q = turnx.xyz * q.x + turny.xyz * q.y + turnz.xyz * q.z;\n"
+		"		s = slope > 0.0 ? mix (1.0, Seen (cube, q, length (q)), shadow.x) : 1.0 - shadow.x;\n"
+		"	}\n"
+		"	gl_FragColor = vec4 (texture2D (tex, gl_TexCoord[0].xy).rgb * color.rgb * (Gives (light.w, far, slope) * s), 1.0);\n"
 		"}\n";
 	const char	*sources[2];
 	GLuint		part;
@@ -296,7 +313,7 @@ static void MakeLightProgram (void)
 		return;
 	light_tried = true;
 	if (!qglCreateShader || !qglShaderSource || !qglCompileShader || !qglCreateProgram || !qglAttachShader || !qglLinkProgram
-		|| !qglGetProgramiv || !qglUseProgram || !qglGetUniformLocation || !qglUniform4f)
+		|| !qglGetProgramiv || !qglUseProgram || !qglGetUniformLocation || !qglUniform4f || !qglUniform1i || !qglActiveTexture)
 		return;
 	sources[0] = vertex;
 	sources[1] = fragment;
@@ -318,6 +335,13 @@ static void MakeLightProgram (void)
 	}
 	light_at = qglGetUniformLocation (light_program, "light");
 	light_color = qglGetUniformLocation (light_program, "color");
+	light_shadow = qglGetUniformLocation (light_program, "shadow");
+	light_turn[0] = qglGetUniformLocation (light_program, "turnx");
+	light_turn[1] = qglGetUniformLocation (light_program, "turny");
+	light_turn[2] = qglGetUniformLocation (light_program, "turnz");
+	qglUseProgram (light_program);
+	qglUniform1i (qglGetUniformLocation (light_program, "cube"), 1);	// tex is on 0
+	qglUseProgram (0);
 }
 
 static void PrepareShader (const q3shader_t *s, drawshader_t *d, pictures_t *from)
@@ -845,9 +869,10 @@ static void DrawLights (const entity_t *e, GLint depthfunc)
 	const q3surface_t	*f;
 	const drawshader_t	*d;
 	dlight_t	*l;
-	vec3_t		at, off;
-	float		bright;
+	vec3_t		at, off, forward = {1, 0, 0}, right = {0, -1, 0}, up = {0, 0, 1};
+	float		bright, strength, size;
 	int			i, j, k, used;
+	GLuint		cube;
 
 	if (!light_program || gl_flashblend.value)
 		return;
@@ -857,15 +882,20 @@ static void DrawLights (const entity_t *e, GLint depthfunc)
 		if (l->die < cl.time || l->radius <= 0)
 			continue;
 		VectorCopy (l->origin, at);
+		cube = R_FlashCube (k, &strength, &size);
 		if (e)
 		{	// by its own place and turn
-			vec3_t	forward, right, up;
-
 			VectorSubtract (at, e->origin, off);
 			AngleVectors ((float *)e->angles, forward, right, up);
 			at[0] = DotProduct (off, forward);
 			at[1] = -DotProduct (off, right);
 			at[2] = DotProduct (off, up);
+		}
+		if (cube)
+		{
+			qglActiveTexture (GL_TEXTURE1);
+			glBindTexture (GL_TEXTURE_CUBE_MAP, cube);
+			qglActiveTexture (GL_TEXTURE0);
 		}
 		for (i=0 ; i<numdrawn ; i++)
 		{
@@ -898,10 +928,13 @@ static void DrawLights (const entity_t *e, GLint depthfunc)
 				glCullFace (GL_FRONT);
 				qglUseProgram (light_program);
 			}
-			bright = ENHANCED (r_maplights);
-			bright = bright > 0 ? bright : 1;
+			bright = R_ForeignScale ();
 			qglUniform4f (light_at, at[0], at[1], at[2], l->radius);
 			qglUniform4f (light_color, l->color[0] * bright, l->color[1] * bright, l->color[2] * bright, 0);
+			qglUniform4f (light_shadow, strength, size, 0, 0);
+			qglUniform4f (light_turn[0], forward[0], forward[1], forward[2], 0);
+			qglUniform4f (light_turn[1], -right[0], -right[1], -right[2], 0);
+			qglUniform4f (light_turn[2], up[0], up[1], up[2], 0);
 			GL_Bind (StagePicture (&scene->shaders[f->shader].stages[d->paint], &d->stages[d->paint], -1));
 			StageMatrix (&scene->shaders[f->shader].stages[d->paint]);
 			glDrawElements (GL_TRIANGLES, f->numindexes, GL_UNSIGNED_INT, (void *)(f->firstindex * sizeof(unsigned)));
@@ -1441,6 +1474,99 @@ void R_Quake3DrawLater (void)
 	for (i=0 ; i<cl_numvisedicts && r_drawentities.value ; i++)
 		if (cl_visedicts[i]->model->type == mod_brush)
 			DrawMover (cl_visedicts[i], true);
+}
+
+/*
+==============================================================================
+
+SHADOWS
+
+What light can't get through, into a light's cube (gl_shadow.c): the shader
+that keeps the distances is in use, and only wants corners, and a picture
+where that has holes.
+
+==============================================================================
+*/
+
+// the stage whose picture has the holes, -1 for none
+static int Holes (const q3shader_t *s, const drawshader_t *d)
+{
+	int		i;
+
+	for (i=0 ; i<s->numstages ; i++)
+		if (s->stages[i].alphatest != Q3ALPHA_ANY && s->stages[i].alphatest != Q3ALPHA_LT128
+			&& s->stages[i].map == Q3MAP_IMAGE && s->stages[i].tcgen == Q3TC_BASE)
+			return i;
+	return -1;
+}
+
+static void CastSurfaces (int first, int count, const float *origin, float radius)
+{
+	const q3surface_t	*f;
+	const q3shader_t	*s;
+	int			i, j, num = 0, stage;
+
+	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+	glPushClientAttrib (GL_CLIENT_VERTEX_ARRAY_BIT);
+	glEnableClientState (GL_VERTEX_ARRAY);
+	glVertexPointer (3, GL_FLOAT, sizeof(q3vert_t), (void *)offsetof (q3vert_t, xyz));
+	glTexCoordPointer (2, GL_FLOAT, sizeof(q3vert_t), (void *)offsetof (q3vert_t, st));
+	for (i=first ; i<first+count ; i++)
+	{
+		f = &scene->surfaces[i];
+		s = &scene->shaders[f->shader];
+		if (!f->numindexes || s->sky || s->nodraw || s->sort >= Q3SORT_DECAL)
+			continue;
+		if (origin)
+		{
+			for (j=0 ; j<3 && origin[j] + radius > f->mins[j] && origin[j] - radius < f->maxs[j] ; j++)
+				;
+			if (j < 3)
+				continue;
+		}
+		stage = Holes (s, &shaders[f->shader]);
+		if (stage < 0)
+		{	// all at once, after
+			counts[num] = f->numindexes;
+			offsets[num++] = (void *)(f->firstindex * sizeof(unsigned));
+			continue;
+		}
+		glEnableClientState (GL_TEXTURE_COORD_ARRAY);
+		GLSL_BindShadowMask (StagePicture (&s->stages[stage], &shaders[f->shader].stages[stage], -1));
+		GLSL_SetShadowCutout (true, 1);
+		glDrawElements (GL_TRIANGLES, f->numindexes, GL_UNSIGNED_INT, (void *)(f->firstindex * sizeof(unsigned)));
+		GLSL_SetShadowCutout (false, 1);
+		glDisableClientState (GL_TEXTURE_COORD_ARRAY);
+	}
+	if (num && qglMultiDrawElements)
+		qglMultiDrawElements (GL_TRIANGLES, counts, GL_UNSIGNED_INT, (const void *const *)offsets, num);
+	else
+		for (i=0 ; i<num ; i++)
+			glDrawElements (GL_TRIANGLES, counts[i], GL_UNSIGNED_INT, offsets[i]);
+	glPopClientAttrib ();
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void R_Quake3CastWorld (vec3_t origin, float radius)
+{
+	if (R_Quake3World () && scene->nummodels)
+		CastSurfaces (scene->models[0][0], scene->models[0][1], origin, radius);
+}
+
+void R_Quake3CastMover (entity_t *e)
+{
+	int		n = R_Quake3World () ? Mover (e) : 0;
+
+	if (!n)
+		return;
+	glPushMatrix ();
+	e->angles[0] = -e->angles[0];		// as R_DrawBrushModel turns them
+	R_RotateForEntity (e);
+	e->angles[0] = -e->angles[0];
+	CastSurfaces (scene->models[n][0], scene->models[n][1], NULL, 0);
+	glPopMatrix ();
 }
 
 /*

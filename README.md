@@ -199,6 +199,13 @@ in E2M1 and render above and below the water in DM3.
 python3 WinQuake/tests/lighting_smoke.py --data "/path/to/Quake"
 ```
 
+With all three games' files, check that a gun's flash lights each game's maps
+and that what stands in it casts a shadow:
+
+```sh
+python3 WinQuake/tests/flash_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
+```
+
 To see whether a change alters any map's light, capture the same views before
 and after it and compare them pixel by pixel. `times` in place of `capture`
 measures frame times, load times and memory. `--quake2` and `--quake3` are
