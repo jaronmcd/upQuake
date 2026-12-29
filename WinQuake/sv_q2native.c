@@ -1523,6 +1523,11 @@ qboolean Q2N_Stands (int number)
 	return begun && q2n_active && game->Stands (number);
 }
 
+qboolean Q2N_Lives (int number)
+{
+	return begun && q2n_active && game->Lives (number);
+}
+
 int Q2N_Entities (const q2nentity_t **out, float *blend)
 {
 	float	b = Blend ();

@@ -872,6 +872,14 @@ static int Stands (int number)
 	return number > 0 && number < globals.num_edicts && ent->inuse && ent->groundentity && !(ent->flags & (FL_FLY|FL_SWIM)) && ent->waterlevel < 2;
 }
 
+static int Lives (int number)
+{
+	const edict_t	*ent = &g_edicts[number];
+
+	return number > 0 && number < globals.num_edicts && ent->inuse && (ent->client || ent->svflags & SVF_MONSTER)
+		&& ent->health > 0 && !ent->deadflag && !Scripted (ent);
+}
+
 const q3player_t *Quake3Player (void)
 {
 	return host->Quake3 ();
@@ -1478,7 +1486,7 @@ EXPORT const q2game_t *Q2Game_Open (const q2ghost_t *from)
 {
 	static const q2game_t	table = {
 		Q2GAME_VERSION, sizeof(q2game_t),
-		Start, Stop, Player, Spawn, Begin, Think, Frame, Command, Place, Bring, Hurt, View, Entities, Dead, Stands, String, Layout, Inventory,
+		Start, Stop, Player, Spawn, Begin, Think, Frame, Command, Place, Bring, Hurt, View, Entities, Dead, Stands, Lives, String, Layout, Inventory,
 		WriteOne, WriteAll, ReadAll, Check, Error
 	};
 

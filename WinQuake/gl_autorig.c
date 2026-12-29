@@ -1709,6 +1709,8 @@ EndPart
 The head: models are made mirrored about their middle line, so a head is
 an end of the body on it, the highest of them.  -1 where none lies on it:
 the shambler's head never moves apart from its chest, so it's no part.
+Quake II's stand turned, some of them, so theirs may be further from that line
+("turned"), but no lower than the middle of the body.
 ================
 */
 static float MiddleLine (void)
@@ -1725,13 +1727,23 @@ static float MiddleLine (void)
 	return max (3, 0.1f * (hi - lo));
 }
 
-static int ChooseHead (void)
+static int ChooseHead (qboolean turned)
 {
 	int		i, v, n, best = -1;
 	float	line, score, bestscore = -1e30f;
 	vec3_t	mid;
 
-	line = MiddleLine ();
+	line = MiddleLine () * (turned ? 2.5f : 1);
+	if (turned)
+	{	// none of it's lower than the middle of the body
+		for (n=0, v=0, bestscore=0 ; v<nv ; v++)
+			if (label[v] == root)
+			{
+				bestscore += pos[0][v][2];
+				n++;
+			}
+		bestscore /= max (n, 1);
+	}
 	for (i=0 ; i<numparts ; i++)
 	{
 		if (i == root || !IsLeaf (i))
@@ -1829,7 +1841,7 @@ static qboolean BuildRig (model_t *model, aliashdr_t *hdr, autorig_t *ar)
 	p->numparts = numparts;
 	p->trunk = root;
 	p->gibcore = root;
-	p->head = ChooseHead ();
+	p->head = ChooseHead (Q2_NAME (model->name));
 	p->headtop = p->head < 0 ? HeadTop () : -1;
 	if (p->headtop >= 0)
 		p->headtop = sourceof[p->headtop];

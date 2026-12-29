@@ -590,7 +590,7 @@ results separately.
 ## 10. Bring upQuake enhancements to Q2 and Q3
 
 **Started.** Quake II's player, bots and campaign monsters fall as
-ragdolls and react to hits. The rest is planned.
+ragdolls, react to hits and stay on living rigs. The rest is planned.
 Track the player model, the map and the renderer separately.
 Quake's player on a Q3 map can use a Quake rig. That doesn't give Sarge a
 rig. Native Q3 runs its own renderer and game modules, so test it separately
@@ -631,8 +631,14 @@ from Q3 gameplay in upQuake.
      The MD2 parts slide on each other as they move, so the rig is steered where
      its joints can reach and drawn with the pieces closed up.
      The supertank, hornet, Jorg, Makron and prisoners on a cross have none.
-   - **Next:** keep Quake II's rigs on all the time, as `cl_liverigs` does for
-     Quake's, then add foot placement, leaning, landing and weapon weight.
+   - **Quake II living rigs: done.** `cl_liverigs` keeps Quake II's players,
+     bots and campaign monsters on their rigs, except those with no hit
+     reactions. `Q2Motion` in [gl_ragdoll.c](../WinQuake/gl_ragdoll.c) adds foot
+     placement, stepping round after a turn, leaning, landing, a weapon that
+     trails a turn, and banking to id's frames. It finds legs and feet from each
+     model's standing pose and rig, and takes the rest from how the body travels
+     and turns, so arenas and the campaign share it. Weapons all trail alike:
+     none is heavier than another yet.
 4. **Maps and effects.** Use the [shared lighting system](#9-unify-lighting-across-q1-q2-and-q3)
    for Q3 model shadows and lighting on living rigs and ragdolls. Add spent
    shells for Q3 weapons.

@@ -82,6 +82,7 @@ int			Q2N_Bring (const char *classname);	// for sv_testkill: as Bring and Hurt i
 int			Q2N_Hurt (int damage, qboolean bodies);
 qboolean	Q2N_Dead (int number);			// somebody's body, or what's left of it
 qboolean	Q2N_Stands (int number);		// on their feet, on the ground
+qboolean	Q2N_Lives (int number);			// a player or a monster alive, who can move on a rig
 int		Q2N_Entities (const q2nentity_t **out, float *blend);
 const q2game_t	*Q2N_Game (void);
 qboolean	Q2N_Seen (const float mins[3], const float maxs[3], const int areas[2]);	// from where the player's eyes are

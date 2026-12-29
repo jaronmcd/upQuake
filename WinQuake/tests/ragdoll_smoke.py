@@ -6,7 +6,7 @@
 # Software Foundation; either version 2 of the License, or (at your option)
 # any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
 
-"""Check in glquake that Quake II's player, bots and monsters flinch from what hits them and
+"""Check in glquake that Quake II's player, bots and monsters lean, step and land on living rigs, flinch from what hits them and
 fall as ragdolls on each game's maps and in the campaign: death, gibbing, respawning, bodies cleared
 away, doors that turn, and the same game underneath with ragdolls or all enhancements off.
 Needs Quake's and Quake II's installations; Quake III's maps if it's given."""
@@ -119,6 +119,81 @@ def thrown (settings=""):
 	return text + "sv_testkill all\nsv_testkill bodies 9999\n" + wait (4) + "echo LOOK burst\ncl_raginfo\necho LOOKED\n"
 
 
+MOVED = re.compile (r"motion ([\d.]+), ground ([\d.]+): feet (\S+) (\S+) \S+ \S+, body (\S+), landing (\S+), lean (\S+) (\S+), trail (\S+), bank (\S+), round (\S+) (\S+)")
+
+
+def moving (settings="", monsters=""):
+	"""The campaign's player turns where they stand, stops, sets off, jumps and comes down; then a berserk and a flyer give chase"""
+	def looks (name, times, apart):
+		return "".join (wait (apart) + f"echo LOOK {name}{i}\ncl_raginfo\necho LOOKED\n" for i in range (times))
+	text = HEAD + settings + "map q2:base1\n" + wait (60) + "notarget\n+left\n" + looks ("turning", 6, 5) + "-left\n" + wait (90) + looks ("stood", 1, 1)
+	text += "+forward\n" + looks ("off", 8, 4) + "-forward\n" + wait (60) + "+jump\n" + wait (4) + "-jump\n" + looks ("landing", 20, 4)
+	for kind in ("berserk", "flyer"):
+		text += SQUARE.replace ("-24 25 90", "-24 0 90") + "chase_active 0\n" + monsters + f"sv_testkill spawn monster_{kind}\n" + wait (30) + "notarget\n+attack\n" + wait (2)
+		text += "-attack\nsv_setpos -960 880 -24 5 30\n" + looks (kind, 25, 6)
+	return text
+
+
+def check_moving (player=True, monster=True):
+	def check (output):
+		if "FINISHED" not in output:
+			return "the commands didn't all run"
+		if "hit reaction lost" in output:
+			return "a rig lost its own"
+		def most (name, model, *which):
+			found = []
+			for text in re.findall (rf"LOOK {name}\d+ \n(.*?)LOOKED", output, re.S):
+				found += [m.groups () for m in MOVED.finditer (text[text.find (f"living {model}"):] if f"living {model}" in text else "")][:1]
+			return max ((abs (float (m[i])) for m in found for i in which), default=-1)
+		marine, berserk, flyer = "q2:players/male/", "q2:=models/monsters/berserk/", "q2:=models/monsters/flyer/"
+		# what, the least there should be of it if it's on, and whether it is
+		wanted = {"trailing a turn": (most ("turning", marine, 8), 2, player), "feet left by it": (most ("turning", marine, 10, 11), 4, player),
+			"leaning as it sets off": (most ("off", marine, 6, 7), 2.5, player), "giving as it lands": (most ("landing", marine, 5), 0.4, player),
+			"a berserk's lean": (most ("berserk", berserk, 0) and most ("berserk", berserk, 6, 7), 1, monster),
+			"a flyer's bank": (most ("flyer", flyer, 0) and most ("flyer", flyer, 9), 1, monster)}
+		for what, (had, least, on) in wanted.items ():
+			if had < 0 or (had < least if on else had > 0.05):
+				return f"{what} was {had}: {wanted}"
+		over = max (most ("stood", marine, i) for i in (6, 7, 8, 10, 11))
+		return f"standing still, they hadn't come to rest: {over}" if over > 1 else None
+	return check
+
+
+JUMPS = 4
+
+
+def jumping (level, settings=""):
+	"""An arena's player jumps where they stand, and comes down, at different moments"""
+	text = HEAD + settings + f"deathmatch 1\ngameplay quake2\nmap {level}\n" + wait (90)
+	for jump in range (JUMPS):
+		text += f"echo LOOK ready{jump}\ncl_raginfo\necho LOOKED\n+jump\n" + wait (4) + "-jump\n"
+		text += "".join (wait (2) + f"echo LOOK jump{jump}_{i}\ncl_raginfo\necho LOOKED\n" for i in range (45)) + wait (40 + 3 * jump)
+	return text
+
+
+def check_jumping (lands=True):
+	def check (output):
+		if "FINISHED" not in output:
+			return "the commands didn't all run"
+		def seen (name):
+			found = []
+			for text in re.findall (rf"LOOK {name} \n(.*?)LOOKED", output, re.S):
+				mine = re.search (r"living q2:players/\S+ ent 1: .*\n\s*(motion .*)", text)
+				found += [MOVED.search (mine[1])] if mine else []
+			return [(float (m[2]), float (m[6])) for m in found if m]
+		for jump in range (JUMPS):
+			ready, went = seen (f"ready{jump}"), seen (rf"jump{jump}_\d+")
+			if not ready or ready[0][0] < 1 or len (went) < 40:
+				return f"jump {jump} didn't begin from the ground on a rig: {ready}, {len (went)} moments"
+			ground, landing = [g for g, _ in went], max (abs (x) for _, x in went)
+			if min (ground) > 0 or ground[-1] < 1:
+				return f"in jump {jump} the feet's hold on the ground was {ground}"
+			if landing < 0.4 if lands else landing > 0.05:
+				return f"jump {jump} landed with {landing}"
+		return None
+	return check
+
+
 def raised ():
 	"""A medic among four dead soldiers; and a saved game with a body in it"""
 	text = HEAD.replace ("chase_active 1", "chase_active 0") + SQUARE
@@ -192,7 +267,7 @@ def check_arena (output):
 	if problem:
 		return problem
 	for name in ("alive", "hurt", "over"):
-		if [n for model, n in living (output, name) if model.startswith ("q2:players/male/")] != ([1] if name == "hurt" else []):
+		if [n for model, n in living (output, name) if model.startswith ("q2:players/male/")] != [1]:
 			return f"{name}, on rigs were {living (output, name)}"
 	if bodies (output, "alive"):
 		return "a body before anyone died"
@@ -223,7 +298,7 @@ def check_campaign (output):
 	for name in ("alive", "back", "hurt", "over", "again"):
 		if bodies (output, name):
 			return f"a body while {name}"
-		if bool (living (output, name)) != (name == "hurt"):
+		if 1 not in [n for _, n in living (output, name)]:
 			return f"{name}, on rigs were {living (output, name)}"
 	return None if any ("gibbed" in b[3] for b in bodies (output, "gibbed", 1)) else "the rocket didn't gib"
 
@@ -277,7 +352,8 @@ def check_monsters (kinds):
 	return check
 
 
-def check_flinches (kinds):
+def check_flinches (kinds, kept=True):
+	"""A rig is theirs for as long as they live, or with cl_liverigs 0 only while they flinch"""
 	def check (output):
 		problem = finished (output, [f"{kind}{i}" for kind in kinds for i in (1, 2, 3)])
 		if problem:
@@ -290,7 +366,8 @@ def check_flinches (kinds):
 			if not number:
 				return f"there was no {kind}"
 			hurt, over = (living (output, f"{kind}{i}") for i in (1, 2))
-			if [n for _, n in hurt] != ([] if kind in RIGID else [int (number[1])]) or over:
+			rig = [] if kind in RIGID else [int (number[1])]
+			if [n for _, n in hurt] != rig or [n for _, n in over] != (rig if kept else []):
 				return f"{kind} hurt was on {hurt}, and later on {over}"
 			# (but a barracuda out of water, whose own frames may have it in the floor by then)
 			if kind in BODIES and kind != "flipper" and (said.count ("from its rig") != 1 or len (bodies (output, f"{kind}3", int (number[1]))) != 1):
@@ -408,6 +485,13 @@ def main ():
 		games[f"monsters, part {i + 1}"] = (monsters (KINDS[i::GROUPS]), check_monsters (KINDS[i::GROUPS]))
 		games[f"no ragdolls, monsters, part {i + 1}"] = (monsters (KINDS[i::GROUPS], "cl_ragdolls 0\n"), check_monsters_off)
 		games[f"flinches, part {i + 1}"] = (flinches (KINDS[i::GROUPS]), check_flinches (KINDS[i::GROUPS]))
+	games["flinches with cl_liverigs 0"] = (flinches (("soldier", "tank", "flyer", "brain"), "cl_liverigs 0\n"), check_flinches (("soldier", "tank", "flyer", "brain"), False))
+	games["moving"] = (moving (), check_moving ())
+	for level in ["dm4", "q2:q2dm1"] + (["q3:q3dm1"] if args.quake3 else []):
+		games[f"jumping on {level}"] = (jumping (level), check_jumping ())
+	games["jumping with cl_playerland 0"] = (jumping ("dm4", "cl_playerland 0\n"), check_jumping (False))
+	games["moving with a player's settings 0"] = (moving ("cl_playerlean 0\ncl_playerfeet 0\ncl_playerland 0\n"), check_moving (player=False))
+	games["moving with cl_monstermotion 0"] = (moving ("cl_monstermotion 0\n"), check_moving (monster=False))
 	for name in ("cl_hitreactions", "cl_ragdolls", "r_enhanced"):
 		games[f"flinches with {name} 0"] = (flinches (("soldier", "tank", "flyer"), f"{name} 0\n"), check_still)
 	games["the Makron Jorg throws"] = (thrown (), check_thrown)

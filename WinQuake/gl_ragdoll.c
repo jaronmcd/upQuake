@@ -34,9 +34,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //
 // Deaths and hits come from QuakeC itself (pr_functionhook), so this works
 // for local games; a client of a remote server sees Quake's death frames.
-// Quake II's own game tells of its player's and monsters' (Rag_Q2Death).
-// Its bodies have no living rigs yet: they're the dead's only.
+// Quake II's own game tells of its player's and monsters' (Rag_Q2Death,
+// Rag_Q2Hit), and of who lives (Q2N_Lives).
 
+#include <stddef.h>
 #include "quakedef.h"
 #include "gameplay.h"
 #include "q2native.h"
@@ -133,6 +134,36 @@ typedef struct
 	float		floor[4], yaw, turn, rise, speed, cruise, fall, land, age;
 	qboolean	active, grounded;
 } monsterpose_t;
+
+typedef enum { Q2M_NONE, Q2M_WALKS, Q2M_FLIES, Q2M_SWIMS } q2kind_t;
+
+// QUAKE II'S BODIES IN MOTION
+typedef struct
+{
+	q2kind_t	kind;
+	int			feet;						// 0 where none are known
+	float		sole, hips, tall;			// from its origin, as it stands; and its height
+	float		stance[4];					// how far out each foot is
+	float		most[4];					// and how far round it may be left by a turn
+	byte		leg[MAX_RAGVERTS];			// whose leg each vertex is of, from 1
+	byte		low[MAX_RAGVERTS];			// 0 where that leaves the hips, 255 at the foot
+	byte		tread[MAX_RAGVERTS];		// of the sole
+	unsigned	pelvis;						// the parts more than one leg hangs from
+	byte		upper[MAX_RAGVERTS];		// 255 of the body over its hips, or the end of a tail
+
+	qboolean	began, fresh, grounded;
+	float		weight, ground;				// of all of it, and of what's done with the ground
+	vec3_t		put[4], held[4];			// where each foot was put down, and what holds it there now
+	qboolean	planted[4];
+	float		floor[4], twist[4], step, drop, still;
+	int			swing;
+	float		yaw, turn, fall;
+	vec3_t		fast, slow;					// how it travels
+	vec3_t		lean, leanspeed;
+	float		trail, trailspeed, land, landspeed, bank, bankspeed;
+} q2pose_t;
+
+#define	Q2_STEP		0.15f		// seconds each foot takes to come round after a turn
 
 // Two knees followed by two elbows. Each chain is sampled from three
 // rings of the stock mesh, with no dependency on vertex numbering.
@@ -309,6 +340,7 @@ typedef struct
 	float		plant[RAG_MAXPARTS];
 	balance_t	balance;
 	monsterpose_t monster;
+	q2pose_t	q2;
 
 	// pain frames turned toward the hit (PAIN BY DIRECTION)
 	vec3_t		steerpos[RAG_MAXPARTS];		// where each part is steered: its fit, turned
@@ -2406,11 +2438,11 @@ static const rprofile_t *ProfileFor (model_t *model, aliashdr_t *hdr)
 	return AR_Profile (model, hdr);
 }
 
-// What stands and moves on its rig the whole time it lives: not yet Quake II's
-// players and monsters, who move by id's own frames but while they're hurt
+// What stands and moves on its rig the whole time it lives: in Quake II's own
+// game, only its own, as how Quake's players move is read from Quake's game
 static qboolean RigsLiving (model_t *model)
 {
-	return !Q2_NAME (model->name);
+	return !q2n_active || Q2_NAME (model->name);
 }
 
 /*
@@ -3793,6 +3825,8 @@ static void PainSteer (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, float w)
 
 static void PlayerBalanceInit (ragdoll_t *r, aliashdr_t *hdr);
 static void MonsterInit (ragdoll_t *r, aliashdr_t *hdr);
+static void Q2MotionInit (ragdoll_t *r, aliashdr_t *hdr);
+static void Q2MotionUpper (ragdoll_t *r, aliashdr_t *hdr);
 
 /*
 ================
@@ -3802,6 +3836,34 @@ A rig for a living entity, from the pose it's shown in; only for what was
 drawn just now
 ================
 */
+// How a Quake II player moves, from one of their bodies to the next: each of
+// their weapons is another, and they've not stopped to change it
+static struct
+{
+	int			ent;
+	double		time;
+	vec3_t		origin;
+	q2pose_t	q2;
+} changing;
+
+static void Q2Changes (ragdoll_t *r)
+{
+	changing.ent = r->entnum;
+	changing.time = cl.time;
+	VectorCopy (r->lastorigin, changing.origin);
+	changing.q2 = r->q2;
+}
+
+static void Q2Changed (ragdoll_t *r)
+{
+	const size_t	from = offsetof (q2pose_t, began);
+
+	if (changing.ent != r->entnum || changing.time != cl.time || changing.q2.feet != r->q2.feet)
+		return;
+	memcpy ((byte *)&r->q2 + from, (byte *)&changing.q2 + from, sizeof(q2pose_t) - from);
+	VectorCopy (changing.origin, r->lastorigin);
+}
+
 static ragdoll_t *Rag_StartLive (int entnum)
 {
 	entity_t	*ent;
@@ -3842,6 +3904,12 @@ static ragdoll_t *Rag_StartLive (int entnum)
 	if (entnum <= cl.maxclients && !Q_strcasecmp (r->model->name, "progs/player.mdl")
 		&& R_HeldParts (r->model))
 		PlayerBalanceInit (r, hdr);
+	else if (Q2_NAME (r->model->name))
+	{
+		Q2MotionInit (r, hdr);
+		Q2MotionUpper (r, hdr);
+		Q2Changed (r);
+	}
 	else if (entnum > cl.maxclients)
 		MonsterInit (r, hdr);
 	for (i=0 ; i<r->numparts ; i++)
@@ -5207,6 +5275,614 @@ reset:
 	memset (m->floor, 0, sizeof(m->floor));
 }
 
+/*
+=============================================================================
+
+QUAKE II'S BODIES IN MOTION
+
+id's frames lead, ten a second and smoothed, and say nothing of the ground,
+of a turn or of a change of speed.  That's put on them here, on the vertices,
+before the rig's parts are fitted: the feet find the floor under each of them
+and stay where they're put, stepping round after a turn; the body leans into
+a change of speed, trails a turn with its weapon and gives at the knees when
+it lands.  What flies banks, and what swims lets its tail follow.
+
+Nothing of it goes by a model's own frames or vertices but where its feet are,
+as it stands.  It all comes from how the body travels and turns, so it's the
+same for players and bots on any game's maps as in the campaign.  It eases off
+for pain, for anything that takes the body off its feet, and with the settings
+that Quake's players (cl_playerfeet, cl_playerlean, cl_playerland) and its
+monsters (cl_monstermotion) have.
+
+=============================================================================
+*/
+
+#define	Q2_ALOFT		0.08f		// seconds for the feet to let go of the ground, or take hold
+#define	Q2_EASE			0.12f		// and for all of it to come and go
+
+// Toward a place as a spring would go, at any frame rate: its damping is
+// 1 where it only just doesn't pass it
+static void Spring (float *at, float *speed, float to, float rate, float damping, float dt)
+{
+	*speed = (*speed + dt * rate * rate * (to - *at)) / (1 + 2 * damping * rate * dt + rate * rate * dt * dt);
+	*at += *speed * dt;
+}
+
+/*
+================
+Q2MotionInit
+
+Which vertices are of its feet and legs, from how it stands: the parts that
+reach the floor, and what they hang from up to where the legs meet
+================
+*/
+static void Q2MotionInit (ragdoll_t *r, aliashdr_t *hdr)
+{
+	static const struct { const char *name; q2kind_t kind; int feet; } models[] = {
+		{Q2_BODIES, Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/soldier/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/infantry/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/gunner/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/berserk/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/gladiatr/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/bitch/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/medic/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/brain/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/tank/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/insane/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/mutant/", Q2M_WALKS, 2},
+		{Q2_PLAIN "models/monsters/parasite/", Q2M_WALKS, 4},
+		{Q2_PLAIN "models/monsters/flyer/", Q2M_FLIES, 0},
+		{Q2_PLAIN "models/monsters/float/", Q2M_FLIES, 0},
+		{Q2_PLAIN "models/monsters/hover/", Q2M_FLIES, 0},
+		{Q2_PLAIN "models/monsters/flipper/", Q2M_SWIMS, 0}
+	};
+	const rprofile_t	*p = r->profile;
+	q2pose_t	*m = &r->q2;
+	entity_t	level = {0};
+	unsigned	leg[4] = {0}, legs = 0, shared = 0;
+	int			i, j, k, n, at, v, pose, foot[4];
+	float		low[RAG_MAXPARTS], x[RAG_MAXPARTS], y[RAG_MAXPARTS], count[RAG_MAXPARTS], top = -1e9f, h, c;
+
+	for (i=0 ; i<(int)(sizeof(models)/sizeof(models[0])) ; i++)
+		if (!strncmp (r->model->name, models[i].name, strlen (models[i].name)))
+			break;
+	if (i == sizeof(models)/sizeof(models[0]))
+		return;
+	m->kind = models[i].kind;
+	pose = StandPose (hdr);
+	CapturePose (&level, hdr, pose, pose, 0, standverts);
+	m->sole = 1e9f;
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		m->sole = min (m->sole, standverts[v][2]);
+		top = max (top, standverts[v][2]);
+	}
+	m->tall = max (top - m->sole, 1);
+	m->hips = m->sole + 0.45f * m->tall;
+	if (m->kind == Q2M_SWIMS)
+	{	// from the middle to the end of the tail
+		h = 0;
+		for (v=0 ; v<r->numverts ; v++)
+			h = min (h, standverts[v][0]);
+		for (v=0 ; v<r->numverts ; v++)
+			m->upper[v] = 255 * Clamp (standverts[v][0] / min (h, -1), 0, 1);
+	}
+	if (m->kind != Q2M_WALKS)
+		return;
+
+	// the lowest parts, one to each side, or to each corner
+	for (i=0 ; i<r->numparts ; i++)
+	{
+		low[i] = 1e9f;
+		x[i] = y[i] = count[i] = 0;
+	}
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		k = r->influence[v].part[0];
+		low[k] = min (low[k], standverts[v][2]);
+		if (standverts[v][2] < m->sole + 0.12f * m->tall)
+		{
+			x[k] += standverts[v][0];
+			y[k] += standverts[v][1];
+			count[k]++;
+		}
+	}
+	h = c = 0;
+	n = 0;
+	for (i=0 ; i<r->numparts ; i++)
+		if (count[i])
+		{
+			h += x[i] / count[i];
+			c += y[i] / count[i];
+			n++;
+		}
+	h /= max (n, 1);
+	c /= max (n, 1);			// it may stand turned, to one side
+	n = models[0].feet;
+	for (i=0 ; i<(int)(sizeof(models)/sizeof(models[0])) ; i++)
+		if (!strncmp (r->model->name, models[i].name, strlen (models[i].name)))
+			n = models[i].feet;
+	for (j=0 ; j<n ; j++)
+	{
+		foot[j] = -1;
+		for (i=0 ; i<r->numparts ; i++)
+			if (count[i] > 1 && i != p->gibcore && i != p->head && (y[i] / count[i] < c) == (j & 1) && (n == 2 || (x[i] / count[i] > h) == (j >> 1))
+				&& (foot[j] < 0 || low[i] < low[foot[j]]))
+				foot[j] = i;
+		if (foot[j] < 0)
+		{
+			Con_DPrintf ("motion: %s has no foot %i\n", r->model->name, j);
+			return;			// it leans, and no more
+		}
+	}
+
+	// each leg up to where it meets another, or the trunk
+	for (j=0 ; j<n ; j++)
+	{
+		at = foot[j];
+		for (i=0 ; i<r->numparts && at != p->gibcore ; i++)
+		{
+			leg[j] |= 1u << at;
+			k = HangsFrom (p, at);
+			if (k < 0)
+				break;
+			at = p->joints[k].proximal;
+		}
+		shared |= legs & leg[j];
+		legs |= leg[j];
+	}
+	for (j=0 ; j<n ; j++)
+		leg[j] &= ~shared;
+	for (i=0 ; i<r->numparts ; i++)
+	{	// and whatever hangs from it: toes, plates
+		if (legs & (1u << i))
+			continue;
+		for (at=i, k=0 ; k<r->numparts && at != p->gibcore && HangsFrom (p, at) >= 0 ; k++)
+		{
+			at = p->joints[HangsFrom (p, at)].proximal;
+			for (j=0 ; j<n && !(leg[j] & (1u << at)) ; j++)
+				;
+			if (j < n)
+			{
+				leg[j] |= 1u << i;
+				break;
+			}
+			if (shared & (1u << at))
+				break;
+		}
+	}
+	for (j=0, legs=0 ; j<n ; j++)
+		legs |= leg[j];
+	m->pelvis = shared;
+	top = m->sole;
+	for (v=0 ; v<r->numverts ; v++)
+		if (legs & (1u << r->influence[v].part[0]))
+			top = max (top, standverts[v][2]);
+	m->hips = Clamp (top, m->sole + 0.2f * m->tall, m->sole + 0.6f * m->tall);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		k = r->influence[v].part[0];
+		for (j=0 ; j<n && !(leg[j] & (1u << k)) ; j++)
+			;
+		if (j == n)
+			continue;
+		m->leg[v] = j + 1;
+		h = 0.06f * m->tall;
+		m->low[v] = 255 * Clamp ((m->hips - standverts[v][2]) / max (m->hips - m->sole - h, 1), 0, 1);
+		if (k == foot[j] && standverts[v][2] < m->sole + 2 * h)
+			m->low[v] = 255;
+		m->tread[v] = k == foot[j] && standverts[v][2] < m->sole + h;
+	}
+	for (j=0 ; j<n ; j++)
+	{	// the same angle takes a long stance further
+		for (v=0, k=0, h=c=0 ; v<r->numverts ; v++)
+			if (m->tread[v] && m->leg[v] == j + 1)
+			{
+				h += standverts[v][0];
+				c += standverts[v][1];
+				k++;
+			}
+		if (!k)
+			return;
+		m->stance[j] = max (hypotf (h, c) / k, 0.1f * m->tall);
+		m->most[j] = Clamp (0.2f * m->tall / m->stance[j], DEG2RAD (6), DEG2RAD (22));
+	}
+	m->feet = n;
+	Con_DPrintf ("motion: %s, %i feet, hips %.0f of %.0f up\n", r->model->name, n, m->hips - m->sole, m->tall);
+}
+
+/*
+================
+Q2MotionUpper
+
+How much of its body's own way above the hips a vertex has.  Then that and
+how much of its foot's it has are spread over the mesh, so that where a leg
+joins it bends and doesn't tear.
+================
+*/
+static void Q2MotionUpper (ragdoll_t *r, aliashdr_t *hdr)
+{
+	static float	low[MAX_RAGVERTS], upper[MAX_RAGVERTS], sum[2][MAX_RAGVERTS], count[MAX_RAGVERTS];
+	const mtriangle_t	*tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+	const short	*weld = r->profile->weld;
+	q2pose_t	*m = &r->q2;
+	float		h = 0.12f * m->tall;
+	int			i, j, k, v, a, b;
+
+	if (m->kind != Q2M_WALKS)
+		return;
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		k = r->influence[v].part[0];
+		low[v] = m->low[v];
+		upper[v] = m->leg[v] ? 0 : k != r->profile->trunk && !(m->pelvis & (1u << k)) && m->feet ? 255
+			: 255 * Clamp ((standverts[v][2] - m->hips) / h + (m->feet ? 0.5f : 0), 0, 1);
+	}
+	for (i=0 ; i<6 && m->feet ; i++)
+	{
+		memset (sum, 0, sizeof(sum));
+		memset (count, 0, sizeof(count));
+		for (j=0 ; j<r->numtris ; j++)
+			for (k=0 ; k<3 ; k++)
+			{
+				a = tris[j].vertindex[k];
+				b = tris[j].vertindex[(k + 1) % 3];
+				if (weld)
+				{
+					a = weld[a];
+					b = weld[b];
+				}
+				sum[0][a] += low[b];	sum[0][b] += low[a];
+				sum[1][a] += upper[b];	sum[1][b] += upper[a];
+				count[a]++;				count[b]++;
+				if (m->leg[a] && !m->leg[b])
+					m->leg[b] = m->leg[a];
+				else if (m->leg[b] && !m->leg[a])
+					m->leg[a] = m->leg[b];
+			}
+		for (v=0 ; v<r->numverts ; v++)
+			if (count[v] && !m->tread[v])
+			{
+				low[v] = 0.5f * (low[v] + sum[0][v] / count[v]);
+				upper[v] = 0.5f * (upper[v] + sum[1][v] / count[v]);
+			}
+	}
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		a = weld ? weld[v] : v;
+		m->leg[v] = low[a] >= 1 ? m->leg[a] : 0;
+		m->low[v] = low[a];
+		m->upper[v] = upper[a];
+	}
+}
+
+// CanPlantFeet, and on the ground now: Quake II's own game has said so
+// already, but in an arena those who only could stand may be in the air
+static qboolean Q2OnGround (int entnum)
+{
+	return CanPlantFeet (entnum) && (q2n_active || ((int)EDICT_NUM (entnum)->v.flags & FL_ONGROUND));
+}
+
+// Off its feet, or somewhere else: none of the last step is left
+static void Q2FeetFree (q2pose_t *m)
+{
+	memset (m->planted, 0, sizeof(m->planted));
+	memset (m->held, 0, sizeof(m->held));
+	memset (m->floor, 0, sizeof(m->floor));
+	memset (m->twist, 0, sizeof(m->twist));
+	m->step = m->drop = m->still = 0;
+}
+
+// A foot stays where it's put for as long as its frames have it down, though
+// it be dragged once they have it much further on; then it catches up
+static void Q2Plant (q2pose_t *m, int i, vec3_t center, float height, qboolean down, float share, float dt, vec3_t offset)
+{
+	float	reach = 0.09f * m->tall, dist;
+	vec3_t	d;
+
+	if (!down || height > 0.03f * m->tall)
+		m->planted[i] = false;
+	else if (!m->planted[i] && height < 0.015f * m->tall)
+	{
+		VectorAdd (center, m->held[i], m->put[i]);
+		m->planted[i] = true;
+	}
+	if (m->planted[i])
+	{
+		VectorSubtract (m->put[i], center, d);
+		d[2] = 0;
+		dist = Length (d);
+		if (dist > reach)
+		{
+			VectorScale (d, reach / dist, d);
+			VectorAdd (center, d, m->put[i]);
+		}
+		VectorCopy (d, m->held[i]);
+	}
+	else
+		VectorScale (m->held[i], expf (-dt * 12), m->held[i]);
+	VectorScale (m->held[i], share, offset);
+}
+
+/*
+================
+Q2Feet
+
+Each foot to the floor under it and held where it's put; the body lower where
+one has further to go, and the knee bent of the one that hasn't; and, when it
+turns without going anywhere, one after another brought round.  "speed" is
+as it's smoothed: its game moves it in steps, ten a second.
+================
+*/
+static void Q2Feet (ragdoll_t *r, entity_t *ent, qboolean plant, float speed, float turned, float weight, float dt)
+{
+	q2pose_t	*m = &r->q2;
+	vec3_t		center[4] = {{0}}, offset[4] = {{0}}, forward, d;
+	float		sole[4], base = ent->origin[2] + m->sole, yaw = DEG2RAD (ent->angles[YAW]), slow, most, lift[4] = {0}, out[4] = {0}, c, sn, h, bend, down;
+	int			count[4] = {0}, i, v;
+
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+
+	// left behind by a turn, till each has its step
+	m->still = Clamp (m->still + (speed < 50 ? dt : -dt) / 0.15f, 0, 1);
+	slow = m->still * m->still * (3 - 2 * m->still);
+	if (!slow)
+	{
+		memset (m->twist, 0, sizeof(m->twist));
+		m->step = 0;
+	}
+	most = 0;
+	for (i=0 ; i<m->feet ; i++)
+	{
+		m->twist[i] = Clamp (m->twist[i] - turned, -m->most[i], m->most[i]);
+		if (!m->step && fabsf (m->twist[i]) > max (most, 0.4f * m->most[i]))
+		{
+			most = fabsf (m->twist[i]);
+			m->swing = i;
+		}
+	}
+	if (!m->step && most)
+		m->step = Q2_STEP;
+	if (m->step > 0)
+	{
+		m->twist[m->swing] *= max (0, 1 - dt / m->step);
+		m->step = max (0, m->step - dt);
+		lift[m->swing] = 0.045f * m->tall * sinf (M_PI * m->step / Q2_STEP);
+	}
+	else
+		for (i=0 ; i<m->feet ; i++)
+			m->twist[i] *= expf (-dt * 4);
+	for (v=0 ; v<r->numverts ; v++)
+		if (m->tread[v])
+		{
+			i = m->leg[v] - 1;
+			out[i] += hypotf (r->animverts[v][0] - ent->origin[0], r->animverts[v][1] - ent->origin[1]);
+			count[i]++;
+		}
+	for (i=0 ; i<m->feet ; i++)
+	{	// one flung out wide would be swept across the floor by it
+		if (count[i])
+			out[i] = min (1, 1.5f * m->stance[i] * count[i] / max (out[i], 1));
+		count[i] = 0;
+	}
+	for (v=0 ; v<r->numverts ; v++)
+		if (m->leg[v])
+		{
+			i = m->leg[v] - 1;
+			h = m->low[v] / 255.0f * weight * slow;
+			c = cosf (h * out[i] * m->twist[i]);
+			sn = sinf (h * out[i] * m->twist[i]);
+			VectorSubtract (r->animverts[v], ent->origin, d);
+			r->animverts[v][0] = ent->origin[0] + c * d[0] - sn * d[1];
+			r->animverts[v][1] = ent->origin[1] + sn * d[0] + c * d[1];
+			r->animverts[v][2] += h * lift[i];
+		}
+
+	for (i=0 ; i<4 ; i++)
+		sole[i] = 1e9f;
+	for (v=0 ; v<r->numverts ; v++)
+		if (m->tread[v])
+		{
+			i = m->leg[v] - 1;
+			VectorAdd (center[i], r->animverts[v], center[i]);
+			sole[i] = min (sole[i], r->animverts[v][2]);
+			count[i]++;
+		}
+	down = 0;
+	for (i=0 ; i<m->feet ; i++)
+	{
+		if (!count[i])
+			return;
+		VectorScale (center[i], 1.0f / count[i], center[i]);
+		// (a run covers more ground than its stride does)
+		Q2Plant (m, i, center[i], sole[i] - base, plant && (!m->step || m->swing != i), Clamp ((240 - speed) / 80, 0, 1), dt, offset[i]);
+		VectorAdd (center[i], offset[i], center[i]);
+		if (plant)
+			m->floor[i] = FootFloor (m->floor[i], center[i], base, dt);
+		else
+			m->floor[i] *= expf (-dt * 16);
+		down = min (down, m->floor[i]);
+	}
+	m->drop += (1 - expf (-dt * 16)) * (down - m->drop);
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		r->animverts[v][2] += weight * m->drop;
+		if (!m->leg[v])
+			continue;
+		i = m->leg[v] - 1;
+		h = m->low[v] / 255.0f;
+		bend = m->floor[i] - m->drop;		// how much shorter its leg is than its frames have it
+		VectorMA (r->animverts[v], h * weight, offset[i], r->animverts[v]);
+		r->animverts[v][2] += h * weight * bend;
+		VectorMA (r->animverts[v], h * (1 - h) * weight * 1.6f * max (bend, 0), forward, r->animverts[v]);
+	}
+}
+
+/*
+================
+Q2Motion
+
+After the animation's put in animverts, and before the parts are fitted to it
+================
+*/
+static void Q2Motion (ragdoll_t *r, entity_t *ent, aliashdr_t *hdr, vec3_t travel, float dt)
+{
+	q2pose_t	*m = &r->q2;
+	qboolean	player = !strncmp (r->model->name, Q2_BODIES, sizeof(Q2_BODIES)-1), stands, plant, leans, lands, shoots;
+	char		name[16];
+	float		yaw, turned, k, most, c, sn, h, s, drop, w, ground, rot[3][3], q[4];
+	vec3_t		vel, d, e, want, forward, side, pivot;
+	int			i, v;
+
+	if (!m->kind || dt <= 0)
+		return;
+	yaw = DEG2RAD (ent->angles[YAW]);
+	turned = m->began ? remainderf (yaw - m->yaw, 2 * M_PI) : 0;
+	m->yaw = yaw;
+	if (!m->began || dt > 0.1f || Length (travel) > 64)
+	{	// new here, or taken elsewhere
+		Q2FeetFree (m);
+		VectorClear (m->fast);
+		VectorClear (m->slow);
+		VectorClear (m->lean);
+		VectorClear (m->leanspeed);
+		m->trail = m->trailspeed = m->land = m->landspeed = m->fall = m->bank = m->bankspeed = m->weight = 0;
+		m->grounded = false;
+		if (!m->began)
+			m->ground = Q2OnGround (r->entnum);
+		m->began = true;
+		m->fresh = true;
+		return;
+	}
+	VectorScale (travel, 1 / dt, vel);
+	if (m->fresh)
+	{	// as it goes already, which is no change
+		VectorCopy (vel, m->fast);
+		VectorCopy (vel, m->slow);
+		m->fresh = false;
+	}
+
+	// what its frames are of, and whether they're to be left alone
+	name[0] = 0;
+	if (ent->frame >= 0 && ent->frame < hdr->numframes)
+		FramePrefix (hdr->frames[ent->frame].name, name);
+	shoots = strstr (name, "att") || strstr (name, "fire") || strstr (name, "shoot") || strstr (name, "tak");
+	k = r->kept && ENHANCED (r_lerpmodels) && (player || ENHANCED (cl_monstermotion)) && !r->painwaiting && r->painfirst < 0
+		&& !strstr (name, "pain") && !strstr (name, "death") && strncmp (name, "cr_", 3) && strcmp (name, "crawl")
+		&& strcmp (name, "down") && strcmp (name, "uptodn");
+	m->weight = Clamp (m->weight + (k ? dt : -dt) / Q2_EASE, 0, 1);
+	w = m->weight * m->weight * (3 - 2 * m->weight);
+	leans = !player || ENHANCED (cl_playerlean);
+	plant = !player || ENHANCED (cl_playerfeet);
+	lands = !player || ENHANCED (cl_playerland);
+
+	// It's seen up to a tenth of a second after its game has moved it, and
+	// may be on the ground there before it's seen to be.
+	stands = Q2OnGround (r->entnum) && (m->grounded || vel[2] > -100);
+	VectorSet (forward, cosf (yaw), sinf (yaw), 0);
+	VectorSet (side, -forward[1], forward[0], 0);
+
+	// Its speed as it was a moment ago, and a little longer ago: what's
+	// between them is a change, and the unevenness of a stride hardly is.
+	for (i=0 ; i<3 ; i++)
+	{
+		m->fast[i] += (1 - expf (-dt * 17)) * (vel[i] - m->fast[i]);
+		m->slow[i] += (1 - expf (-dt * 4)) * (vel[i] - m->slow[i]);
+	}
+	most = player ? 150 : 110;
+	VectorSubtract (m->fast, m->slow, d);
+	d[2] = 0;
+	VectorClear (want);
+	if (leans && k && (stands || m->kind != Q2M_WALKS))
+		VectorScale (d, DEG2RAD (m->kind == Q2M_FLIES ? 14 : 8) / max (most, 2 * Length (d)), want);
+	for (i=0 ; i<2 ; i++)
+		Spring (&m->lean[i], &m->leanspeed[i], want[i], 17, 0.65f, dt);
+
+	// Its weapon and shoulders come round after its hips.  A shot goes
+	// where it's aimed, and so do they.
+	if (fabsf (turned) > DEG2RAD (60))
+		turned = 0;
+	if (leans)
+		m->trail -= turned * (shoots ? 0.12f : 0.4f);
+	Spring (&m->trail, &m->trailspeed, 0, shoots ? 18 : 11, 0.6f, dt);
+	h = DEG2RAD (m->kind == Q2M_SWIMS ? 22 : player ? 8 : 10);
+	if (fabsf (m->trail) > h)
+	{
+		m->trail = Clamp (m->trail, -h, h);
+		m->trailspeed = 0;
+	}
+	m->turn += (1 - expf (-dt * 8)) * (turned / dt - m->turn);
+	Spring (&m->bank, &m->bankspeed, m->kind != Q2M_WALKS && leans ? Clamp (-0.16f * m->turn, -DEG2RAD (16), DEG2RAD (16)) : 0, 7, 0.8f, dt);
+
+	// coming down, and what that does to the knees
+	if (m->kind == Q2M_WALKS)
+	{
+		if (!stands)		// the floor cuts the last tenth of a second short
+			m->fall = max (-vel[2], m->fall * expf (-dt * 1.5f));
+		else if (!m->grounded && m->fall > 80 && lands)
+			m->landspeed += Clamp ((m->fall - 80) * 0.0005f, 0, 0.1f) * m->tall * 12 * 2.2f;
+		if (stands)
+			m->fall = 0;
+		m->grounded = stands;
+		Spring (&m->land, &m->landspeed, 0, 12, 0.8f, dt);
+	}
+	m->ground = Clamp (m->ground + (stands ? dt : -dt) / Q2_ALOFT, 0, 1);
+	if (!m->ground || !w)
+		Q2FeetFree (m);
+	if (!w)
+		return;
+
+	ground = w * m->ground;
+	if (m->feet && ground)
+		Q2Feet (r, ent, plant, hypotf (m->fast[0], m->fast[1]), leans ? turned : 0, ground, dt);
+	drop = m->feet ? w * Clamp (m->land, -0.02f * m->tall, 0.12f * m->tall) : 0;
+	if (drop)
+		for (v=0 ; v<r->numverts ; v++)
+		{
+			h = m->leg[v] ? 1 - m->low[v] / 255.0f : 1;
+			r->animverts[v][2] -= h * drop;
+			if (m->leg[v])
+				VectorMA (r->animverts[v], h * (1 - h) * 3 * drop, forward, r->animverts[v]);
+		}
+
+	// The rest of it turns as one about its hips: over them into a change of
+	// speed or the give of a landing, and round them after a turn.
+	VectorScale (m->lean, w, d);
+	if (drop)
+		VectorMA (d, DEG2RAD (45) * drop / m->tall, forward, d);
+	if (m->kind != Q2M_WALKS)
+		VectorMA (d, w * m->bank, side, d);
+	s = Length (d);
+	c = w * m->trail;
+	if (s < 0.0002f && fabsf (c) < 0.0002f)
+		return;
+	h = s > 0 ? sinf (s * 0.5f) / s : 0;
+	VectorSet (q, -d[1] * h, d[0] * h, 0);
+	q[3] = cosf (s * 0.5f);
+	QuatToMat (q, rot);
+	VectorCopy (ent->origin, pivot);
+	if (m->kind == Q2M_WALKS)
+		pivot[2] += m->hips + (m->feet ? ground * m->drop : 0) - drop;
+	for (v=0 ; v<r->numverts ; v++)
+	{
+		h = m->kind == Q2M_FLIES ? 1 : m->upper[v] / 255.0f;
+		VectorSubtract (r->animverts[v], pivot, d);
+		if (h || m->kind == Q2M_SWIMS)
+		{
+			s = c * h * (r->influence[v].part[0] == r->profile->head && m->kind == Q2M_WALKS ? 0.4f : 1);
+			sn = sinf (s);
+			s = cosf (s);
+			VectorSet (e, d[0] * s - d[1] * sn, d[0] * sn + d[1] * s, d[2]);
+			MatVec (rot, e, want);
+			if (m->kind == Q2M_SWIMS)
+				h = 1;
+			for (i=0 ; i<3 ; i++)
+				r->animverts[v][i] = pivot[i] + d[i] + (want[i] - d[i]) * h;
+		}
+	}
+}
+
 // Redirect some of the fore/aft stride into the direction of travel.
 // Keep the feet apart and move the knees less than the boots.
 static void PlayerStride (ragdoll_t *r, entity_t *ent, edict_t *e, float speed, float dt)
@@ -6263,6 +6939,8 @@ static void LiveDrive (ragdoll_t *r, float dt)
 	}
 	else if (r->monster.kind)
 		MonsterMotion (r, ent, hdr, travel, dt);
+	else if (r->q2.kind)
+		Q2Motion (r, ent, hdr, travel, dt);
 	r->skinnum = ent->skinnum;
 	if (R_HeldParts (r->model))
 		r->held = R_HeldWeapon (ent);		// in hand now, as the player changes weapon
@@ -6483,7 +7161,7 @@ static void LiveSettle (ragdoll_t *r, float dt)
 		Con_DPrintf ("hit reaction lost: %.0f off\n", err);
 		Rag_Remove (r);			// lost it: a teleport, a lift it fell off
 	}
-	else if (r->kept && (r->balance.legs || r->monster.active) && ENHANCED (r_lerpmodels))
+	else if (r->kept && (r->balance.legs || r->monster.active || Q2_NAME (r->model->name)) && ENHANCED (r_lerpmodels))
 	{
 		if (full && !pain)
 			SettleTargets (r, dt);
@@ -7216,6 +7894,8 @@ static qboolean Living (int entnum)
 {
 	edict_t	*e;
 
+	if (q2n_active)
+		return Q2N_Lives (entnum);
 	if (!sv.active || entnum < 1 || entnum >= sv.num_edicts)
 		return false;
 	e = EDICT_NUM (entnum);
@@ -7244,7 +7924,7 @@ static void KeepLiving (void)
 	aliashdr_t	*hdr;
 	ragdoll_t	*r;
 	vec3_t		d;
-	int			want, n, i, j, best, started;
+	int			want, n, i, j, best, started, most = q2n_active ? Q2G_MAXENTITIES : min (cl.num_entities, MAX_EDICTS);
 	float		x;
 
 	for (i=0 ; i<MAX_RAGDOLLS ; i++)
@@ -7254,11 +7934,11 @@ static void KeepLiving (void)
 		return;
 
 	n = 0;
-	for (i=1 ; i<cl.num_entities && i<MAX_EDICTS ; i++)
+	for (i=1 ; i<most ; i++)
 	{
-		ent = &cl_entities[i];
-		if (!ent->model || ent->model->type != mod_alias || ent->msgtime != cl.mtime[0]
-			|| ent->lerpmodel != ent->model || cl.time - ent->viewseen > 0.1 || !Living (i) || !RigsLiving (ent->model))
+		ent = ShownEntity (i);
+		if (!ent || ent->model->type != mod_alias || (!q2n_active && ent->lerpmodel != ent->model)
+			|| cl.time - ent->viewseen > 0.1 || !Living (i) || !RigsLiving (ent->model))
 			continue;		// in sight lately: drawn in the view, not just posed for a shadow
 		// your own body only where it's seen (its shadow poses it too)
 		if (i == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
@@ -7291,7 +7971,14 @@ static void KeepLiving (void)
 		dist[best] = x;
 
 		r = Rag_ForEntity (cand[j]);
-		if (!r && started < 2)
+		ent = ShownEntity (cand[j]);
+		if (r && r->live && r->model != ent->model && r->q2.kind && !strncmp (ent->model->name, Q2_BODIES, sizeof(Q2_BODIES)-1))
+		{	// another weapon in hand
+			Q2Changes (r);
+			Rag_Remove (r);
+			r = Rag_StartLive (cand[j]);
+		}
+		else if (!r && started < 2)
 		{
 			r = Rag_StartLive (cand[j]);
 			started++;
@@ -9082,6 +9769,11 @@ static void Rag_Info_f (void)
 			r->startpos[r->profile->gibcore][0], r->startpos[r->profile->gibcore][1], r->startpos[r->profile->gibcore][2],
 			Length (lin), awake, r->numparts, r->resting ? ", resting" : "", r->burn,
 			loose ? ", gun loose" : "", r->gibbed ? ", gibbed" : "");
+		if (r->live && r->q2.kind)
+			Con_Printf ("   motion %.2f, ground %.2f: feet %.1f %.1f %.1f %.1f, body %.1f, landing %.1f, lean %.1f %.1f, trail %.1f, bank %.1f, round %.0f %.0f\n",
+				r->q2.weight, r->q2.ground, r->q2.floor[0], r->q2.floor[1], r->q2.floor[2], r->q2.floor[3], r->q2.drop, r->q2.land,
+				RAD2DEG (r->q2.lean[0]), RAD2DEG (r->q2.lean[1]), RAD2DEG (r->q2.trail), RAD2DEG (r->q2.bank),
+				RAD2DEG (r->q2.twist[0]), RAD2DEG (r->q2.twist[1]));
 		if (r->live && r->chainlen)
 			PainInfo (r);
 	}

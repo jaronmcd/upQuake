@@ -39,7 +39,7 @@ from one thread.
 
 #include "q3player.h"
 
-#define	Q2GAME_VERSION		5		// goes up with any change below
+#define	Q2GAME_VERSION		6		// goes up with any change below
 #define	Q2GAME_ENTRY		"Q2Game_Open"
 
 #define	Q2G_MAXENTITIES		1024
@@ -223,6 +223,7 @@ typedef struct
 	int		(*Entities) (const q2gentity_t **out);		// how many, as they were after the last frame
 	int		(*Dead) (int ent);							// whether that's somebody's body, or what's left of it, at this moment
 	int		(*Stands) (int ent);						// or has its feet on the ground, and isn't swimming
+	int		(*Lives) (int ent);							// or is a player or monster, alive, and moves as one body
 	const char	*(*ConfigString) (int index);
 	const char	*(*Layout) (void);
 	const int	*(*Inventory) (void);					// Q2G_ITEMS of them
