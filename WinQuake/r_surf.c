@@ -153,9 +153,6 @@ void R_BuildLightMap (void)
 	int			smax, tmax;
 	int			t;
 	int			i, size;
-	byte		*lightmap;
-	unsigned	scale;
-	int			maps;
 	msurface_t	*surf;
 
 	surf = r_drawsurf.surf;
@@ -163,9 +160,8 @@ void R_BuildLightMap (void)
 	smax = (surf->extents[0]>>4)+1;
 	tmax = (surf->extents[1]>>4)+1;
 	size = smax*tmax;
-	lightmap = surf->samples;
 
-	if (r_fullbright.value || !cl.worldmodel->lightdata)
+	if (r_fullbright.value || !cl.worldmodel->light.grey)
 	{
 		for (i=0 ; i<size ; i++)
 			blocklights[i] = 0;
@@ -178,15 +174,7 @@ void R_BuildLightMap (void)
 
 
 // add all the lightmaps
-	if (lightmap)
-		for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
-			 maps++)
-		{
-			scale = r_drawsurf.lightadj[maps];	// 8.8 fraction		
-			for (i=0 ; i<size ; i++)
-				blocklights[i] += lightmap[i] * scale;
-			lightmap += size;	// skip to next lightmap
-		}
+	MapLight_Add (&surf->light, r_drawsurf.lightadj, blocklights, NULL);
 
 // add all the dynamic lights
 	if (surf->dlightframe == r_framecount)

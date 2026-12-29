@@ -100,7 +100,7 @@ BOT_SRCS     := $(wildcard bots/*.cpp bots/core/*.cpp)
 COMMON_SRCS := \
 	archive.c cl_demo.c cl_input.c cl_main.c cl_parse.c cl_spectate.c cl_tent.c chase.c \
 	cmd.c collide.c collide_map.c collide_patch.c common.c console.c cputime.c crc.c cvar.c \
-	gamedata.c gameplay.c host.c host_cmd.c keys.c launcher.c liquid.c map_quake2.c map_quake3.c mapinspect.c menu.c mathlib.c \
+	gamedata.c gameplay.c host.c host_cmd.c keys.c launcher.c liquid.c maplight.c map_quake2.c map_quake3.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
 	pr_cmds.c pr_edict.c pr_exec.c q2_art.c q2_pmove.c q3_shader.c rerelease.c \
 	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_player.c sv_quake2.c sv_quake3.c sv_user.c sv_botglue.c sv_spectate.c \
@@ -271,6 +271,8 @@ check: | $(BUILDDIR)/tests
 	$(PYTHON) tests/gamedata.py $(BUILDDIR)/tests/gamedata$(EXE)
 	$(CHECK_CC) $(COLLIDE_CHECK)
 	$(BUILDDIR)/tests/collide$(EXE)
+	$(CHECK_CC) -o $(BUILDDIR)/tests/maplight$(EXE) tests/maplight.c maplight.c
+	$(BUILDDIR)/tests/maplight$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake2$(EXE) tests/map_quake2.c map_quake2.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/map_quake2$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake3$(EXE) tests/map_quake3.c map_quake3.c q3_shader.c collide.c collide_map.c collide_patch.c -lm

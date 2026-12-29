@@ -323,16 +323,9 @@ int BotSV_BurningNear (const float mins[3], const float maxs[3])
 // a light style's brightness now, as the client animates it
 static int StyleValue (int style)
 {
-	char	*map;
-	int		length;
-
 	if (style < 0 || style >= MAX_LIGHTSTYLES || !sv.lightstyles[style])
-		return 256;
-	map = sv.lightstyles[style];
-	length = strlen (map);
-	if (!length)
-		return 256;
-	return (map[(int)(sv.time * 10) % length] - 'a') * 22;
+		return MAPLIGHT_NORMAL;
+	return MapLight_StyleScale (sv.lightstyles[style], strlen (sv.lightstyles[style]), sv.time);
 }
 
 static qboolean TiledTexture (msurface_t *surf)
@@ -426,8 +419,7 @@ int BotSV_LightPoint (const float p[3], int *light)
 	model_t		*m = sv.worldmodel;
 	msurface_t	*surf;
 	vec3_t		start, end, at;
-	byte		*lightmap;
-	int			ds, dt, style, total, size;
+	int			ds, dt, style, scales[MAXLIGHTMAPS];
 
 	*light = 0;
 	if (!m)
@@ -442,7 +434,7 @@ int BotSV_LightPoint (const float p[3], int *light)
 		return true;
 	}
 #endif
-	if (!m->lightdata)
+	if (!m->light.grey)
 	{
 		*light = 255;
 		return true;
@@ -453,16 +445,11 @@ int BotSV_LightPoint (const float p[3], int *light)
 	surf = FirstFace (m, m->nodes, start, end, true, at, 0);
 	if (!surf)
 		return false;
-	if (!surf->samples)
-		return true;
 	ds = (int)(DotProduct (at, surf->texinfo->vecs[0]) + surf->texinfo->vecs[0][3]) - surf->texturemins[0];
 	dt = (int)(DotProduct (at, surf->texinfo->vecs[1]) + surf->texinfo->vecs[1][3]) - surf->texturemins[1];
-	size = ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);
-	lightmap = surf->samples + (dt >> 4) * ((surf->extents[0] >> 4) + 1) + (ds >> 4);
-	total = 0;
-	for (style = 0 ; style < MAXLIGHTMAPS && surf->styles[style] != 255 ; style++, lightmap += size)
-		total += *lightmap * StyleValue (surf->styles[style]);
-	*light = total >> 8;
+	for (style = 0 ; style < MAXLIGHTMAPS ; style++)
+		scales[style] = StyleValue (surf->light.styles[style]);
+	*light = MapLight_At (&surf->light, scales, ds, dt, NULL);
 	return true;
 }
 

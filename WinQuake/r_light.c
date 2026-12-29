@@ -32,24 +32,13 @@ R_AnimateLight
 */
 void R_AnimateLight (void)
 {
-	int			i,j,k;
+	int			j;
 	
 //
 // light animations
 // 'm' is normal light, 'a' is no light, 'z' is double bright
-	i = (int)(cl.time*10);
 	for (j=0 ; j<MAX_LIGHTSTYLES ; j++)
-	{
-		if (!cl_lightstyle[j].length)
-		{
-			d_lightstylevalue[j] = 256;
-			continue;
-		}
-		k = i % cl_lightstyle[j].length;
-		k = cl_lightstyle[j].map[k] - 'a';
-		k = k*22;
-		d_lightstylevalue[j] = k;
-	}	
+		d_lightstylevalue[j] = MapLight_StyleScale (cl_lightstyle[j].map, cl_lightstyle[j].length, cl.time);
 }
 
 
@@ -149,9 +138,7 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 	int			s, t, ds, dt;
 	int			i;
 	mtexinfo_t	*tex;
-	byte		*lightmap;
-	unsigned	scale;
-	int			maps;
+	int			scales[MAXLIGHTMAPS];
 
 	if (node->contents < 0)
 		return -1;		// didn't hit anything
@@ -203,32 +190,8 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 		if ( ds > surf->extents[0] || dt > surf->extents[1] )
 			continue;
 
-		if (!surf->samples)
-			return 0;
-
-		ds >>= 4;
-		dt >>= 4;
-
-		lightmap = surf->samples;
-		r = 0;
-		if (lightmap)
-		{
-
-			lightmap += dt * ((surf->extents[0]>>4)+1) + ds;
-
-			for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
-					maps++)
-			{
-				scale = d_lightstylevalue[surf->styles[maps]];
-				r += *lightmap * scale;
-				lightmap += ((surf->extents[0]>>4)+1) *
-						((surf->extents[1]>>4)+1);
-			}
-			
-			r >>= 8;
-		}
-		
-		return r;
+		MapLight_Scales (&surf->light, d_lightstylevalue, scales);
+		return MapLight_At (&surf->light, scales, ds, dt, NULL);
 	}
 
 // go down back side
@@ -240,7 +203,7 @@ int R_LightPoint (vec3_t p)
 	vec3_t		end;
 	int			r;
 	
-	if (!cl.worldmodel->lightdata)
+	if (!cl.worldmodel->light.grey)
 		return 255;
 	
 	end[0] = p[0];

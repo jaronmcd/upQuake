@@ -33,24 +33,13 @@ R_AnimateLight
 */
 void R_AnimateLight (void)
 {
-	int			i,j,k;
+	int			j;
 	
 //
 // light animations
 // 'm' is normal light, 'a' is no light, 'z' is double bright
-	i = (int)(cl.time*10);
 	for (j=0 ; j<MAX_LIGHTSTYLES ; j++)
-	{
-		if (!cl_lightstyle[j].length)
-		{
-			d_lightstylevalue[j] = 256;
-			continue;
-		}
-		k = i % cl_lightstyle[j].length;
-		k = cl_lightstyle[j].map[k] - 'a';
-		k = k*22;
-		d_lightstylevalue[j] = k;
-	}	
+		d_lightstylevalue[j] = MapLight_StyleScale (cl_lightstyle[j].map, cl_lightstyle[j].length, cl.time);
 
 	E_AnimateLight ();
 }
@@ -253,9 +242,7 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 	int			s, t, ds, dt;
 	int			i;
 	mtexinfo_t	*tex;
-	byte		*lightmap;
-	unsigned	scale;
-	int			maps;
+	int			scales[MAXLIGHTMAPS];
 
 	if (node->contents < 0)
 		return -1;		// didn't hit anything
@@ -313,32 +300,8 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 		lightds = ds;
 		lightdt = dt;
 
-		if (!surf->samples)
-			return 0;
-
-		ds >>= 4;
-		dt >>= 4;
-
-		lightmap = surf->samples;
-		r = 0;
-		if (lightmap)
-		{
-
-			lightmap += dt * ((surf->extents[0]>>4)+1) + ds;
-
-			for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
-					maps++)
-			{
-				scale = d_lightstylevalue[surf->styles[maps]];
-				r += *lightmap * scale;
-				lightmap += ((surf->extents[0]>>4)+1) *
-						((surf->extents[1]>>4)+1);
-			}
-			
-			r >>= 8;
-		}
-		
-		return r;
+		MapLight_Scales (&surf->light, d_lightstylevalue, scales);
+		return MapLight_At (&surf->light, scales, ds, dt, NULL);
 	}
 
 // go down back side
@@ -357,9 +320,8 @@ tint that keeps its brightness ((1, 1, 1) without one): for models
 */
 void R_LightPointTint (vec3_t tint)
 {
-	byte	*rgb;
-	int		maps, size, scale, c;
-	float	sum[3], mean;
+	int		scales[MAXLIGHTMAPS], sum[3], c;
+	float	mean;
 
 	if (cl.worldmodel->quake3)
 	{
@@ -367,21 +329,14 @@ void R_LightPointTint (vec3_t tint)
 		return;
 	}
 	tint[0] = tint[1] = tint[2] = 1;
-	if (!lit_on || !r_lit.value || !lightsurf || !lightsurf->samplesrgb)
+	if (!lit_on || !r_lit.value || !lightsurf || !lightsurf->light.color)
 		return;
-	size = ((lightsurf->extents[0]>>4)+1) * ((lightsurf->extents[1]>>4)+1);
-	rgb = lightsurf->samplesrgb + ((lightdt>>4) * ((lightsurf->extents[0]>>4)+1) + (lightds>>4)) * 3;
-	sum[0] = sum[1] = sum[2] = 0;
-	for (maps = 0 ; maps < MAXLIGHTMAPS && lightsurf->styles[maps] != 255 ; maps++)
-	{
-		scale = d_lightstylevalue[lightsurf->styles[maps]];
-		for (c=0 ; c<3 ; c++)
-			sum[c] += rgb[c] * scale;
-		rgb += size * 3;
-	}
-	mean = (sum[0] + sum[1] + sum[2]) / 3;
+	MapLight_Scales (&lightsurf->light, d_lightstylevalue, scales);
+	MapLight_At (&lightsurf->light, scales, lightds, lightdt, sum);
+	mean = (float)(sum[0] + sum[1] + sum[2]) / 3;
 	if (mean > 0)
-		VectorScale (sum, 1 / mean, tint);
+		for (c=0 ; c<3 ; c++)
+			tint[c] = sum[c] * (1 / mean);
 }
 
 int R_LightPoint (vec3_t p)
@@ -392,7 +347,7 @@ int R_LightPoint (vec3_t p)
 	lightsurf = NULL;
 	if (cl.worldmodel->quake3)
 		return R_Quake3Light (p, quake3tint);
-	if (!cl.worldmodel->lightdata)
+	if (!cl.worldmodel->light.grey)
 		return 255;
 	
 	end[0] = p[0];
@@ -434,7 +389,7 @@ int R_LightPointBox (vec3_t mins, vec3_t maxs)
 	for (i=0 ; i<3 ; i++)
 		mid[i] = (mins[i] + maxs[i]) * 0.5f;
 	r = R_LightPoint (mid);
-	if (!cl.worldmodel->lightdata)
+	if (!cl.worldmodel->light.grey)
 		return r;
 	bestgap = lightsurf ? fabs (lightspot[2] - mins[2]) : 1e9;
 	if (bestgap <= LIGHT_DROP)

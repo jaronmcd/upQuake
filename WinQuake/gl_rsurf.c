@@ -351,22 +351,17 @@ void R_BuildLightMap (msurface_t *surf, float *dest, int stride)
 	int			smax, tmax;
 	int			t;
 	int			i, j, k, size;
-	byte		*lightmap;
-	unsigned	scale;
-	int			maps;
-	int			lightadj[4];
 	unsigned	*bl;
-	byte		*rgb, *litdest;
+	byte		*litdest;
 
 	surf->cached_dlight = (surf->dlightframe == r_framecount);
 
 	smax = (surf->extents[0]>>4)+1;
 	tmax = (surf->extents[1]>>4)+1;
 	size = smax*tmax;
-	lightmap = surf->samples;
 
 // set to normal brightness if no light data
-	if (r_fullbright.value || !cl.worldmodel->lightdata)
+	if (r_fullbright.value || !cl.worldmodel->light.grey)
 	{
 		for (i=0 ; i<size ; i++)
 			blocklights[i] = 128*256;
@@ -382,30 +377,11 @@ void R_BuildLightMap (msurface_t *surf, float *dest, int stride)
 		memset (blocklit, 0, size * 3 * sizeof(blocklit[0]));
 
 // add all the lightmaps
-	rgb = surf->samplesrgb;
-	if (lightmap)
-		for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
-			 maps++)
-		{
-			scale = d_lightstylevalue[surf->styles[maps]];
-			surf->cached_light[maps] = scale;	// 8.8 fraction
-			for (i=0 ; i<size ; i++)
-				blocklights[i] += lightmap[i] * scale;
-			if (lit_on && rgb)
-			{
-				for (i=0 ; i<size*3 ; i++)
-					blocklit[i] += rgb[i] * scale;
-				rgb += size*3;
-			}
-			else if (lit_on)
-				for (i=0 ; i<size ; i++)
-				{
-					blocklit[i*3] += lightmap[i] * scale;
-					blocklit[i*3+1] += lightmap[i] * scale;
-					blocklit[i*3+2] += lightmap[i] * scale;
-				}
-			lightmap += size;	// skip to next lightmap
-		}
+	if (surf->light.grey)
+	{
+		MapLight_Scales (&surf->light, d_lightstylevalue, surf->cached_light);
+		MapLight_Add (&surf->light, surf->cached_light, blocklights, lit_on ? blocklit : NULL);
+	}
 
 // add all the dynamic lights
 	if (surf->dlightframe == r_framecount)
@@ -1246,9 +1222,9 @@ static void FreshenLightmap (msurface_t *fa)
 	glRect_t	*theRect;
 	int			smax, tmax;
 
-	for (maps = 0 ; maps < MAXLIGHTMAPS && fa->styles[maps] != 255 ;
+	for (maps = 0 ; maps < MAXLIGHTMAPS && fa->light.styles[maps] != 255 ;
 		 maps++)
-		if (d_lightstylevalue[fa->styles[maps]] != fa->cached_light[maps])
+		if (d_lightstylevalue[fa->light.styles[maps]] != fa->cached_light[maps])
 			goto dynamic;
 	if (E_StylesChanged (fa))
 		goto dynamic;
@@ -3175,7 +3151,7 @@ void GL_BuildLightmaps (void)
 		texture_extension_number += MAX_LIGHTMAPS;
 	}
 	memset (direct_layers, 0, sizeof(direct_layers));		// another map's
-	lit_on = cl.worldmodel->litdata && GLSL_LitUnit ();
+	lit_on = cl.worldmodel->light.color && GLSL_LitUnit ();
 
 	// RGBA, read by the world shader (gl_shader.c); the 1997 choice of
 	// formats existed for the blend-based lighting it replaces

@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define __MODEL__
 
 #include "collide.h"		// mplane_t, mclipnode_t and hull_t
+#include "maplight.h"
 
 #include "modelgen.h"
 #include "spritegn.h"
@@ -113,8 +114,7 @@ typedef struct msurface_s
 	mtexinfo_t	*texinfo;
 	
 // lighting info
-	byte		styles[MAXLIGHTMAPS];
-	byte		*samples;		// [numstyles*surfsize]
+	facelight_t	light;			// the map's own
 } msurface_t;
 
 typedef struct mnode_s
@@ -342,7 +342,7 @@ typedef struct model_s
 	texture_t	**textures;
 
 	byte		*visdata;
-	byte		*lightdata;
+	maplight_t	light;
 	char		*entities;
 
 //

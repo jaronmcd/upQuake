@@ -360,7 +360,7 @@ model_t *Mod_ForName (char *name, qboolean crash)
 */
 
 byte	*mod_base;
-static int	mod_lightlen, mod_vislen;	// what the map being loaded has of each
+static int	mod_vislen;	// what the map being loaded has of each
 static int	mod_bspversion;		// BSPVERSION, BSP2VERSION or BSP2VERSION_2PSB, as it's loaded
 
 
@@ -559,14 +559,12 @@ Mod_LoadLighting
 */
 void Mod_LoadLighting (lump_t *l)
 {
-	mod_lightlen = l->filelen;
+	memset (&loadmodel->light, 0, sizeof(loadmodel->light));
 	if (!l->filelen)
-	{
-		loadmodel->lightdata = NULL;
 		return;
-	}
-	loadmodel->lightdata = Hunk_AllocName ( l->filelen, loadname);	
-	memcpy (loadmodel->lightdata, mod_base + l->fileofs, l->filelen);
+	loadmodel->light.count = l->filelen;
+	loadmodel->light.grey = Hunk_AllocName ( l->filelen, loadname);
+	memcpy (loadmodel->light.grey, mod_base + l->fileofs, l->filelen);
 }
 
 
@@ -907,11 +905,7 @@ void Mod_LoadFaces (lump_t *l)
 				
 	// lighting info
 
-		memcpy (out->styles, styles, MAXLIGHTMAPS);
-		if (i < 0 || i >= mod_lightlen)
-			out->samples = NULL;	// unlit, or its light isn't in the map
-		else
-			out->samples = loadmodel->lightdata + i;
+		MapLight_SetFace (&loadmodel->light, i, styles, out->extents, &out->light);
 		
 	// set the drawing flags flag
 		

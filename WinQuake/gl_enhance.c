@@ -2184,7 +2184,8 @@ int E_AirRay (vec3_t start, vec3_t end, vec3_t point, vec3_t color, float *light
 	etrace_t	tr;
 	msurface_t	*surf;
 	float		s, t;
-	int			r, ds, dt;
+	int			r;
+	static const int	compiled[MAXLIGHTMAPS] = {MAPLIGHT_NORMAL};		// its first style's alone
 
 	r = TraceToLava (start, end, &tr);
 	if (r == TR_EMPTY || !tr.hit)
@@ -2199,13 +2200,8 @@ int E_AirRay (vec3_t start, vec3_t end, vec3_t point, vec3_t color, float *light
 	VectorCopy (tr.point, point);
 	VectorCopy (SurfTexture (surf)->mean, color);
 	*liquid = (surf->flags & SURF_DRAWTURB) != 0;
-	*light = 0;
-	if (surf->samples)
-	{
-		ds = ((int)s - surf->texturemins[0]) >> 4;
-		dt = ((int)t - surf->texturemins[1]) >> 4;
-		*light = surf->samples[dt * ((surf->extents[0] >> 4) + 1) + ds] / 128.0f;
-	}
+	// (a liquid is drawn unlit, and the loader has done away with its extents)
+	*light = *liquid ? 0 : MapLight_At (&surf->light, compiled, (int)s - surf->texturemins[0], (int)t - surf->texturemins[1], NULL) / 128.0f;
 	return 1;
 }
 

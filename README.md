@@ -199,6 +199,17 @@ in E2M1 and render above and below the water in DM3.
 python3 WinQuake/tests/lighting_smoke.py --data "/path/to/Quake"
 ```
 
+To see whether a change alters any map's light, capture the same views before
+and after it and compare them pixel by pixel. `times` in place of `capture`
+measures frame times, load times and memory. `--quake2` and `--quake3` are
+optional.
+
+```sh
+python3 WinQuake/tests/lighting_baseline.py capture before --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
+python3 WinQuake/tests/lighting_baseline.py capture after --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
+python3 WinQuake/tests/lighting_baseline.py compare before after
+```
+
 GitHub Actions checks dedicated startup and shutdown on all three platforms
 using a generated fixture. A `v` tag such as `v0.1.0` or a manual workflow run
 builds archives with both engines and matching source, then tests save and

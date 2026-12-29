@@ -537,7 +537,7 @@ model_t *Mod_ForName (char *name, qboolean crash)
 */
 
 byte	*mod_base;
-static int	mod_lightlen, mod_vislen;	// what the map being loaded has of each
+static int	mod_vislen;	// what the map being loaded has of each
 static int	mod_bspversion;		// BSPVERSION, BSP2VERSION or BSP2VERSION_2PSB, as it's loaded
 
 
@@ -800,19 +800,16 @@ void Mod_LoadLighting (lump_t *l)
 	char	litname[MAX_QPATH];
 	byte	*lit;
 
-	loadmodel->litdata = NULL;
-	mod_lightlen = l->filelen;
+	memset (&loadmodel->light, 0, sizeof(loadmodel->light));
 	if (!l->filelen)
-	{
-		loadmodel->lightdata = NULL;
 		return;
-	}
-	loadmodel->lightdata = Hunk_AllocName ( l->filelen, loadname);	
-	memcpy (loadmodel->lightdata, mod_base + l->fileofs, l->filelen);
+	loadmodel->light.count = l->filelen;
+	loadmodel->light.grey = Hunk_AllocName ( l->filelen, loadname);
+	memcpy (loadmodel->light.grey, mod_base + l->fileofs, l->filelen);
 	if (mod_quake2)
 	{	// its light has color of its own
-		loadmodel->litdata = Hunk_AllocName (mod_quake2->rgblen, loadname);
-		memcpy (loadmodel->litdata, mod_quake2->rgb, mod_quake2->rgblen);
+		loadmodel->light.color = Hunk_AllocName (mod_quake2->rgblen, loadname);
+		memcpy (loadmodel->light.color, mod_quake2->rgb, mod_quake2->rgblen);
 		return;
 	}
 
@@ -826,7 +823,7 @@ void Mod_LoadLighting (lump_t *l)
 	if (!lit)
 		return;
 	if (com_filesize == 8 + 3 * l->filelen && !memcmp (lit, "QLIT", 4) && LittleLong (((int *)lit)[1]) == 1)
-		loadmodel->litdata = lit + 8;
+		loadmodel->light.color = lit + 8;
 	else
 		Con_Printf ("%s doesn't fit %s: left out\n", litname, loadmodel->name);
 }
@@ -1179,12 +1176,7 @@ void Mod_LoadFaces (lump_t *l)
 				
 	// lighting info
 
-		memcpy (out->styles, styles, MAXLIGHTMAPS);
-		if (i < 0 || i >= mod_lightlen)
-			out->samples = NULL;	// unlit, or its light isn't in the map
-		else
-			out->samples = loadmodel->lightdata + i;
-		out->samplesrgb = out->samples && loadmodel->litdata ? loadmodel->litdata + i * 3 : NULL;
+		MapLight_SetFace (&loadmodel->light, i, styles, out->extents, &out->light);
 		
 	// set the drawing flags flag
 		

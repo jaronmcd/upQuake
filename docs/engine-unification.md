@@ -493,14 +493,16 @@ toggles in enhanced GL and compare the same camera paths with classic GL.
   [gl_mist.c](../WinQuake/gl_mist.c). It never hides more than 42% of what's
   behind it.
 
-Use [lighting checks](../WinQuake/tests/lighting_smoke.py) and the
+Use [matched views](../WinQuake/tests/lighting_baseline.py) of all three
+games' maps from before and after a change,
+[lighting checks](../WinQuake/tests/lighting_smoke.py) and the
 [benchmark](../WinQuake/benchmark.py). Compare image quality in motion,
 frame time, memory and load time. Keep decorative geometry separate from
 gameplay collision and preserve the original look with enhancements off.
 
 ## 9. Unify lighting across Q1, Q2 and Q3
 
-**Planned.** Use [upQuake's enhanced lighting](../WinQuake/gl_enhance.c)
+**Started.** Use [upQuake's enhanced lighting](../WinQuake/gl_enhance.c)
 as the shared foundation. Keep each map's authored lightmaps and materials.
 Build the lighting interface before porting the remaining graphics effects.
 Ragdolls and living rigs can proceed in parallel.
@@ -509,6 +511,11 @@ Ragdolls and living rigs can proceed in parallel.
    world's static lighting, animated lights, sky and emissive surfaces to
    one lighting system. Start with Q1 lightmaps, `.lit` colors and lightstyles.
    Keep the Q1 software renderer working throughout.
+   **Done for lightmaps, `.lit` colors and lightstyles:** the loaders fill in
+   [one description](../WinQuake/maplight.h), and both renderers, the enhanced
+   light and the bots read it. Q2's lightmaps already arrive through it. Sky,
+   emissive surfaces, light entities and Q3's light are still read where
+   they were.
 2. **Bring in Q2.** Read RGB lightmaps and surface emission. Check that
    adding bounce and dynamic lights doesn't count baked light twice.
 3. **Bring in Q3.** Read light grids and shader stages, including animated,

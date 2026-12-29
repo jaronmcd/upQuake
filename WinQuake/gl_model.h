@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define __MODEL__
 
 #include "collide.h"		// mplane_t, mclipnode_t and hull_t
+#include "maplight.h"
 
 #include "modelgen.h"
 #include "spritegn.h"
@@ -153,11 +154,9 @@ typedef struct msurface_s
 	int			dlightbits;
 
 	int			lightmaptexturenum;
-	byte		styles[MAXLIGHTMAPS];
+	facelight_t	light;						// the map's own
 	int			cached_light[MAXLIGHTMAPS];	// values currently used in lightmap
 	qboolean	cached_dlight;				// true if dynamic light in cache
-	byte		*samples;		// [numstyles*surfsize]
-	byte		*samplesrgb;	// the same in colour, from the map's .lit [numstyles*surfsize*3], NULL if none
 	struct wornmesh_s	*worn;	// drawn in place of polys when its corners are worn round (gl_relief.c)
 	int			meshfirst, meshcount;	// its polygons' triangles in the world's buffer (gl_rsurf.c), indices; 0 long: not in it
 	vec3_t		lightmid;		// its polygons' middle, in its model, and how far a light's reach must come to light it
@@ -434,8 +433,7 @@ typedef struct model_s
 	texture_t	**textures;
 
 	byte		*visdata;
-	byte		*lightdata;
-	byte		*litdata;		// the map's .lit: three bytes for each of lightdata's, NULL if none
+	maplight_t	light;
 	char		*entities;
 
 	int			numliquidlinks;	// pairs of leafs either side of a liquid surface
