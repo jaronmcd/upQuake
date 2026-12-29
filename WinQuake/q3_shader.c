@@ -508,6 +508,30 @@ static void Finish (q3shader_t *s)
 			s->stages[i].tcgen = Q3TC_LIGHTMAP;
 }
 
+// a sky's sun: its color, how strong, and where, in degrees round and up
+static void Sun (q3shader_t *s, text_t *t)
+{
+	float	color[3], most = 0, strong, round, up;
+	int		i;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		color[i] = Number (t);
+		most += color[i] * color[i];
+	}
+	most = sqrtf (most);
+	strong = Number (t);
+	round = Number (t) * (float)M_PI / 180;
+	up = Number (t) * (float)M_PI / 180;
+	if (!(most > 0) || !(strong > 0) || !isfinite (most * strong) || !isfinite (round) || !isfinite (up))
+		return;
+	for (i=0 ; i<3 ; i++)
+		s->sun[i] = color[i] > 0 ? color[i] / most * strong : 0;
+	s->sundir[0] = cosf (round) * cosf (up);
+	s->sundir[1] = sinf (round) * cosf (up);
+	s->sundir[2] = sinf (up);
+}
+
 static void Body (q3shader_t *s, text_t *t)
 {
 	q3stage_t	extra;
@@ -557,6 +581,19 @@ static void Body (q3shader_t *s, text_t *t)
 			Undone (s, "fog", "");
 		else if (Same (t->word, "portal"))
 			Undone (s, "portal", "");
+		else if (Same (t->word, "q3map_surfacelight"))
+		{
+			s->light = Number (t);
+			if (!(s->light > 0) || !isfinite (s->light))
+				s->light = 0;
+		}
+		else if (Same (t->word, "q3map_lightimage") || (Same (t->word, "qer_editorimage") && !s->lightimage[0]))
+		{
+			Word (t, 1);
+			Name (s->lightimage, t->word);
+		}
+		else if (Same (t->word, "q3map_sun"))
+			Sun (s, t);
 		// the rest is the compiler's, the editor's or about how much detail to keep
 		RestOfLine (t);
 	}

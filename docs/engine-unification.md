@@ -496,7 +496,8 @@ toggles in enhanced GL and compare the same camera paths with classic GL.
 Use [matched views](../WinQuake/tests/lighting_baseline.py) of all three
 games' maps from before and after a change,
 [lighting checks](../WinQuake/tests/lighting_smoke.py), the
-[flash checks](../WinQuake/tests/flash_smoke.py) and the
+[flash checks](../WinQuake/tests/flash_smoke.py), the
+[lamp shadow checks](../WinQuake/tests/lamp_smoke.py) and the
 [benchmark](../WinQuake/benchmark.py). Compare image quality in motion,
 frame time, memory and load time. Keep decorative geometry separate from
 gameplay collision and preserve the original look with enhancements off.
@@ -515,8 +516,8 @@ Ragdolls and living rigs can proceed in parallel.
    **Done for lightmaps, `.lit` colors and lightstyles:** the loaders fill in
    [one description](../WinQuake/maplight.h), and both renderers, the enhanced
    light and the bots read it. Q2's lightmaps already arrive through it. Q2's
-   sky, emissive surfaces and light entities do too. Q1's are still read where
-   they were.
+   sky, emissive surfaces and light entities do too, and so do Q3's, with its
+   sun. Q1's are still read where they were.
 2. **Bring in Q2.** Read RGB lightmaps and surface emission. Check that
    adding bounce and dynamic lights doesn't count baked light twice.
    **Done for models:** Q2's lightmaps are drawn as they were, and
@@ -539,15 +540,21 @@ Ragdolls and living rigs can proceed in parallel.
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting
    consistently across world surfaces and models.
-   **Done for flashes and contact shadows:** muzzle flashes, projectiles and
+   **Done for flashes, contact shadows, lamps and the sun:** muzzle flashes, projectiles and
    explosions of all three games use one list of lights. With enhanced
    lighting on, they [cast shadows](../WinQuake/gl_shadow.c) on Q2 and Q3 maps
    as on Q1's, keep their own color, and don't light models through walls. The
    shooter doesn't block their own light. Contact shadows run on every map.
-   Still to do on Q2 and Q3 maps: bounce from flashes, and moving things'
-   shadows from the maps' own lamps and sun. Q3's items and players without
-   rigs don't cast yet, and four lights at a time have shadows. On Q2 maps
-   those four look somewhat brighter than lights without.
+   Moving things also cast shadows from the Q2 or Q3 map's own lamps, and from
+   Q3's sun. The lightmaps stay as they are: a lamp's share of the light is
+   worked out as the map's compiler did it, and only what something moving
+   blocks is taken off, so nothing gets brighter
+   ([lamp checks](../WinQuake/tests/lamp_smoke.py)).
+   Still to do on Q2 and Q3 maps: bounce from flashes, and lamp and sun
+   shadows falling on models, not only on the map. Q3's items and players
+   without rigs don't cast yet. Four flashes and up to eight lamps at a time
+   have shadows. On Q2 maps those four flashes look somewhat brighter than
+   lights without, and one inside a lamp's shadow is dimmed along with it.
 5. **Light the environment.** Connect water, lava, caustics, underwater
    lighting, sun shafts and pool mist. Respect authored fog volumes on Q3
    maps and keep effects bounded by the rooms and liquids they belong to.

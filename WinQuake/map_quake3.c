@@ -70,7 +70,7 @@ typedef struct
 	int			*newleaf;		// each leaf's: 0 for solid ones, as Quake has it
 	int			*leafcluster;	// by its new number, from 1
 	int			numleafs;
-	buf_t		verts, indexes, leafsurfaces;
+	buf_t		verts, indexes, leafsurfaces, lamps;
 	buf_t		lumps[NUM_OUTPUT];
 	char		*error;
 	size_t		errorsize;
@@ -667,6 +667,215 @@ static int PutLight (convert_t *c)
 }
 
 // Where p is in the grid: the place before it each way, and how far on from there
+/*
+==============================================================================
+
+LAMPS
+
+What q3map lit the map with, by its measures: not to light it again, but to
+tell which way its light comes.
+
+==============================================================================
+*/
+
+#define	LAMP_SHOWN		(1 << LIGHT_SHIFT)
+#define	LAMP_NEAREST	256			// a light's no stronger nearer than 16 units, squared here
+#define	LAMP_POINT		(7500.0f / LAMP_NEAREST)
+#define	LAMP_FACE		(3 / (float)(M_PI * M_PI))	// comes to the light id's maps have
+#define	LAMP_SPACE		128			// how far apart a surface's are,
+#define	LAMP_SKYSPACE	512			// ...and a sky's
+#define	LAMP_PIECES		512			// of one surface
+#define	LAMP_LEVEL		0.8f		// how near a way two pieces of one face
+
+typedef struct
+{
+	int		cell[3];
+	float	middle[3], normal[3], area;
+} piece_t;
+
+typedef struct
+{
+	piece_t	*pieces;
+	int		num;
+	float	space;
+} pieces_t;
+
+// a corner of a glowing surface's, cut until it's no larger than one lamp is for, and added to the lamp for where it is
+static void AddPiece (pieces_t *to, const float a[3], const float b[3], const float d[3], const float facing[3], int depth)
+{
+	const float	*p[3] = {a, b, d};
+	float		side[2][3], n[3], middle[3], half[3], length, most = 0, area;
+	int			i, k, longest = 0, cell[3];
+	piece_t		*piece;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		for (k=0, length=0 ; k<3 ; k++)
+			length += (p[(i+1)%3][k] - p[i][k]) * (p[(i+1)%3][k] - p[i][k]);
+		if (length > most)
+		{
+			most = length;
+			longest = i;
+		}
+	}
+	if (most > to->space * to->space && depth < 16)
+	{
+		const float	*from = p[longest], *next = p[(longest+1)%3], *across = p[(longest+2)%3];
+
+		for (k=0 ; k<3 ; k++)
+			half[k] = (from[k] + next[k]) / 2;
+		AddPiece (to, from, half, across, facing, depth + 1);
+		AddPiece (to, half, next, across, facing, depth + 1);
+		return;
+	}
+	for (k=0 ; k<3 ; k++)
+	{
+		side[0][k] = b[k] - a[k];
+		side[1][k] = d[k] - a[k];
+		middle[k] = (a[k] + b[k] + d[k]) / 3;
+		cell[k] = (int)floorf (middle[k] / to->space);
+	}
+	n[0] = side[0][1]*side[1][2] - side[0][2]*side[1][1];
+	n[1] = side[0][2]*side[1][0] - side[0][0]*side[1][2];
+	n[2] = side[0][0]*side[1][1] - side[0][1]*side[1][0];
+	area = sqrtf (n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+	if (!(area > 0.001f) || !isfinite (area))
+		return;
+	length = (n[0]*facing[0] + n[1]*facing[1] + n[2]*facing[2] < 0 ? -1 : 1) / area;
+	area /= 2;
+	for (k=0 ; k<3 ; k++)
+		n[k] *= length;
+	for (i=0, piece=to->pieces ; i<to->num ; i++, piece++)
+		if (!memcmp (piece->cell, cell, sizeof(cell))
+			&& n[0]*piece->normal[0] + n[1]*piece->normal[1] + n[2]*piece->normal[2] > LAMP_LEVEL * piece->area)
+			break;
+	if (i == to->num)
+	{
+		if (to->num == LAMP_PIECES)
+			return;
+		to->num++;
+		memset (piece, 0, sizeof(*piece));
+		memcpy (piece->cell, cell, sizeof(cell));
+	}
+	for (k=0 ; k<3 ; k++)
+	{
+		piece->middle[k] += middle[k] * area;
+		piece->normal[k] += n[k] * area;
+	}
+	piece->area += area;
+}
+
+static void PutGlow (convert_t *c, const q3surface_t *s, pieces_t *pieces)
+{
+	const q3shader_t	*shader = &c->scene->shaders[s->shader];
+	const q3vert_t		*v = (q3vert_t *)c->verts.data + s->firstvert;
+	const int			*index = (int *)c->indexes.data + s->firstindex;
+	const piece_t		*piece;
+	maplamp_t			lamp;
+	float				length;
+	int					i, k;
+
+	pieces->num = 0;
+	pieces->space = shader->sky ? LAMP_SKYSPACE : LAMP_SPACE;
+	for (i=0 ; i+2<s->numindexes ; i+=3)
+		AddPiece (pieces, v[index[i]].xyz, v[index[i+1]].xyz, v[index[i+2]].xyz, v[index[i]].normal, 0);
+	for (i=0, piece=pieces->pieces ; i<pieces->num ; i++, piece++)
+	{
+		length = sqrtf (piece->normal[0]*piece->normal[0] + piece->normal[1]*piece->normal[1] + piece->normal[2]*piece->normal[2]);
+		if (piece->area < 4 || !(length > 0))
+			continue;
+		memset (&lamp, 0, sizeof(lamp));
+		for (k=0 ; k<3 ; k++)
+		{
+			lamp.dir[k] = piece->normal[k] / length;
+			lamp.origin[k] = piece->middle[k] / piece->area + lamp.dir[k] * 2;
+			lamp.color[k] = shader->light * LAMP_FACE * LAMP_SHOWN;
+		}
+		lamp.area = piece->area;
+		lamp.cone = -1;
+		lamp.texture = s->shader;
+		Put (&c->lamps, &lamp, sizeof(lamp));
+	}
+}
+
+static void PutLamp (convert_t *c, const entities_t *list, const entity_t *e)
+{
+	const entity_t	*at;
+	maplamp_t		lamp;
+	float			color[3], target[3], strength, most = 0, length = 0;
+	int				i, k;
+
+	memset (&lamp, 0, sizeof(lamp));
+	if (strncmp (e->classname, "light", 5) || !Vector (e->origin, lamp.origin))
+		return;
+	strength = Number (e->light, 0);
+	if (!strength)
+		strength = Number (e->_light, 0);
+	if (!strength)
+		strength = 300;
+	if (Vector (e->_color, color))
+		for (k=0 ; k<3 ; k++)
+			most = color[k] > most ? color[k] : most;
+	if (!(strength > 0) || !(strength < 1e6f) || !(most < 1e6f))
+		return;
+	strength *= LAMP_POINT * LAMP_SHOWN;		// even one said to fade evenly: id's maps have it as the rest
+	for (k=0 ; k<3 ; k++)
+		lamp.color[k] = most > 0 ? (color[k] > 0 ? color[k] / most * strength : 0) : strength;
+	lamp.area = LAMP_NEAREST;
+	lamp.cone = lamp.texture = -1;
+	k = Number (e->style, 0);
+	lamp.style = k > 0 && k < MAPLIGHT_NOSTYLE ? k : 0;
+	for (i=0, at=list->e ; i<list->num && *e->target ; i++, at++)
+		if (!strcmp (at->targetname, e->target) && Vector (at->origin, target))
+		{	// a spotlight, as wide at what it's aimed at as it says
+			for (k=0 ; k<3 ; k++)
+			{
+				lamp.dir[k] = target[k] - lamp.origin[k];
+				length += lamp.dir[k] * lamp.dir[k];
+			}
+			length = sqrtf (length);
+			if (!(length > 0))
+				return;
+			for (k=0 ; k<3 ; k++)
+				lamp.dir[k] /= length;
+			lamp.cone = length / sqrtf (length * length + powf (Number (e->radius, 64) + 8, 2));
+			break;
+		}
+	Put (&c->lamps, &lamp, sizeof(lamp));
+}
+
+static int PutLamps (convert_t *c)
+{
+	entities_t		list = {0};
+	const char		*why = ReadEntities ((const char *)c->lump[L_ENTITIES], c->count[L_ENTITIES], &list);
+	const q3scene_t	*scene = c->scene;
+	pieces_t		pieces = {malloc (LAMP_PIECES * sizeof(piece_t)), 0, 0};
+	const q3shader_t	*shader;
+	int				i, k;
+
+	for (i=0 ; i<list.num && !why ; i++)
+		PutLamp (c, &list, &list.e[i]);
+	free (list.e);
+	free (list.text);
+	for (i=0 ; i<scene->numsurfaces && pieces.pieces ; i++)
+	{
+		if (!scene->surfaces[i].numindexes)
+			continue;
+		shader = &scene->shaders[scene->surfaces[i].shader];
+		if (shader->light > 0)
+			PutGlow (c, &scene->surfaces[i], &pieces);
+		if (shader->sky && (shader->sundir[0] || shader->sundir[1] || shader->sundir[2]))
+			for (k=0 ; k<3 ; k++)
+			{
+				c->scene->sun[k] = shader->sun[k] * LAMP_SHOWN;
+				c->scene->sundir[k] = shader->sundir[k];
+			}
+	}
+	i = pieces.pieces && !c->lamps.failed;
+	free (pieces.pieces);
+	return i ? 1 : Fail (c, "not enough memory");
+}
+
 static void GridCell (const q3scene_t *scene, const float p[3], int cell[3], float frac[3])
 {
 	float	at;
@@ -1370,7 +1579,9 @@ static int Finish (convert_t *c)
 	c->out->report.triangles = scene->numindexes / 3;
 	scene->leafsurfaces = (int *)c->leafsurfaces.data;
 	scene->numleafsurfaces = (int)(c->leafsurfaces.size / sizeof(int));
-	c->verts.data = c->indexes.data = c->leafsurfaces.data = NULL;
+	scene->lamps = (maplamp_t *)c->lamps.data;
+	scene->numlamps = (int)(c->lamps.size / sizeof(maplamp_t));
+	c->verts.data = c->indexes.data = c->leafsurfaces.data = c->lamps.data = NULL;
 	if (c->leafsurfaces.failed || !PutFile (c->lumps, &c->out->bsp, &c->out->bsplen))
 		return Fail (c, "not enough memory");
 	return 1;
@@ -1396,7 +1607,7 @@ int Quake3_Convert (const void *data, size_t size, const q3files_t *files, q3map
 		out->world = Collide_FromMap (data, size, error, errorsize);
 		ok = out->world != NULL;
 	}
-	ok = ok && PutEntities (&c) && (!files || (FindShaders (&c) && PutScene (&c) && PutLight (&c))) && PutLeafs (&c);
+	ok = ok && PutEntities (&c) && (!files || (FindShaders (&c) && PutScene (&c) && PutLight (&c) && PutLamps (&c))) && PutLeafs (&c);
 	if (ok)
 	{
 		out->report.leafs = c.numleafs;
@@ -1415,6 +1626,7 @@ int Quake3_Convert (const void *data, size_t size, const q3files_t *files, q3map
 	free (c.verts.data);
 	free (c.indexes.data);
 	free (c.leafsurfaces.data);
+	free (c.lamps.data);
 	free (c.newleaf);
 	free (c.leafcluster);
 	return ok;
@@ -1438,6 +1650,7 @@ void Quake3_FreeScene (q3scene_t *scene)
 	free (scene->shaders);
 	free (scene->lightmaps);
 	free (scene->grid);
+	free (scene->lamps);
 	free (scene);
 }
 

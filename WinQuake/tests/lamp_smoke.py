@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Stand a bot in the light on Quake II's and III's maps and check the shadows it casts from the map's own lamps and sun:
+that there are some, that they only ever take light away, and that the original look has none. Needs all three games' files.
+"""
+
+import argparse
+import concurrent.futures
+import math
+import subprocess
+import tempfile
+from pathlib import Path
+
+import flash_smoke
+import lighting_baseline as lighting
+
+MAPS = (("q2:q2dm8", 3), ("q3:q3dm1", 2), ("q3:q3dm17", 2))		# and which of its starts.  q3dm17's is the sun's
+wait = flash_smoke.wait
+
+
+def commands (name, start, args):
+	x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[start]
+	at = (x + 80 * math.cos (math.radians (yaw)), y + 80 * math.sin (math.radians (yaw)))
+	text = f"developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\ngameplay quake\nfraglimit 0\ntimelimit 0\nbotmatch 1 {name}\n"
+	text += wait (900) + "god\nchase_back 70\nchase_up 50\nchase_right 70\nchase_active 1\nr_enhanced 1\nr_contactshadows 0\nr_flashshadows 0\n"
+	text += f"sv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + f"sv_botplace 2 {at[0]:g} {at[1]:g} {z:g} {yaw + 180:g}\n" + wait (14)
+	# the same moment each time; what's chosen stays a while, and fades
+	text += "pause\n" + wait (40) + "screenshot\nr_shadowlights 0\n" + wait (60) + "screenshot\nr_enhanced 0\n" + wait (3)
+	return text + "screenshot\nr_shadowlights 8\n" + wait (40) + "screenshot\npause\necho FINISHED\ntoggleconsole\nquit\n"
+
+
+def check (pictures):
+	if len (pictures) != 4:
+		return f"{len (pictures)} pictures of 4"
+	shaded, plain, classic, classic_on = map (flash_smoke.pixels, pictures)
+	taken = [a - b for a, b in zip (plain, shaded)]
+	if sum (t > 4 for t in taken) < 400:
+		return f"no shadow: {sum (t > 4 for t in taken)} samples darker"
+	added = sum (t < -4 for t in taken)
+	if added > 0.002 * len (taken):
+		return f"shadows added light to {added} of {len (taken)}"
+	if sum (abs (a - b) > 1 for a, b in zip (classic, classic_on)) > 0.002 * len (classic):
+		return "they changed the original look"
+	return None
+
+
+def main ():
+	parser = argparse.ArgumentParser (description=__doc__)
+	parser.add_argument ("--data", type=Path, required=True)
+	parser.add_argument ("--quake2", type=Path, required=True)
+	parser.add_argument ("--quake3", type=Path, required=True)
+	parser.add_argument ("--build-dir", type=Path, default=Path (__file__).resolve ().parent.parent / "build")
+	parser.add_argument ("--timeout", type=float, default=90)
+	args = parser.parse_args ()
+	exe, failed = args.build_dir.resolve () / "glquake", False
+	with tempfile.TemporaryDirectory (prefix="upquake-lamps-") as temp:
+		clock = Path (temp) / "clock.so"		# the same time passes each frame
+		subprocess.run (["cc", "-shared", "-fPIC", "-O1", "-o", str (clock), "-xc", "-", "-ldl"], input=lighting.CLOCK.encode (), check=True)
+		with concurrent.futures.ThreadPoolExecutor () as pool:
+			played = list (pool.map (lambda at: lighting.run (exe, args, (at[0], "enhanced"), commands (*at, args), clock)[1], MAPS))
+	for (name, _), pictures in zip (MAPS, played):
+		problem = check (pictures)
+		print (f"{'FAIL' if problem else 'PASS'} shadows from the lamps of {name}" + (f": {problem}" if problem else ""))
+		failed |= bool (problem)
+	raise SystemExit (failed)
+
+
+if __name__ == "__main__":
+	main ()

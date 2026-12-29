@@ -114,6 +114,9 @@ typedef struct
 	int			numdeforms;
 	q3stage_t	stages[Q3_STAGES];
 	int			numstages;
+	float		light;			// what the map's compiler lit it with: how strongly it glows,
+	char		lightimage[Q3_NAME];	// ...the picture whose color that has, "" for its own,
+	float		sun[3], sundir[3];		// ...and a sky's sun, and the way to it
 	char		undone[Q3_NAME];	// the first thing it asks for that isn't done, or ""
 } q3shader_t;
 

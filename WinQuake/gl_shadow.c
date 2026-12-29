@@ -41,8 +41,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // redrawn every frame (it moves), but for its own entity: a rocket's light
 // isn't swallowed by the rocket, nor a muzzle flash by whoever fired.
 //
-// Quake II's and III's maps aren't baked, so theirs is all of the above that
-// they have: the same few lights with the same cubes, whichever game's
+// Quake II's and III's maps aren't baked, so what of a surface's light is a
+// lamp's isn't known, only worked out.  Their compilers' lamps (maplight.h)
+// that light what moves take the slots, with the same cubes, and only what's
+// in the way of them is drawn: off the light that's there (gl_shader.c).
+// Quake III's sun likewise.
+//
+// Their dynamic lights are as Quake's: the same few lights with the same cubes, whichever game's
 // gameplay lit them, drawn on Quake II's surfaces by the world shader and on
 // Quake III's by its own (gl_quake3.c).  Models take each light by how much
 // of it gets to them past the world (R_FlashSeen), on any map.
@@ -324,7 +329,7 @@ static void R_ShadowInfo_f (void)
 		}
 		VectorSubtract (sl->info.origin, r_refdef.vieworg, d);
 		Con_Printf ("%i: light %i, %.0f away, r%.0f, style %i, strength %.2f, %i surfaces%s\n", i, sl->light,
-			Length (d), sl->info.radius, sl->info.style, sl->strength, E_LightReach (sl->light, &re),
+			Length (d), sl->info.radius, sl->info.style, sl->strength, E_Active () ? E_LightReach (sl->light, &re) : 0,
 			sl->stat ? "" : ", no cube");
 	}
 	Con_Printf ("sun: strength %.2f\n", sunstrength);
@@ -498,6 +503,7 @@ void R_ShadowNewMap (void)
 					leafsky[i] = 1;
 					break;
 				}
+		R_Quake3SkyLeafs (leafsky);
 	}
 
 	// each light's leaf, once
@@ -2108,7 +2114,14 @@ static void SunFrame (void)
 	int			size, i;
 	model_t		*m = cl.worldmodel;
 
-	sunon = E_SunInfo (dir, color);
+	if (E_Active ())
+		sunon = E_SunInfo (dir, color);
+	else
+	{
+		VectorCopy (m->light.sun, color);
+		VectorCopy (m->light.sundir, dir);
+		sunon = r_shadowlights.value > 0 && (color[0] > 0 || color[1] > 0 || color[2] > 0);
+	}
 
 	// only when sky can be seen from here, across the liquids too when
 	// they're seen through (as R_MarkLeaves has it), so the sun stays from
@@ -2146,7 +2159,7 @@ static void SunFrame (void)
 	sunstrength = sunon;
 	if (!sunon)
 		return;
-	if (sunlayerbake != E_BakeCount ())
+	if (E_Active () && sunlayerbake != E_BakeCount ())
 		SunLayers ();
 	VectorCopy (color, suncolor);
 	if (!VectorCompare (dir, sundir))
@@ -2473,53 +2486,12 @@ static void DrawFlashCubes (void)
 			DrawFlashCube (&flashes[i]);
 }
 
-/*
-================
-R_ShadowFrame
-
-Before the view is set up: which lights cast shadows this frame, and
-their cubes
-================
-*/
-void R_ShadowFrame (void)
+// lights already casting keep their slots, for a while after they're
+// last chosen too; new ones take a free slot, or one that has faded out
+static void TakeSlots (const int *chosen, int n)
 {
-	int			chosen[SHADOW_SLOTS], n, i, j, size, want;
-	float		clear[4], dt;
-	shslot_t	*sl;
-	static double	lasttime;
+	int		i, j;
 
-	// fades go by real time, so they finish while the game is paused
-	dt = bound (0, realtime - lasttime, 0.1);
-	lasttime = realtime;
-	if (!shadow_ok || !ENHANCED (r_dynshadows) || !E_Active () || envmap || !cl.worldmodel)
-	{
-		for (i=0 ; i<SHADOW_SLOTS ; i++)
-			slots[i].strength = 0;
-		sunstrength = 0;
-		r_livedirect = livewas = false;
-		for (i=0, want=0 ; i<numflashslots ; i++)
-			want |= flashes[i].index >= 0;
-		if (want && shadow_ok && !envmap && R_ForeignLit ())
-		{
-			fenceframe = (int)(cl.time * 10) / TEXTURE_ANIM_CYCLE;
-			GatherCasters ();
-			BeginCubes (clear);
-			DrawFlashCubes ();
-			EndCubes (clear);
-		}
-		return;
-	}
-	if (numlightleafs != E_NumLights () || layerbake != E_BakeCount ())
-		R_ShadowNewMap ();		// enhanced lighting came on, or was rebaked
-	size = ENHANCED (r_dynshadows) >= 2 ? 512 : 256;
-	want = bound (0, (int)r_shadowlights.value, SHADOW_SLOTS);
-	fenceframe = (int)(cl.time * 10) / TEXTURE_ANIM_CYCLE;
-
-	GatherCasters ();
-	n = lightleaf ? ChooseLights (chosen, want) : 0;
-
-	// lights already casting keep their slots, for a while after they're
-	// last chosen too; new ones take a free slot, or one that has faded out
 	for (i=0 ; i<SHADOW_SLOTS ; i++)
 		slots[i].wanted = slots[i].light >= 0 && realtime - slots[i].chosen < SHADOW_HOLD;
 	for (j=0 ; j<n ; j++)
@@ -2542,9 +2514,444 @@ void R_ShadowFrame (void)
 		slots[i].strength = 0;
 		slots[i].wanted = true;
 		slots[i].chosen = realtime;
+		if (!E_Active ())
+			continue;
 		E_LightInfo (chosen[j], &slots[i].info);
 		SetLayer (i, chosen[j]);
 	}
+}
+
+// what the sun's shadows are drawn by
+static void SunView (glsunshadow_t *sun)
+{
+	memset (sun, 0, sizeof(*sun));
+	if (shadow_ok && sunon && sunstrength > 0 && sunstatic)
+	{
+		VectorCopy (suneye, sun->pos);
+		sun->pos[3] = 1;
+		VectorCopy (sundir, sun->dir);
+		VectorCopy (sunu, sun->u);
+		sun->u[3] = 1.0f / SUN_EXTENT;
+		VectorCopy (sunv, sun->v);
+		sun->v[3] = sunsize;
+		VectorScale (suncolor, sunstrength, sun->color);
+	}
+	// sun->pos[3] gates lighting independently of the texture bindings.
+	sun->statictex = sunstatic;
+	sun->dynamictex = sundynamic;
+}
+
+/*
+=============================================================================
+
+THE LAMPS OF MAPS THAT AREN'T BAKED
+
+=============================================================================
+*/
+
+#define	LAMP_FAINT		2.0f	// of 255: past where it gives a surface this much, it's left out
+#define	LAMP_FARTHEST	2048.0f
+#define	LAMP_EACH		3		// the most that any one thing's shadows are of
+#define	LAMP_TRIED		10		// ...and that are looked for past walls, to find them
+#define	LAMP_THINGS		1024	// whose lamps are kept: a power of two
+#define	LAMP_PROBES		8
+#define	LAMP_MOVED		16
+#define	LAMP_LATE		2.0		// seconds till they're looked for again, for what's still
+#define	LAMP_LOOKS		4		// things looked at a frame
+#define	LAMP_FADE		4.0f	// of strength a second
+#define	LAMP_SPREAD		32.0f	// a wide one's light is as if from this far to each side of its middle, at most
+#define	LAMP_CASTERS	32
+
+typedef struct
+{
+	uintptr_t	key;
+	double		time;
+	int			used;		// r_framecount
+	vec3_t		at;
+	int			num, lamps[LAMP_EACH];
+	float		much[LAMP_EACH];
+} thinglamps_t;
+
+static thinglamps_t	things[LAMP_THINGS];
+static float	*lampreach;			// how far each lights: 0 for one in a wall
+static int		*lampleaf;
+static float	*lampweight;
+static int		numlampplaces, lampturn;
+static unsigned	lampmap;
+
+// what each slot's lamp has in its reach, for which surfaces its shadows can fall on
+static struct
+{
+	int			num;			// -1: too many to say
+	float		spheres[LAMP_CASTERS][4];
+} slotcasters[SHADOW_SLOTS];
+
+static qboolean LampPlaces (void)
+{
+	const maplight_t	*light = &cl.worldmodel->light;
+	const maplamp_t		*lamp;
+	unsigned	map = Collide_Serial (cl.worldmodel->brushes);
+	mleaf_t		*leaf;
+	vec3_t		p;
+	float		most;
+	int			i;
+
+	if (lampreach && lampmap == map && numlampplaces == light->numlamps)
+		return numlampplaces > 0;
+	free (lampreach);
+	free (lampleaf);
+	free (lampweight);
+	lampreach = calloc (light->numlamps + 1, sizeof(*lampreach));
+	lampleaf = calloc (light->numlamps + 1, sizeof(*lampleaf));
+	lampweight = calloc (light->numlamps + 1, sizeof(*lampweight));
+	if (!lampreach || !lampleaf || !lampweight)
+		Sys_Error ("LampPlaces: out of memory");
+	memset (things, 0, sizeof(things));
+	lampmap = map;
+	numlampplaces = light->numlamps;
+	for (i=0, lamp=light->lamps ; i<numlampplaces ; i++, lamp++)
+	{
+		VectorCopy (lamp->origin, p);
+		leaf = Mod_PointInLeaf (p, cl.worldmodel);
+		most = max (max (lamp->color[0], lamp->color[1]), lamp->color[2]);
+		if (leaf->contents == CONTENTS_SOLID || !(most > 0))
+			continue;
+		lampleaf[i] = leaf - cl.worldmodel->leafs - 1;
+		lampreach[i] = min (lamp->area > 0 ? sqrtf (most * lamp->area / LAMP_FAINT) : most, LAMP_FARTHEST);
+	}
+	return numlampplaces > 0;
+}
+
+static qboolean LampSees (const maplamp_t *lamp, const vec3_t p)
+{
+	const cworld_t	*brushes = cl.worldmodel->brushes;
+	cquery_t	query;
+	ctrace_t	tr;
+
+	memset (&query, 0, sizeof(query));
+	query.mask = Collide_Mask (Collide_Format (brushes), CLIP_SIGHT);
+	VectorCopy (p, query.start);
+	VectorCopy (lamp->origin, query.end);
+	return Collide_TraceWorld (brushes, &query, &tr) && !tr.startsolid && tr.fraction == 1;
+}
+
+// the lamps that light a thing the most, past the walls
+static void LampsOf (caster_t *c, thinglamps_t *t)
+{
+	const maplamp_t	*lamps = cl.worldmodel->light.lamps;
+	struct {int lamp; float much;} best[LAMP_TRIED];
+	byte	*pvs;
+	vec3_t	p, way, color, d;
+	float	much;
+	int		i, k, num = 0;
+
+	t->num = 0;
+	VectorCopy (c->center, p);
+	pvs = Mod_LeafPVS (Mod_PointInLeaf (p, cl.worldmodel), cl.worldmodel);
+	for (i=0 ; i<numlampplaces ; i++)
+	{
+		if (!lampreach[i] || !(pvs[lampleaf[i] >> 3] & (1 << (lampleaf[i] & 7))))
+			continue;
+		VectorSubtract (lamps[i].origin, p, d);
+		if (DotProduct (d, d) > lampreach[i] * lampreach[i])
+			continue;
+		MapLight_Lamp (&lamps[i], p, NULL, way, color);
+		much = (color[0] + color[1] + color[2]) / 3 * d_lightstylevalue[lamps[i].style] / 256.0f;
+		if (much < LAMP_FAINT || (num == LAMP_TRIED && much <= best[num-1].much))
+			continue;
+		k = num < LAMP_TRIED ? num++ : num - 1;
+		for ( ; k && best[k-1].much < much ; k--)
+			best[k] = best[k-1];
+		best[k].lamp = i;
+		best[k].much = much;
+	}
+	for (i=0 ; i<num && t->num<LAMP_EACH ; i++)
+		if (LampSees (&lamps[best[i].lamp], p))
+		{
+			t->lamps[t->num] = best[i].lamp;
+			t->much[t->num++] = best[i].much;
+		}
+}
+
+// where a thing's are kept: its own place, or the one longest unused near where that would be
+static thinglamps_t *ThingLamps (uintptr_t key)
+{
+	thinglamps_t	*t, *oldest = NULL;
+	unsigned		at = (unsigned)(key ^ key >> 20) * 2654435761u >> 16;
+	int				i;
+
+	for (i=0 ; i<LAMP_PROBES ; i++)
+	{
+		t = &things[(at + i) & (LAMP_THINGS - 1)];
+		if (t->key == key)
+			return t;
+		if (!oldest || t->used < oldest->used)
+			oldest = t;
+	}
+	return oldest;
+}
+
+/*
+================
+ChooseLamps
+
+The lamps that light what moves, by how much, and how near and large it is
+================
+*/
+static int ChooseLamps (int *chosen, int want)
+{
+	thinglamps_t	*t;
+	caster_t	*c;
+	uintptr_t	key;
+	vec3_t		d;
+	float		w;
+	int			i, j, k, looks = 0;
+
+	memset (lampweight, 0, numlampplaces * sizeof(*lampweight));
+	for (j=0 ; j<numcasters ; j++)
+	{
+		i = (j + lampturn) % numcasters;		// each has its turn to be looked at
+		c = &casters[i];
+		key = (c->e ? (uintptr_t)c->e >> 3 : 0) * 2 + 1 + (uintptr_t)(c->kind == CAST_BODY ? c->body + 1 : 0) * 65537;
+		t = ThingLamps (key);
+		VectorSubtract (c->center, t->at, d);
+		if (looks < LAMP_LOOKS && (t->key != key || fabs (cl.time - t->time) > LAMP_LATE || DotProduct (d, d) > LAMP_MOVED * LAMP_MOVED))
+		{
+			LampsOf (c, t);
+			t->key = key;
+			t->time = cl.time;
+			VectorCopy (c->center, t->at);
+			looks++;
+		}
+		if (t->key != key)
+			continue;
+		t->used = r_framecount;
+		VectorSubtract (c->center, r_origin, d);
+		w = 1 + Length (d) / 300;
+		w = min (c->radius / 24, 2) / (w * w);
+		for (k=0 ; k<t->num ; k++)
+			lampweight[t->lamps[k]] += t->much[k] * w;
+	}
+	lampturn += LAMP_LOOKS;
+	for (k=0 ; k<SHADOW_SLOTS ; k++)
+		if (slots[k].light >= 0 && slots[k].light < numlampplaces && slots[k].wanted)
+			lampweight[slots[k].light] *= 1.5f;
+	return PickBest (lampweight, numlampplaces, want, chosen, 0);
+}
+
+/*
+================
+R_ShadowLampMask
+
+A bit for each slot whose lamp's shadows can fall within reach of mid: those
+with something that way from the lamp, and nearer.  One more for the sun
+================
+*/
+int R_ShadowLampMask (const vec3_t mid, float reach)
+{
+	vec3_t	to, way, off;
+	float	*s, dist, near, side, along;
+	int		i, k, mask = 0;
+
+	for (i=0 ; i<SHADOW_SLOTS ; i++)
+	{
+		if (slots[i].light < 0 || slots[i].strength <= 0 || !slotcasters[i].num)
+			continue;
+		VectorSubtract (mid, slots[i].info.origin, to);
+		dist = Length (to);
+		if (dist - reach > slots[i].info.radius)
+			continue;
+		if (slotcasters[i].num < 0 || dist <= reach)
+		{
+			mask |= 1 << i;
+			continue;
+		}
+		VectorScale (to, 1 / dist, way);
+		for (k=0, s=slotcasters[i].spheres[0] ; k<slotcasters[i].num ; k++, s+=4)
+		{
+			near = Length (s);
+			if (near - s[3] > dist + reach)
+				continue;
+			if (near <= s[3] * 2)
+				break;
+			// its shadow's as wide as it is where it is, and widens from there
+			along = DotProduct (s, way);
+			if (along <= 0 && dist > reach * 2)
+				continue;
+			VectorMA (s, -along, way, off);
+			side = Length (off) * dist / near;
+			if (side < reach + (s[3] + LAMP_SPREAD) * (dist + reach) / near + 16)
+				break;
+		}
+		if (k < slotcasters[i].num)
+			mask |= 1 << i;
+	}
+	if (sunon && sunstrength > 0)
+		for (i=0 ; i<numcasters ; i++)
+		{
+			VectorSubtract (mid, casters[i].center, to);
+			along = DotProduct (to, sundir);
+			if (along > reach + casters[i].radius)
+				continue;		// nearer the sun
+			VectorMA (to, -along, sundir, off);
+			if (Length (off) < reach + casters[i].radius + 8)
+			{
+				mask |= 1 << SHADOW_SLOTS;
+				break;
+			}
+		}
+	return mask;
+}
+
+// a frame of theirs: the slots', and Quake III's sun's
+static void LampFrame (float dt)
+{
+	const maplamp_t	*lamp;
+	int			chosen[SHADOW_SLOTS], n, i, k, size = ENHANCED (r_dynshadows) >= 2 ? 512 : 256;
+	shslot_t	*sl;
+
+	if (gl_cubearrays)
+		CubeArrays (size);
+	n = bound (0, (int)r_shadowlights.value, SHADOW_SLOTS);
+	n = LampPlaces () && n ? ChooseLamps (chosen, n) : 0;
+	TakeSlots (chosen, n);
+	for (i=0, sl=slots ; i<SHADOW_SLOTS && shadow_ok ; i++, sl++)
+	{
+		slotcasters[i].num = 0;
+		if (sl->light < 0)
+			continue;
+		sl->strength = bound (0, sl->strength + (sl->wanted ? dt : -dt) * LAMP_FADE, 1);
+		if ((!sl->wanted && !sl->strength) || sl->light >= numlampplaces)
+		{
+			sl->light = -1;
+			continue;
+		}
+		lamp = &cl.worldmodel->light.lamps[sl->light];
+		VectorCopy (lamp->origin, sl->info.origin);
+		sl->info.radius = lampreach[sl->light];
+		sl->info.style = lamp->style;
+		sl->stat = StaticCube (sl->light, size, &sl->info);
+		if (!gl_cubearrays && sl->dynsize != size)
+		{
+			if (sl->dyntex)
+				glDeleteTextures (1, &sl->dyntex);
+			sl->dyntex = NewCube (size);
+			sl->dynsize = size;
+			for (k=0 ; k<6 ; k++)
+				sl->facefilled[k] = true;
+		}
+		DrawCube (gl_cubearrays ? movingarray : sl->dyntex, gl_cubearrays ? i : -1, size, sl->info.origin, sl->info.radius,
+			false, sl->facefilled, 63);
+		slotcasters[i].num = numreached > LAMP_CASTERS ? -1 : numreached;
+		for (k=0 ; k<slotcasters[i].num ; k++)
+		{
+			VectorSubtract (casters[reached[k]].center, sl->info.origin, slotcasters[i].spheres[k]);
+			slotcasters[i].spheres[k][3] = casters[reached[k]].radius;
+		}
+	}
+	if (shadow_ok)
+		SunFrame ();
+}
+
+// for the shader
+static void LampView (float *viewinverse)
+{
+	const maplamp_t	*lamp;
+	glshadowslot_t	gs[SHADOW_SLOTS];
+	glsunshadow_t	sun;
+	shslot_t	*sl;
+	float		scale;
+	int			i, k;
+
+	if (!shadow_ok || !ENHANCED (r_dynshadows) || envmap || !R_ForeignLit ())
+	{
+		GLSL_SetLamps (NULL, 0, NULL, NULL);
+		return;
+	}
+	memset (gs, 0, sizeof(gs));
+	for (i=0, sl=slots ; i<SHADOW_SLOTS ; i++, sl++)
+	{
+		gs[i].spot[3] = -2;
+		if (gl_cubearrays)
+		{
+			gs[i].statictex = staticarray;
+			gs[i].dynamictex = movingarray;
+		}
+		if (sl->light < 0 || sl->light >= numlampplaces || sl->strength <= 0 || !sl->stat)
+			continue;
+		lamp = &cl.worldmodel->light.lamps[sl->light];
+		scale = d_lightstylevalue[lamp->style] / 256.0f * sl->strength;
+		VectorCopy (lamp->origin, gs[i].pos);
+		gs[i].pos[3] = sl->info.radius;
+		for (k=0 ; k<3 ; k++)
+			gs[i].color[k] = lamp->color[k] * scale;
+		gs[i].color[3] = lamp->area > 0 ? lamp->area : -max (max (lamp->color[0], lamp->color[1]), lamp->color[2]);
+		if (!gl_cubearrays)
+		{
+			gs[i].statictex = sl->stat->tex;
+			gs[i].dynamictex = sl->dyntex;
+		}
+		if (lamp->dir[0] || lamp->dir[1] || lamp->dir[2])
+		{
+			VectorCopy (lamp->dir, gs[i].spot);
+			gs[i].spot[3] = lamp->cone;
+		}
+		gs[i].inner = lamp->texture >= 0 ? min (sqrtf (lamp->area) / 2, LAMP_SPREAD) : max (r_shadowsourceradius.value, 0);
+		gs[i].layer = sl->stat - cache;
+		for (k=0 ; k<6 ; k++)
+			if (sl->facefilled[k])
+				gs[i].moving = 1;
+	}
+	SunView (&sun);
+	GLSL_SetLamps (viewinverse, ENHANCED (r_dynshadows) >= 2 ? 512 : 256, gs, &sun);
+}
+
+/*
+================
+R_ShadowFrame
+
+Before the view is set up: which lights cast shadows this frame, and
+their cubes
+================
+*/
+void R_ShadowFrame (void)
+{
+	int			chosen[SHADOW_SLOTS], n, i, j, size, want;
+	float		clear[4], dt;
+	shslot_t	*sl;
+	static double	lasttime;
+
+	// fades go by real time, so they finish while the game is paused
+	dt = bound (0, realtime - lasttime, 0.1);
+	lasttime = realtime;
+	if (!shadow_ok || !ENHANCED (r_dynshadows) || !E_Active () || envmap || !cl.worldmodel)
+	{
+		r_livedirect = livewas = false;
+		if (shadow_ok && ENHANCED (r_dynshadows) && !envmap && R_ForeignLit ())
+		{
+			fenceframe = (int)(cl.time * 10) / TEXTURE_ANIM_CYCLE;
+			GatherCasters ();
+			BeginCubes (clear);
+			LampFrame (dt);
+			DrawFlashCubes ();
+			EndCubes (clear);
+			return;
+		}
+		for (i=0 ; i<SHADOW_SLOTS ; i++)
+			slots[i].strength = 0;
+		sunstrength = 0;
+		return;
+	}
+	if (numlightleafs != E_NumLights () || layerbake != E_BakeCount ())
+		R_ShadowNewMap ();		// enhanced lighting came on, or was rebaked
+	size = ENHANCED (r_dynshadows) >= 2 ? 512 : 256;
+	want = bound (0, (int)r_shadowlights.value, SHADOW_SLOTS);
+	fenceframe = (int)(cl.time * 10) / TEXTURE_ANIM_CYCLE;
+
+	GatherCasters ();
+	n = lightleaf ? ChooseLights (chosen, want) : 0;
+
+	TakeSlots (chosen, n);
 	SendLayers ();
 
 	BeginCubes (clear);
@@ -2656,6 +3063,8 @@ void R_ShadowView (void)
 	for (i=0, sl=slots ; i<SHADOW_SLOTS ; i++, sl++)
 	{
 		gs[i].spot[3] = -2;
+		if (!E_Active ())
+			continue;		// what they light is as the map has it (LampView)
 		if (gl_cubearrays)
 		{
 			gs[i].statictex = staticarray;
@@ -2687,21 +3096,9 @@ void R_ShadowView (void)
 			if (sl->facefilled[k])
 				gs[i].moving = 1;
 	}
-	memset (&sun, 0, sizeof(sun));
-	if (shadow_ok && sunon && sunstrength > 0 && sunstatic)
-	{
-		VectorCopy (suneye, sun.pos);
-		sun.pos[3] = 1;
-		VectorCopy (sundir, sun.dir);
-		VectorCopy (sunu, sun.u);
-		sun.u[3] = 1.0f / SUN_EXTENT;
-		VectorCopy (sunv, sun.v);
-		sun.v[3] = sunsize;
-		VectorScale (suncolor, sunstrength, sun.color);
-	}
-	// sun.pos[3] gates lighting independently of the texture bindings.
-	sun.statictex = sunstatic;
-	sun.dynamictex = sundynamic;
+	SunView (&sun);
+	if (!E_Active ())
+		memset (&sun, 0, sizeof(sun));		// it's only taken off (LampView)
 	memset (fl, 0, sizeof(fl));
 	for (i=0 ; i<FLASH_SLOTS ; i++)
 		if (shadow_ok && i < numflashslots && flashes[i].index >= 0 && flashes[i].tex)
@@ -2725,6 +3122,7 @@ void R_ShadowView (void)
 	GLSL_SetLive (r_livedirect, cubeatlas, rowdata, numrows, cubesize, cubeacross);
 	GLSL_SetShadows (inv, r_origin, ENHANCED (r_dynshadows) >= 2 ? 512 : 256, gs, &sun,
 		fl, ENHANCED (r_dynshadows) >= 2 ? 256 : 128, !E_Active () && R_ForeignLit () ? R_ForeignScale () : r_maplights.value);
+	LampView (inv);
 }
 
 /*
@@ -2741,7 +3139,7 @@ qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup
 		return false;
 	memset (sun, 0, sizeof(*sun));
 	memcpy (viewinverse, viewinv, sizeof(viewinv));
-	if (!sunon || sunstrength <= 0)
+	if (!sunon || sunstrength <= 0 || !E_Active ())		// Quake III's is only taken off its surfaces
 		return warmup;
 	VectorCopy (suneye, sun->pos);
 	sun->pos[3] = 1;
@@ -2773,6 +3171,11 @@ void R_ShadowShares (vec3_t point, vec3_t light, float *share)
 	float		dist, x, f, total, lum;
 	int			i;
 
+	if (!E_Active ())
+	{	// what a model gets of each lamp there isn't known
+		memset (share, 0, (SHADOW_SLOTS + 1) * sizeof(*share));
+		return;
+	}
 	total = 0.3f * light[0] + 0.59f * light[1] + 0.11f * light[2];
 
 	// the sun's, from the floor it's sampled on

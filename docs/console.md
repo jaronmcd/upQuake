@@ -228,6 +228,11 @@ its source radius plus a one-unit allowance for shadow clipping. When a
 moving surface clears the lamp, the light returns over up to 0.2 seconds.
 Set the radius to `0` for sharper shadows and fewer shadow samples.
 
+On Quake II's and III's maps, players, monsters, items and doors also cast
+shadows from the map's lamps, and from the sun in Quake III's. They need
+enhanced lighting and `r_dynshadows`. `r_shadowlights` sets how many lamps
+cast at once, and `0` turns off the sun's shadows there too.
+
 With `r_flashshadows` enabled, rockets, muzzle flashes and explosions
 share up to four shadow maps (one on macOS). Close calls favor lights
 already selected. When a stronger light takes over, the outgoing shadow

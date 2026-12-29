@@ -716,6 +716,15 @@ void R_DrawMist (void);
 void GLSL_UseMist (float *viewport, float *depthrange, float time, vec3_t eye, vec3_t forward, float amount);
 void GLSL_SetMist (vec3_t mins, vec3_t maxs, vec3_t color);
 int R_LiquidPool (msurface_t *s, int *contents);	// gl_liquid.c: the body of water or slime this is the top of, or -1
+// Quake II's and III's maps: what moves takes the light of the map's lamps and
+// sun off the surfaces behind it, over what's been drawn of them
+int R_ShadowLampMask (const vec3_t mid, float reach);	// a bit for each slot whose shadows can fall there, and the sun's: 1<<SHADOW_SLOTS
+void R_ShadeQuake2 (msurface_t **surfs, int num, entity_t *e);
+void GLSL_SetLamps (float *viewinverse, float facesize, glshadowslot_t *slots, glsunshadow_t *sun);	// after GLSL_SetShadows, whose units they're on
+qboolean GLSL_BeginLamps (float shown);		// false when there's nothing to take off; shown: of the light drawn, what 255 is
+void GLSL_LampSurface (int mask, qboolean grey);	// the light it's drawn with is on unit 0 and in its color; grey: in the first's alpha
+void GLSL_EndLamps (void);
+int GLSL_LampSurfaceMask (msurface_t *s, entity_t *e);
 void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshadowslot_t *slots, glsunshadow_t *sun,
 	glflash_t *flashes, float flashsize, float flashscale);
 
@@ -760,6 +769,7 @@ void R_Quake3DrawWorld (void);
 void R_Quake3DrawMover (entity_t *e);
 void R_Quake3CastWorld (vec3_t origin, float radius);	// what's solid of it near there, for a light's shadows
 void R_Quake3CastMover (entity_t *e);
+void R_Quake3SkyLeafs (byte *leafs);		// marks those with sky, by their number
 void R_Quake3DrawLater (void);
 int R_Quake3Light (vec3_t p, vec3_t tint);
 int R_LightPointBox (vec3_t mins, vec3_t maxs);	// for what lies on something: the floor nearest its underside

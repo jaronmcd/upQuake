@@ -179,6 +179,7 @@ static float		slotpos[SHADOW_SLOTS][4];	// where this frame's shadow lights are,
 static void GLSL_InitLiquids (void);
 static void GLSL_InitMist (void);
 static void GLSL_InitShafts (void);
+static void GLSL_InitLamps (void);
 static void GLSL_InitContacts (void);
 static void GLSL_InitGamma (void);
 static void GLSL_InitSim (void);
@@ -2253,6 +2254,7 @@ void GLSL_Init (void)
 	GLSL_InitSim ();
 	GLSL_InitShafts ();
 	GLSL_InitContacts ();
+	GLSL_InitLamps ();
 	GLSL_InitGamma ();
 }
 
@@ -5348,6 +5350,284 @@ static const char *contact_fragment_source =
 	"				+ Ring (uv, z, 6.0 * settings.y, vec2 (1.0, 0.0));\n"
 	"	gl_FragColor = vec4 (0.0, 0.0, 0.0, min (0.32, shade * 0.024 * settings.z));\n"
 	"}\n";
+
+/*
+================================================================================
+
+SHADOWS ON MAPS THAT AREN'T BAKED
+
+Quake II's and III's lightmaps have all of the light in one, so none of the
+lamps' can be taken out and drawn afresh.  What each lamp gives a point is
+worked out as the map's compiler did it (MapLight_Lamp), if its cube of the
+static world has it in sight; where something moving is in the way, that
+much is taken off what's drawn there, as a part of all the light the lightmap
+has there.  So nothing's ever brighter than the map has it, or changed where
+nothing's in the way.
+
+================================================================================
+*/
+
+static const char *lamp_vertex_source =
+	"#version 120\n"
+	"uniform mat4 viewinverse;\n"
+	"varying vec3 worldpos, worldnormal;\n"
+	"void main ()\n"
+	"{\n"
+	"	gl_Position = ftransform ();\n"
+	"	gl_TexCoord[0] = gl_MultiTexCoord0;\n"
+	"	gl_FrontColor = gl_BackColor = gl_Color;\n"
+	"	worldpos = (viewinverse * (gl_ModelViewMatrix * gl_Vertex)).xyz;\n"
+	"	worldnormal = (viewinverse * vec4 ((gl_ModelViewMatrix * vec4 (gl_Normal, 0.0)).xyz, 0.0)).xyz;\n"
+	"}\n";
+
+#define LAMP_TAKEN(i) \
+	"	if (shpos[" #i "].w > 0.0) taken += Taken (" #i ", shst" #i ", shdy" #i ", p, n);\n"
+
+static const char *lamp_fragment_source =
+	"#version 120\n"
+	SHADOW_COMMON
+	"uniform sampler2D tex;\n"
+	"uniform vec2 shown;\n"			// of the light drawn, what 1 is; 1: it's in the picture's alpha
+	"uniform float sunhere;\n"
+	"varying vec3 worldpos, worldnormal;\n"
+	"#define TAPS 16\n"
+	// how much of what comes from there something moving stops.  spread: half as wide as the lamp is
+	"float Stopped (int c CUBE_PARAMS, vec3 dir, float dist, float spread)\n"
+	"{\n"
+	"	vec3 a = normalize (cross (dir, abs (dir.z) < 0.9 * dist ? vec3 (0.0, 0.0, 1.0) : vec3 (1.0, 0.0, 0.0)));\n"
+	"	vec3 b = normalize (cross (dir, a));\n"
+	"	float texel = 2.0 * dist / shadowsize, edge = dist - 2.0 - 0.02 * dist;\n"
+	"	float near = 0.0, found = 0.0, wide = max (min (spread, 0.25 * dist), 1.5 * texel);\n"
+	"	for (int i = 0; i < TAPS; i++)\n"
+	"	{\n"
+	"		float r = sqrt ((float (i) + 0.5) / float (TAPS)) * wide, t = float (i) * 2.39996;\n"
+	"		float d = DY (dir + (a * cos (t) + b * sin (t)) * r);\n"
+	"		if (d < edge)\n"
+	"		{\n"
+	"			near += d;\n"
+	"			found += 1.0;\n"
+	"		}\n"
+	"	}\n"
+	"	if (found == 0.0)\n"
+	"		return 0.0;\n"
+	"	near /= found;\n"
+	"	wide = clamp (spread * (dist - near) / max (near, 1.0), 1.2 * texel, wide);\n"		// sharper the nearer what stops it is
+	"	float stopped = 0.0;\n"
+	"	for (int i = 0; i < TAPS; i++)\n"
+	"	{\n"
+	"		float r = sqrt ((float (i) + 0.5) / float (TAPS)) * wide, t = float (i) * 2.39996;\n"
+	"		stopped += 1.0 - smoothstep (edge - 2.0, edge, DY (dir + (a * cos (t) + b * sin (t)) * r));\n"
+	"	}\n"
+	"	return stopped / float (TAPS);\n"
+	"}\n"
+	// what lamp c would give the point but for what's in its way.  A lamp's
+	// row: shcol.a its area, or less than 0 how bright it is and fades from
+	"vec3 Taken (int c CUBE_PARAMS, vec3 p, vec3 n)\n"
+	"{\n"
+	"	if (shmore[c].y < 0.5)\n"
+	"		return vec3 (0.0);\n"
+	"	vec3 to = shpos[c].xyz - p;\n"
+	"	float square = dot (to, to), dist = sqrt (square), slope = dot (n, to) / dist, from = 1.0;\n"
+	"	if (slope <= 0.0 || dist >= shpos[c].w)\n"
+	"		return vec3 (0.0);\n"
+	"	if (shspot[c].w > -2.0)\n"
+	"	{\n"
+	"		from = -dot (to, shspot[c].xyz) / dist;\n"
+	"		if (from <= max (shspot[c].w, 0.001))\n"
+	"			return vec3 (0.0);\n"
+	"	}\n"
+	"	float area = shcol[c].a;\n"
+	"	slope *= area > 0.0 ? from * area / max (square, area) : max (0.0, 1.0 + dist / area);\n"
+	"	float texel = 2.0 * dist / shadowsize;\n"
+	"	vec3 q = n * texel - to;\n"
+	"	float far = length (q) - 1.0 - texel;\n"
+	"	if (ST (q) < far - 2.0)\n"
+	"		return vec3 (0.0);\n"
+	"	return shcol[c].rgb * (slope * Stopped (c CUBE_PASS, q, length (q), shmore[c].x));\n"
+	"}\n"
+	"void main ()\n"
+	"{\n"
+	"	vec3 p = worldpos, n = normalize (worldnormal), taken = vec3 (0.0);\n"
+	"#if CUBE_ARRAYS\n"
+	"	for (int i = 0; i < shcount; i++)\n"
+	"		if ((shmask & (1 << i)) != 0)\n"
+	"			taken += Taken (i, p, n);\n"
+	"#else\n"
+	LAMP_TAKEN (0) LAMP_TAKEN (1)
+	"#if SHADOW_SLOTS > 2\n"
+	LAMP_TAKEN (2) LAMP_TAKEN (3) LAMP_TAKEN (4) LAMP_TAKEN (5) LAMP_TAKEN (6) LAMP_TAKEN (7)
+	"#endif\n"
+	"#endif\n"
+	"	float facing = dot (n, sundir);\n"
+	"	if (sunhere > 0.5 && facing > 0.0)\n"
+	"		taken += suncol * (facing * SunShadow (p + n) / SHADOW_DEPTH);\n"
+	"	if (taken == vec3 (0.0))\n"
+	"		discard;\n"
+	"	vec4 t = texture2D (tex, gl_TexCoord[0].xy);\n"
+	"	vec3 light = (shown.y > 0.5 ? vec3 (t.a) : t.rgb * gl_Color.rgb) * shown.x;\n"
+	"	gl_FragColor = vec4 (1.0 - SHADOW_DEPTH * min (taken / max (light, vec3 (1.0)), vec3 (1.0)), 1.0);\n"
+	"}\n";
+
+static glprogram_t	lamp_program;
+static GLint		lamp_shown, lamp_sunhere;
+static qboolean		lamps_on;
+
+static void GLSL_InitLamps (void)
+{
+	char	head[256], *vs, *fs;
+	int		i;
+
+	for (i=gl_cubearrays ? 0 : 1 ; i<2 && !lamp_program.program ; i++)
+	{
+		sprintf (head, "%s", i ? SLOTS_HEADER : ARRAYS_HEADER);
+		if (i && gl_cubearrays)
+			break;		// its cubes are in arrays: there's nothing else to read them by
+		vs = WithHeader (lamp_vertex_source, head);
+		fs = WithHeader (lamp_fragment_source, head);
+		GLSL_TryProgram (&lamp_program, vs, fs, "map lamps' shadows", false);
+		free (vs);
+		free (fs);
+	}
+	if (!lamp_program.program)
+	{
+		Con_Printf ("No shadows from Quake II's and III's lamps: their shader won't compile\n");
+		return;
+	}
+	lamp_shown = qglGetUniformLocation (lamp_program.program, "shown");
+	lamp_sunhere = qglGetUniformLocation (lamp_program.program, "sunhere");
+	qglUseProgram (0);
+	current_program = 0;
+}
+
+// The lamps' cubes and the sun's maps are bound only while they're drawn with:
+// just having them there slows the world's shader, that has no use for them
+static GLuint	lamp_cubes[2][SHADOW_SLOTS], lamp_sunmaps[2];
+
+static void BindLamps (qboolean on)
+{
+	GLenum	target = gl_cubearrays ? GL_TEXTURE_CUBE_MAP_ARRAY : GL_TEXTURE_CUBE_MAP;
+	GLint	active;
+	int		i, k;
+
+	glGetIntegerv (GL_ACTIVE_TEXTURE, &active);
+	for (k=0 ; k<2 ; k++)
+	{
+		for (i=0 ; i<(gl_cubearrays ? 1 : SHADOW_SLOTS) ; i++)
+		{
+			qglActiveTexture (GL_TEXTURE0 + SHADOW_UNIT + k * SHADOW_SLOTS + i);
+			glBindTexture (target, on ? lamp_cubes[k][i] : 0);
+		}
+		qglActiveTexture (GL_TEXTURE0 + SUN_UNIT + k);
+		glBindTexture (GL_TEXTURE_2D, on ? lamp_sunmaps[k] : 0);
+	}
+	qglActiveTexture (active);
+}
+
+// the frame's lamps.  None: slots NULL
+void GLSL_SetLamps (float *viewinverse, float facesize, glshadowslot_t *slots, glsunshadow_t *sun)
+{
+	glprogram_t	*p = &lamp_program;
+	float		pos[SHADOW_SLOTS][4], col[SHADOW_SLOTS][4], spot[SHADOW_SLOTS][4], more[SHADOW_SLOTS][4];
+	int			i, count = 0;
+
+	lamps_on = false;
+	if (!p->program || !slots)
+		return;
+	for (i=0 ; i<SHADOW_SLOTS ; i++)
+	{
+		memcpy (pos[i], slots[i].pos, sizeof(pos[i]));
+		memcpy (col[i], slots[i].color, sizeof(col[i]));
+		memcpy (spot[i], slots[i].spot, sizeof(spot[i]));
+		more[i][0] = slots[i].inner;
+		more[i][1] = slots[i].moving;
+		more[i][2] = slots[i].layer;
+		more[i][3] = 0;
+		lamp_cubes[0][i] = slots[i].statictex;
+		lamp_cubes[1][i] = slots[i].dynamictex;
+		if (slots[i].pos[3] > 0)
+			count = i + 1;
+	}
+	lamp_sunmaps[0] = sun->statictex;
+	lamp_sunmaps[1] = sun->dynamictex;
+	qglUseProgram (p->program);
+	qglUniform4fv (p->u_shpos, SHADOW_SLOTS, pos[0]);
+	qglUniform4fv (p->u_shcol, SHADOW_SLOTS, col[0]);
+	qglUniform4fv (p->u_shspot, SHADOW_SLOTS, spot[0]);
+	qglUniform4fv (p->u_shmore, SHADOW_SLOTS, more[0]);
+	qglUniform1i (p->u_shcount, count);
+	qglUniform1f (p->u_shadowsize, facesize);
+	qglUniformMatrix4fv (p->u_viewinverse, 1, GL_FALSE, viewinverse);
+	qglUniform4f (p->u_sunpos, sun->pos[0], sun->pos[1], sun->pos[2], sun->pos[3]);
+	qglUniform3f (p->u_sundir, sun->dir[0], sun->dir[1], sun->dir[2]);
+	qglUniform4f (p->u_sunu, sun->u[0], sun->u[1], sun->u[2], sun->u[3]);
+	qglUniform4f (p->u_sunv, sun->v[0], sun->v[1], sun->v[2], sun->v[3]);
+	qglUniform3f (p->u_suncol, sun->color[0], sun->color[1], sun->color[2]);
+	qglUseProgram (0);
+	current_program = 0;
+	lamps_on = count || sun->pos[3] > 0;
+}
+
+static float	lamp_scale;
+
+qboolean GLSL_BeginLamps (float scale)
+{
+	GLint	depthfunc;
+
+	if (!lamps_on || r_fullbright.value || mirror || envmap)
+		return false;
+	lamp_scale = scale;
+	GL_DisableMultitexture ();
+	currenttexture = -1;
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT | GL_CURRENT_BIT);
+	glGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
+	glEnable (GL_BLEND);
+	glBlendFunc (GL_ZERO, GL_SRC_COLOR);
+	glDisable (GL_ALPHA_TEST);
+	glDepthMask (GL_FALSE);
+	glEnable (GL_POLYGON_OFFSET_FILL);
+	glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
+	glColor4f (1, 1, 1, 1);
+	BindLamps (true);
+	qglUseProgram (lamp_program.program);
+	current_program = lamp_program.program;
+	return true;
+}
+
+void GLSL_LampSurface (int mask, qboolean grey)
+{
+	if (lamp_program.u_shmask >= 0)
+		qglUniform1i (lamp_program.u_shmask, mask & ((1 << SHADOW_SLOTS) - 1));
+	qglUniform1f (lamp_sunhere, (mask >> SHADOW_SLOTS) & 1);
+	qglUniform2f (lamp_shown, lamp_scale, grey);
+}
+
+void GLSL_EndLamps (void)
+{
+	GLSL_Disable ();
+	BindLamps (false);
+	glPopAttrib ();
+	currenttexture = -1;
+}
+
+// the lamps whose shadows can fall on a surface, a bit each
+int GLSL_LampSurfaceMask (msurface_t *s, entity_t *e)
+{
+	vec3_t	c, forward, right, up;
+
+	if (!s->lightreach && !SurfaceReach (s))
+		return 0;
+	VectorCopy (s->lightmid, c);
+	if (e)
+	{
+		if (e->angles[0] || e->angles[1] || e->angles[2])
+		{
+			AngleVectors (e->angles, forward, right, up);
+			TurnToWorld (s->lightmid, forward, right, up, c);
+		}
+		VectorAdd (c, e->origin, c);
+	}
+	return R_ShadowLampMask (c, s->lightreach);
+}
 
 static void GLSL_InitContacts (void)
 {

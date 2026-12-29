@@ -863,6 +863,69 @@ static void DrawRun (const int *list, int num, const view_t *view, GLint depthfu
 		glDisable (GL_POLYGON_OFFSET_FILL);
 }
 
+// The map's own light taken off what's just been drawn, where something's in its way
+static void ShadeSurfaces (const entity_t *e)
+{
+	const q3surface_t	*f;
+	const q3shader_t	*s;
+	vec3_t		mid, half, at, forward, right, up;
+	int			i, k, mask;
+
+	if (!GLSL_BeginLamps (255))
+		return;
+	if (e)
+		AngleVectors ((float *)e->angles, forward, right, up);
+	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+	PointAt (NULL, Q3TC_LIGHTMAP, true);
+	glNormalPointer (GL_FLOAT, sizeof(q3vert_t), (void *)offsetof (q3vert_t, normal));
+	glEnableClientState (GL_NORMAL_ARRAY);
+	for (i=0 ; i<numdrawn ; i++)
+	{
+		f = &scene->surfaces[drawn[i]];
+		s = &scene->shaders[f->shader];
+		if (shaders[f->shader].paint < 0 || s->light > 0)
+			continue;		// seen through, or it glows
+		for (k=0 ; k<3 ; k++)
+		{
+			mid[k] = (f->mins[k] + f->maxs[k]) / 2;
+			half[k] = (f->maxs[k] - f->mins[k]) / 2;
+		}
+		if (e)
+		{
+			for (k=0 ; k<3 ; k++)
+				at[k] = e->origin[k] + mid[0]*forward[k] - mid[1]*right[k] + mid[2]*up[k];
+			VectorCopy (at, mid);
+		}
+		mask = R_ShadowLampMask (mid, Length (half));
+		if (!mask)
+			continue;
+		if (s->cull == Q3CULL_NONE)
+			glDisable (GL_CULL_FACE);
+		else
+		{
+			glEnable (GL_CULL_FACE);
+			glCullFace (s->cull == Q3CULL_FRONT ? GL_FRONT : GL_BACK);
+		}
+		GL_Bind (f->lightmap >= 0 ? lightpages[f->lightmap] : whitetexture);
+		if (f->lightmap >= 0)
+		{
+			glDisableClientState (GL_COLOR_ARRAY);
+			glColor4f (1, 1, 1, 1);
+		}
+		else
+			glEnableClientState (GL_COLOR_ARRAY);
+		GLSL_LampSurface (mask, false);
+		glDrawElements (GL_TRIANGLES, f->numindexes, GL_UNSIGNED_INT, (void *)(f->firstindex * sizeof(unsigned)));
+	}
+	glDisableClientState (GL_COLOR_ARRAY);
+	glDisableClientState (GL_NORMAL_ARRAY);
+	glColor4f (1, 1, 1, 1);
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+	GLSL_EndLamps ();
+}
+
 // Passing lights on what's just been drawn
 static void DrawLights (const entity_t *e, GLint depthfunc)
 {
@@ -1006,7 +1069,10 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 		DrawRun (drawn + i, j - i, &view, depthfunc);
 	}
 	if (lights)
+	{
+		ShadeSurfaces (e);
 		DrawLights (e, depthfunc);
+	}
 	EndStages ();
 }
 
@@ -1500,6 +1566,8 @@ static int Holes (const q3shader_t *s, const drawshader_t *d)
 	return -1;
 }
 
+#define	LAMP_GLASS		16
+
 static void CastSurfaces (int first, int count, const float *origin, float radius)
 {
 	const q3surface_t	*f;
@@ -1523,6 +1591,11 @@ static void CastSurfaces (int first, int count, const float *origin, float radiu
 			for (j=0 ; j<3 && origin[j] + radius > f->mins[j] && origin[j] - radius < f->maxs[j] ; j++)
 				;
 			if (j < 3)
+				continue;
+			// a lamp's own glass doesn't shade it
+			for (j=0 ; j<3 && s->light > 0 && origin[j] + LAMP_GLASS > f->mins[j] && origin[j] - LAMP_GLASS < f->maxs[j] ; j++)
+				;
+			if (j == 3)
 				continue;
 		}
 		stage = Holes (s, &shaders[f->shader]);
@@ -1553,6 +1626,18 @@ void R_Quake3CastWorld (vec3_t origin, float radius)
 {
 	if (R_Quake3World () && scene->nummodels)
 		CastSurfaces (scene->models[0][0], scene->models[0][1], origin, radius);
+}
+
+void R_Quake3SkyLeafs (byte *leafs)
+{
+	int		i, j;
+
+	if (!cl.worldmodel->quake3)
+		return;
+	for (i=1 ; i<=cl.worldmodel->numleafs && i<=cl.worldmodel->quake3->numleafs ; i++)
+		for (j=0 ; j<cl.worldmodel->quake3->leafs[i][1] && !leafs[i] ; j++)
+			leafs[i] = cl.worldmodel->quake3->shaders[cl.worldmodel->quake3->surfaces[
+				cl.worldmodel->quake3->leafsurfaces[cl.worldmodel->quake3->leafs[i][0] + j]].shader].sky != 0;
 }
 
 void R_Quake3CastMover (entity_t *e)

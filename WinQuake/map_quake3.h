@@ -36,6 +36,7 @@ quakedef.h nor a renderer.
 #include <stddef.h>
 #include "collide.h"
 #include "map_report.h"
+#include "maplight.h"
 #include "q3_shader.h"
 
 #define	Q3_TRANSLATION	1			// goes up when a map comes out different to walk around: bots forget what they learned
@@ -93,6 +94,9 @@ typedef struct q3scene_s
 	unsigned char	*grid;			// light by place: three bytes all round, three from one way, that way's pitch and yaw
 	int			gridsize[3];		// 0 for none
 	float		gridorigin[3], gridstep[3];
+	maplamp_t	*lamps;				// what lit it: a glowing surface's texture is its shader, and its color's still to come
+	int			numlamps;
+	float		sun[3], sundir[3];
 } q3scene_t;
 
 typedef struct

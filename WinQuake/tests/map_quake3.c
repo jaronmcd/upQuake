@@ -63,8 +63,8 @@ static const char	*entities = START;
 
 static const char	script[] =
 	"textures/test/wall\n{\n\t{\n\t\tmap $lightmap\n\t}\n\t{\n\t\tmap textures/test/wall.tga\n\t\tblendFunc filter\n\t}\n}\n"
-	"textures/test/sky\n{\n\tsurfaceparm sky\n\tskyparms - 512 -\n\t{\n\t\tmap textures/test/cloud.tga\n\t\ttcMod scroll 0.1 0\n\t}\n}\n"
-	"textures/test/glow\n{\n\tcull none\n\t{\n\t\tclampmap textures/test/glow.tga\n\t\tblendFunc add\n\t\trgbGen wave sin 0.5 0.5 0 1\n\t}\n}\n"
+	"textures/test/sky\n{\n\tsurfaceparm sky\n\tq3map_sun 3 0 4 100 90 30\n\tskyparms - 512 -\n\t{\n\t\tmap textures/test/cloud.tga\n\t\ttcMod scroll 0.1 0\n\t}\n}\n"
+	"textures/test/glow\n{\n\tcull none\n\tq3map_lightimage textures/test/warm.tga\n\tq3map_surfacelight 1000\n\t{\n\t\tclampmap textures/test/glow.tga\n\t\tblendFunc add\n\t\trgbGen wave sin 0.5 0.5 0 1\n\t}\n}\n"
 	"textures/test/mirror\n{\n\tportal\n\t{\n\t\tmap textures/test/m.tga\n\t}\n}\n";
 
 static void Shader (const char *name, int flags, int contents)
@@ -461,6 +461,45 @@ static void CheckRoom (void)
 	CheckGrid ();
 }
 
+// what lit it: its light entities, what glows, and its sky's sun
+static void CheckLamps (void)
+{
+	const q3scene_t	*s;
+	const maplamp_t	*l;
+	float			way[3], color[3], area = 0;
+	int				i, glows = 0;
+
+	Convert (
+		"{ classname light origin \"256 128 200\" light 200 _color \"0.5 1 0\" }"
+		"{ classname light origin \"100 128 200\" target spot radius 56 }"
+		"{ classname info_notnull targetname spot origin \"100 128 72\" }"
+		"{ classname light light 5 }");		// nowhere
+	s = made.scene;
+	assert (s->numlamps > 2 && !strcmp (s->shaders[2].lightimage, "textures/test/warm") && s->shaders[2].light == 1000);
+	l = &s->lamps[0];
+	assert (l->texture == -1 && l->cone == -1 && l->origin[0] == 256 && fabsf (l->color[0] * 2 - l->color[1]) < 0.01f && !l->color[2]);
+	// 200 of light, 100 units above a floor: 7500 * 200 / 100 / 100 of 255, shown four times as bright
+	MapLight_Lamp (l, (float[3]){256, 128, 100}, (float[3]){0, 0, 1}, way, color);
+	assert (fabsf (color[1] - 600) < 1 && fabsf (color[0] - 300) < 1 && way[2] > 0.999f);
+	l = &s->lamps[1];
+	assert (l->dir[2] < -0.999f && fabsf (l->cone - 2 / sqrtf (5)) < 0.001f);		// 64 wide by 128 away
+	MapLight_Lamp (l, (float[3]){100, 128, 72}, NULL, way, color);
+	assert (color[0] > 0);
+	MapLight_Lamp (l, (float[3]){190, 128, 72}, NULL, way, color);
+	assert (!color[0]);
+	for (i=2 ; i<s->numlamps ; i++)
+	{
+		l = &s->lamps[i];
+		assert (l->texture == 2 && fabsf (l->dir[2] - 1) < 0.001f && fabsf (l->origin[2] - 102) < 0.01f && l->cone == -1);
+		assert (l->origin[0] > 0 && l->origin[0] < 512 && l->origin[1] > 0 && l->origin[1] < 256);
+		area += l->area;
+		glows++;
+	}
+	assert (glows >= 8 && fabsf (area - 512 * 256) < 1);		// in pieces, and all of it
+	assert (fabsf (s->sun[0] - 240) < 0.1f && !s->sun[1] && fabsf (s->sun[2] - 320) < 0.1f);
+	assert (fabsf (s->sundir[0]) < 0.001f && fabsf (s->sundir[1] - sqrtf (0.75f)) < 0.001f && fabsf (s->sundir[2] - 0.5f) < 0.001f);
+}
+
 static void CheckEntities (void)
 {
 	const char	*e = Convert (
@@ -653,6 +692,7 @@ int main (int argc, char **argv)
 		return bad;
 	}
 	CheckRoom ();
+	CheckLamps ();
 	CheckEntities ();
 	Quake3_Free (&made);
 	CheckShaders ();

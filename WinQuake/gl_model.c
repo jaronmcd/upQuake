@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "gameplay.h"
 #include "gl_q3model.h"
+#include "q3_image.h"
 
 model_t	*loadmodel;
 char	loadname[32];	// for hunk tags
@@ -356,6 +357,63 @@ static void Mod_ListSource (void *context, const char *prefix, const char *suffi
 	MapSource_List (prefix, suffix, found, to);
 }
 
+/*
+=================
+Mod_LoadQuake3Lamps
+
+What lit a Quake III map (maplight.h), its glowing surfaces in the colors of
+their pictures: the mean, as strong as its strongest
+=================
+*/
+static void Mod_LoadQuake3Lamps (model_t *mod, const q3files_t *files)
+{
+	q3scene_t	*scene = mod->quake3;
+	q3shader_t	*s;
+	maplamp_t	*lamp;
+	vec3_t		*colors = calloc (scene->numshaders + 1, sizeof(*colors));
+	byte		*file, *rgba;
+	double		sum[3], most;
+	int			i, j, k, length, width, height;
+
+	if (!colors)
+		return;
+	for (i=0, lamp=scene->lamps ; i<scene->numlamps ; i++, lamp++)
+	{
+		if (lamp->texture < 0)
+			continue;
+		if (!colors[lamp->texture][0] && !colors[lamp->texture][1] && !colors[lamp->texture][2])
+		{
+			s = &scene->shaders[lamp->texture];
+			for (k=0 ; k<3 ; k++)
+				colors[lamp->texture][k] = 1;
+			file = Quake3_LoadImage (files, s->lightimage[0] ? s->lightimage : s->name, &length);
+			for (j=0 ; j<s->numstages && !file ; j++)
+				if (s->stages[j].numframes)
+					file = Quake3_LoadImage (files, s->stages[j].frames[0], &length);
+			rgba = file ? Q3Image_Decode (file, length, &width, &height) : NULL;
+			if (rgba)
+			{
+				sum[0] = sum[1] = sum[2] = 0;
+				for (j=0 ; j<width*height ; j++)
+					for (k=0 ; k<3 ; k++)
+						sum[k] += rgba[j*4 + k];
+				most = max (sum[0], max (sum[1], sum[2]));
+				for (k=0 ; k<3 && most > 0 ; k++)
+					colors[lamp->texture][k] = sum[k] / most;
+			}
+			free (rgba);
+			free (file);
+		}
+		for (k=0 ; k<3 ; k++)
+			lamp->color[k] *= colors[lamp->texture][k];
+	}
+	free (colors);
+	mod->light.lamps = scene->lamps;
+	mod->light.numlamps = scene->numlamps;
+	VectorCopy (scene->sun, mod->light.sun);
+	VectorCopy (scene->sundir, mod->light.sundir);
+}
+
 static model_t *Mod_LoadQuake3 (model_t *mod, qboolean crash)
 {
 	char		name[MAX_QPATH], why[160];
@@ -400,6 +458,7 @@ static model_t *Mod_LoadQuake3 (model_t *mod, qboolean crash)
 	map.scene = NULL;
 	Mod_LoadBrushModel (mod, map.bsp);
 	Quake3_Free (&map);
+	Mod_LoadQuake3Lamps (mod, &files);
 	return mod;
 }
 

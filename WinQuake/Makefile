@@ -275,7 +275,7 @@ check: | $(BUILDDIR)/tests
 	$(BUILDDIR)/tests/maplight$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake2$(EXE) tests/map_quake2.c map_quake2.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/map_quake2$(EXE)
-	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake3$(EXE) tests/map_quake3.c map_quake3.c q3_shader.c collide.c collide_map.c collide_patch.c -lm
+	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake3$(EXE) tests/map_quake3.c map_quake3.c maplight.c q3_shader.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/map_quake3$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_pmove$(EXE) tests/q2_pmove.c q2_pmove.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/q2_pmove$(EXE)

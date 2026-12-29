@@ -42,6 +42,7 @@ typedef struct
 	int				count;		// samples
 	maplamp_t		*lamps;		// NULL if it doesn't say
 	int				numlamps;
+	float			sun[3], sundir[3];	// its light on what faces it, in the samples' measure, and the way to it: 0 for none
 } maplight_t;
 
 // A face's samples are 16 texels apart, a row at a time, all of its first

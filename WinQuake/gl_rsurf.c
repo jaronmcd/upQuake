@@ -661,6 +661,60 @@ static void NoteDrawnWorn (msurface_t *s)
 	drawnworn[numdrawnworn++] = s - cl.worldmodel->surfaces;
 }
 
+static qboolean BrushFaceVisible (msurface_t *surf);
+
+/*
+================
+R_ShadeQuake2
+
+The light of the map's own lamps, which its lightmaps have however things
+have moved since, taken off where something's in its way: off a map of
+Quake II's (gl_quake3.c has Quake III's).  Those surfaces of the world, or an
+entity's
+================
+*/
+void R_ShadeQuake2 (msurface_t **surfs, int num, entity_t *e)
+{
+	msurface_t	*s;
+	glpoly_t	*p;
+	float		*v, side;
+	int			i, j, mask;
+	qboolean	begun = false;
+
+	if (R_Quake3World () || !R_ForeignLit ())
+		return;
+	if (e)
+		num = e->model->nummodelsurfaces;
+	for (i=0 ; i<num ; i++)
+	{
+		s = e ? e->model->surfaces + e->model->firstmodelsurface + i : surfs[i];
+		if (!s->light.grey || (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY | SURF_DRAWGLASS)) || (e && !BrushFaceVisible (s)))
+			continue;
+		mask = GLSL_LampSurfaceMask (s, e);
+		if (!mask)
+			continue;
+		if (!begun && !GLSL_BeginLamps (255))
+			return;
+		begun = true;
+		GL_Bind (lit_on ? R_LitTexture (s->lightmaptexturenum) : lightmap_textures + s->lightmaptexturenum);
+		GLSL_LampSurface (mask, !lit_on);
+		side = s->flags & SURF_PLANEBACK ? -1 : 1;
+		glNormal3f (s->plane->normal[0] * side, s->plane->normal[1] * side, s->plane->normal[2] * side);
+		for (p=s->polys ; p ; p=p->next)
+		{
+			glBegin (GL_POLYGON);
+			for (j=0, v=p->verts[0] ; j<p->numverts ; j++, v+=VERTEXSIZE)
+			{
+				glTexCoord2f (v[5], v[6]);
+				glVertex3fv (v);
+			}
+			glEnd ();
+		}
+	}
+	if (begun)
+		GLSL_EndLamps ();
+}
+
 /*
 ================
 DrawWorldSurface
@@ -1795,6 +1849,8 @@ e->angles[0] = -e->angles[0];	// stupid quake bug
 	if (tinted)
 		GLSL_EndBrushFog ();
 	GLSL_Disable ();
+	if (r_entalpha >= 1)
+		R_ShadeQuake2 (NULL, 0, e);
 	if (glass)
 	{
 		BeginGlass ();
@@ -2227,6 +2283,11 @@ qboolean R_DrawWorldCaster (vec3_t origin, float radius, qboolean nosky)
 	static qboolean	lastnosky, animated;
 	qboolean		gathered;
 
+	if (R_Quake3World ())
+	{
+		R_Quake3CastWorld (origin, radius);
+		return false;
+	}
 	if (castwholeframe == r_framecount && VectorCompare (origin, lastorigin) && radius == lastradius && nosky == lastnosky)
 	{
 		DrawCastBatch (&castwhole, 0);
@@ -2282,8 +2343,15 @@ static qboolean DrawRegionNode (mnode_t *node, vec3_t u, vec3_t v, float cu, flo
 
 qboolean R_DrawWorldRegion (vec3_t u, vec3_t v, float cu, float cv, float half)
 {
-	qboolean	gathered = CastBegin (&castscratch);
-	qboolean	animated = DrawRegionNode (cl.worldmodel->nodes, u, v, cu, cv, half);
+	qboolean	gathered, animated;
+
+	if (R_Quake3World ())
+	{
+		R_Quake3CastWorld (NULL, 0);
+		return false;
+	}
+	gathered = CastBegin (&castscratch);
+	animated = DrawRegionNode (cl.worldmodel->nodes, u, v, cu, cv, half);
 
 	CastEnd (&castscratch, gathered, 0);
 	return animated;
@@ -2837,6 +2905,7 @@ void R_DrawWorld (void)
 			if (!R_TexelPlaced (worlddrawn[i]))
 				R_DrawSequentialPoly (worlddrawn[i]);
 	lightmapsfresh = false;
+	R_ShadeQuake2 (worlddrawn, numworlddrawn, NULL);
 	R_DrawWornPartners (cl.worldmodel->surfaces + cl.worldmodel->firstmodelsurface, cl.worldmodel->nummodelsurfaces);
 	R_WornEnd ();
 	worldpolys = false;
