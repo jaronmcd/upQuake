@@ -16,6 +16,7 @@ See the GNU General Public License for more details.
 // maplight.h -- the light a map's compiler put on its faces, as the loader describes it to whatever draws or asks after it
 // maplight.c -- see maplight.h; both renderers, the enhanced light and the bots read a map's light with these
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 #include "maplight.h"
@@ -143,4 +144,47 @@ int MapLight_At (const facelight_t *face, const int *scales, int s, int t, int *
 				color[c] += (face->color ? face->color[at*3 + c] : face->grey[at]) * scales[style];
 	}
 	return sum >> 8;
+}
+
+/*
+================
+MapLight_Lamp
+
+What a lamp gives a face at p turned to normal, or one turned to the lamp
+if that's NULL, with nothing between them, and the way to it from there.
+By Quake II's own light tool: 255 is all of the face's color
+================
+*/
+void MapLight_Lamp (const maplamp_t *lamp, const float *p, const float *normal, float *way, float *color)
+{
+	float	square = 0, dist, amount, from = 1;
+	int		i;
+
+	color[0] = color[1] = color[2] = 0;
+	for (i=0 ; i<3 ; i++)
+	{
+		way[i] = lamp->origin[i] - p[i];
+		square += way[i] * way[i];
+	}
+	dist = sqrtf (square);
+	for (i=0 ; i<3 && dist > 0 ; i++)
+		way[i] /= dist;
+	if (lamp->dir[0] || lamp->dir[1] || lamp->dir[2])
+		from = -(way[0]*lamp->dir[0] + way[1]*lamp->dir[1] + way[2]*lamp->dir[2]);
+	if (from <= 0.001f || from <= lamp->cone)
+		return;
+	amount = normal ? way[0]*normal[0] + way[1]*normal[1] + way[2]*normal[2] : 1;
+	if (amount <= 0)
+		return;
+	if (lamp->area > 0)		// up against it, no more than from as far off as it's wide
+		amount *= from * lamp->area / (square > lamp->area ? square : lamp->area);
+	for (i=0 ; i<3 ; i++)
+		color[i] = lamp->area > 0 ? lamp->color[i] * amount : lamp->color[i];
+	if (lamp->area > 0)
+		return;
+	// a lamp's brightest color goes down by 1 a unit, the rest with it
+	from = color[0] > color[1] ? color[0] : color[1];
+	from = color[2] > from ? color[2] : from;
+	for (i=0 ; i<3 ; i++)
+		color[i] = from > dist ? color[i] * (from - dist) / from * amount : 0;
 }

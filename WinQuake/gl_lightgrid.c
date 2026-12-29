@@ -14,14 +14,21 @@ See the GNU General Public License for more details.
 
 */
 /*
-gl_lightgrid.c -- models lit by the grid a Quake III map keeps its light in:
-so much from all round and so much from one way, at places 64 units apart
-and 128 up.
+gl_lightgrid.c -- models lit from the way a Quake II or III map's light comes.
+
+A Quake III map keeps its light in a grid: so much from all round and so much
+from one way, at places 64 units apart and 128 up.
 
 Its own models are lit as id's renderer lights them (tr_light.c).  With
 enhanced lighting (r_modellight) those of any game are, places a wall hides
 from the model are left out, and what that changes comes in over a moment
 (r_modelblend).  The bots see by the grid as it is (sv_botglue.c).
+
+A Quake II map has only its faces' light, and its models take the floor's.
+With enhanced lighting the lamps that lit it (maplight.h) say which way that
+comes from: of what the floor under a model has, the part that the lamps in
+sight give it is theirs, and the rest comes from all round.  So a model's
+light is still the map's own, never the lamps' on top of it.
 */
 
 #include "quakedef.h"
@@ -38,6 +45,27 @@ from the model are left out, and what that changes comes in over a moment
 #define	DLIGHT_FULL		200			// a dynamic light this far inside its reach is all of a model's own color
 #define	DLIGHT_NEAR		64			// nearer than this it's more and more all round
 
+#define	LAMPS_MOST		24			// how many can light a model,
+#define	LAMPS_TRIED		48			// ...and how many are looked for
+#define	LAMP_LEAST		0.5f		// of 255: weaker than this it's left to the rest
+#define	LAMP_FULL		160.0f		// a map's light, of 255, that shows all of a model's own color
+#define	LAMP_AMBIENT	0.25f		// how much of the floor's comes from all round at least
+#define	LAMP_DARK		0.04f
+#define	LAMP_DARKGUN	0.12f
+
+typedef struct
+{
+	const maplamp_t	*lamp;
+	vec3_t		way, here, floor;	// the way to it, and what it gives the model and the floor there
+} nearlamp_t;
+
+typedef struct
+{
+	msurface_t	*floor;				// the one under it, NULL for none
+	int			ds, dt, num;
+	nearlamp_t	lamps[LAMPS_MOST];
+} nearlamps_t;
+
 typedef struct
 {
 	uintptr_t	key;
@@ -46,15 +74,16 @@ typedef struct
 	vec3_t		at, looked;			// where it was last lit, and last looked for walls
 	int			cell, hidden;
 	gridlight_t	light;
+	nearlamps_t	*near;				// a Quake II map's
 } gridmodel_t;
 
-extern cvar_t	r_enhancedlighting, r_modellight, r_modelblend;
+extern cvar_t	r_enhancedlighting, r_modellight, r_modelblend, r_lit;
 
 static gridmodel_t	*models;
 
 qboolean R_GridEnhanced (void)
 {
-	return cl.worldmodel && cl.worldmodel->quake3 && ENHANCED (r_enhancedlighting) && r_modellight.value;
+	return cl.worldmodel && (cl.worldmodel->quake3 || (cl.worldmodel->light.numlamps && cl.worldmodel->brushes)) && ENHANCED (r_enhancedlighting) && r_modellight.value;
 }
 
 // which of the places round p, a bit each, have a wall between them and it
@@ -100,6 +129,177 @@ static void Sample (vec3_t p, int hidden, gridlight_t *out)
 	}
 }
 
+static qboolean InSight (const vec3_t from, const vec3_t to)
+{
+	const cworld_t	*world = cl.worldmodel->brushes;
+	cquery_t	query;
+	ctrace_t	tr;
+
+	memset (&query, 0, sizeof(query));
+	query.mask = Collide_Mask (Collide_Format (world), CLIP_SIGHT);
+	VectorCopy (from, query.start);
+	VectorCopy (to, query.end);
+	return Collide_TraceWorld (world, &query, &tr) && !tr.startsolid && tr.fraction == 1;
+}
+
+// each lamp's leaf, for what can be seen from where: NULL for one in a wall
+static mleaf_t **LampLeafs (unsigned map)
+{
+	static mleaf_t	**leafs;
+	static unsigned	of;
+	const maplight_t	*light = &cl.worldmodel->light;
+	vec3_t		p;
+	int			i;
+
+	if (leafs && of == map)
+		return leafs;
+	free (leafs);
+	leafs = malloc (light->numlamps * sizeof(*leafs));
+	for (i=0 ; leafs && i<light->numlamps ; i++)
+	{
+		VectorCopy (light->lamps[i].origin, p);
+		leafs[i] = Mod_PointInLeaf (p, cl.worldmodel);
+		if (leafs[i]->contents == CONTENTS_SOLID)
+			leafs[i] = NULL;
+	}
+	of = map;
+	return leafs;
+}
+
+// the floor under p, and the strongest lamps in sight of it
+static void FindLamps (vec3_t p, unsigned map, nearlamps_t *out)
+{
+	extern mplane_t		*lightplane;
+	extern vec3_t		lightspot;
+	extern msurface_t	*lightsurf;
+	extern int			lightds, lightdt;
+	mplane_t	*plane = lightplane;
+	msurface_t	*surf = lightsurf;
+	int			ds = lightds, dt = lightdt;
+	const maplight_t	*light = &cl.worldmodel->light;
+	struct {float much; int lamp; vec3_t way, color;} best[LAMPS_TRIED];
+	mleaf_t		**leafs = LampLeafs (map);
+	byte		*pvs = Mod_LeafPVS (Mod_PointInLeaf (p, cl.worldmodel), cl.worldmodel);
+	nearlamp_t	*l;
+	vec3_t		spot, way, color, normal, onfloor;
+	float		much;
+	int			i, k, num = 0;
+
+	// what's asked for the floor last is wanted by others (R_AliasLighting)
+	VectorCopy (lightspot, spot);
+	R_LightPoint (p);
+	out->floor = lightsurf;
+	out->ds = lightds;
+	out->dt = lightdt;
+	out->num = 0;
+	if (lightsurf)
+	{
+		VectorScale (lightplane->normal, lightplane->normal[2] < 0 ? -1 : 1, normal);
+		VectorAdd (lightspot, normal, onfloor);
+	}
+	VectorCopy (spot, lightspot);
+	lightplane = plane;
+	lightsurf = surf;
+	lightds = ds;
+	lightdt = dt;
+
+	for (i=0 ; leafs && i<light->numlamps ; i++)
+	{
+		if (!leafs[i])
+			continue;
+		k = leafs[i] - cl.worldmodel->leafs - 1;
+		if (k < 0 || !(pvs[k>>3] & 1<<(k&7)))
+			continue;
+		MapLight_Lamp (&light->lamps[i], p, NULL, way, color);
+		much = (color[0] + color[1] + color[2]) / 3;
+		if (much < LAMP_LEAST || (num == LAMPS_TRIED && much <= best[num-1].much))
+			continue;
+		k = num < LAMPS_TRIED ? num++ : num - 1;
+		for ( ; k && best[k-1].much < much ; k--)
+			best[k] = best[k-1];
+		best[k].much = much;
+		best[k].lamp = i;
+		VectorCopy (way, best[k].way);
+		VectorCopy (color, best[k].color);
+	}
+	for (i=0 ; i<num && out->num<LAMPS_MOST ; i++)
+	{
+		l = &out->lamps[out->num];
+		l->lamp = &light->lamps[best[i].lamp];
+		if (!InSight (p, l->lamp->origin))
+			continue;
+		VectorCopy (best[i].way, l->way);
+		VectorCopy (best[i].color, l->here);
+		VectorCopy (vec3_origin, l->floor);
+		if (out->floor)
+		{
+			MapLight_Lamp (l->lamp, onfloor, normal, way, l->floor);
+			if ((l->floor[0] || l->floor[1] || l->floor[2]) && !InSight (onfloor, l->lamp->origin))
+			{
+				VectorCopy (vec3_origin, l->floor);
+			}
+		}
+		out->num++;
+	}
+}
+
+// the light there now, as their styles have it
+static void LampLight (nearlamps_t *near, gridlight_t *out)
+{
+	nearlamp_t	*l;
+	vec3_t		here = {0, 0, 0}, onfloor = {0, 0, 0}, way = {0, 0, 0}, floor;
+	int			scales[MAPLIGHT_STYLES], sums[3], i, k, grey;
+	float		style, much, total = 0, given, has, part = 1, oneway;
+
+	for (i=0, l=near->lamps ; i<near->num ; i++, l++)
+	{
+		style = d_lightstylevalue[l->lamp->style] / 256.0f;
+		much = (l->here[0] + l->here[1] + l->here[2]) / 3 * style;
+		total += much;
+		VectorMA (way, much, l->way, way);
+		VectorMA (here, style, l->here, here);
+		VectorMA (onfloor, style, l->floor, onfloor);
+	}
+	if (near->floor)
+	{
+		MapLight_Scales (&near->floor->light, d_lightstylevalue, scales);
+		grey = MapLight_At (&near->floor->light, scales, near->ds, near->dt, sums);
+		for (k=0 ; k<3 ; k++)
+			floor[k] = near->floor->light.color ? sums[k] / 256.0f : grey;
+		given = onfloor[0] + onfloor[1] + onfloor[2];
+		has = floor[0] + floor[1] + floor[2];
+		if (given > has)			// there's less of it than they'd give
+			part = has / given;
+	}
+	else
+	{
+		VectorScale (here, LAMP_AMBIENT, floor);
+	}
+	// what comes from opposite ways is as good as from all round
+	oneway = VectorNormalize (way);
+	oneway = total > 0 ? fminf (oneway / total, 1) : 0;
+	for (k=0 ; k<3 ; k++)
+	{
+		out->ambient[k] = fmaxf (floor[k] - onfloor[k] * part, floor[k] * LAMP_AMBIENT) + here[k] * part * (1 - oneway) / 4;
+		out->directed[k] = here[k] * part * oneway;
+	}
+	if (!r_lit.value)
+	{
+		out->ambient[0] = out->ambient[1] = out->ambient[2] = (out->ambient[0] + out->ambient[1] + out->ambient[2]) / 3;
+		out->directed[0] = out->directed[1] = out->directed[2] = (out->directed[0] + out->directed[1] + out->directed[2]) / 3;
+	}
+	// one too bright to show keeps its color, as the map's own light does
+	for (k=0, much=LAMP_FULL ; k<3 ; k++)
+		much = fmaxf (much, out->ambient[k]);
+	VectorScale (out->ambient, 1 / much, out->ambient);
+	VectorScale (out->directed, 1 / LAMP_FULL, out->directed);
+	for (k=0, much=1 ; k<3 ; k++)
+		if (out->ambient[k] + out->directed[k] > 1)
+			much = fminf (much, (1 - out->ambient[k]) / out->directed[k]);
+	VectorScale (out->directed, much, out->directed);
+	VectorCopy (way, out->towards);
+}
+
 // key tells one model's from another's, by 16 or more; 0 for what's lit once
 static void Enhanced (uintptr_t key, vec3_t p, gridlight_t *out)
 {
@@ -109,29 +309,45 @@ static void Enhanced (uintptr_t key, vec3_t p, gridlight_t *out)
 	gridmodel_t	*m;
 	gridlight_t	now;
 	vec3_t		d;
-	int			i, cell, lit;
+	int			i, cell = 0, lit = 0;
 	qboolean	afresh;
+	static nearlamps_t	once;
 
-	lit = Quake3_LightCorners (scene, p, corners, &cell);
+	if (scene)
+		lit = Quake3_LightCorners (scene, p, corners, &cell);
 	if (!models)
 		models = calloc (GRID_SLOTS, sizeof(*models));
-	if (!key || !models)
+	m = key && models ? &models[(unsigned)((key >> 4) * 2654435761u) % GRID_SLOTS] : NULL;
+	if (m && !scene && !m->near)
+		m->near = malloc (sizeof(*m->near));
+	if (!m || (!scene && !m->near))
 	{
-		Sample (p, Hidden (p, lit, corners), out);
+		if (scene)
+			Sample (p, Hidden (p, lit, corners), out);
+		else
+		{
+			FindLamps (p, map, &once);
+			LampLight (&once, out);
+		}
 		return;
 	}
-	m = &models[(unsigned)((key >> 4) * 2654435761u) % GRID_SLOTS];
 	passed = cl.time - m->time;
 	VectorSubtract (p, m->at, d);
 	afresh = m->key != key || m->map != map || passed < 0 || passed > GRID_UNSEEN || DotProduct (d, d) > GRID_JUMP * GRID_JUMP;
 	VectorSubtract (p, m->looked, d);
 	if (afresh || m->cell != cell || DotProduct (d, d) > GRID_MOVE * GRID_MOVE)
 	{
-		m->hidden = Hidden (p, lit, corners);
+		if (scene)
+			m->hidden = Hidden (p, lit, corners);
+		else
+			FindLamps (p, map, m->near);
 		m->cell = cell;
 		VectorCopy (p, m->looked);
 	}
-	Sample (p, m->hidden, &now);
+	if (scene)
+		Sample (p, m->hidden, &now);
+	else
+		LampLight (m->near, &now);
 	part = afresh || !r_modelblend.value ? 1 : 1 - expf (-passed / GRID_BLEND);
 	for (i=0 ; i<3 ; i++)
 	{
@@ -153,7 +369,7 @@ static void Enhanced (uintptr_t key, vec3_t p, gridlight_t *out)
 R_GridLight
 
 The light on a model at p, 1 being all of its own color: false where the
-map isn't Quake III's.  Dynamic lights are in it, turning the way it comes
+map isn't Quake III's, nor Quake II's with enhanced lighting.  Dynamic lights are in it, turning the way it comes
 from toward them as id's do; but not with a key of 0, for what keeps the
 light it's given long after they've gone
 ================
@@ -162,17 +378,22 @@ qboolean R_GridLight (uintptr_t key, vec3_t p, gridlight_t *out)
 {
 	dlight_t	*dl;
 	vec3_t		way, off;
-	float		dist, more, near, color;
+	float		dist, more, near, color, dark;
 	int			i, k;
 
-	if (!cl.worldmodel->quake3)
+	if (!cl.worldmodel->quake3 && !R_GridEnhanced ())
 		return false;
 	if (R_GridEnhanced ())
 		Enhanced (key, p, out);
 	else
 		Sample (p, 0, out);
+	dark = key == (uintptr_t)&cl.viewent ? LAMP_DARKGUN : LAMP_DARK;
+	dark = fmaxf (dark - fmaxf (out->ambient[0], fmaxf (out->ambient[1], out->ambient[2])), 0);
 	for (i=0 ; i<3 ; i++)
-		out->ambient[i] = out->ambient[i] * GRID_AMBIENT + GRID_LEAST;
+		if (cl.worldmodel->quake3)
+			out->ambient[i] = out->ambient[i] * GRID_AMBIENT + GRID_LEAST;
+		else
+			out->ambient[i] += dark;
 	VectorNormalize (out->towards);
 	VectorScale (out->towards, Length (out->directed), way);
 	for (i=0, dl=cl_dlights ; i<MAX_DLIGHTS && key ; i++, dl++)

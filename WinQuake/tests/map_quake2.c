@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 A room 256 on a side, water to 64, sky over it.  One wall animates, one has no
 light, and one is the tools' own.  A lift is a single leaf.
 */
+#define	LIGHT	1
 #define	SKY		4
 #define	WARP	8
 #define	TRANS33	16
@@ -43,7 +44,7 @@ typedef struct
 } room_t;
 
 static room_t	r;
-static int		glass, notexture, damaged;
+static int		glass, notexture, damaged, comb;
 
 static void Bytes (int lump, const void *data, int size) { memcpy (r.data[lump] + r.size[lump], data, size); r.size[lump] += size; }
 static void L (int lump, int v) { Bytes (lump, &v, 4); }
@@ -54,7 +55,7 @@ static const char	*entities =
 	"{\n\"classname\" \"worldspawn\"\n\"message\" \"A room\"\n\"sky\" \"unit9_\"\n}\n"
 	"{ \"classname\" \"info_player_deathmatch\" \"origin\" \"128 128 100\" \"angle\" \"90\" \"spawnflags\" \"1792\" }\n"
 	"{ \"classname\" \"func_plat\" \"model\" \"*1\" }\n"
-	"{ \"classname\" \"light\" \"origin\" \"1 2 3\" }\n"
+	"{ \"classname\" \"light\" \"origin\" \"1 2 3\" \"light\" \"200\" \"_color\" \".25 .5 0\" \"style\" \"3\" \"target\" \"none\" \"angle\" \"-1\" }\n"
 	"{ \"classname\" \"item_quad\" \"origin\" \"1 2 3\" }\n";
 
 static void Face (int plane, int back, const float points[4][3], int texinfo, int lightofs, int style)
@@ -71,13 +72,44 @@ static void Face (int plane, int back, const float points[4][3], int texinfo, in
 	}
 }
 
+// the floor as a comb of sharp teeth, nearly all its sides crossing its middle
+#define	COMB	60
+static void Comb (float points[COMB][3])
+{
+	int		i;
+
+	memset (points, 0, COMB * sizeof(*points));
+	points[1][1] = 256;
+	for (i=0 ; i<COMB-2 ; i++)
+	{
+		points[i+2][0] = i & 1 ? 8 : 256;
+		points[i+2][1] = 252 - i*4;
+	}
+}
+
+static void CombFace (int plane, int texinfo)
+{
+	float	points[COMB][3];
+	int		i, v = r.size[2] / 12, e = r.size[11] / 4;
+
+	Comb (points);
+	W (6, plane); W (6, 0); L (6, r.size[12] / 4); W (6, COMB); W (6, texinfo);
+	Bytes (6, (unsigned char[4]){0, 255, 255, 255}, 4); L (6, 0);
+	for (i=0 ; i<COMB ; i++)
+	{
+		Bytes (2, points[i], 12);
+		W (11, v + i); W (11, v + (i + 1) % COMB);
+		L (12, e + i);
+	}
+}
+
 static void Texinfo (int up, int flags, const char *name, int next)
 {
 	char	path[32] = "";
 
 	F (5, up == 0 ? 0 : 1); F (5, up == 0 ? 1 : 0); F (5, 0); F (5, 0);
 	F (5, 0); F (5, up == 2 ? 1 : 0); F (5, up == 2 ? 0 : 1); F (5, 0);
-	L (5, flags); L (5, 0);
+	L (5, flags); L (5, flags & LIGHT ? 1000 : 0);
 	strcpy (path, name);
 	Bytes (5, path, 32);
 	L (5, next);
@@ -106,7 +138,7 @@ static unsigned char *Build (size_t *size)
 	Texinfo (0, 0, "e1u1/wall", 0);						// 0
 	Texinfo (1, 0, "E1U1/Blink1", 2);					// 1, 2
 	Texinfo (1, 0, "e1u1/blink2", 1);
-	Texinfo (2, 0, "e1u1/sky_floor", 0);				// 3: a floor, whatever it's called
+	Texinfo (2, LIGHT, "e1u1/sky_floor", 0);				// 3: a floor, whatever it's called
 	Texinfo (2, SKY|NODRAW, "e1u1/sky1", 0);			// 4
 	Texinfo (2, WARP|TRANS33, "e1u1/drink", 0);			// 5
 	Texinfo (0, NODRAW, "e1u1/trigger", 0);				// 6
@@ -117,7 +149,10 @@ static unsigned char *Build (size_t *size)
 	Face (2, 1, (float[4][3]){{256,0,0}, {256,256,0}, {256,256,256}, {256,0,256}}, 7, -1, 0);
 	Face (4, 0, (float[4][3]){{0,0,0}, {256,0,0}, {256,0,256}, {0,0,256}}, 1, sample, 33);
 	Face (6, 1, (float[4][3]){{0,256,0}, {0,256,256}, {256,256,256}, {256,256,0}}, 1, sample, 0);
-	Face (8, 0, (float[4][3]){{0,0,0}, {0,256,0}, {256,256,0}, {256,0,0}}, 3, 0, 0);
+	if (comb)
+		CombFace (8, 3);
+	else
+		Face (8, 0, (float[4][3]){{0,0,0}, {0,256,0}, {256,256,0}, {256,0,0}}, 3, 0, 0);
 	Face (10, 1, (float[4][3]){{0,0,256}, {256,0,256}, {256,256,256}, {0,256,256}}, 4, 0, 0);
 	Face (12, 0, (float[4][3]){{0,0,64}, {0,256,64}, {256,256,64}, {256,0,64}}, 5, 0, 0);
 	Face (12, 1, (float[4][3]){{0,0,64}, {256,0,64}, {256,256,64}, {0,256,64}}, 5, 0, 0);
@@ -308,6 +343,25 @@ static void CheckRoom (void)
 	i = Int (faces + 2*28 + 24);
 	assert (m.rgb[(i+5)*3] == 5 && m.rgb[(i+5)*3+2] == 255 && faces[2*28 + 20] == 33);
 	assert (Int (faces + 5*28 + 24) == -1 && Int (faces + 6*28 + 24) == -1);
+
+	// what lit it: its glowing floor in four, and a lamp that shines up
+	assert (m.numlamps == 5 && m.numlamptextures == 1 && !strcmp (m.lamptextures[0], "e1u1/sky_floor"));
+	for (i=k=n=0 ; i<5 ; i++)
+	{
+		const maplamp_t	*l = &m.lamps[i];
+
+		assert (l->dir[2] == 1 && !l->dir[0] && !l->dir[1]);
+		if (l->texture < 0)
+		{
+			assert (l->color[0] == 100 && l->color[1] == 200 && !l->color[2] && l->style == 3 && !l->area);
+			assert (l->origin[0] == 1 && l->origin[2] == 3 && l->cone > 0.98f && l->cone < 0.99f);
+			n++;
+			continue;
+		}
+		assert (l->texture == 0 && l->area == 128*128 && l->origin[2] == 2 && l->cone == -1 && l->color[0] == 400);
+		k |= 1 << ((l->origin[0] == 192) + 2 * (l->origin[1] == 192));
+	}
+	assert (n == 1 && k == 15);
 
 	// textures: once each, named as Quake would, frames linked
 	tex = Out (&m, 2, &n);
@@ -575,6 +629,42 @@ static void CheckDamage (void)
 	free (data);
 }
 
+// a glowing face that isn't convex: cut up, its pieces have more corners than it, and come to its area
+static void CheckComb (void)
+{
+	unsigned char	*data;
+	float			points[COMB][3], whole = 0, pieces = 0;
+	q2map_t			m;
+	char			why[160];
+	size_t			size;
+	int				i, j;
+
+	comb = 1;
+	data = Build (&size);
+	comb = 0;
+	if (!Quake2_Convert (data, size, Load, &r, &m, why, sizeof(why)))
+	{
+		printf ("%s\n", why);
+		assert (0);
+	}
+	free (data);
+	Comb (points);
+	for (i=0 ; i<COMB ; i++)
+	{
+		j = (i + 1) % COMB;
+		whole += (points[j][0] * points[i][1] - points[i][0] * points[j][1]) / 2;
+	}
+	for (i=j=0 ; i<m.numlamps ; i++)
+		if (m.lamps[i].texture >= 0)
+		{
+			pieces += m.lamps[i].area;
+			assert (m.lamps[i].origin[0] > 0 && m.lamps[i].origin[0] < 256 && m.lamps[i].origin[1] > 0 && m.lamps[i].origin[1] < 256);
+			j++;
+		}
+	assert (j > 1 && whole > 30000 && pieces > whole * 0.99f && pieces < whole * 1.01f);
+	Quake2_Free (&m);
+}
+
 int main (void)
 {
 	CheckRoom ();
@@ -589,6 +679,7 @@ int main (void)
 	assert (!Quake2_ArenaName ("a:b", 3));
 	assert (!Quake2_ArenaName ("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz", 52));
 	CheckGlass ();
+	CheckComb ();
 	notexture = 1;
 	Refused ("1 of its textures can't be found, the first e1u1/blink2", NULL, NULL);
 	notexture = 0;

@@ -474,7 +474,8 @@ def check_off (output):
 
 
 OBITUARY = re.compile (r"^(?!You |\S+ is (?:played|stuck))\w+ (?:was|ate|almost dodged|chewed|rides|accepts|eats|is|tried|blew|becomes|cratered|sank|visits"
-	r"|burst|fell|can't|discharges|suicides|died|gulped|sleeps|turned|melted|couldn't)\b.*$", re.M)
+	r"|burst|fell|can't|discharges|suicides|died|gulped|sleeps|turned|melted|couldn't"
+	r"|tries to put|mows down|checks his|gets a frag|loses another|became one|joins the|sucks it)\b.*$", re.M)
 
 
 def check_match (output, player=MARINE):

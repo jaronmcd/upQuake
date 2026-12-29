@@ -271,7 +271,7 @@ check: | $(BUILDDIR)/tests
 	$(PYTHON) tests/gamedata.py $(BUILDDIR)/tests/gamedata$(EXE)
 	$(CHECK_CC) $(COLLIDE_CHECK)
 	$(BUILDDIR)/tests/collide$(EXE)
-	$(CHECK_CC) -o $(BUILDDIR)/tests/maplight$(EXE) tests/maplight.c maplight.c
+	$(CHECK_CC) -o $(BUILDDIR)/tests/maplight$(EXE) tests/maplight.c maplight.c -lm
 	$(BUILDDIR)/tests/maplight$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/map_quake2$(EXE) tests/map_quake2.c map_quake2.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/map_quake2$(EXE)

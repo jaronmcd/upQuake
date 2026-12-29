@@ -38,6 +38,7 @@ quakedef.h nor a renderer.
 #include <stddef.h>
 #include "collide.h"
 #include "map_report.h"
+#include "maplight.h"
 
 #define	Q2_TRANSLATION	1			// goes up when a map comes out different to walk around: bots forget what they learned
 
@@ -67,6 +68,10 @@ typedef struct
 	int				rgblen;
 	int				numtextures;
 	int				*next;			// by texture: the next frame of its animation, -1 for none
+	maplamp_t		*lamps;			// what lit it: its light tool's lights and glowing faces, large ones in pieces
+	int				numlamps;
+	char			(*lamptextures)[33];	// the glowing faces' pictures, by a lamp's texture: whole paths
+	int				numlamptextures;
 	cworld_t		*world;
 	q2report_t		report;
 } q2map_t;

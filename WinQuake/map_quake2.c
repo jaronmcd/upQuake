@@ -33,6 +33,7 @@ enum {L_ENTITIES, L_PLANES, L_VERTEXES, L_VISIBILITY, L_NODES, L_TEXINFO, L_FACE
 	L_AREAPORTALS, NUM_LUMPS};
 static const int records[NUM_LUMPS] = {1, 20, 12, 1, 28, 76, 20, 1, 28, 2, 2, 4, 4, 48, 12, 4, 1, 8, 8};
 
+#define	SURF_LIGHT		1
 #define	SURF_SKY		4
 #define	SURF_WARP		8
 #define	SURF_TRANS33	16
@@ -85,6 +86,7 @@ typedef struct
 	int			*visofs;		// each cluster's row
 	buf_t		lumps[NUM_OUTPUT];
 	buf_t		rgb;
+	buf_t		lamps;
 	char		*error;
 	size_t		errorsize;
 } convert_t;
@@ -1285,6 +1287,169 @@ static int PutAll (convert_t *c, entities_t *list, byte *placed)
 	return 1;
 }
 
+/*
+What lit the map, as its light tool took it: a light for each entity whose
+name begins with that, and one for each piece of a face that glows.
+*/
+#define	LAMP_SPACE		128		// how large a piece can be
+#define	LAMP_FACE		0.4f	// the tool's share of a face's glow
+#define	LAMP_POINTS		64		// a face or piece with more isn't cut
+
+static void PutLampFace (convert_t *c, maplamp_t *lamp, float (*p)[3], int num, int depth)
+{
+	float	pieces[2][LAMP_POINTS*2][3], mins[3], maxs[3], area = 0, part, middle, a[3], b[3], d, e;
+	int		i, j, k, n[2] = {0, 0}, most = 0;
+
+	for (i=0 ; i<num ; i++)
+		for (k=0 ; k<3 ; k++)
+		{
+			mins[k] = !i || p[i][k] < mins[k] ? p[i][k] : mins[k];
+			maxs[k] = !i || p[i][k] > maxs[k] ? p[i][k] : maxs[k];
+		}
+	for (k=1 ; k<3 ; k++)
+		if (maxs[k] - mins[k] > maxs[most] - mins[most])
+			most = k;
+	if (maxs[most] - mins[most] > LAMP_SPACE && depth < 12 && num <= LAMP_POINTS)
+	{	// each corner gives a piece one of its own and one where its side is cut, at most
+		middle = (mins[most] + maxs[most]) / 2;
+		for (i=0 ; i<num ; i++)
+		{
+			j = (i + 1) % num;
+			d = p[i][most] - middle;
+			e = p[j][most] - middle;
+			if (d <= 0)
+				memcpy (pieces[0][n[0]++], p[i], sizeof(p[i]));
+			if (d >= 0)
+				memcpy (pieces[1][n[1]++], p[i], sizeof(p[i]));
+			if ((d < 0 && e > 0) || (d > 0 && e < 0))
+			{
+				for (k=0 ; k<3 ; k++)
+					pieces[0][n[0]][k] = pieces[1][n[1]][k] = p[i][k] + (p[j][k] - p[i][k]) * d / (d - e);
+				n[0]++;
+				n[1]++;
+			}
+		}
+		for (i=0 ; i<2 ; i++)
+			if (n[i] > 2)
+				PutLampFace (c, lamp, pieces[i], n[i], depth + 1);
+		return;
+	}
+	memset (lamp->origin, 0, sizeof(lamp->origin));
+	for (i=1 ; i<num-1 ; i++)
+	{
+		for (k=0 ; k<3 ; k++)
+		{
+			a[k] = p[i][k] - p[0][k];
+			b[k] = p[i+1][k] - p[0][k];
+		}
+		// less than nothing where it turns back, if it isn't convex
+		part = ((a[1]*b[2] - a[2]*b[1]) * lamp->dir[0] + (a[2]*b[0] - a[0]*b[2]) * lamp->dir[1] + (a[0]*b[1] - a[1]*b[0]) * lamp->dir[2]) / 2;
+		area += part;
+		for (k=0 ; k<3 ; k++)
+			lamp->origin[k] += (p[0][k] + p[i][k] + p[i+1][k]) / 3 * part;
+	}
+	if (!(fabsf (area) > 1))
+		return;
+	for (k=0 ; k<3 ; k++)
+		lamp->origin[k] = lamp->origin[k] / area + lamp->dir[k] * 2;
+	lamp->area = fabsf (area);
+	Put (&c->lamps, lamp, sizeof(*lamp));
+}
+
+static int PutGlow (convert_t *c)
+{
+	maplamp_t	lamp;
+	face_t		f;
+	float		points[LAMP_POINTS][3];
+	char		path[33];
+	int			i, j, k, value;
+
+	c->out->lamptextures = calloc ((size_t)c->count[L_TEXINFO] + 1, sizeof(*c->out->lamptextures));
+	if (!c->out->lamptextures)
+		return Fail (c, "not enough memory");
+	for (i=0 ; i<c->count[L_FACES] ; i++)
+	{
+		GetFace (c, i, &f);
+		value = Int (f.texinfo + 36);
+		if (!(f.flags & SURF_LIGHT) || value <= 0 || f.numedges < 3 || f.numedges > LAMP_POINTS)
+			continue;
+		memset (&lamp, 0, sizeof(lamp));
+		memset (path, 0, sizeof(path));
+		memcpy (path, f.texinfo + 40, 32);
+		for (k=0 ; path[k] ; k++)
+			path[k] = tolower ((byte)path[k]);
+		for (j=0 ; j<c->out->numlamptextures && strcmp (c->out->lamptextures[j], path) ; j++)
+			;
+		if (j == c->out->numlamptextures)
+			strcpy (c->out->lamptextures[c->out->numlamptextures++], path);
+		lamp.texture = j;
+		lamp.cone = -1;
+		for (k=0 ; k<3 ; k++)
+		{
+			lamp.dir[k] = Float (f.plane + k*4) * (f.back ? -1 : 1);
+			lamp.color[k] = value * LAMP_FACE;
+		}
+		for (j=0 ; j<f.numedges ; j++)
+			FacePoint (c, &f, j, points[j]);
+		PutLampFace (c, &lamp, points, f.numedges, 0);
+	}
+	return 1;
+}
+
+static void PutLamps (convert_t *c, const entities_t *list)
+{
+	const entity_t	*e, *at;
+	maplamp_t	lamp;
+	float		color[3], target[3], strength, most, length, angle;
+	int			i, j, k;
+
+	for (i=0, e=list->e ; i<list->num ; i++, e++)
+	{
+		memset (&lamp, 0, sizeof(lamp));
+		if (strncmp (e->classname, "light", 5) || !Vector (e->origin, lamp.origin))
+			continue;
+		strength = Number (e->light, 0);
+		if (!strength)
+			strength = Number (e->_light, 0);
+		if (!strength)
+			strength = 300;
+		most = 0;
+		if (Vector (e->_color, color))
+			for (k=0 ; k<3 ; k++)
+				most = color[k] > most ? color[k] : most;
+		if (!(strength > 0) || !(strength < 1e6f) || !(most < 1e6f))
+			continue;
+		for (k=0 ; k<3 ; k++)
+			lamp.color[k] = most > 0 ? (color[k] > 0 ? color[k] / most * strength : 0) : strength;
+		lamp.cone = lamp.texture = -1;
+		k = Number (e->style, 0);
+		lamp.style = k > 0 && k < MAPLIGHT_NOSTYLE ? k : 0;
+		if (!strcmp (e->classname, "light_spot") || *e->target)
+		{
+			for (j=0, at=list->e ; j<list->num && *e->target ; j++, at++)
+				if (!strcmp (at->targetname, e->target) && Vector (at->origin, target))
+					break;
+			angle = Number (e->angle, 0);
+			if (*e->target && j < list->num)
+				for (k=0 ; k<3 ; k++)
+					lamp.dir[k] = target[k] - lamp.origin[k];
+			else if (angle == -1 || angle == -2)
+				lamp.dir[2] = angle == -1 ? 1 : -1;
+			else
+			{
+				lamp.dir[0] = cosf (angle * (float)M_PI / 180);
+				lamp.dir[1] = sinf (angle * (float)M_PI / 180);
+			}
+			length = sqrtf (lamp.dir[0]*lamp.dir[0] + lamp.dir[1]*lamp.dir[1] + lamp.dir[2]*lamp.dir[2]);
+			for (k=0 ; k<3 && length > 0 ; k++)
+				lamp.dir[k] /= length;
+			angle = Number (e->_cone, 0);
+			lamp.cone = cosf ((angle > 0 && angle < 90 ? angle : 10) * (float)M_PI / 180);
+		}
+		Put (&c->lamps, &lamp, sizeof(lamp));
+	}
+}
+
 static int PutEntities (convert_t *c)
 {
 	entities_t	list = {0};
@@ -1294,6 +1459,8 @@ static int PutEntities (convert_t *c)
 
 	why = placed ? ReadEntities ((const char *)c->lump[L_ENTITIES], c->count[L_ENTITIES], &list) : "not enough memory";
 	ok = why ? Fail (c, why) : PutAll (c, &list, placed);
+	if (ok)
+		PutLamps (c, &list);
 	free (placed);
 	free (list.e);
 	free (list.text);
@@ -1348,7 +1515,10 @@ static int Finish (convert_t *c)
 	c->out->rgb = c->rgb.data;
 	c->out->rgblen = (int)c->rgb.size;
 	c->rgb.data = NULL;
-	return ok && !c->rgb.failed ? 1 : Fail (c, "not enough memory");
+	c->out->lamps = (maplamp_t *)c->lamps.data;
+	c->out->numlamps = (int)(c->lamps.size / sizeof(maplamp_t));
+	c->lamps.data = NULL;
+	return ok && !c->rgb.failed && !c->lamps.failed ? 1 : Fail (c, "not enough memory");
 }
 
 int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context, q2map_t *out, char *error, size_t errorsize)
@@ -1374,7 +1544,7 @@ int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context,
 	if (ok)
 		out->report.ladders = Collide_Ladders (out->world, NULL, 0);
 	ok = ok && CheckGeometry (&c) && PutEntities (&c) && FindTextures (&c) && LookAround (&c) && PutTree (&c)
-		&& PutVisibility (&c) && PutFaces (&c) && PutTextures (&c);
+		&& PutVisibility (&c) && PutFaces (&c) && PutTextures (&c) && PutGlow (&c);
 	if (ok)
 	{
 		out->report.leafs = c.numleafs;
@@ -1390,6 +1560,7 @@ int Quake2_Convert (const void *data, size_t size, q2load_t load, void *context,
 	for (i=0 ; i<NUM_OUTPUT ; i++)
 		free (c.lumps[i].data);
 	free (c.rgb.data);
+	free (c.lamps.data);
 	free (c.textures);
 	free (c.texof);
 	free (c.newface);
@@ -1410,6 +1581,8 @@ void Quake2_Free (q2map_t *map)
 	free (map->bsp);
 	free (map->rgb);
 	free (map->next);
+	free (map->lamps);
+	free (map->lamptextures);
 	Collide_Release (map->world);
 	memset (map, 0, sizeof(*map));
 }

@@ -792,6 +792,66 @@ void Mod_LoadTextures (lump_t *l)
 
 /*
 =================
+Mod_LoadLamps
+
+What lit a Quake II map (maplight.h), its glowing faces in the colors of
+their pictures: the mean, twice as bright, up to full, and as strong in hue
+as the light id's maps have from them (2.2 comes nearest, over ten maps)
+=================
+*/
+static void Mod_LoadLamps (void)
+{
+	const byte	*palette = MapSource_Palette ();
+	maplamp_t	*lamp;
+	vec3_t		*colors;
+	char		path[48];
+	byte		*wal;
+	double		sum[3];
+	float		most;
+	int			i, j, k, length, size, offset;
+
+	if (!mod_quake2->numlamps)
+		return;
+	colors = calloc (mod_quake2->numlamptextures + 1, sizeof(*colors));
+	if (!colors)
+		return;
+	for (i=0 ; i<mod_quake2->numlamptextures ; i++)
+	{
+		snprintf (path, sizeof(path), "textures/%s.wal", mod_quake2->lamptextures[i]);
+		wal = palette ? MapSource_Load (path, &length) : NULL;
+		colors[i][0] = colors[i][1] = colors[i][2] = 1;
+		if (wal && length >= 100)
+		{
+			offset = LittleLong (((int *)wal)[10]);
+			size = LittleLong (((int *)wal)[8]) * LittleLong (((int *)wal)[9]);
+			if (offset >= 100 && size > 0 && size <= length - offset)
+			{
+				sum[0] = sum[1] = sum[2] = 0;
+				for (j=0 ; j<size ; j++)
+					for (k=0 ; k<3 ; k++)
+						sum[k] += palette[wal[offset + j]*3 + k];
+				for (k=0, most=0 ; k<3 ; k++)
+				{
+					colors[i][k] = sum[k] / size / 255;
+					most = max (most, colors[i][k]);
+				}
+				for (k=0 ; k<3 && most > 0 ; k++)
+					colors[i][k] = pow (colors[i][k] / most, 2.2) * min (1, most * 2);
+			}
+		}
+		free (wal);
+	}
+	loadmodel->light.numlamps = mod_quake2->numlamps;
+	loadmodel->light.lamps = Hunk_AllocName (mod_quake2->numlamps * sizeof(maplamp_t), loadname);
+	memcpy (loadmodel->light.lamps, mod_quake2->lamps, mod_quake2->numlamps * sizeof(maplamp_t));
+	for (i=0, lamp=loadmodel->light.lamps ; i<mod_quake2->numlamps ; i++, lamp++)
+		for (k=0 ; k<3 && lamp->texture >= 0 ; k++)
+			lamp->color[k] *= colors[lamp->texture][k];
+	free (colors);
+}
+
+/*
+=================
 Mod_LoadLighting
 =================
 */
@@ -810,6 +870,7 @@ void Mod_LoadLighting (lump_t *l)
 	{	// its light has color of its own
 		loadmodel->light.color = Hunk_AllocName (mod_quake2->rgblen, loadname);
 		memcpy (loadmodel->light.color, mod_quake2->rgb, mod_quake2->rgblen);
+		Mod_LoadLamps ();
 		return;
 	}
 

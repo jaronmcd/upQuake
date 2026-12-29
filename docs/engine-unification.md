@@ -513,10 +513,18 @@ Ragdolls and living rigs can proceed in parallel.
    Keep the Q1 software renderer working throughout.
    **Done for lightmaps, `.lit` colors and lightstyles:** the loaders fill in
    [one description](../WinQuake/maplight.h), and both renderers, the enhanced
-   light and the bots read it. Q2's lightmaps already arrive through it. Sky,
-   emissive surfaces and light entities are still read where they were.
+   light and the bots read it. Q2's lightmaps already arrive through it. Q2's
+   sky, emissive surfaces and light entities do too. Q1's are still read where
+   they were.
 2. **Bring in Q2.** Read RGB lightmaps and surface emission. Check that
    adding bounce and dynamic lights doesn't count baked light twice.
+   **Done for models:** Q2's lightmaps are drawn as they were, and
+   [the loader](../WinQuake/map_quake2.c) lists the lamps, glowing faces and
+   sky that lit the map. With enhanced lighting on, every game's models take
+   their direction from those in sight. The lamps' share is taken out of the
+   floor's own light, not added to it, and what's left comes from all round.
+   Over ten of id's maps the lamps come to about 0.8 of a face's light at
+   the median, before bounce. Walls get no added bounce on Q2 maps yet.
 3. **Bring in Q3.** Read light grids and shader stages, including animated,
    emissive and transparent materials. Combine directional sampling from
    nearby probes with `r_modelblend` over time. Reject samples across walls.
@@ -524,8 +532,8 @@ Ragdolls and living rigs can proceed in parallel.
    **Done for the light grid:** [every model on a Q3 map](../WinQuake/gl_lightgrid.c)
    takes its direction and color, Q3's own always and by id's formula, Q1's
    and Q2's with enhanced lighting on. That also leaves out samples behind
-   walls. Q3's player on Q1 and Q2 maps is still lit from a fixed direction,
-   and shader stages aren't read for light yet.
+   walls. Q3's player on Q1 maps, and on Q2 maps in the original look, is still
+   lit from a fixed direction, and shader stages aren't read for light yet.
 4. **Share lights and shadows.** Route muzzle flashes, projectiles,
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting
@@ -683,6 +691,30 @@ from Q3 gameplay in upQuake.
 supported body in local play and bot matches, with enhancements on and off.
 Check that damage, collision, saves and bot decisions stay the same. Record
 frame time with several bodies active and list native Q3 coverage separately.
+
+## 11. Choose weapon effects independently of gameplay
+
+**Planned.** Let players use Q1 explosions while playing Q2 or Q3, or give
+Q1 weapons Q3 effects throughout. The map never decides which effects to use.
+
+In the menu and console, offer **Follow gameplay** (the default), **Q1**,
+**Q2** and **Q3** for all weapon visuals. Let players override that choice
+separately for muzzle flashes, projectile trails, beams, impacts, explosions
+and scorch marks. Allow a more specific choice for one weapon, such as Q1
+rocket explosions with Q3 grenade explosions. Resetting an override restores
+the broader choice. Save these settings between sessions.
+
+Use the firing game's muzzle, trajectory, hit point and timing. Replace the
+visual effect once, including its light, so a single blast never produces
+two flashes. Keep weapon sounds, damage, blast radius, knockback and bot
+behavior unchanged. If the selected game has no matching effect, its data
+is missing or the renderer lacks support, use the firing game's effect for
+that event and explain the fallback in the menu.
+
+**Pass when** Q2 and Q3 rockets can each produce a Q1 explosion while
+keeping their own trails, and Q1 can use Q3 visuals with a single weapon
+override. Verify the same shots across map changes and restarts, with and
+without the selected game's data. Check native Q3 separately.
 
 ## Release checks
 

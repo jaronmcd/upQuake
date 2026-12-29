@@ -22,11 +22,26 @@ See the GNU General Public License for more details.
 #define	MAPLIGHT_NOSTYLE	255
 #define	MAPLIGHT_NORMAL		256		// a scale that leaves samples as they are
 
+// What the light came from, where the map says: not to be added to the
+// samples, which have it, but to tell which way it reaches a place
+typedef struct
+{
+	float			origin[3];
+	float			dir[3];		// the way it faces: 0 for all round
+	float			color[3];	// at its source, 255 being all of a surface's own color
+	float			area;		// a glowing face's: it fades by the square of the distance.  0 for a lamp, whose light goes down by 1 each unit
+	float			cone;		// the cosine of a spotlight's edge, or -1
+	int				texture;	// a glowing face's, whose color it takes: -1 for none
+	unsigned char	style;
+} maplamp_t;
+
 typedef struct
 {
 	unsigned char	*grey;		// every face's samples, NULL if the map has no light: all of it is then fully bright
 	unsigned char	*color;		// three bytes for each of them, NULL if it has no color (a .lit, or Quake II's own)
 	int				count;		// samples
+	maplamp_t		*lamps;		// NULL if it doesn't say
+	int				numlamps;
 } maplight_t;
 
 // A face's samples are 16 texels apart, a row at a time, all of its first
@@ -44,6 +59,7 @@ void	MapLight_SetFace (const maplight_t *map, int offset, const unsigned char *s
 int		MapLight_StyleScale (const char *map, int length, double time);
 int		MapLight_Scales (const facelight_t *face, const int *stylescales, int *scales);
 void	MapLight_Add (const facelight_t *face, const int *scales, unsigned *grey, unsigned *color);
+void	MapLight_Lamp (const maplamp_t *lamp, const float *p, const float *normal, float *way, float *color);
 int		MapLight_At (const facelight_t *face, const int *scales, int s, int t, int *color);
 
 #endif

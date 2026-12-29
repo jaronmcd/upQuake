@@ -91,6 +91,34 @@ int main (void)
 	// styles: ten letters a second, round and round
 	assert (MapLight_StyleScale ("", 0, 5) == 256 && MapLight_StyleScale ("m", 1, 5) == 264);
 	assert (MapLight_StyleScale ("az", 2, 0.05) == 0 && MapLight_StyleScale ("az", 2, 0.15) == 550 && MapLight_StyleScale ("az", 2, 0.25) == 0);
+	// a lamp's light goes down by 1 a unit, a glowing face's by the square, each by how it's faced
+	{
+		maplamp_t	lamp = {{0, 0, 100}, {0, 0, 0}, {200, 100, 0}, 0, -1, -1, 0};
+		float		at[3] = {0, 0, 0}, up[3] = {0, 0, 1}, down[3] = {0, 0, -1}, way[3], light[3];
+
+		MapLight_Lamp (&lamp, at, up, way, light);
+		assert (way[2] == 1 && light[0] == 100 && light[1] == 50 && !light[2]);
+		MapLight_Lamp (&lamp, at, down, way, light);
+		assert (!light[0]);
+		MapLight_Lamp (&lamp, at, NULL, way, light);
+		assert (light[0] == 100);
+		lamp.dir[2] = 1;			// the other way
+		MapLight_Lamp (&lamp, at, up, way, light);
+		assert (!light[0]);
+		lamp.dir[2] = -1;
+		lamp.cone = 0.9f;
+		at[0] = 90;					// outside its cone
+		MapLight_Lamp (&lamp, at, NULL, way, light);
+		assert (!light[0]);
+		lamp.cone = -1;
+		lamp.area = 100;
+		at[0] = 0;
+		MapLight_Lamp (&lamp, at, up, way, light);
+		assert (light[0] > 1.99f && light[0] < 2.01f);
+		at[2] = 100;				// right at it: nothing, but no fault either
+		MapLight_Lamp (&lamp, at, up, way, light);
+		assert (light[0] == 0);
+	}
 	puts ("maplight: all well");
 	return 0;
 }
