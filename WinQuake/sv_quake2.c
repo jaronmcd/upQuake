@@ -211,6 +211,19 @@ static int ArmorKind (const edict_t *ent)
 	return 0;
 }
 
+/*
+The gun of Quake's that one of these is, in the bits of the QuakeC that's
+running.  Gremlins in Scourge of Armagon steal the one in hand by them.
+*/
+static int QuakeGun (int w, qboolean inhand)
+{
+	if (hipnotic && w == Q2W_RAILGUN)
+		return HIT_LASER_CANNON;
+	if (hipnotic && w == Q2W_BFG && inhand)
+		return IT_SHOTGUN;		// as Mjolnir, it's not one they take, and that would change the body
+	return weapons[w].quake;
+}
+
 static const q2pair_t *PairOf (edict_t *ent)
 {
 	return quakethings ? Gameplay_Pair (PR_GetString (ent->v.classname), (int)ent->v.spawnflags) : NULL;
@@ -329,6 +342,11 @@ float SV_Q2PowerArmor (edict_t *targ, edict_t *inflictor, edict_t *attacker, flo
 	return damage > 0 ? damage : 0;
 }
 
+static qboolean Explosive (mod_t mod)
+{
+	return mod >= MOD_GRENADE && mod <= MOD_HELD_GRENADE && mod != MOD_HYPERBLASTER && mod != MOD_RAILGUN;
+}
+
 /*
 id's rules for how much, and how hard it pushes; QuakeC's for what comes of
 it.  A quad's part is in damage already.
@@ -340,13 +358,13 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 	float	oldquad = 0, oldtype = targ->v.armortype, movetype = targ->v.movetype;
 	int		i, kind, taken;
 	vec3_t	way;
+	ddef_t	*explosion;
 
 	if (targ->free || !targ->v.takedamage || !f_damage || damage < 1)
 		return;
 	if (!deathmatch.value && !skill.value && (int)targ->v.flags & FL_CLIENT)
 		damage = damage > 1 ? damage / 2 : 1;
-	if (mod >= MOD_GRENADE && mod <= MOD_HELD_GRENADE && mod != MOD_HYPERBLASTER && mod != MOD_RAILGUN
-		&& !strcmp (PR_GetString (targ->v.classname), "monster_shambler"))
+	if (Explosive (mod) && !strcmp (PR_GetString (targ->v.classname), "monster_shambler"))
 		damage = damage > 1 ? damage / 2 : 1;		// QuakeC's rule for whatever explodes
 
 	if (knockback && (movetype == MOVETYPE_WALK || movetype == MOVETYPE_STEP))
@@ -394,6 +412,8 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 	obituary.active = mod != MOD_NONE;
 	obituary.self = targ == attacker;
 	obituary.mod = mod;
+	if (rogue && (explosion = ED_FindGlobal ("IsExplosionDamage")) != NULL)
+		G_FLOAT (explosion->ofs) = Explosive (mod) || mod == MOD_BFG_BLAST;		// some walls ask
 	hurting.active = true;
 	hurting.flags = flags;
 	if (!point)
@@ -931,16 +951,12 @@ static void Animate (player_t *p, anim_t priority, int stand, int standend, int 
 #define	AnimateAttack(p, back)	Animate (p, ANIM_ATTACK, 46 - (back), 53, 160 - (back), 168)
 #define	AnimateDrop(p)			Animate (p, ANIM_REVERSE, 66, 62, 173, 169)
 
-static void NoAmmo (edict_t *ent, player_t *p)
+// The one to change to when what's in hand is of no use
+static void BestWeapon (player_t *p)
 {
 	carried_t	*c = &p->c;
 
 #define	HAS(w)	(c->have & 1u<<(w))
-	if (sv.time >= p->nextnoammo)
-	{
-		SVP_Sound (ent, 2, "q2:weapons/noammo.wav", 1);
-		p->nextnoammo = sv.time + 1;
-	}
 	if (c->ammo[Q2A_SLUGS] && HAS (Q2W_RAILGUN))
 		p->newweapon = Q2W_RAILGUN;
 	else if (c->ammo[Q2A_CELLS] && HAS (Q2W_HYPERBLASTER))
@@ -956,6 +972,16 @@ static void NoAmmo (edict_t *ent, player_t *p)
 	else
 		p->newweapon = Q2W_BLASTER;
 #undef HAS
+}
+
+static void NoAmmo (edict_t *ent, player_t *p)
+{
+	if (sv.time >= p->nextnoammo)
+	{
+		SVP_Sound (ent, 2, "q2:weapons/noammo.wav", 1);
+		p->nextnoammo = sv.time + 1;
+	}
+	BestWeapon (p);
 }
 
 static void ThrowGrenade (edict_t *ent, player_t *p, qboolean held)
@@ -1002,6 +1028,35 @@ static void ChangeWeapon (edict_t *ent, player_t *p)
 	p->gunframe = 0;
 	Animate (p, ANIM_PAIN, 62, 65, 169, 172);
 	SetLoop (ent, p->c.weapon == Q2W_RAILGUN ? "q2:weapons/rg_hum.wav" : NULL);
+}
+
+static void Tell (player_t *p, char *text)
+{
+	sizebuf_t	*msg = &svs.clients[p - players].message;
+
+	MSG_WriteByte (msg, svc_print);
+	MSG_WriteString (msg, text);
+}
+
+/*
+A gremlin has what was in hand, and as much ammo as QuakeC lets it take: the
+gun's bit is gone from what Mirror wrote.  Its backpack gives them back.
+*/
+static void Robbed (edict_t *ent, player_t *p)
+{
+	static const int	most[NUM_Q2AMMO] = {0, 20, 40, 40, 5, 5, 5};
+	carried_t	*c = &p->c;
+	q2ammo_t	ammo = weapons[c->weapon].ammo;
+
+	if ((int)ent->v.items & QuakeGun (c->weapon, true))
+		return;
+	if (c->weapon == Q2W_MACHINEGUN || c->weapon == Q2W_CHAINGUN || c->weapon == Q2W_HYPERBLASTER || c->weapon == Q2W_RAILGUN)
+		Tell (p, va ("That was your %s\n", weapons[c->weapon].name));		// QuakeC said Quake's
+	c->have &= ~(1u << (c->weapon == Q2W_GRENADES ? Q2W_GRENADELAUNCHER : c->weapon));
+	c->ammo[ammo] = c->ammo[ammo] > most[ammo] ? c->ammo[ammo] - most[ammo] : 0;
+	BestWeapon (p);
+	p->grenadetime = 0;			// one that's lit goes too
+	ChangeWeapon (ent, p);
 }
 
 static void Kick (player_t *p, float pitch)
@@ -1498,14 +1553,6 @@ static void ThinkWeapon (edict_t *ent, player_t *p)
 		p->state = W_READY;
 }
 
-static void Tell (player_t *p, char *text)
-{
-	sizebuf_t	*msg = &svs.clients[p - players].message;
-
-	MSG_WriteByte (msg, svc_print);
-	MSG_WriteString (msg, text);
-}
-
 static void UseWeapon (player_t *p, int w, qboolean tell)
 {
 	q2ammo_t	ammo = weapons[w].ammo;
@@ -1824,22 +1871,41 @@ static void Show (edict_t *ent, player_t *p, int which)
 static void TakeBackpack (edict_t *pack, edict_t *ent, player_t *p)
 {
 	carried_t	*c = &p->c;
-	int			w, items = pack->v.items;
+	int			w, items = pack->v.items, shells = pack->v.ammo_shells, nails = pack->v.ammo_nails;
+	int			rockets = pack->v.ammo_rockets, cells = pack->v.ammo_cells;
 
-	for (w=Q2W_SUPERSHOTGUN ; w<=Q2W_HYPERBLASTER ; w++)
-		if (items & weapons[w].quake && !(c->have & 1u<<w))
+	if (hipnotic)
+	{	// its own guns
+		if (items & HIT_PROXIMITY_GUN)
+			items |= IT_GRENADE_LAUNCHER;
+		if (items & HIT_LASER_CANNON)
+		{
+			AddAmmo (c, Q2A_SLUGS, cells / 8);
+			cells = 0;
+		}
+	}
+	else if (rogue)
+	{	// what's Quake's goes by other names, and there are three more
+		shells = SVP_FieldTime (pack, "ammo_shells1");
+		nails = SVP_FieldTime (pack, "ammo_nails1") + SVP_FieldTime (pack, "ammo_lava_nails") * 8 / 5;
+		rockets = SVP_FieldTime (pack, "ammo_rockets1") + SVP_FieldTime (pack, "ammo_multi_rockets") * 8 / 5;
+		cells = SVP_FieldTime (pack, "ammo_cells1") + SVP_FieldTime (pack, "ammo_plasma") * 35 / 6;
+	}
+	for (w=Q2W_SUPERSHOTGUN ; w<=Q2W_BFG ; w++)
+		if (items & (w == Q2W_BFG ? hipnotic ? HIT_MJOLNIR : 0 : w == Q2W_RAILGUN && !hipnotic ? 0 : QuakeGun (w, false))
+			&& !(c->have & 1u<<w))
 		{
 			c->have |= 1u<<w;
 			if (!deathmatch.value || c->weapon == Q2W_BLASTER)
 				p->newweapon = w;
 		}
-	AddAmmo (c, Q2A_SHELLS, pack->v.ammo_shells);
-	AddAmmo (c, Q2A_BULLETS, pack->v.ammo_nails);
-	AddAmmo (c, Q2A_CELLS, pack->v.ammo_cells);
+	AddAmmo (c, Q2A_SHELLS, shells);
+	AddAmmo (c, Q2A_BULLETS, nails);
+	AddAmmo (c, Q2A_CELLS, cells);
 	if (quakethings || pack->v.items == IT_GRENADE_LAUNCHER)
-		AddAmmo (c, Q2A_GRENADES, pack->v.ammo_rockets);
+		AddAmmo (c, Q2A_GRENADES, rockets);
 	if (quakethings || pack->v.items != IT_GRENADE_LAUNCHER)
-		AddAmmo (c, Q2A_ROCKETS, pack->v.ammo_rockets);
+		AddAmmo (c, Q2A_ROCKETS, rockets);
 	SVP_Sound (ent, 3, "q2:misc/am_pkup.wav", 1);
 	Show (ent, p, 0);
 	ED_Free (pack);
@@ -1872,7 +1938,7 @@ qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 	if (pair && pair->count)
 		item.count = pair->count;
 	took = Take (ent, p, &item);
-	if (pair && pair->also && AddAmmo (&p->c, pair->also, item.count))
+	if (pair && pair->also && AddAmmo (&p->c, pair->also, pair->alsocount ? pair->alsocount : item.count))
 		took = true;
 	if (!took)
 		return true;
@@ -2153,6 +2219,18 @@ void SV_Q2BodyQueued (edict_t *ent, edict_t *body)
 
 static void ApplySave (edict_t *ent, player_t *p);
 
+// QuakeC takes it all away for the next episode (its DecodeLevelParms)
+static qboolean EpisodeBegins (void)
+{
+	if (!quakethings)
+		return false;
+	if (hipnotic)
+		return !strcmp (sv.name, "start") || !strcmp (sv.name, "hip1m1") || !strcmp (sv.name, "hip2m1") || !strcmp (sv.name, "hip3m1");
+	if (rogue && !strcmp (sv.name, "r2m1"))
+		return true;
+	return svs.serverflags && !strcmp (sv.name, "start");
+}
+
 static void BeginLife (edict_t *ent, player_t *p)
 {
 	int			sent[NUM_Q2STATS];
@@ -2166,8 +2244,8 @@ static void BeginLife (edict_t *ent, player_t *p)
 	p->kept = kept;
 	p->carry = carry;
 	p->alive = true;
-	if (quakethings && svs.serverflags && !strcmp (sv.name, "start"))
-		kept = false;		// QuakeC takes it all away for the next episode
+	if (EpisodeBegins ())
+		kept = false;
 	if (kept && !deathmatch.value)
 	{
 		p->c = carry;
@@ -2268,7 +2346,7 @@ static void Move (edict_t *ent, player_t *p, client_t *cl, qboolean jump)
 	pmove_t		*pm = &p->pm;
 	int			i, j, origin[3], ground;
 	edict_t		*touched;
-	float		height;
+	float		height, gravity = SVP_FieldTime (ent, "gravity");		// the packs' belt, and parts of their levels
 
 	for (i=0 ; i<3 ; i++)
 	{
@@ -2283,7 +2361,7 @@ static void Move (edict_t *ent, player_t *p, client_t *cl, qboolean jump)
 	pm->forwardmove = cl->cmd.forwardmove;
 	pm->sidemove = cl->cmd.sidemove;
 	pm->upmove = jump ? 200 : cl->cmd.upmove;
-	pm->gravity = sv_gravity.value;
+	pm->gravity = sv_gravity.value * (gravity ? gravity : 1);
 	pm->context = ent;
 	pm->trace = PmTrace;
 	pm->pointcontents = PmContents;
@@ -2457,29 +2535,53 @@ static void Footsteps (edict_t *ent, player_t *p)
 	}
 }
 
+static void SetField (edict_t *ent, char *field, float value)
+{
+	eval_t	*v = GetEdictFieldValue (ent, field);
+
+	if (v)
+		v->_float = value;
+}
+
 // What they have, as Quake would have it
 static void Mirror (edict_t *ent, player_t *p)
 {
-	static const int	guns = IT_SHOTGUN|IT_SUPER_SHOTGUN|IT_NAILGUN|IT_SUPER_NAILGUN|IT_GRENADE_LAUNCHER|IT_ROCKET_LAUNCHER|IT_LIGHTNING|IT_AXE;
+	static const int	guns = IT_SHOTGUN|IT_SUPER_SHOTGUN|IT_NAILGUN|IT_SUPER_NAILGUN|IT_GRENADE_LAUNCHER|IT_ROCKET_LAUNCHER|IT_LIGHTNING;
+	static const int	quakes = IT_AXE|IT_SHELLS|IT_NAILS|IT_ROCKETS|IT_CELLS|IT_ARMOR1|IT_ARMOR2|IT_ARMOR3;
+	// those are other bits in Dissolution of Eternity, whose armor is told by its worth alone
+	static const int	rogues = RIT_AXE|RIT_SHELLS|RIT_NAILS|RIT_ROCKETS|RIT_CELLS|RIT_ARMOR1|RIT_ARMOR2|RIT_ARMOR3
+		|RIT_LAVA_NAILGUN|RIT_LAVA_SUPER_NAILGUN|RIT_MULTI_GRENADE|RIT_MULTI_ROCKET|RIT_PLASMA_GUN;
 	carried_t	*c = &p->c;
-	int			w, kind = ArmorKind (ent), items = (int)ent->v.items & ~(guns|IT_SHELLS|IT_NAILS|IT_ROCKETS|IT_CELLS|IT_ARMOR1|IT_ARMOR2|IT_ARMOR3);
+	int			w, kind = ArmorKind (ent), items = (int)ent->v.items & ~(guns | (rogue ? rogues : quakes));
 	q2ammo_t	ammo = weapons[c->weapon].ammo;
 	double		left, back;
 
+	if (hipnotic)
+		items &= ~(HIT_LASER_CANNON|HIT_PROXIMITY_GUN|HIT_MJOLNIR);
 	for (w=1 ; w<NUM_Q2WEAPONS ; w++)
 		if (c->have & 1u<<w)
-			items |= weapons[w].quake;
+			items |= QuakeGun (w, false);
 	if (c->ammo[Q2A_GRENADES])
 		items |= IT_GRENADE_LAUNCHER;
-	if (kind)
+	if (kind && !rogue)
 		items |= IT_ARMOR1 << (kind - 1);
 	ent->v.items = items;
 	ent->v.ammo_shells = c->ammo[Q2A_SHELLS];
 	ent->v.ammo_nails = c->ammo[Q2A_BULLETS];
 	ent->v.ammo_rockets = c->ammo[Q2A_ROCKETS] + c->ammo[Q2A_GRENADES];
 	ent->v.ammo_cells = c->ammo[Q2A_CELLS];
+	if (rogue)
+	{	// it keeps them here, and shows those
+		SetField (ent, "ammo_shells1", ent->v.ammo_shells);
+		SetField (ent, "ammo_nails1", ent->v.ammo_nails);
+		SetField (ent, "ammo_rockets1", ent->v.ammo_rockets);
+		SetField (ent, "ammo_cells1", ent->v.ammo_cells);
+		SetField (ent, "ammo_lava_nails", 0);
+		SetField (ent, "ammo_multi_rockets", 0);
+		SetField (ent, "ammo_plasma", 0);
+	}
 	ent->v.currentammo = c->ammo[ammo];
-	ent->v.weapon = weapons[c->weapon].quake;
+	ent->v.weapon = QuakeGun (c->weapon, true);
 	ent->v.weaponmodel = SVP_Name (SVP_LoadedIndex (sv.model_precache, MAX_MODELS, weapons[c->weapon].model) ? weapons[c->weapon].model : "");
 	ent->v.weaponframe = p->gunframe;
 
@@ -2526,6 +2628,8 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 	}
 	if (!p->alive || p->fresh)
 		BeginLife (ent, p);
+	else if (hipnotic)
+		Robbed (ent, p);
 
 	// QuakeC looks after the rest of them, and thinks they're standing still on dry land
 	attack = ent->v.button0;

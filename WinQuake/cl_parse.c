@@ -1087,6 +1087,10 @@ void CL_ParseServerMessage (void)
 			Sky_SetBox (MSG_ReadString ());
 			break;
 
+		case svc_achievement:	// there's nobody to tell
+			MSG_ReadString ();
+			break;
+
 		case svc_bf:
 			Cmd_ExecuteString ("bf", src_command);
 			break;

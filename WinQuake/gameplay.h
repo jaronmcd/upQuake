@@ -125,6 +125,7 @@ typedef struct
 	const char		*quake2;
 	int				count;			// 0: as many as id's has
 	q2ammo_t		also;			// as many again: Quake's launchers share theirs
+	int				alsocount;		// or this many
 } q2pair_t;
 
 const q2pair_t	*Gameplay_Pair (const char *classname, int spawnflags);	// NULL: it stays Quake's

@@ -201,6 +201,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define	svc_spawnbaseline2	42		// svc_spawnbaseline with a byte of B_ bits
 #define	svc_spawnstatic2	43		// svc_spawnstatic with a byte of B_ bits
 #define	svc_spawnstaticsound2	44	// [coord3] [short] samp [byte] vol [byte] aten
+#define	svc_achievement		52		// [string] its name: the rerelease's game code sends it
 
 //
 // client to server

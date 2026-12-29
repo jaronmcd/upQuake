@@ -7,7 +7,8 @@
 # any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
 
 """Check in glquake that each choice of gameplay plays on Quake and Quake II
-maps, alone and with bots. Needs both games' installations."""
+maps, alone and with bots, and that Quake II's plays Quake's mission packs, in
+the editions that are there. Needs both games' installations."""
 
 import argparse
 import concurrent.futures
@@ -89,17 +90,49 @@ BAD_SAVES = {
 }
 
 
+def in_pack (places, then, fresh, more):
+	"""Quake II's gameplay in a mission pack: one of each thing that's its own, a save, a level that keeps it all and one that starts an episode."""
+	level = None
+	text = "deathmatch 0\nskill 1\ngameplay quake2\n"
+	for i, (where, x, y, z, _) in enumerate (places):
+		if where != level:
+			text += f"map {where}\n" + wait (40) + "god\nnotarget\necho PLACE start\ngameplay_info\n"
+			level = where
+		text += f"sv_setpos {x} {y} {z}\n" + wait (10) + f"echo PLACE {i}\ngameplay_info\nedict 1\n"
+	text += "give a\ngive p\n" + wait (5) + "save pack\ngameplay quake\nload pack\n" + wait (40) + "echo PLACE loaded\ngameplay_info\ngameplay quake2\n"
+	for where in (then, fresh):
+		text += f"changelevel {where}\n" + wait (40) + f"echo PLACE {where}\ngameplay_info\n"
+	return text + more + "echo PLACE done\n"
+
+
+# where a thing is, and what of Quake II's it is.  The last of Scourge of Armagon's is a secret, which the rerelease tells of.
+HIPNOTIC = (("hip1m1", 1248, 368, -262, (" 10 Slugs", "^items +8388609")), ("hip1m1", 584, -616, -358, (" 5 Grenades", )),
+	("hip1m1", 640, -648, -358, (" 10 Cells", " 12 Slugs")), ("hip1m1", -48, -1072, -390, ("1 Rebreather", )),
+	("hip1m2", 176, 1088, -326, ("1 Power Shield", )), ("hip1m2", 864, -1248, 282, ()))
+ROGUE = (("ctf1", 293, 717, 501, (r"\b[1-9]\d* Bullets", )), ("ctf1", 2380, 856, -14, (r"\b[1-9]\d* Cells", )),
+	("ctf1", 2194, 888, 103, (r"\b[1-9]\d* Grenades", )), ("ctf1", 1144, 1056, 391, (r"\b[3-9]\d+ Cells", r"^ammo_cells1 +[3-9]\d")),
+	("ctf1", 368, 1528, 526, ("1 Power Shield", )), ("ctf1", -1384, 1510, 224, (r"^gravity +0\.[23]", )))
+# gremlins, which take what's in hand when they feel like it
+GREMLINS = ((-1232, 2448, 472), (-1104, 2448, 472), (-872, 1160, 96), (1272, 2048, 40), (1016, 2368, 40))
+THEFT = ("map hip2m3\n" + wait (40) + "god\ngive a\nimpulse 9\n" + wait (60) + "echo PLACE unrobbed\ngameplay_info\nhost_framerate 0.03\n"
+	+ "".join ("".join (f"sv_setpos {x + dx} {y + dy} {z + 4}\n" + wait (2) for dx, dy in ((40, 0), (0, 40), (-40, 0), (0, -40))) + wait (400)
+		for x, y, z in GREMLINS) + "host_framerate 0\necho PLACE robbed\ngameplay_info\n")
+
+
 def with_bots (gameplay):
 	# they find their way round the map in real time, before the clock runs fast
 	return f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nbotmatch 5 q2:q2dm1\n" + wait (720) + "host_framerate 0.03\n" + \
 		"+left\n+forward\n+attack\n" + wait (1500) + "echo MATCH\ngameplay_info\n"
 
 
-def run (exe, args, packs, commands, saves, keep):
+def run (exe, args, packs, commands, saves, keep, pack=None):
 	with tempfile.TemporaryDirectory (prefix="upquake-gameplay-") as temp:
 		base = Path (temp)
 		folder = base / "id1"
-		smoke.stage (folder, packs)
+		smoke.stage (folder, packs["id1"])
+		if pack:
+			folder = base / pack
+			smoke.stage (folder, packs[pack])
 		user = base / "user" / "quake" / "id1"
 		if saves:
 			user.mkdir (parents=True)
@@ -109,7 +142,7 @@ def run (exe, args, packs, commands, saves, keep):
 		if not (smoke.WINDOWS or smoke.MACOS):
 			env["SDL_VIDEODRIVER"] = smoke.RENDERERS["glquake"]
 		command = [str (exe), "-basedir", temp, "-quake2dir", str (args.quake2.resolve ()), "-userdir", str (base / "user"),
-			"-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270", "+exec", "smoke.cfg"]
+			"-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270"] + (["-" + pack] if pack else []) + ["+exec", "smoke.cfg"]
 		commands = "debugmode 0\nhost_maxfps 72\n" + commands + "echo FINISHED\ntoggleconsole\nquit\n"
 		problem, output = smoke.run_script (command, base, folder, env, commands, args.timeout)
 		if "held" in keep and not problem and (user / "held.sav").exists ():
@@ -213,6 +246,28 @@ def check_on_quake (output):
 	return None
 
 
+def check_pack (places, then, fresh, robbed):
+	def check (output):
+		if "FINISHED" not in output or "Host_Error" in output:
+			return "the commands didn't all run"
+		blocks = {}
+		for block in output.split ("\nPLACE ")[1:]:
+			blocks[block.split (None, 1)[0]] = block
+		for i, (where, _, _, _, gives) in enumerate (places):
+			for has in gives:
+				if not re.search (has, blocks[str (i)], re.M):
+					return f'"{has}" was missing in {where}, at place {i}'
+		for name in ("loaded", then):
+			if "Playing Quake II's" not in blocks[name] or "50 Slugs" not in blocks[name] or "1 Rebreather" not in blocks[name]:
+				return f"what was carried was lost: {name}"
+		if "Weapon: Shotgun" not in blocks[fresh] or "25 Shells 0 Bullets 0 Cells 0 Grenades 0 Rockets 0 Slugs" not in blocks[fresh]:
+			return "an episode didn't begin afresh"
+		if robbed and ("Weapon: Railgun" not in blocks["unrobbed"] or "That was your Railgun" not in output or " 50 Slugs" in blocks["robbed"]):
+			return "a gremlin didn't get the railgun"
+		return None
+	return check
+
+
 def check_odd (output):
 	if "FINISHED" not in output:
 		return "the commands didn't all run"
@@ -251,17 +306,26 @@ def main ():
 	packs = smoke.content (args.data.resolve ())
 	if not packs:
 		parser.error ("no id1/pak0.pak there")
+	nested = next ((p for p in args.data.resolve ().iterdir () if p.is_dir () and p.name.lower () == "rerelease"), None)
 	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
 	failed = False
-	games = (("alone", alone (), check_alone, {}, ()),
+	games = [("alone", alone (), check_alone, {}, ()),
 		("saved games", saved (), check_saved, BAD_SAVES, ("held", "again", "plain", "plainer")),
 		("Quake's maps", on_quake (), check_on_quake, {}, ()),
 		("saves at odd moments", odd_moments (), check_odd, {}, ()),
 		("bots, each map as its own game", with_bots ("authentic"), check_bots ("Quake II's"), {}, ()),
-		("bots, Quake everywhere", with_bots ("quake"), check_bots ("Quake's"), {}, ()))
+		("bots, Quake everywhere", with_bots ("quake"), check_bots ("Quake's"), {}, ())]
+	games = [game + (packs, None) for game in games]
+	for edition, found in (("", packs), (", rerelease", smoke.content (nested) if nested else {})):
+		if "hipnotic" in found:
+			games.append (("Scourge of Armagon" + edition, in_pack (HIPNOTIC, "hip1m3", "hip2m1", THEFT),
+				check_pack (HIPNOTIC, "hip1m3", "hip2m1", True), {}, (), found, "hipnotic"))
+		if "rogue" in found:
+			games.append (("Dissolution of Eternity" + edition, in_pack (ROGUE, "r1m2", "r2m1", ""),
+				check_pack (ROGUE, "r1m2", "r2m1", False), {}, (), found, "rogue"))
 	with concurrent.futures.ThreadPoolExecutor () as pool:		# they mostly wait
-		played = list (pool.map (lambda game: run (exe, args, packs["id1"], game[1], game[3], game[4]), games))
-	for (name, _, check, _, _), (problem, output) in zip (games, played):
+		played = list (pool.map (lambda game: run (exe, args, game[5], game[1], game[3], game[4], game[6]), games))
+	for (name, _, check, *_), (problem, output) in zip (games, played):
 		problem = problem or check (output)
 		print (f"{'FAIL' if problem else 'PASS'} {name}" + (f": {problem}" if problem else ""))
 		if problem:

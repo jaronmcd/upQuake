@@ -51,7 +51,7 @@ you change **Gameplay** there. Or type `botmatch 4 q2:q2dm1` in the console. See
 [Quake II's gameplay](docs/console.md#quake-iis-gameplay) and
 [Quake III's](docs/console.md#quake-iiis-gameplay).
 Set **Gameplay** in **Single Player** to play Quake's own levels, or Quake II's,
-as another game's player.
+as another game's player. Quake's mission packs can be played as Quake II too.
 
 ## Settings and saves
 
@@ -154,7 +154,7 @@ python3 WinQuake/tests/map_rejection_smoke.py --data "/path/to/Quake"
 ```
 
 With Quake II data as well, check that both games' gameplay runs in `glquake`,
-alone and with bots.
+alone and with bots, and Quake II's in whichever of Quake's mission packs are there.
 
 ```sh
 python3 WinQuake/tests/gameplay_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II"

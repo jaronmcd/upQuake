@@ -496,9 +496,9 @@ int	m_singleplayer_cursor;
 static char	packs[MAX_PACKS][32];
 static int	numpacks;
 
-// whose the next game is, under them.  Only glquake has more than one, and only for Quake itself
+// whose the next game is, under them.  Only glquake has more than one
 #ifdef GLQUAKE
-#define	HAVE_GAMEPLAY	(standard_quake ? 1 : 0)
+#define	HAVE_GAMEPLAY	1
 #else
 #define	HAVE_GAMEPLAY	0
 #endif

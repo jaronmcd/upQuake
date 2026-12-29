@@ -1024,6 +1024,13 @@ void Sbar_DrawCarried (int x, int y, int items)
 	for (i=0 ; i<3 ; i++)
 		if (items & (IT_KEY1<<i))
 			Draw_TransPic (x + i*16, y, sb_items[i]);
+	if (hipnotic || rogue)
+	{	// a powerup that stayed theirs.  They have no runes.
+		for (i=0 ; i<2 ; i++)
+			if (items & (1<<((rogue ? 29 : 24) + i)))
+				Draw_TransPic (x + 50 + i*16, y, rogue ? rsb_items[i] : hsb_items[i]);
+		return;
+	}
 	for (i=0 ; i<4 ; i++)
 		if (items & (1<<(28+i)))
 			Draw_TransPic (x + 50 + i*8, y, sb_sigil[i]);

@@ -391,7 +391,10 @@ Not there yet:
 
 - A choice of player. Others see Quake II's male grunt with the weapon in hand,
   or Quake's player in team games, where its colors tell the teams apart.
-- Quake II's gameplay in the software renderer, or in Quake's mission packs.
+- Quake II's gameplay in the software renderer.
+- A playthrough of Quake's mission packs. In tests every level loads, saves and
+  gives up its new pickups, every way out works, and both endings play. Nobody
+  has played them through.
 
 ## Quake III's gameplay
 
@@ -552,10 +555,40 @@ You begin with the shotgun, 25 shells and the blaster. What you find becomes:
 - Quake's own rules for its monsters hold: explosives do half damage to
   shamblers, and only 60 damage at once finishes a zombie.
 - Firing wakes monsters. With the silencer it doesn't.
-- The railgun, BFG10K and power armor aren't in Quake's levels. `give` has them.
+- The railgun, BFG10K and power armor aren't in Quake's own levels, but
+  [the mission packs](#in-the-mission-packs) have some of them. `give` has them all.
 - Crouching doesn't fit you into lower places than standing does.
 - You run a little slower than in Quake, 300 units a second against 320, and
   can't bunny-hop as far. A few of the longest jumps may be out of reach.
+
+### In the mission packs
+
+Both packs play this way too, in their 1997 and rerelease editions. Start one
+with **Gameplay** set to Quake II. What each adds becomes:
+
+| Scourge of Armagon | Quake II |
+| --- | --- |
+| Laser cannon | Railgun |
+| Mjolnir | BFG10K |
+| Proximity gun | Grenade launcher |
+| Cells (6, 12) | Cells (10, 20) and slugs (2, 4) |
+| Wetsuit | Rebreather |
+| Empathy shields | Power shield |
+
+| Dissolution of Eternity | Quake II |
+| --- | --- |
+| Lava nails (25, 50) | Bullets (40, 80) |
+| Multi-rockets (5, 10) | Rockets and grenades (8, 16 of each) |
+| Plasma (6, 12) | Cells (35, 70) |
+| Power shield | Power shield, which runs on cells |
+
+- The Horn of Conjuring, the anti-grav belt, and deathmatch's spheres and random
+  powerups work as in Quake.
+- A gremlin steals the weapon in your hand and some of its ammo, but not the
+  blaster, shotgun or BFG10K. Kill it to get them back.
+- You start again with a shotgun where the pack has you do so: at each episode of
+  Scourge of Armagon, and at the second of Dissolution of Eternity.
+- In Capture the Flag you have no grappling hook.
 
 ## Pickups in Quake II maps
 

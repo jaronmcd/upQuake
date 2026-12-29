@@ -393,8 +393,7 @@ is the default. Bots keep Q1 movement and weapons. It has all of Q2's weapons,
 held powerups, power armor, player models and saves. On Q1 maps, one table in
 [gameplay.c](../WinQuake/gameplay.c) pairs Quake's pickups with Q2's, and
 QuakeC keeps the level, monsters, keys and runes. An automatic player has
-finished `e1m1`; nobody has played the campaign through. Still missing are the
-mission packs. [The console guide](console.md#quake-iis-gameplay) lists the limits.
+finished `e1m1`; nobody has played the campaign through. [The console guide](console.md#quake-iis-gameplay) lists the limits.
 
 **Third part done:** Q1 gameplay in Q2's campaign. `gameplay quake` puts Q1's
 player, weapons, sounds and status bar in Q2's own game, which keeps the
@@ -423,7 +422,18 @@ one of each. An automatic player has finished `e1m1`; nobody has played either
 campaign through.
 [The console guide](console.md#quake-iiis-gameplay) lists the limits.
 
-**Left:** Q2 gameplay in the mission packs. Bots that play the chosen game.
+**Sixth part done:** Q2 gameplay in Quake's two mission packs, in the 1997 and
+rerelease editions. Each pack has a short table of its own in
+[gameplay.c](../WinQuake/gameplay.c), looked in before Quake's.
+[sv_quake2.c](../WinQuake/sv_quake2.c) writes what the player has in the item bits
+and ammo fields each pack's QuakeC reads, obeys the gravity it sets, and lets
+gremlins steal. A test in both editions collects the packs' pickups, saves, loads,
+changes level, begins an episode and is robbed. Every level has loaded and
+restored a save, every exit has been taken, and both endings have played. Nobody
+has played either through. Q3 gameplay in the packs isn't offered, and the menu
+says so. [The console guide](console.md#in-the-mission-packs) has the tables.
+
+**Left:** Bots that play the chosen game.
 
 It's ported from id's [Quake 2 source](https://github.com/id-Software/Quake-2/tree/372afde46e7defc9dd2d719a1732b8ace1fa096e)
 at revision `372afde`, under GPL version 2 or later:

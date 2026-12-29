@@ -85,8 +85,9 @@ const int	num_q2items = sizeof(q2_items) / sizeof(q2_items[0]);
 /*
 Quake's things as Quake II's.  Ammo is worth about the damage Quake's is, and
 health is as much, so that a level is as hard.  Quake III's maps come with
-Quake's things too (map_quake3.c).  Keys, runes and the Ring of
-Shadows aren't here: QuakeC keeps those.
+Quake's things too (map_quake3.c).  Keys, runes, the Ring of Shadows, and the
+mission packs' Horn of Conjuring, belt and spheres aren't here: QuakeC keeps
+those.
 */
 static const q2pair_t	pairs[] =
 {
@@ -121,14 +122,46 @@ static const q2pair_t	pairs[] =
 	{"item_artifact_envirosuit", 0, 0, "item_enviro"},
 };
 
-const q2pair_t *Gameplay_Pair (const char *classname, int spawnflags)
+// What Scourge of Armagon adds, or has another use for: its laser cannon runs on cells, and the railgun on slugs
+static const q2pair_t	hipnoticpairs[] =
+{
+	{"weapon_laser_gun", 0, 0, "weapon_railgun"},
+	{"weapon_mjolnir", 0, 0, "weapon_bfg"},
+	{"weapon_proximity_gun", 0, 0, "weapon_grenadelauncher"},
+	{"item_cells", 1, 0, "ammo_cells", 10, Q2A_SLUGS, 2},
+	{"item_cells", 1, 1, "ammo_cells", 20, Q2A_SLUGS, 4},
+	{"item_artifact_wetsuit", 0, 0, "item_breather"},
+	{"item_artifact_empathy_shields", 0, 0, "item_power_shield"},
+};
+
+// Dissolution of Eternity's.  Its weapons are other ammo for Quake's, and worth more.
+static const q2pair_t	roguepairs[] =
+{
+	{"item_lava_spikes", 1, 0, "ammo_bullets", 40},
+	{"item_lava_spikes", 1, 1, "ammo_bullets", 80},
+	{"item_multi_rockets", 1, 0, "ammo_rockets", 8, Q2A_GRENADES},
+	{"item_multi_rockets", 1, 1, "ammo_rockets", 16, Q2A_GRENADES},
+	{"item_plasma", 1, 0, "ammo_cells", 35},
+	{"item_plasma", 1, 1, "ammo_cells", 70},
+	{"item_powerup_shield", 0, 0, "item_power_shield"},
+};
+
+static const q2pair_t *FindPair (const q2pair_t *list, int count, const char *classname, int spawnflags)
 {
 	int		i;
 
-	for (i=0 ; i<(int)(sizeof(pairs)/sizeof(pairs[0])) ; i++)
-		if (!strcmp (pairs[i].quake, classname) && (spawnflags & pairs[i].mask) == pairs[i].flags)
-			return &pairs[i];
+	for (i=0 ; i<count ; i++)
+		if (!strcmp (list[i].quake, classname) && (spawnflags & list[i].mask) == list[i].flags)
+			return &list[i];
 	return NULL;
+}
+#define	FIND_PAIR(list)	FindPair (list, sizeof(list) / sizeof(list[0]), classname, spawnflags)
+
+const q2pair_t *Gameplay_Pair (const char *classname, int spawnflags)
+{
+	const q2pair_t	*pair = hipnotic ? FIND_PAIR (hipnoticpairs) : rogue ? FIND_PAIR (roguepairs) : NULL;
+
+	return pair ? pair : FIND_PAIR (pairs);
 }
 
 /*
@@ -613,8 +646,6 @@ static const char *LacksQuake2 (void)
 {
 #ifdef GLQUAKE
 	Host_FindGames ();
-	if (!standard_quake)
-		return "Quake without a mission pack";
 	if (!Quake2_Colors () || !HaveFile ("q2:models/weapons/v_blast/tris.md2") || !HaveFile ("q2:pics/num_0.pcx"))
 		return "Quake II's own files";
 	return NULL;
