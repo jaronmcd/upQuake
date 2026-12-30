@@ -828,6 +828,11 @@ Keep this mode opt-in. Ordinary Bot Match and **Authentic** keep the
 single gameplay choice described in section 8. Use upQuake's existing
 bots throughout, including when a bot moves like a Q3 player.
 
+An optional [breakable lights rule](breakable-lights.md) lets players and
+bots shoot out individual fixtures to darken part of the arena. Prove it
+in a local match on `dm3` first. The rest of mixed deathmatch can proceed
+independently.
+
 ### One match across three games' levels
 
 In **Bot Match**, let the host build an ordered or shuffled playlist
