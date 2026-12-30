@@ -63,6 +63,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 cvar_t	r_enhancedlighting = {"r_enhancedlighting", "1", true};	// enhanced lighting on/off
 cvar_t	r_maplights = {"r_maplights", "0.5", true};		// map light entities
 cvar_t	r_baked = {"r_baked", "0.4", true};		// how much of Quake's own light stays
+cvar_t	r_bakedquake2 = {"r_bakedquake2", "0.6", true};	// ...of a Quake II map's
 cvar_t	r_contrast = {"r_contrast", "1.2", true};	// deepens the darks
 cvar_t	r_fireflicker = {"r_fireflicker", "1", true};
 cvar_t	r_lamphue = {"r_lamphue", "0.6", true};	// lights take their lamp's colour (rebakes)
@@ -87,6 +88,8 @@ cvar_t	r_modelblend = {"r_modelblend", "1", true};	// that light changing smooth
 #define	NUM_LAVA_GROUPS	16
 #define	STYLE_BOUNCE	84
 #define STYLE_PANEL     85      // one multiplier per animated emissive sequence, 255 ends a style list
+#define	SKY_GIVES		6.0f	// a whole sky's light, by its colour
+#define	SKY_MOST		1.6f	// ...and what one of Quake II's gives at most
 #define	SKY_LIGHT_STEPS	64		// relative positions of the two sky layers
 
 float	enh_stylescale[256];	// what each style multiplies its samples by this frame
@@ -134,10 +137,12 @@ static etexture_t	*etextures;		// per cl.worldmodel->textures[]
 static int			*surf_etex;		// world surface -> etextures index
 
 static vec3_t	palette_linear[256];
+static vec3_t	palette_quake2[256];	// ...and Quake II's, for its maps' textures
 static vec3_t	map_wall_hue;
 static vec3_t	sky_color;			// linear mean of the sky texture or cube
 static float	sky_exposure[SKY_LIGHT_STEPS];
 static qboolean sky_uses_box;
+static vec3_t	box_color;			// ...the cube's, as it was baked
 static qboolean	map_has_sky;
 static vec3_t	sun_dir;			// toward the sun
 static vec3_t	sun_color;
@@ -150,6 +155,7 @@ static unsigned short	*seen_pool;	// and enh_seen
 static GLuint	dirtex[LIGHTMAP_BLOCKS];	// where the bake's light comes from, beside each lightmap block
 static float	baked_lamphue = -1, baked_walltint = -1;
 static int		baked_bouncemovers = -1;
+static float	baked_gain = 1;		// what brings a Quake II map's bake to its own light's brightness (MatchLight)
 static qboolean	enhanced_was_on;
 static qboolean	bake_pending;		// the map's bake, put off at sign-on (E_Signon)
 
@@ -220,6 +226,18 @@ static byte *TexturePixels (texture_t *tx)
 	return (byte *)tx + tx->offsets[0];
 }
 
+// a texture's colours as light, and which of them glow: Quake II has none
+// that do, its lamps are whole faces (TEX_GLOWS)
+static vec3_t *PaletteOf (texture_t *tx)
+{
+	return tx->foreign ? palette_quake2 : palette_linear;
+}
+
+static qboolean Glows (texture_t *tx, byte p)
+{
+	return !tx->foreign && p >= 224;
+}
+
 static byte TexelAt (texture_t *tx, int s, int t)
 {
 	s %= (int)tx->width;
@@ -238,7 +256,9 @@ TRACING
 
 A ray stops where it enters a solid leaf, which is exact.  The faces on the
 node plane it crossed there say what it hit.  Water, slime and lava let
-light through; sky is reported so the sun and skylight can look for it.
+light through, as does Quake II's glass, whose leafs are solid but not the
+first, as its walls all are; sky is reported so the sun and skylight can
+look for it.
 
 =============================================================================
 */
@@ -268,7 +288,7 @@ static int RecursiveTrace (mnode_t *node, vec3_t start, vec3_t end, etrace_t *tr
 	if (node->contents < 0)
 	{
 		if (node->contents == CONTENTS_SOLID)
-			return TR_SOLID;
+			return cl.worldmodel->brushes && (mleaf_t *)node != cl.worldmodel->leafs ? TR_EMPTY : TR_SOLID;
 		if (node->contents == CONTENTS_SKY)
 			return TR_SKY;
 		if (tr->stoppools && (node->contents == CONTENTS_LAVA || node->contents == CONTENTS_SLIME))
@@ -752,15 +772,15 @@ static void AnalyzeDiffuse (texture_t *tx, etexture_t *et)
 {
 	int x, y, i, n, count = 0, across = tx->width / 16;
 	byte *pix = TexturePixels (tx);
-	vec3_t sum;
+	vec3_t sum, *palette = PaletteOf (tx);
 	float *patch;
 
 	n = tx->width * tx->height;
 	VectorClear (sum);
 	for (i=0 ; i<n ; i++)
-		if (pix[i] < 224)
+		if (!Glows (tx, pix[i]))
 		{
-			VectorAdd (sum, palette_linear[pix[i]], sum);
+			VectorAdd (sum, palette[pix[i]], sum);
 			count++;
 		}
 	if (!count)
@@ -772,7 +792,7 @@ static void AnalyzeDiffuse (texture_t *tx, etexture_t *et)
 		{
 			byte p = pix[y * tx->width + x];
 			patch = et->patches[(y / 16) * across + x / 16];
-			VectorMA (patch, 1.0f / 256, p < 224 ? palette_linear[p] : et->diffuse, patch);
+			VectorMA (patch, 1.0f / 256, Glows (tx, p) ? et->diffuse : palette[p], patch);
 		}
 }
 
@@ -784,8 +804,12 @@ static void AnalyzeTextures (void)
 	char		name[16];
 	byte		*pix, p;
 	int			i, j, n, nfb;
-	vec3_t		sum;
+	vec3_t		sum, *palette;
+	const byte	*foreign = MapSource_Palette ();
 
+	for (i=0 ; i<256 && m->brushes && foreign ; i++)
+		for (j=0 ; j<3 ; j++)
+			palette_quake2[i][j] = SRGBToLinear (foreign[i*3+j] / 255.0f);
 	etextures = Hunk_AllocName (m->numtextures * sizeof(*etextures), "enhtex");
 
 	for (i=0 ; i<m->numtextures ; i++)
@@ -813,14 +837,15 @@ static void AnalyzeTextures (void)
 
 		n = tx->width * tx->height;
 		pix = TexturePixels (tx);
+		palette = PaletteOf (tx);
 		VectorClear (sum);
 		et->emission = 0;
 		nfb = 0;
 		for (j=0 ; j<n ; j++)
 		{
 			p = pix[j];
-			VectorAdd (sum, palette_linear[p], sum);
-			if (p >= 224 && !(tx->fence && p == 255))
+			VectorAdd (sum, palette[p], sum);
+			if (Glows (tx, p) && !(tx->fence && p == 255))
 			{
 				nfb++;
 				et->emission += 0.30f * palette_linear[p][0] + 0.59f * palette_linear[p][1] + 0.11f * palette_linear[p][2];
@@ -847,6 +872,11 @@ static void AnalyzeTextures (void)
 				break;
 		surf_etex[i] = j < m->numtextures ? j : 0;
 	}
+}
+
+static qboolean SelfLit (msurface_t *surf)
+{
+	return cl.worldmodel->brushes && surf->texinfo->flags & TEX_GLOWS;
 }
 
 static etexture_t *SurfTexture (msurface_t *surf)
@@ -1480,7 +1510,7 @@ static void AddGlowLights (void)
 					continue;
 				ninside++;
 				p = TexelAt (tx, (int)floorf (s), (int)floorf (t));
-				if (p >= 224 && !(tx->fence && p == 255))
+				if (Glows (tx, p) && !(tx->fence && p == 255))
 				{
 					nfb++;
 					fbs += s;
@@ -1553,6 +1583,139 @@ static void AddGlowLights (void)
 		l->exponent = 3;
 		l->style = g->key[4];
 		l->source = "glowing wall";
+		num_glowlights++;
+	}
+	free (groups);
+}
+
+/*
+=============================================================================
+
+QUAKE II'S LAMPS
+
+Its maps come with a list of what lit them (maplight.h), so nothing has to
+be guessed from their pictures: a lamp, whose light goes down by 1 each unit
+as Quake's do, and glowing faces in pieces, whose goes down by the square of
+the distance.  Those in one place and facing one way are put together, in
+reach as far as they show and as bright as the map has them a third of the way.
+Its sky, lava and slime light it as Quake's do.
+
+=============================================================================
+*/
+
+#define	PANEL_FAINT		10		// what light, of 255, a panel's reach ends at
+#define	PANEL_NEAREST	72
+#define	PANEL_FARTHEST	560
+#define	PANEL_LIGHT		0.9f
+#define	LAMP_LIGHT		2.5f	// and a lamp, next to one of Quake's
+// these three bring the bake nearest id's own light, over twelve maps (r_lightinfo)
+#define	PANEL_HUE		1.6f	// how much deeper a face's color is as light than as it's shown
+#define	PANEL_SHOWN		0.5f	// the light on a glowing face itself
+
+typedef struct
+{
+	int		key[7];
+	double	power, center[3], color[3];
+	vec3_t	dir;
+} panelgroup_t;
+
+static int PanelCompare (const void *a, const void *b)
+{
+	const panelgroup_t	*pa = a, *pb = b;
+
+	return pa->power < pb->power ? 1 : pa->power > pb->power ? -1 : memcmp (pa->key, pb->key, sizeof(pa->key));
+}
+
+static void AddQuakeIILamps (void)
+{
+	const maplight_t	*light = &cl.worldmodel->light;
+	const maplamp_t		*lamp;
+	panelgroup_t	*groups, *g;
+	elight_t	*l;
+	float		most, power;
+	int			i, j, k, key[7], num = 0;
+
+	groups = malloc ((light->numlamps + 1) * sizeof(*groups));
+	if (!groups)
+		return;
+	for (i=0, lamp=light->lamps ; i<light->numlamps ; i++, lamp++)
+	{
+		most = max (lamp->color[0], max (lamp->color[1], lamp->color[2]));
+		if (most <= 0 || lamp->kind != LAMP_PLAIN)
+			continue;
+		if (lamp->area > 0)
+		{
+			for (k=0 ; k<3 ; k++)
+			{
+				key[k] = (int)floorf (lamp->origin[k] / 160);
+				key[3+k] = (int)floorf (lamp->dir[k] * 8 + 0.5f);
+			}
+			key[6] = lamp->texture;
+			for (j=0, g=groups ; j<num ; j++, g++)
+				if (!memcmp (g->key, key, sizeof(key)))
+					break;
+			if (j == num)
+			{
+				memset (g, 0, sizeof(*g));
+				memcpy (g->key, key, sizeof(key));
+				VectorCopy (lamp->dir, g->dir);
+				num++;
+			}
+			power = most * lamp->area;
+			g->power += power;
+			for (k=0 ; k<3 ; k++)
+			{
+				g->center[k] += lamp->origin[k] * power;
+				g->color[k] += lamp->color[k] * lamp->area;
+			}
+			continue;
+		}
+		l = NewLight ();
+		if (!l)
+			break;
+		VectorCopy (lamp->origin, l->origin);
+		for (k=0 ; k<3 ; k++)
+			l->color[k] = powf (lamp->color[k] / most, 2.2f);
+		l->intensity = LAMP_LIGHT * powf (min (most, 600) / 128, 2.2f);
+		l->radius = most;
+		l->exponent = 4;
+		l->style = min (lamp->style, 63);
+		l->source = "lamp";
+		if (lamp->cone > -1)
+		{
+			l->spot = true;
+			VectorCopy (lamp->dir, l->spotdir);
+			l->cosouter = lamp->cone;
+			l->cosinner = lamp->cone + (1 - lamp->cone) * 0.3f;
+		}
+		num_maplights++;
+	}
+
+	qsort (groups, num, sizeof(*groups), PanelCompare);
+	for (i=0, g=groups ; i<num ; i++, g++)
+	{
+		power = sqrt (g->power / PANEL_FAINT);
+		if (power < PANEL_NEAREST)
+			break;			// the rest give less
+		l = NewLight ();
+		if (!l)
+			break;
+		for (k=0, most=0 ; k<3 ; k++)
+		{
+			l->origin[k] = g->center[k] / g->power + g->dir[k] * 6;		// and 2 already
+			most = max (most, g->color[k]);
+		}
+		for (k=0 ; k<3 ; k++)
+			l->color[k] = powf (g->color[k] / most, PANEL_HUE);
+		l->radius = min (power, PANEL_FARTHEST);
+		l->intensity = PANEL_LIGHT * min (powf (power / l->radius, 4.4f), 4);
+		l->exponent = 3;
+		l->style = STYLE_GLOW;
+		l->spot = true;			// by how much of it's seen from the side
+		VectorCopy (g->dir, l->spotdir);
+		l->cosouter = 0;
+		l->cosinner = 1;
+		l->source = "glowing face";
 		num_glowlights++;
 	}
 	free (groups);
@@ -1943,13 +2106,57 @@ static float SkyExposure (void)
 	double cycle, phase;
 	int i;
 
-	if (!map_has_sky || sky_uses_box)
+	if (!map_has_sky || sky_uses_box || cl.worldmodel->brushes)
 		return 1;
 	// Follow the sky clock, with lightmap updates limited to eight a second.
 	cycle = floor (animtime * 8) / 128;
 	phase = (cycle - floor (cycle)) * SKY_LIGHT_STEPS;
 	i = (int)phase;
 	return sky_exposure[i] + (phase - i) * (sky_exposure[(i + 1) % SKY_LIGHT_STEPS] - sky_exposure[i]);
+}
+
+/*
+================
+QuakeIISky
+
+A Quake II map says what light its sky gives, by its faces' own, as its
+light tool added it up: a whole sky's is pi times that.  One that gives
+none has no sun either
+================
+*/
+static void QuakeIISky (void)
+{
+	const maplight_t	*light = &cl.worldmodel->light;
+	const maplamp_t		*lamp;
+	double	area = 0, sum[3] = {0, 0, 0};
+	float	most, much;
+	int		i, k;
+
+	for (i=0, lamp=light->lamps ; i<light->numlamps ; i++, lamp++)
+		if (lamp->kind == LAMP_SKY)
+		{
+			area += lamp->area;
+			for (k=0 ; k<3 ; k++)
+				sum[k] += lamp->color[k] * lamp->area;
+		}
+	if (area <= 0)
+		return;
+	for (k=0 ; k<3 ; k++)
+		sky_color[k] = sum[k] / area;
+	most = max (sky_color[0], max (sky_color[1], sky_color[2]));
+	if (most <= 0)
+		return;
+	much = min (powf (most * M_PI / 128, 2.2f), SKY_MOST);
+	VectorScale (sky_color, 1 / most, sky_color);
+	for (k=0 ; k<3 ; k++)
+		sky_color[k] = powf (sky_color[k], PANEL_HUE);
+	sky_uses_box = Sky_BoxLight (box_color);		// it changes nothing here, so it's only to be known
+	VectorScale (sky_color, much / SKY_GIVES, sky_color);
+	map_has_sky = true;
+	VectorSet (sun_dir, -0.504f, 0.353f, 0.788f);
+	VectorNormalize (sun_dir);
+	VectorHue (sky_color, sun_color);
+	sun_strength = (8 / M_PI) * min (much / SKY_GIVES / 0.27f, 1.0f);
 }
 
 static void SetupSky (void)
@@ -1962,6 +2169,11 @@ static void SetupSky (void)
 
 	map_has_sky = false;
 	sky_uses_box = false;
+	if (m->brushes)
+	{
+		QuakeIISky ();
+		return;
+	}
 	for (i=0 ; i<m->numtextures ; i++)
 		if (m->textures[i] && etextures[i].kind == TEX_SKY)
 		{
@@ -1971,9 +2183,12 @@ static void SetupSky (void)
 	if (!tx || tx->width < 2)
 		return;
 	map_has_sky = true;
-	sky_uses_box = Sky_BoxLight (sky_color);
+	sky_uses_box = Sky_BoxLight (box_color);
 	if (sky_uses_box)
+	{
+		VectorCopy (box_color, sky_color);
 		goto sunlight;
+	}
 
 	// left half: front layer (0 is see-through); right half: back layer
 	src = TexturePixels (tx);
@@ -2689,6 +2904,15 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 		memset (bs->share, 0, numnear * size * sizeof(float));
 	}
 
+	// a lamp's own face, as Quake II has them: light on it that isn't thrown
+	// from it, or taken up by the bounce (DirectLightAt)
+	if (SelfLit (surf))
+	{
+		dst = SlotFor (bs, STYLE_GLOW);
+		for (i=0 ; i<size*3 ; i++)
+			dst[i] = PANEL_SHOWN;
+	}
+
 	for (ti=0 ; ti<tmax ; ti++)
 		for (si=0 ; si<smax ; si++)
 		{
@@ -2783,12 +3007,12 @@ static void BakeSurface (msurface_t *surf, bakesurf_t *bs, int *outstyles, qbool
 			if (hits)
 			{
 				dst = SlotFor (bs, STYLE_SKY) + (ti * smax + si) * 3;
-				VectorMA (dst, 6.0f * hits / SKY_RAYS, sky_color, dst);
+				VectorMA (dst, SKY_GIVES * hits / SKY_RAYS, sky_color, dst);
 				if (dsum)
 				{
 					// from the sky it sees, as much as it sees
 					VectorNormalize (skydir);
-					x = 6.0f * hits / SKY_RAYS * Luminance (sky_color);
+					x = SKY_GIVES * hits / SKY_RAYS * Luminance (sky_color);
 					VectorMA (dsum, x, skydir, dsum);
 					dsum[3] += x;
 				}
@@ -2851,7 +3075,7 @@ static void DirectLightAt (msurface_t *surf, float s, float t, vec3_t out)
 	float	*src, scale;
 
 	VectorClear (out);
-	if (!surf->enh_samples)
+	if (!surf->enh_samples || SelfLit (surf))
 		return;
 	smax = (surf->extents[0] >> 4) + 1;
 	tmax = (surf->extents[1] >> 4) + 1;
@@ -3804,6 +4028,60 @@ done:
 
 /*
 ================
+MatchLight
+
+A Quake II map's lamps, worked out from what its makers wrote, can come to
+more light than they saw, or less.  The light its own tool saved says how
+much there should be, over all its walls: the bake's is brought to that,
+with the settings as they first are, so they still do what they say
+================
+*/
+#define	GAIN_LEAST	0.6f
+#define	GAIN_MOST	1.8f
+
+static float FirstScale (int style)
+{
+	if (style < 64 || style == STYLE_BOUNCE)
+		return 0.5f;
+	return style == STYLE_SUN ? 0.8f : IS_LAVA (style) ? 0.75f : 1;
+}
+
+static void MatchLight (void)
+{
+	model_t		*m = cl.worldmodel;
+	msurface_t	*surf;
+	vec3_t		own;
+	double		saved = 0, ours = 0;
+	float		*src, scale;
+	int			i, j, k, size, scales[MAXLIGHTMAPS], color[3];
+
+	baked_gain = 1;
+	if (!m->brushes || !sample_pool || !m->light.grey)
+		return;
+	for (i=0 ; i<MAXLIGHTMAPS ; i++)
+		scales[i] = MAPLIGHT_NORMAL;
+	for (i=0, surf=m->surfaces ; i<m->nummodelsurfaces ; i++, surf++)
+	{
+		if (!surf->enh_samples || !surf->light.grey || SelfLit (surf))
+			continue;
+		size = surf->light.width * surf->light.height;
+		for (j=0 ; j<size ; j++)
+		{
+			MapLight_At (&surf->light, scales, j % surf->light.width * 16, j / surf->light.width * 16, color);
+			for (k=0 ; k<3 ; k++)
+				own[k] = powf (min (color[k] / 32768.0f, 2), 2.2f);
+			saved += Luminance (own);
+		}
+		for (k=0, src=surf->enh_samples ; k<ENH_MAXSTYLES && surf->enh_styles[k] != 255 ; k++)
+			for (j=0, scale=FirstScale (surf->enh_styles[k]) ; j<size ; j++, src+=3)
+				ours += scale * Luminance (src);
+	}
+	if (ours > 0)
+		baked_gain = bound (GAIN_LEAST, saved / ours, GAIN_MOST);
+}
+
+/*
+================
 SendDirections
 
 Where each sample's baked light comes from, beside the lightmaps (RGBA,
@@ -4055,7 +4333,7 @@ void E_AnimateLight (void)
 	// Apply slider changes together when the player leaves the menu.
 	if ((key_dest != key_menu && r_lamphue.value != baked_lamphue) || r_walltint.value != baked_walltint
 		|| (ENHANCED (r_bouncemovers) != 0) != baked_bouncemovers
-		|| box != sky_uses_box || (box && !VectorCompare (sky, sky_color)))
+		|| box != sky_uses_box || (box && !VectorCompare (sky, box_color)))
 		E_Rebake ();
 	// Share the brush positions with the flash bounce pass.
 	if (baked_bouncemovers || ENHANCED (r_flashbounce) > 0)
@@ -4080,6 +4358,23 @@ void E_AnimateLight (void)
 		w = 0.5f * (cosf (2 * M_PI * (lava_t[i] + 20 * t) / 128) + cosf (2 * M_PI * (lava_s[i] + 20 * t) / 128));
 		enh_stylescale[STYLE_LAVA + i] = r_lavalight.value * (0.75f + 0.35f * w + 0.06f * sinf (7.3f * t + 2.399f * i));
 	}
+	if (baked_gain != 1)
+		for (i=0 ; i<255 ; i++)
+			enh_stylescale[i] *= baked_gain;
+}
+
+// whether this map's lit by a bake, or will be once it's done (E_Signon)
+qboolean E_Bakes (void)
+{
+	return etextures != NULL;
+}
+
+// how much of the map's own light stays
+float E_Baked (void)
+{
+	float	much = cl.worldmodel && cl.worldmodel->brushes ? r_bakedquake2.value : r_baked.value;
+
+	return bound (0, much, 1);
 }
 
 qboolean E_Active (void)
@@ -4856,8 +5151,16 @@ static void E_Prepare (void)
 
 	MapWallHue ();
 	SetupSky ();
-	AddLightEntities ();
-	AddGlowLights ();
+	if (cl.worldmodel->brushes)
+	{
+		numpanels = 0;
+		AddQuakeIILamps ();
+	}
+	else
+	{
+		AddLightEntities ();
+		AddGlowLights ();
+	}
 	AddPoolLights ();
 	AddLavaFaces ();
 }
@@ -4884,6 +5187,7 @@ void E_Rebake (void)
 	E_Prepare ();
 	t1 = CPU_Now ();
 	Bake ();
+	MatchLight ();
 	t2 = CPU_Now ();
 	SendDirections ();
 	Con_Printf ("Enhanced lighting: %i map lights, %i glowing walls, %i pools, %s; %i ms\n",
@@ -4902,6 +5206,74 @@ void E_Rebake (void)
 static void E_Rebake_f (void)
 {
 	E_Rebake ();
+}
+
+/*
+================
+CompareLight
+
+The bake against the map's own light, over its walls: the mean of each,
+and how far apart they are in half of its places and in all but a tenth,
+in doublings
+================
+*/
+static int CompareFloats (const void *a, const void *b)
+{
+	return *(const float *)a < *(const float *)b ? -1 : *(const float *)a > *(const float *)b;
+}
+
+static void CompareLight (void)
+{
+	model_t		*m = cl.worldmodel;
+	msurface_t	*surf;
+	vec3_t		own, ours;
+	double		sums[2][3] = {{0}};
+	float		*apart, *src, a, b;
+	int			i, j, k, c, size, scales[MAXLIGHTMAPS], color[3];
+	size_t		num = 0, most = 0;
+
+	if (!E_Active () || !m->light.grey)
+		return;
+	// Sky and water can have large extents but have no baked samples.
+	for (i=0, surf=m->surfaces ; i<m->nummodelsurfaces ; i++, surf++)
+		if (surf->enh_samples && surf->light.grey && !SelfLit (surf))
+			most += surf->light.width * surf->light.height;
+	if (!most)
+		return;
+	apart = malloc (most * sizeof(*apart));
+	if (!apart)
+		return;
+	for (i=0, surf=m->surfaces ; i<m->nummodelsurfaces ; i++, surf++)
+	{
+		if (!surf->enh_samples || !surf->light.grey || SelfLit (surf))
+			continue;
+		size = surf->light.width * surf->light.height;
+		MapLight_Scales (&surf->light, d_lightstylevalue, scales);
+		for (j=0 ; j<size ; j++)
+		{
+			MapLight_At (&surf->light, scales, j % surf->light.width * 16, j / surf->light.width * 16, color);
+			VectorClear (ours);
+			for (k=0, src=surf->enh_samples + j*3 ; k<ENH_MAXSTYLES && surf->enh_styles[k] != 255 ; k++, src += size*3)
+				VectorMA (ours, enh_stylescale[surf->enh_styles[k]], src, ours);
+			for (c=0 ; c<3 ; c++)
+			{
+				own[c] = powf (min (color[c] / 32768.0f, 2), 2.2f);
+				sums[0][c] += own[c];
+				sums[1][c] += ours[c];
+			}
+			a = Luminance (own) + 0.02f;
+			b = Luminance (ours) + 0.02f;
+			apart[num++] = fabsf (log2f (b / a));
+		}
+	}
+	if (num)
+	{
+		qsort (apart, num, sizeof(float), CompareFloats);
+		Con_Printf ("the map's own light: mean %.3f %.3f %.3f; the bake's: %.3f %.3f %.3f; %.1f doublings apart, at most %.1f in all but a tenth\n",
+			sums[0][0] / num, sums[0][1] / num, sums[0][2] / num, sums[1][0] / num, sums[1][1] / num, sums[1][2] / num,
+			apart[num / 2], apart[num * 9 / 10]);
+	}
+	free (apart);
 }
 
 /*
@@ -4943,6 +5315,7 @@ static void E_LightInfo_f (void)
 	R_LightPoint (r_refdef.vieworg);
 	E_LightPoint (lightsurf, lightds, lightdt, light);
 	Con_Printf ("enhanced light below the view: %.3f %.3f %.3f\n", light[0], light[1], light[2]);
+	CompareLight ();
 	if (map_has_sky && !sky_uses_box)
 		Con_Printf ("cloud skylight exposure: %.4f\n", SkyExposure ());
 }
@@ -4987,8 +5360,8 @@ void E_NewMap (void)
 
 	etextures = NULL;
 	surf_etex = NULL;
-	if (cl.worldmodel->brushes)
-		return;		// another game's map keeps the light its makers gave it: nothing of it is baked yet
+	if (cl.worldmodel->quake3 || (cl.worldmodel->brushes && !cl.worldmodel->light.numlamps))
+		return;		// Quake III's keep the light their makers gave them, as does one that doesn't say what lit it
 	AnalyzeTextures ();
 }
 
@@ -5037,6 +5410,7 @@ void E_Init (void)
 	Cvar_RegisterVariable (&r_enhancedlighting);
 	Cvar_RegisterVariable (&r_maplights);
 	Cvar_RegisterVariable (&r_baked);
+	Cvar_RegisterVariable (&r_bakedquake2);
 	Cvar_RegisterVariable (&r_contrast);
 	Cvar_RegisterVariable (&r_fireflicker);
 	Cvar_RegisterVariable (&r_lamphue);

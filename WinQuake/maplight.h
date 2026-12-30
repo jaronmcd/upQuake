@@ -33,7 +33,12 @@ typedef struct
 	float			cone;		// the cosine of a spotlight's edge, or -1
 	int				texture;	// a glowing face's, whose color it takes: -1 for none
 	unsigned char	style;
+	unsigned char	kind;	// LAMP_: what a glowing face is of
 } maplamp_t;
+
+#define	LAMP_PLAIN	0
+#define	LAMP_SKY	1
+#define	LAMP_LIQUID	2
 
 typedef struct
 {

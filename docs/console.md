@@ -96,8 +96,8 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   `r_waterwaves` controls surface swell from `0` to `2`.
 - With `r_waterlight` enabled, nearby lamps and flashes light the inside of
   water in all three games' maps, and affect the strength
-  of caustics and the brightness of drifting sediment. On Quake II and III
-  maps, `r_waterlightinfo` reports whether lamp tracing is still in progress.
+  of caustics and the brightness of drifting sediment. On Quake III maps,
+  `r_waterlightinfo` reports whether lamp tracing is still in progress.
   Use `r_waterlightinfo wait` to finish tracing before inspecting the results
   or taking a screenshot on the next frame. Use `r_caustics` to
   adjust the patterns on submerged walls and floors and the moving light
@@ -178,7 +178,7 @@ live**, **Light once a texel**, and **Glints**.
 | Shadows of flashes | `r_flashshadows` | Toggle |
 | Bounce of flashes | `r_flashbounce` | `0` to `2` |
 | Bounce off doors | `r_bouncemovers` | Toggle |
-| Sun shafts | `r_sunshafts` | `0` to `2`. On Quake's maps and Quake III's. |
+| Sun shafts | `r_sunshafts` | `0` to `2` on maps with sunlight. |
 | Quake III's fog | `r_fogvolumes` | Toggle |
 | Relief | `r_relief` | `0` to `2` |
 | Joint relief | `r_reliefjoints` | `0` to `2` |
@@ -214,7 +214,14 @@ and indirect lighting uses the cycle average. Set `r_glowlights 0` to turn
 off light cast by glowing walls while keeping the bright pixels visible.
 
 Use `r_lightinfo 8` to inspect the eight nearest lights and their color
-sources. Set `r_walltint 0` to ignore wall tint when choosing lamp colors.
+sources, and how the enhanced light compares with the map's own. Set
+`r_walltint 0` to ignore wall tint when choosing lamp colors.
+
+Quake II's maps get enhanced lighting too, from the lamps, glowing panels
+and sky their makers placed. `r_bakedquake2` sets how much of the map's own
+light stays in the mix, from `0` to `1` (default `0.6`). `r_baked` does the
+same for Quake's maps (default `0.4`). Set `r_enhancedlighting 0` to see a
+map's own light alone.
 
 Torch and flame lights spread their light more evenly within their original
 radius. Fire flicker varies each flame independently and smooths the two
@@ -239,24 +246,24 @@ moving surface clears the lamp, the light returns over up to 0.2 seconds.
 Set the radius to `0` for sharper shadows and fewer shadow samples.
 
 `r_flashbounce` sets how much of the light of muzzle flashes, rockets and
-explosions comes back off the walls, on all three games' maps. On Quake II's
-and III's it starts up to a second or so after the map loads, once what each
-wall can see has been worked out in the background. `r_bounceinfo` waits for
-that, and shows what bounced in the last frame.
+explosions comes back off the walls on all three games' maps. Quake and
+Quake II calculate visibility during the lighting bake. On Quake III maps,
+the engine calculates visibility in the background. `r_bounceinfo` waits
+for that work to finish and shows what bounced in the last frame.
 
 On Quake II's and III's maps, players, monsters, items, doors, rockets
-and grenades also cast shadows from the map's lamps, and from the sun in
-Quake III's. They need enhanced lighting and `r_dynshadows`.
-`r_shadowlights` sets how many lamps cast at once, and `0` turns off the
-sun's shadows there too. The shadows fall on the map and on players,
-monsters and items, but not on the gun in your hand.
+and grenades cast shadows from lamps and sunlight. They need enhanced
+lighting and `r_dynshadows`. `r_shadowlights` sets how many lamps cast
+at once. The shadows fall on the map and on players, monsters and items,
+but not on the gun in your hand. On Quake III maps the light grid limits
+how much ambient light a shadow can remove.
 
 With `r_flashshadows` enabled, rockets, muzzle flashes and explosions
 share up to four shadow maps (one on macOS). Close calls favor lights
 already selected. When a stronger light takes over, the outgoing shadow
 fades out and the incoming shadow fades in. The light itself stays on
 for the duration of the effect. This works on Quake II and Quake III maps
-too, where `r_maplights` sets how bright the flashes are.
+too. On Quake III's, `r_maplights` sets how bright the flashes are.
 
 On every game's maps, contact shadows gently darken visible corners and
 places where objects meet the floor or a wall. They use the current view's depth buffer, so

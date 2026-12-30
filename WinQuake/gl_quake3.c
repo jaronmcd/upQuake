@@ -232,6 +232,9 @@ A NEW MAP
 ==============================================================================
 */
 
+// The map's light from all round by place, for how much of a wall's its lamps' shadows leave: none, and no alpha, in walls
+static GLuint	gridtexture;
+
 static void FreeAll (void)
 {
 	int		i;
@@ -242,6 +245,9 @@ static void FreeAll (void)
 	mapspics.num = 0;
 	if (scene && lightpages)
 		glDeleteTextures (scene->numlightmaps, lightpages);
+	if (gridtexture)
+		glDeleteTextures (1, &gridtexture);
+	gridtexture = 0;
 	if (buffers[0])
 		qglDeleteBuffers (2, buffers);
 	currenttexture = -1;
@@ -465,6 +471,41 @@ static void PrepareShader (const q3shader_t *s, drawshader_t *d, pictures_t *fro
 			d->farbox[i] = FindPicture (from, va ("%s%s", s->farbox, sides[i]), true, true);
 }
 
+static void SendGrid (void)
+{
+	static PFNGLTEXIMAGE3DPROC	texImage3D;
+	const int	*size = scene->gridsize;
+	const byte	*g = scene->grid;
+	byte	*data;
+	GLint	most = 0;
+	size_t	i, count = (size_t)size[0] * size[1] * size[2];
+
+	if (!texImage3D)
+		texImage3D = SDL_GL_GetProcAddress ("glTexImage3D");
+	glGetIntegerv (GL_MAX_3D_TEXTURE_SIZE, &most);
+	if (!count || !texImage3D || size[0] > most || size[1] > most || size[2] > most)
+		return;
+	data = calloc (count, 4);
+	if (!data)
+		return;
+	for (i=0 ; i<count ; i++, g+=8)
+		if (g[0] + g[1] + g[2])
+		{
+			memcpy (data + i*4, g, 3);
+			data[i*4+3] = 255;
+		}
+	gridtexture = texture_extension_number++;		// as GLQuake names all its textures: a name from glGenTextures would be another's
+	glBindTexture (GL_TEXTURE_3D, gridtexture);
+	texImage3D (GL_TEXTURE_3D, 0, GL_RGBA8, size[0], size[1], size[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+	glBindTexture (GL_TEXTURE_3D, 0);
+	free (data);
+}
+
 void R_Quake3NewMap (void)
 {
 	const q3surface_t	*s;
@@ -510,6 +551,7 @@ void R_Quake3NewMap (void)
 		lightpages[i] = Upload (page, Q3_LIGHTMAP, Q3_LIGHTMAP, true, true);
 	}
 	free (page);
+	SendGrid ();
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
 		if (s->numindexes && !shaders[s->shader].ready)
 			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
@@ -1000,6 +1042,8 @@ static void ShadeSurfaces (const entity_t *e)
 
 	if (!GLSL_BeginLamps (255))
 		return;
+	if (gridtexture)
+		GLSL_LampGrid (gridtexture, scene->gridorigin, scene->gridstep, scene->gridsize);
 	if (e)
 		AngleVectors ((float *)e->angles, forward, right, up);
 	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);

@@ -4,7 +4,7 @@ Copyright (C) 2026 the upQuake developers
 Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
 Modified 2026-12-18 for enhanced lighting.
 Modified 2026-12-20 for underwater visibility and water quality.
-Modified 2026-12-29 for Quake III fog and sun shafts.
+Modified 2026-12-29 for Quake III fog, sun shafts and lamp shadows.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -2341,7 +2341,7 @@ static void GLSL_Use (glprogram_t *prog)
 	qglUniform1f (prog->u_maxlight, gl_overbright.value ? 2.0 : 1.0);
 	qglUniform1f (prog->u_fullbrights, gl_fullbrights.value ? 1.0 : 0.0);
 	qglUniform1f (prog->u_enhanced, E_Active () ? 1.0 : 0.0);
-	qglUniform1f (prog->u_baked, r_baked.value < 0 ? 0 : r_baked.value > 1 ? 1 : r_baked.value);
+	qglUniform1f (prog->u_baked, E_Baked ());
 	qglUniform1f (prog->u_contrast, r_contrast.value < 0.1 ? 0.1 : r_contrast.value);
 	qglUniform1f (prog->u_pixellight, r_pixellight.value < 0 ? 0 : r_pixellight.value > 1 ? 1 : r_pixellight.value);
 	if (prog->u_waterline >= 0)
@@ -5531,8 +5531,10 @@ lamps' can be taken out and drawn afresh.  What each lamp gives a point is
 worked out as the map's compiler did it (MapLight_Lamp), if its cube of the
 static world has it in sight; where something moving is in the way, that
 much is taken off what's drawn there, as a part of all the light the lightmap
-has there.  So nothing's ever brighter than the map has it, or changed where
-nothing's in the way.
+has there.  Up close that can come to more than the lightmap has, so on Quake
+III's maps the light from all round there, by its light grid, is left.  So
+nothing's ever brighter than the map has it, or changed where nothing's in
+the way.
 
 ================================================================================
 */
@@ -5561,6 +5563,9 @@ static const char *lamp_fragment_source =
 	"uniform vec2 shown;\n"			// of the light drawn, what 1 is; 1: it's in the picture's alpha
 	"uniform float sunhere;\n"
 	"uniform vec4 least;\n"		// on a model (w is 1): the light from all round, that's left
+	"uniform sampler3D around;\n"		// on Quake III's surfaces, the same by place, if aroundper.w is 1
+	"uniform vec3 aroundfrom;\n"
+	"uniform vec4 aroundper;\n"
 	"varying vec3 worldpos, worldnormal;\n"
 	"#define TAPS 16\n"
 	// how much of what comes from there something moving stops.  spread: half as wide as the lamp is
@@ -5630,11 +5635,19 @@ static const char *lamp_fragment_source =
 	"	vec3 light = (shown.y > 0.5 ? vec3 (t.a) : t.rgb * gl_Color.rgb) * shown.x;\n"
 	"	if (least.w > 0.5)\n"
 	"		taken = min (taken, max (light - least.rgb, vec3 (0.0)));\n"
+	"	else if (aroundper.w > 0.5)\n"
+	"	{\n"
+	"		vec4 all = texture3D (around, (p + n * 8.0 - aroundfrom) * aroundper.xyz);\n"		// off the wall, for what's in front of it
+	"		if (all.a > 0.01)\n"
+	"			taken = min (taken, light - min (all.rgb * 255.0 / all.a, light * 0.45));\n"		// the grid's coarse: some is always taken
+	"	}\n"
 	"	gl_FragColor = vec4 (1.0 - SHADOW_DEPTH * min (taken / max (light, vec3 (1.0)), vec3 (1.0)), 1.0);\n"
 	"}\n";
 
 static glprogram_t	lamp_program;
-static GLint		lamp_shown, lamp_sunhere, lamp_least;
+static GLint		lamp_shown, lamp_sunhere, lamp_least, lamp_aroundfrom, lamp_aroundper;
+
+#define	LAMP_GRID_UNIT	1		// the lightmap's, which this has no use for
 
 static void GLSL_InitLamps (void)
 {
@@ -5657,9 +5670,13 @@ static void GLSL_InitLamps (void)
 		Con_Printf ("No shadows from Quake II's and III's lamps: their shader won't compile\n");
 		return;
 	}
+	qglUseProgram (lamp_program.program);
 	lamp_shown = qglGetUniformLocation (lamp_program.program, "shown");
 	lamp_sunhere = qglGetUniformLocation (lamp_program.program, "sunhere");
 	lamp_least = qglGetUniformLocation (lamp_program.program, "least");
+	lamp_aroundfrom = qglGetUniformLocation (lamp_program.program, "aroundfrom");
+	lamp_aroundper = qglGetUniformLocation (lamp_program.program, "aroundper");
+	qglUniform1i (qglGetUniformLocation (lamp_program.program, "around"), LAMP_GRID_UNIT);
 	qglUseProgram (0);
 	current_program = 0;
 }
@@ -5715,7 +5732,7 @@ void GLSL_SetLamps (float *viewinverse, float facesize, glshadowslot_t *slots, g
 	}
 	lamp_sunmaps[0] = sun->statictex;
 	lamp_sunmaps[1] = sun->dynamictex;
-	for (k=0 ; k<2 ; k++)
+	for (k=0 ; k<(E_Active () ? 1 : 2) ; k++)		// on a baked map Quake's and II's models have the bake's own (GLSL_SetShadows)
 	{
 		p = progs[k];
 		qglUseProgram (p->program);
@@ -5757,11 +5774,27 @@ qboolean GLSL_BeginLamps (float scale)
 	glEnable (GL_POLYGON_OFFSET_FILL);
 	glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
 	glColor4f (1, 1, 1, 1);
-	BindLamps (true);
+	// Baked maps already have these cubes and sun maps bound by
+	// GLSL_SetShadows. Leave them bound for draws after this mesh.
+	if (!E_Active ())
+		BindLamps (true);
 	qglUseProgram (lamp_program.program);
 	current_program = lamp_program.program;
 	qglUniform4f (lamp_least, 0, 0, 0, 0);
+	qglUniform4f (lamp_aroundper, 0, 0, 0, 0);
 	return true;
+}
+
+void GLSL_LampGrid (GLuint tex, const float *from, const float *step, const int *size)
+{
+	GLint	active;
+
+	glGetIntegerv (GL_ACTIVE_TEXTURE, &active);
+	qglActiveTexture (GL_TEXTURE0 + LAMP_GRID_UNIT);
+	glBindTexture (GL_TEXTURE_3D, tex);
+	qglActiveTexture (active);
+	qglUniform3f (lamp_aroundfrom, from[0] - step[0] / 2, from[1] - step[1] / 2, from[2] - step[2] / 2);		// its first place is the middle of a cell
+	qglUniform4f (lamp_aroundper, 1 / (step[0] * size[0]), 1 / (step[1] * size[1]), 1 / (step[2] * size[2]), 1);
 }
 
 // what's drawn next is a model: how much of its light is from all round

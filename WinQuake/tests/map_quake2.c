@@ -183,7 +183,7 @@ static unsigned char *Build (size_t *size)
 	}
 	for (i=0 ; i<10 ; i++)		// 0 to 6 solid, air, water, the lift's
 	{
-		L (8, i == 7 ? 0 : i == 8 ? 32 : 1);
+		L (8, i == 7 ? 0 : i == 8 ? 32 : glass && i == 2 ? 2 : 1);
 		W (8, i == 7 ? 0 : i == 8 ? 1 : -1); W (8, 0);
 		for (j=0 ; j<6 ; j++)
 			W (8, j < 3 ? 0 : 256);
@@ -350,6 +350,7 @@ static void CheckRoom (void)
 	{
 		const maplamp_t	*l = &m.lamps[i];
 
+		assert (l->kind == LAMP_PLAIN);
 		assert (l->dir[2] == 1 && !l->dir[0] && !l->dir[1]);
 		if (l->texture < 0)
 		{
@@ -537,11 +538,11 @@ static void CheckEntities (void)
 static void CheckGlass (void)
 {
 	unsigned char		*data;
-	const unsigned char	*info;
+	const unsigned char	*info, *nodes, *leafs;
 	size_t				size;
 	q2map_t				m;
 	char				why[160];
-	int					n;
+	int					n, window;
 
 	glass = 1;
 	data = Build (&size);
@@ -549,6 +550,13 @@ static void CheckGlass (void)
 	info = Out (&m, 6, &n);
 	assert (m.report.glass == 1 && m.report.lit == 5 && n >= 8 * 40);
 	assert (Int (info + 7*40 + 36) == TEX_THIRD && !Int (info + 36));
+	assert (Int (info + 3*40 + 36) == TEX_GLOWS);
+	// A window stays solid but has its own leaf for lighting traces.
+	nodes = Out (&m, 5, &n);
+	window = -1 - Int (nodes + 44 + 4);
+	leafs = Out (&m, 10, &n);
+	assert (window > 0 && window < n / 44 && Int (leafs + window*44) == -2);
+	assert (Int (nodes + 8) == -1);
 	Quake2_Free (&m);
 	free (data);
 	glass = 0;

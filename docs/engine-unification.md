@@ -528,13 +528,14 @@ Ragdolls and living rigs can proceed in parallel.
    sun. Q1's are still read where they were.
 2. **Bring in Q2.** Read RGB lightmaps and surface emission. Check that
    adding bounce and dynamic lights doesn't count baked light twice.
-   **Done for models:** Q2's lightmaps are drawn as they were, and
-   [the loader](../WinQuake/map_quake2.c) lists the lamps, glowing faces and
-   sky that lit the map. With enhanced lighting on, every game's models take
-   their direction from those in sight. The lamps' share is taken out of the
-   floor's own light, not added to it, and what's left comes from all round.
-   Over ten of id's maps the lamps come to about 0.8 of a face's light at
-   the median, before bounce. Walls get no added bounce on Q2 maps yet.
+   [The loader](../WinQuake/map_quake2.c) lists the lamps, glowing faces
+   and sky that lit the map. The [enhanced bake](../WinQuake/gl_enhance.c)
+   uses them for Q2 walls and Q1 and Q2 models, including light from lava,
+   slime and reflections. Q3 models use the visible lamps to estimate how
+   much of the original light comes from each direction.
+   The bake scales toward the map's average brightness within a limited
+   range. `r_bakedquake2` sets how much original light stays in the mix.
+   Maps without lamp data keep their original lightmaps.
 3. **Bring in Q3.** Read light grids and shader stages, including animated,
    emissive and transparent materials. Combine directional sampling from
    nearby probes with `r_modelblend` over time. Reject samples across walls.
@@ -542,8 +543,9 @@ Ragdolls and living rigs can proceed in parallel.
    **Done for the light grid:** [every model on a Q3 map](../WinQuake/gl_lightgrid.c)
    takes its direction and color, Q3's own always and by id's formula, Q1's
    and Q2's with enhanced lighting on. That also leaves out samples behind
-   walls. Q3's player on Q1 maps, and on Q2 maps in the original look, is still
-   lit from a fixed direction, and shader stages aren't read for light yet.
+   walls. Q3 players receive lamp shadows on Q1 maps. Their base lighting
+   still comes from a fixed direction there and on Q2 maps in the original
+   look. Shader stages aren't read for light yet.
 4. **Share lights and shadows.** Route muzzle flashes, projectiles,
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting
@@ -553,10 +555,9 @@ Ragdolls and living rigs can proceed in parallel.
    lighting on, they [cast shadows](../WinQuake/gl_shadow.c) on Q2 and Q3 maps
    as on Q1's, keep their own color, and don't light models through walls. The
    shooter doesn't block their own light. Contact shadows run on every map.
-   Moving things also cast shadows from the Q2 or Q3 map's own lamps, and from
-   Q3's sun. The lightmaps stay as they are: a lamp's share of the light is
-   worked out as the map's compiler did it, and only what something moving
-   blocks is taken off, so nothing gets brighter
+   Moving objects cast shadows from lamps and sunlight. Q1 and Q2 use
+   the bake. On Q3 maps the renderer estimates the blocked lamp's share
+   of the compiled lightmap and uses the light grid to preserve ambient light
    ([lamp checks](../WinQuake/tests/lamp_smoke.py)).
    Those shadows fall on players, monsters and items too, whichever game they
    come from, and a model can shade itself. Only the light a model gets from
@@ -565,9 +566,8 @@ Ragdolls and living rigs can proceed in parallel.
    Flashes, rockets and explosions
    [bounce off the walls](../WinQuake/gl_bounce.c) on Q2 and Q3 maps as on
    Q1's, in the walls' own colors, onto the map and the models in it. What
-   each place there can see is
-   [worked out in the background](../WinQuake/gl_bouncemap.c) after the map
-   loads.
+   each place can see is computed during the bake on Q1 and Q2 maps and
+   [in the background](../WinQuake/gl_bouncemap.c) on Q3 maps.
    Q3's items, and its players that aren't on rigs, cast too, on every game's
    maps, and so do its rockets and grenades. Plasma and the BFG's ball are only
    light, and cast none. Four flashes and up to eight lamps at a time have
@@ -580,13 +580,14 @@ Ragdolls and living rigs can proceed in parallel.
    [fog volumes](../WinQuake/gl_fogvol.c) are drawn, in Classic too, since
    they're part of the map (`r_fogvolumes`). They fade what's in them whichever
    game it's from. Q3's sun has shafts where the sky lets it in, but not inside
-   that fog. Q2's maps don't say where a sun is, so they have none. Pool mist
+   that fog. Q2 maps with emissive sky faces use a fixed sun direction
+   and derive the light's color and intensity from those faces. Pool mist
    lies over Q2's and Q3's water and slime, and never in authored fog. Q2's
    liquids already had the enhanced surfaces, caustics and view from inside. On Q3 maps,
    caustics fall on what's inside a brush of water, and the view from inside
    takes that water's own color. Lamps, flashes and the lightning gun's pulse
    [light the inside of water](../WinQuake/gl_waterlight.c) on Q2 and Q3 maps
-   too. The engine traces those maps' lamps in the background
+   too. Q2 uses the bake and Q3 traces lamps in the background
    ([environment checks](../WinQuake/tests/environment_smoke.py)).
    **Left:** Q3 maps' liquid surfaces are still drawn by their own shaders,
    without refraction, waves, foam or wet edges, and hide the light inside

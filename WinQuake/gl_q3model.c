@@ -390,6 +390,7 @@ void R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint)
 		paint->directed[j] = light * tint[j] * 0.65;
 	}
 	VectorCopy (above, paint->towards);
+	paint->lamp = E_Active () && key != (uintptr_t)&cl.viewent ? 1 / 200.0f : 0;
 	for (i=0, dl=cl_dlights ; i<MAX_DLIGHTS ; i++, dl++)
 	{
 		if (dl->die < cl.time || !dl->radius)

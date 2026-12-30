@@ -1369,7 +1369,7 @@ static void R_WaterLightInfo_f (void)
 void R_WaterLightNewMap (void)
 {
 	BuildField ();
-	if (!E_Active ())
+	if (!E_Bakes ())
 		R_WaterLightBake ();		// with no bake to wait for
 }
 

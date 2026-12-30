@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27, 2026-12-28.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27, 2026-12-28, 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -277,7 +277,7 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, unsigne
 	// in the lights' own colors and as bright as r_maplights has them, as
 	// those with shadows are there
 	qboolean	foreign = R_ForeignLit ();
-	float		level = 256 * R_ForeignScale ();
+	float		level = foreign ? 256 * R_ForeignScale () : 256;
 
 	smax = (surf->extents[0]>>4)+1;
 	tmax = (surf->extents[1]>>4)+1;

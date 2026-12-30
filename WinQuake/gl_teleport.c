@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -45,7 +46,7 @@ cvar_t	r_teleportlayers = {"r_teleportlayers", "1", true};	// how much of two mo
 cvar_t	r_teleportviews = {"r_teleportviews", "1", true};	// how much a teleporter shows where it leads (0: Quake's look)
 
 // how the world's lit, which the pictures are taken with
-extern cvar_t	r_baked, r_contrast, r_maplights, gl_fullbrights, gl_overbright, r_pixellight;
+extern cvar_t	r_contrast, r_maplights, gl_fullbrights, gl_overbright, r_pixellight;
 
 #define	MAX_PLACES		32
 #define	MAX_TRIGGERS	128
@@ -435,7 +436,7 @@ static GLuint NewCube (void)
 static void LitAs (float *as)
 {
 	as[0] = E_Active ();
-	as[1] = r_baked.value;
+	as[1] = E_Baked ();
 	as[2] = r_contrast.value;
 	as[3] = r_maplights.value;
 	as[4] = gl_fullbrights.value;

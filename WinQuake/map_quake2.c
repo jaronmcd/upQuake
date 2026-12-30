@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -47,6 +48,9 @@ static const int records[NUM_LUMPS] = {1, 20, 12, 1, 28, 76, 20, 1, 28, 2, 2, 4,
 #define	C_SLIME			16
 #define	C_WATER			32
 
+#define	Q2_SOLID		1
+#define	Q2_WINDOW		2
+
 #define	Q1_SOLID		-2
 #define	Q1_SKY			-6
 #define	TEX_SPECIAL		1
@@ -79,7 +83,7 @@ typedef struct
 	texture_t	*textures;
 	int			*texof;			// each texinfo's
 	int			*newface;		// each face's number once those not drawn are gone, and the total last
-	int			*newleaf;		// each leaf's: 0 for solid ones, as Quake has it
+	int			*newleaf;		// each leaf's: 0 for solid ones, as Quake has it, but not glass
 	byte		*skyleaf;
 	int			*leafcluster;	// by its new number, from 1
 	int			numleafs, visleafs;
@@ -352,6 +356,12 @@ static int LookAround (convert_t *c)
 	return 1;
 }
 
+// solid, but light goes through it: a leaf of its own, so it can be told from a wall
+static int Glass (const convert_t *c, int leaf)
+{
+	return (Int (Record (c, L_LEAFS, leaf)) & (Q2_SOLID | Q2_WINDOW)) == Q2_WINDOW;
+}
+
 static void NumberLeafs (convert_t *c, int node)
 {
 	int		leaf;
@@ -363,7 +373,7 @@ static void NumberLeafs (convert_t *c, int node)
 		return;
 	}
 	leaf = -1 - node;
-	if (c->newleaf[leaf] || (LeafContents (c, leaf) == Q1_SOLID && !c->skyleaf[leaf]))
+	if (c->newleaf[leaf] || (LeafContents (c, leaf) == Q1_SOLID && !c->skyleaf[leaf] && !Glass (c, leaf)))
 		return;
 	c->newleaf[leaf] = ++c->numleafs;
 	c->leafcluster[c->numleafs] = Short (Record (c, L_LEAFS, leaf) + 4);
@@ -849,7 +859,8 @@ static void PutRest (convert_t *c)
 		Put (out, in, 32);
 		PutInt (out, c->texof[i]);
 		PutInt (out, (flags & (SURF_SKY|SURF_WARP) ? TEX_SPECIAL : 0)
-			| (flags & SURF_TRANS33 ? TEX_THIRD : flags & SURF_TRANS66 ? TEX_TWOTHIRDS : 0));
+			| (flags & SURF_TRANS33 ? TEX_THIRD : flags & SURF_TRANS66 ? TEX_TWOTHIRDS : 0)
+			| (flags & SURF_LIGHT && !(flags & (SURF_SKY|SURF_WARP)) && Int (in + 36) > 0 ? TEX_GLOWS : 0));
 	}
 
 	out = &c->lumps[O_MODELS];
@@ -1383,6 +1394,7 @@ static int PutGlow (convert_t *c)
 		if (j == c->out->numlamptextures)
 			strcpy (c->out->lamptextures[c->out->numlamptextures++], path);
 		lamp.texture = j;
+		lamp.kind = f.flags & SURF_SKY ? LAMP_SKY : f.flags & SURF_WARP ? LAMP_LIQUID : LAMP_PLAIN;
 		lamp.cone = -1;
 		for (k=0 ; k<3 ; k++)
 		{

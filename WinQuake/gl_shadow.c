@@ -2238,17 +2238,17 @@ DYNAMIC LIGHTS
 =============================================================================
 */
 
-// enhanced lighting on a map that isn't baked: Quake II's or III's
+// enhanced lighting on a map that isn't baked: Quake III's, or one of Quake II's that doesn't say what lit it
 qboolean R_ForeignLit (void)
 {
-	return cl.worldmodel && cl.worldmodel->brushes && ENHANCED (r_enhancedlighting);
+	return cl.worldmodel && cl.worldmodel->brushes && !E_Bakes () && ENHANCED (r_enhancedlighting);
 }
 
 // how bright they are there, for r_maplights: that's of light as it adds up,
 // and there it's of light as it's shown.  1 is what the lightmaps give it
 float R_ForeignScale (void)
 {
-	return R_ForeignLit () ? powf (fmaxf (r_maplights.value, 0) / 0.5f, 1 / 2.2f) : 1;
+	return cl.worldmodel && cl.worldmodel->brushes && ENHANCED (r_enhancedlighting) ? powf (fmaxf (r_maplights.value, 0) / 0.5f, 1 / 2.2f) : 1;
 }
 
 // the cube dynamic light i has this frame, and how strong its shadows are; 0 for none
@@ -2865,6 +2865,81 @@ static void LampFrame (float dt)
 		SunFrame ();
 }
 
+// light as it adds up as it's shown, 255 being all of a thing's own color
+static void ShownLight (const float *light, float by, float *out)
+{
+	int		k;
+
+	for (k=0 ; k<3 ; k++)
+		out[k] = 128 * powf (fmaxf (light[k] * by, 0), 1 / 2.2f);
+}
+
+/*
+================
+BakedLampView
+
+On a baked map, for Quake III's models alone, whose shadows are taken off
+as they are on its own maps: the bake's lights with cubes, as lamps that
+come near giving what they do
+================
+*/
+static void BakedLampView (float *viewinverse)
+{
+	glshadowslot_t	gs[SHADOW_SLOTS];
+	glsunshadow_t	sun;
+	shslot_t	*sl;
+	vec3_t		color;
+	int			i, k;
+
+	memset (gs, 0, sizeof(gs));
+	for (i=0, sl=slots ; i<SHADOW_SLOTS ; i++, sl++)
+	{
+		gs[i].spot[3] = -2;
+		if (gl_cubearrays)
+		{
+			gs[i].statictex = staticarray;
+			gs[i].dynamictex = movingarray;
+		}
+		slotcasters[i].num = 0;
+		if (sl->light < 0 || sl->strength <= 0 || !sl->stat)
+			continue;
+		for (k=0 ; k<6 ; k++)
+			if (sl->facefilled[k])
+				gs[i].moving = 1;
+		if (!gs[i].moving)
+			continue;
+		slotcasters[i].num = -1;
+		VectorCopy (sl->info.origin, gs[i].pos);
+		gs[i].pos[3] = sl->info.radius;
+		E_CurrentLightColor (sl->light, color);
+		ShownLight (color, enh_stylescale[sl->info.style] * sl->strength, gs[i].color);
+		if (sl->info.exponent >= 4)
+			gs[i].color[3] = -sl->info.radius;
+		else
+		{	// it goes down faster: the same a third of the way
+			gs[i].color[3] = sl->info.radius * sl->info.radius / 16;
+			VectorScale (gs[i].color, 1.5f, gs[i].color);
+		}
+		if (sl->info.spot)
+		{
+			VectorCopy (sl->info.spotdir, gs[i].spot);
+			gs[i].spot[3] = sl->info.cosouter;
+		}
+		gs[i].inner = max (r_shadowsourceradius.value, 0);
+		if (gl_cubearrays)
+			gs[i].layer = sl->stat - cache;
+		else
+		{
+			gs[i].statictex = sl->stat->tex;
+			gs[i].dynamictex = sl->dyntex;
+		}
+	}
+	SunView (&sun);
+	VectorCopy (sun.color, color);
+	ShownLight (color, 1, sun.color);
+	GLSL_SetLamps (viewinverse, ENHANCED (r_dynshadows) >= 2 ? 512 : 256, gs, &sun);
+}
+
 // for the shader
 static void LampView (float *viewinverse)
 {
@@ -2875,6 +2950,11 @@ static void LampView (float *viewinverse)
 	float		scale;
 	int			i, k;
 
+	if (shadow_ok && ENHANCED (r_dynshadows) && !envmap && E_Active ())
+	{
+		BakedLampView (viewinverse);
+		return;
+	}
 	if (!shadow_ok || !ENHANCED (r_dynshadows) || envmap || !R_ForeignLit ())
 	{
 		GLSL_SetLamps (NULL, 0, NULL, NULL);

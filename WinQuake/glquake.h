@@ -96,6 +96,8 @@ void E_NewMap (void);
 void E_Rebake (void);
 void E_AnimateLight (void);
 qboolean E_Active (void);
+qboolean E_Bakes (void);	// it is, or will be with enhanced lighting on
+float E_Baked (void);		// how much of the map's own light stays (r_baked)
 qboolean E_StylesChanged (msurface_t *surf);
 void E_InvalidateLightmaps (void);
 void E_BuildLightMap (msurface_t *surf, float *dest, int stride);
@@ -778,6 +780,7 @@ void R_ShadeQuake2 (msurface_t **surfs, int num, entity_t *e);
 void GLSL_SetLamps (float *viewinverse, float facesize, glshadowslot_t *slots, glsunshadow_t *sun);	// after GLSL_SetShadows, whose units they're on
 qboolean GLSL_BeginLamps (float shown);		// false when there's nothing to take off; shown: of the light drawn, what 255 is
 void GLSL_LampSurface (int mask, qboolean grey);	// the light it's drawn with is on unit 0 and in its color; grey: in the first's alpha
+void GLSL_LampGrid (GLuint tex, const float *from, const float *step, const int *size);	// likewise: Quake III's surfaces', the light from all round by place, its alpha 0 in walls
 void GLSL_LampModel (const float *ambient);	// before the first: they're a model's, and in its light this is from all round
 void GLSL_EndLamps (void);
 int GLSL_LampSurfaceMask (msurface_t *s, entity_t *e);

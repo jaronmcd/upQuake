@@ -81,6 +81,7 @@ typedef struct
 // flags in the texinfo, beside Quake's TEX_SPECIAL
 #define	TEX_THIRD		2			// a third as solid as a wall
 #define	TEX_TWOTHIRDS	4
+#define	TEX_GLOWS		8			// it's a lamp: neither sky nor a liquid
 
 // Reads one of the game's files: malloc'd, or NULL
 typedef void *(*q2load_t) (void *context, const char *name, int *length);

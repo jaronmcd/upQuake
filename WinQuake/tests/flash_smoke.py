@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fire a gun past a bot on a map of each game and check its flash: that it lights the place, that what stands
-in it takes light away and never adds any, that r_maplights sets how bright it is on Quake II's and
-III's, with shadows or without, that it bounces off the walls (r_flashbounce) and only adds light by
+in it takes light away and never adds any, that r_maplights sets how bright it is on Quake III's,
+with shadows or without, that it bounces off the walls (r_flashbounce) and only adds light by
 that, and that the original look has none of it. Maps with every surface claimed by all their models, as
 no sound one has, must run too. Needs all three games' files.
 """
@@ -63,7 +63,7 @@ def check (name, pictures):
 	added = sum (t < -6 for t in taken)
 	if added > 0.02 * len (taken):
 		return f"shadows added light to {added} of {len (taken)}"
-	if ":" in name:		# Quake's own maps keep its flashes under the enhanced light
+	if name.startswith ("q3:"):		# the baked maps, Quake's and Quake II's, keep Quake's flashes under the enhanced light
 		for picture, how in ((unlit, "without shadows"), (unlit_shaded, "with shadows")):
 			left = sum (picture) - sum (before)
 			if left > 0.15 * sum (flash):
@@ -111,7 +111,8 @@ def damaged (exe, args, temp):
 		text = f"developer 1\nr_enhanced 1\ngameplay quake\nmap {name}\n" + wait (60) + "r_bounceinfo\necho FINISHED\ntoggleconsole\nquit\n"
 		try:
 			log = lighting.run (exe, made, (name, "enhanced"), text, None)[0]
-			problem = None if "bounced light: " in log else "its light was never worked out"
+			expected = "Enhanced lighting: " if name.startswith ("q2:") else "bounced light: "
+			problem = None if expected in log else "its light was never worked out"
 		except (Exception, SystemExit) as e:
 			problem = str (e)[:300]
 		print (f"{'FAIL' if problem else 'PASS'} surfaces claimed over and over, {name}" + (f": {problem}" if problem else ""))

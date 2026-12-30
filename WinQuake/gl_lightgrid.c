@@ -83,7 +83,7 @@ static gridmodel_t	*models;
 
 qboolean R_GridEnhanced (void)
 {
-	return cl.worldmodel && (cl.worldmodel->quake3 || (cl.worldmodel->light.numlamps && cl.worldmodel->brushes)) && ENHANCED (r_enhancedlighting) && r_modellight.value;
+	return cl.worldmodel && (cl.worldmodel->quake3 || (cl.worldmodel->light.numlamps && cl.worldmodel->brushes && !E_Bakes ())) && ENHANCED (r_enhancedlighting) && r_modellight.value;
 }
 
 // which of the places round p, a bit each, have a wall between them and it
@@ -383,10 +383,13 @@ qboolean R_GridLight (uintptr_t key, vec3_t p, gridlight_t *out)
 	vec3_t		way, off;
 	float		dist, more, near, color, dark;
 	int			i, k;
+	qboolean	lamps;
 
-	if (!cl.worldmodel->quake3 && !R_GridEnhanced ())
+	// on a Quake II map that's baked, only Quake III's models ask: the rest have the bake's
+	lamps = R_GridEnhanced () || (cl.worldmodel->brushes && cl.worldmodel->light.numlamps && E_Active () && r_modellight.value);
+	if (!cl.worldmodel->quake3 && !lamps)
 		return false;
-	if (R_GridEnhanced ())
+	if (lamps)
 		Enhanced (key, p, out);
 	else
 		Sample (p, 0, out);

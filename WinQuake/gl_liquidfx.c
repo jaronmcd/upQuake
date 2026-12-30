@@ -260,7 +260,7 @@ float R_AirLight (vec3_t p)
 	if (E_Active ())
 	{
 		E_LightPoint (lightsurf, lightds, lightdt, enh);
-		c = fminf (fmaxf (r_baked.value, 0), 1) * powf (l, 2.2f) + 1.2f * (enh[0] + enh[1] + enh[2]) / 3;
+		c = E_Baked () * powf (l, 2.2f) + 1.2f * (enh[0] + enh[1] + enh[2]) / 3;
 		c = 0.25f * powf (c / 0.25f, fmaxf (r_contrast.value, 0.1f));
 		if (c > 0.7f)
 			c = 0.7f + 0.3f * (c - 0.7f) / (c - 0.7f + 0.3f);
