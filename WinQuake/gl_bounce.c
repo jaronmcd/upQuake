@@ -2,6 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-18 for enhanced lighting.
+Modified 2026-12-29 for Quake III surfaces lit only by the map.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -374,7 +375,7 @@ static qboolean FindReceivers (void)
 	numreceivers = numcandidates = 0;
 	for (i=0, f=faces ; i<numfaces ; i++, f++)
 	{
-		if (!f->width)
+		if (!f->width || f->aside)
 			continue;
 		rad = f->rad;
 		pose = !f->owner ? NULL : foreign ? R_BounceMoverAt (f->owner) : E_MoverAt (f->owner);

@@ -545,7 +545,15 @@ Ragdolls and living rigs can proceed in parallel.
    and Q2's with enhanced lighting on. That also leaves out samples behind
    walls. Q3 players receive lamp shadows on Q1 maps. Their base lighting
    still comes from a fixed direction there and on Q2 maps in the original
-   look. Shader stages aren't read for light yet.
+   look.
+   The [enhanced bake](../WinQuake/gl_quake3bake.c) now runs in the
+   background for walls, curves and vertex-lit map geometry. It preserves
+   the original lightmap layout so existing shader stages can use the new
+   light. When the source images for glowing materials are missing, the
+   bake estimates their strength and hue from the saved lightmaps.
+   `r_bakedquake3` sets how much original light stays in the mix. Glowing
+   surfaces and surfaces with overlapping lightmap regions keep their
+   original light. Animated stages don't change the light they cast yet.
 4. **Share lights and shadows.** Route muzzle flashes, projectiles,
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting

@@ -105,6 +105,7 @@ typedef struct
 } livevert_t;
 static livevert_t	*live;
 static q3vert_t		*bent;			// where the shader has put them
+static q3vert_t		*litverts;		// the map's, in the light it's drawn with (R_Quake3SetLight)
 static unsigned		*liveindexes;
 static int			maxlive, maxliveindexes;
 
@@ -260,6 +261,8 @@ static void FreeAll (void)
 	free (bouncesent);
 	bouncepages = NULL;
 	bouncesent = NULL;
+	free (litverts);
+	litverts = NULL;
 	free (lightpages);
 	free (shaders);
 	free (seen);
@@ -536,7 +539,8 @@ void R_Quake3NewMap (void)
 	offsets = calloc (scene->numsurfaces + 1, sizeof(*offsets));
 	indexes = malloc ((scene->numindexes + 1) * sizeof(*indexes));
 	page = malloc (Q3_LIGHTMAP * Q3_LIGHTMAP * 4);
-	if (!shaders || !lightpages || !bouncepages || !bouncesent || !seen || !drawn || !counts || !offsets || !indexes || !page)
+	litverts = malloc ((scene->numverts + 1) * sizeof(*litverts));
+	if (!litverts || !shaders || !lightpages || !bouncepages || !bouncesent || !seen || !drawn || !counts || !offsets || !indexes || !page)
 		Sys_Error ("R_Quake3NewMap: out of memory");
 	frame = 0;
 	if (!whitetexture)
@@ -551,6 +555,7 @@ void R_Quake3NewMap (void)
 		lightpages[i] = Upload (page, Q3_LIGHTMAP, Q3_LIGHTMAP, true, true);
 	}
 	free (page);
+	memcpy (litverts, scene->verts, scene->numverts * sizeof(*litverts));
 	SendGrid ();
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
 		if (s->numindexes && !shaders[s->shader].ready)
@@ -568,6 +573,43 @@ void R_Quake3NewMap (void)
 	qglBufferData (GL_ELEMENT_ARRAY_BUFFER, scene->numindexes * sizeof(*indexes), indexes, GL_STATIC_DRAW);
 	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
 	free (indexes);
+}
+
+// a color some of the way from one to another
+static void Between (const byte *from, const byte *to, float much, byte *out)
+{
+	int		i;
+
+	for (i=0 ; i<3 ; i++)
+		out[i] = from[i] + (to[i] - from[i]) * much + 0.5f;
+}
+
+// The light to draw the map with: gl_quake3bake.c's, or some of the way to it from the map's own
+void R_Quake3SetLight (const byte *light, const byte *covered, float much)
+{
+	byte	page[Q3_LIGHTMAP * Q3_LIGHTMAP * 4];
+	const byte	*own = scene ? scene->lightmaps : NULL;
+	int		i, j;
+
+	if (!scene || world != cl.worldmodel)
+		return;
+	GL_DisableMultitexture ();
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	for (i=0 ; i<scene->numlightmaps ; i++)
+	{
+		for (j=0 ; j<Q3_LIGHTMAP*Q3_LIGHTMAP ; j++, own+=3, light+=3, covered++)
+		{
+			Between (own, *covered ? light : own, much, page + j*4);
+			page[j*4+3] = 255;
+		}
+		GL_Bind (lightpages[i]);
+		glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, Q3_LIGHTMAP, Q3_LIGHTMAP, GL_RGBA, GL_UNSIGNED_BYTE, page);
+	}
+	for (i=0 ; i<scene->numverts ; i++, light+=3, covered++)
+		Between (scene->verts[i].color, *covered ? light : scene->verts[i].color, much, litverts[i].color);
+	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+	qglBufferData (GL_ARRAY_BUFFER, scene->numverts * sizeof(q3vert_t), litverts, GL_STATIC_DRAW);
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
 }
 
 /*
@@ -1000,7 +1042,7 @@ static void DrawRun (const int *list, int num, const view_t *view, GLint depthfu
 				int		k, m, sprites = 0;
 
 				one = &scene->surfaces[list[i]];
-				memcpy (bent + verts, scene->verts + one->firstvert, one->numverts * sizeof(*bent));
+				memcpy (bent + verts, litverts + one->firstvert, one->numverts * sizeof(*bent));
 				memcpy (liveindexes + indexes, scene->indexes + one->firstindex, one->numindexes * sizeof(*liveindexes));
 				for (k=0 ; k<s->numdeforms ; k++)
 				{
@@ -1258,7 +1300,7 @@ static void DrawBounce (GLint depthfunc)
 			for (j=0 ; j<f->numindexes ; j++)
 			{
 				n = scene->indexes[f->firstindex + j];
-				v = scene->verts + f->firstvert + n;
+				v = litverts + f->firstvert + n;
 				glColor4ubv (v->color);
 				glNormal3fv (b->bounce + n*3);
 				glTexCoord2fv (v->st);

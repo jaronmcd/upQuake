@@ -17,7 +17,7 @@ See the GNU General Public License for more details.
 //
 // Light bouncing from what moves (gl_bounce.c) asks what a ray strikes, and
 // lights samples that know how far they see each way.  On Quake's maps the
-// bake has both (gl_enhance.c).  These maps aren't baked, so both are made
+// bake has both (gl_enhance.c).  These maps aren't, or not there, so both are made
 // here, from what's drawn of them: every triangle that stops light, in a
 // tree of boxes for each of the map's models, and a sample for every other
 // texel of a face's lightmap, each way, or for each corner of one of Quake
@@ -52,6 +52,7 @@ typedef struct
 	vec3_t	a, ab, ac, normal;		// its normal the way it faces: a ray from behind strikes it too
 	int		color;					// in colors: -1 for sky, that stops a ray and gives nothing back
 	int		twosided;
+	int		surface, corner;		// which of a Quake III map's, and where its indexes start in that
 } tri_t;
 
 typedef struct
@@ -179,14 +180,39 @@ static qboolean MeetsBox (const treenode_t *n, const vec3_t start, const vec3_t 
 	return from <= to;
 }
 
+// whether a triangle's in a ray's way, nearer than most: how much of the way it is, then
+static inline qboolean Meets (const tri_t *t, const vec3_t start, const vec3_t d, float *most)
+{
+	vec3_t	p, q, s;
+	float	det, u, v, w;
+
+	CrossProduct ((float *)d, (float *)t->ac, p);
+	det = DotProduct (t->ab, p);
+	if (fabsf (det) < 1e-7f)
+		return false;
+	VectorSubtract (start, t->a, s);
+	u = DotProduct (s, p) / det;
+	if (u < -1e-4f || u > 1 + 1e-4f)
+		return false;
+	CrossProduct (s, (float *)t->ab, q);
+	v = DotProduct (d, q) / det;
+	if (v < -1e-4f || u + v > 1 + 1e-4f)
+		return false;
+	w = DotProduct (t->ac, q) / det;
+	if (w < 0 || w >= *most)
+		return false;
+	*most = w;
+	return true;
+}
+
 // how much of the way it gets, 1 for all of it, and what it struck.  With
 // any, whatever's in the way will do
 static const tri_t *TraceTree (int root, const vec3_t start, const vec3_t end, float *part, qboolean any)
 {
 	const treenode_t	*n;
 	tri_t	*t, *best = NULL;
-	vec3_t	d, over, p, q, s;
-	float	det, u, v, w, most = *part;
+	vec3_t	d, over;
+	float	most = *part;
 	int		stack[TREE_DEEP * 2], num = 0, i;
 
 	if (root < 0)
@@ -208,22 +234,8 @@ static const tri_t *TraceTree (int root, const vec3_t start, const vec3_t end, f
 		}
 		for (i=0, t=made.tris+n->first ; i<n->count ; i++, t++)
 		{
-			CrossProduct (d, t->ac, p);
-			det = DotProduct (t->ab, p);
-			if (fabsf (det) < 1e-7f)
+			if (!Meets (t, start, d, &most))
 				continue;
-			VectorSubtract (start, t->a, s);
-			u = DotProduct (s, p) / det;
-			if (u < -1e-4f || u > 1 + 1e-4f)
-				continue;
-			CrossProduct (s, t->ab, q);
-			v = DotProduct (d, q) / det;
-			if (v < -1e-4f || u + v > 1 + 1e-4f)
-				continue;
-			w = DotProduct (t->ac, q) / det;
-			if (w < 0 || w >= most)
-				continue;
-			most = w;
 			best = t;
 			if (any)
 				goto done;
@@ -242,7 +254,7 @@ WHERE EACH FACE'S SAMPLES ARE
 ==============================================================================
 */
 
-static void AddTri (const float *a, const float *b, const float *c, int color, int twosided, const float *facing)
+static void AddTri (const float *a, const float *b, const float *c, int color, int twosided, const float *facing, int surface, int corner)
 {
 	tri_t	*t = &made.tris[made.numtris];
 	int		i;
@@ -260,6 +272,8 @@ static void AddTri (const float *a, const float *b, const float *c, int color, i
 		VectorNegate (t->normal, t->normal);
 	t->color = color;
 	t->twosided = twosided;
+	t->surface = surface;
+	t->corner = corner;
 	made.numtris++;
 }
 
@@ -331,14 +345,42 @@ static void Place (const q3vert_t *const v[3], const float part[3], float *point
 	}
 }
 
+// where a surface of Quake III's has a place in its page, in texels, or the place in it nearest that, for which it's false
+qboolean R_BounceMapPlace (int index, float s, float t, vec3_t point, vec3_t normal)
+{
+	const q3scene_t		*scene = made.map->quake3;
+	const q3surface_t	*q = &scene->surfaces[index];
+	const unsigned		*in = scene->indexes + q->firstindex;
+	const q3vert_t		*v[3];
+	float	part[3], best[3] = {1, 0, 0}, d, least = 1e30f;
+	int		i, k, nearest = 0;
+
+	for (i=0 ; i+2<q->numindexes && least > 0 ; i+=3)
+	{
+		for (k=0 ; k<3 ; k++)
+			v[k] = scene->verts + q->firstvert + in[i+k];
+		d = InTri (v, s / Q3_LIGHTMAP, t / Q3_LIGHTMAP, part);
+		if (d < least)
+		{
+			least = d;
+			nearest = i;
+			VectorCopy (part, best);
+		}
+	}
+	for (k=0 ; k<3 ; k++)
+		v[k] = scene->verts + q->firstvert + in[nearest+k];
+	Place (v, best, point, normal);
+	return least <= 0;
+}
+
 static void PlaceSamples (bounceface_t *f, int index)
 {
 	const q3scene_t		*scene = made.map->quake3;
 	const q3surface_t	*q;
 	const q3vert_t		*v[3];
 	const unsigned		*in;
-	float	part[3], best[3], d, least;
-	int		s, t, i, k, nearest, at;
+	float	part[3];
+	int		s, t, i, k, at;
 
 	if (!scene)
 	{
@@ -366,24 +408,8 @@ static void PlaceSamples (bounceface_t *f, int index)
 		{
 			if (!Counts (f, s, t))
 				continue;
-			least = 1e30f;
-			nearest = 0;
-			for (i=0 ; i+2<q->numindexes && least > 0 ; i+=3)
-			{
-				for (k=0 ; k<3 ; k++)
-					v[k] = scene->verts + q->firstvert + in[i+k];
-				d = InTri (v, (f->s + s + 0.5f) / Q3_LIGHTMAP, (f->t + t + 0.5f) / Q3_LIGHTMAP, part);
-				if (d < least)
-				{
-					least = d;
-					nearest = i;
-					VectorCopy (part, best);
-				}
-			}
-			for (k=0 ; k<3 ; k++)
-				v[k] = scene->verts + q->firstvert + in[nearest+k];
 			at = (t * f->width + s) * 3;
-			Place (v, best, f->points + at, f->normals + at);
+			R_BounceMapPlace (index, f->s + s + 0.5f, f->t + t + 0.5f, f->points + at, f->normals + at);
 		}
 }
 
@@ -434,6 +460,8 @@ static void LookOut (bounceface_t *f)
 				maxs[k] = max (maxs[k], f->points[i*3+k]);
 			}
 			n = f->normals ? f->normals + i*3 : f->normal;
+			if (f->aside)
+				continue;
 			E_NormalFrame (n, tangent, bitangent);
 			for (j=0 ; j<ENH_RAYS ; j++)
 			{
@@ -482,7 +510,7 @@ static int LookThread (void *data)
 		n = f->width * f->height;
 		f->points = calloc (n * 3, sizeof(float));
 		f->normals = made.map->quake3 ? calloc (n * 3, sizeof(float)) : NULL;
-		f->seen = calloc (n * ENH_RAYS, sizeof(*f->seen));
+		f->seen = calloc (f->aside ? 1 : n * ENH_RAYS, sizeof(*f->seen));
 		if (!f->points || !f->seen || (made.map->quake3 && !f->normals))
 		{
 			f->width = 0;		// nothing bounces onto it
@@ -578,7 +606,7 @@ static void Quake2Faces (void)
 					;
 			n = min (E_FacePolygon (surf, verts), 64);
 			for (k=2 ; k<n ; k++)
-				AddTri (verts[0], verts[k-1], verts[k], color, false, f->normal);
+				AddTri (verts[0], verts[k-1], verts[k], color, false, f->normal, 0, 0);
 			if (surf->flags & SURF_DRAWSKY || !surf->light.grey)
 				continue;
 			f->width = (surf->extents[0] >> 4) + 1;
@@ -621,9 +649,10 @@ static void Quake3Faces (void)
 					for (a=0 ; a<3 ; a++)
 						facing[a] = v[0]->normal[a] + v[1]->normal[a] + v[2]->normal[a];
 					AddTri (v[0]->xyz, v[1]->xyz, v[2]->xyz, stops < 0 ? -1 : q->shader,
-						scene->shaders[q->shader].cull == Q3CULL_NONE, facing);
+						scene->shaders[q->shader].cull == Q3CULL_NONE, facing, k, j);
 				}
-			if (!R_Quake3Painted (q->shader))
+			f->aside = !R_Quake3Painted (q->shader);
+			if (scene->shaders[q->shader].sky || scene->shaders[q->shader].nodraw || (f->aside && q->lightmap < 0))
 				continue;
 			if (q->lightmap < 0)
 			{
@@ -672,6 +701,7 @@ static void Forget (void)
 // The map's about to go
 void R_BounceStop (void)
 {
+	R_Quake3BakeStop ();		// among these
 	if (made.thread)
 	{
 		SDL_AtomicSet (&made.cancel, 1);
@@ -745,6 +775,66 @@ bounceface_t *R_BounceMap (int *num, qboolean finish)
 	}
 	*num = made.numfaces;
 	return made.faces;
+}
+
+// Whether the map itself, or a model of it that's named, is in the way.  What it was the last time likely is
+// what it will be the next, from close by: by keeps it, NULL at first
+qboolean R_BounceMapStopped (vec3_t start, vec3_t end, int owner, const void **by)
+{
+	const tri_t	*t = *by;
+	vec3_t		d;
+	float		part = 1;
+
+	VectorSubtract (end, start, d);
+	if (t && Meets (t, start, d, &part))
+		return true;
+	t = TraceTree (made.roots[0], start, end, &part, true);
+	if (!t && owner > 0 && owner < made.nummodels)
+		t = TraceTree (made.roots[owner], start, end, &part, true);
+	if (t)
+		*by = t;
+	return t != NULL;
+}
+
+/*
+================
+R_BounceMapStrikes
+
+What a ray strikes first of the map itself, and of one of its models if it's
+on that, where they started.  Once they're ready, for any thread
+================
+*/
+qboolean R_BounceMapStrikes (vec3_t start, vec3_t end, int owner, mapstrike_t *hit)
+{
+	const tri_t	*t, *own;
+	vec3_t		d, p, q, s, ab, ac;
+	float		part = 1, det;
+
+	t = TraceTree (made.roots[0], start, end, &part, false);
+	if (owner > 0 && owner < made.nummodels && (own = TraceTree (made.roots[owner], start, end, &part, false)))
+		t = own;
+	if (!t)
+		return false;
+	hit->sky = t->color < 0;
+	hit->surface = t->surface;
+	hit->corner = t->corner;
+	VectorSubtract (end, start, d);
+	hit->behind = !t->twosided && DotProduct (t->normal, d) > 0;
+	VectorCopy (vec3_origin, hit->color);
+	if (!hit->sky)
+	{
+		VectorCopy (made.colors[t->color], hit->color);
+	}
+	VectorCopy (t->ab, ab);
+	VectorCopy (t->ac, ac);
+	CrossProduct (d, ac, p);
+	det = DotProduct (ab, p);
+	VectorSubtract (start, t->a, s);
+	CrossProduct (s, ab, q);
+	hit->part[1] = bound (0, DotProduct (s, p) / det, 1);
+	hit->part[2] = bound (0, DotProduct (d, q) / det, 1 - hit->part[1]);
+	hit->part[0] = 1 - hit->part[1] - hit->part[2];
+	return true;
 }
 
 /*

@@ -224,6 +224,7 @@ typedef struct
 	unsigned short	*seen;		// [width*height*ENH_RAYS]: how far each went before it struck something
 	vec3_t		normal;
 	int			width, height;	// 0 for one that isn't lit
+	qboolean	aside;			// Quake III's that no passing light shows on: nothing bounces to it, but the map's own light can be worked out
 	qboolean	list;			// a sample for each corner: all are worked out, none filled between others
 	int			s, t;			// in its page of a Quake III map's light
 	int			owner;			// its submodel, 0 the world's
@@ -236,6 +237,25 @@ bounceface_t *R_BounceQuake3 (int surface);		// one with some this frame, or NUL
 // gl_bouncemap.c: the same questions as E_'s, of a map that isn't baked
 bounceface_t *R_BounceMap (int *num, qboolean finish);	// NULL till they're ready, unless it's to wait for them
 void R_BounceStop (void);
+typedef struct
+{
+	int			surface, corner;	// a Quake III map's, and where in its indexes the triangle starts
+	float		part[3];		// how much of each of its corners
+	vec3_t		color;			// what it gives back
+	qboolean	sky, behind;
+} mapstrike_t;
+qboolean R_BounceMapStrikes (vec3_t start, vec3_t end, int owner, mapstrike_t *hit);
+qboolean R_BounceMapStopped (vec3_t start, vec3_t end, int owner, const void **by);
+qboolean R_BounceMapPlace (int index, float s, float t, vec3_t point, vec3_t normal);
+
+// gl_quake3bake.c: enhanced lighting for Quake III's maps
+extern cvar_t	r_bakedquake3;
+void R_Quake3BakeFrame (void);
+void R_Quake3BakeStop (void);
+void R_Quake3BakeInfo (void);
+// gl_quake3.c: light to draw the map with, three bytes for each texel of its
+// pages and then each corner, where covered isn't 0: how much of it, 0 for the map's own
+void R_Quake3SetLight (const byte *light, const byte *covered, float much);
 void R_BounceMoversNow (void);
 brushpose_t *R_BounceMoverAt (int model);
 int R_BounceMoversNear (vec3_t mins, vec3_t maxs);

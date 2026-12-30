@@ -2238,7 +2238,7 @@ DYNAMIC LIGHTS
 =============================================================================
 */
 
-// enhanced lighting on a map that isn't baked: Quake III's, or one of Quake II's that doesn't say what lit it
+// enhanced lighting on a map that gl_enhance.c doesn't bake: Quake III's (gl_quake3bake.c does), or one of Quake II's that doesn't say what lit it
 qboolean R_ForeignLit (void)
 {
 	return cl.worldmodel && cl.worldmodel->brushes && !E_Bakes () && ENHANCED (r_enhancedlighting);

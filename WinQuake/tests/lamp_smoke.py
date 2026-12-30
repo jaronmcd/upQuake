@@ -3,7 +3,8 @@
 that there are some, that they only ever take light away, and that the original look has none. Then hold one over another
 player, and over an item, and check that they're in its shadow. And that Quake III's items, its players without rigs, and
 its rockets and grenades cast their own, and a BFG's ball, which is only light, none. On Quake III's maps a shadow keeps
-the light from all round. And that Quake II's are baked, once, to about the map's own light. Needs all three games' files.
+the light from all round. And that Quake II's and III's are baked, once, to about the map's own light, and Quake III's go
+back to exactly that with the enhancements off. Needs all three games' files.
 """
 
 import argparse
@@ -22,6 +23,8 @@ MAPS = (("q2:q2dm1", 1, 100), ("q3:q3dm1", 2, 400), ("q3:q3dm17", 2, 400))
 # Quake II's maps are baked: about as bright as the map's own light, and in half of its places within this many doublings
 BAKED = ("q2:base1", "q2:q2dm1", "q2:q2dm8", "q2:mine1")
 APART = 1.0
+# Quake III's, in the background, with some lit mostly by fog or sky whose color isn't in the game's files
+BAKED3 = ("q3:q3dm1", "q3:q3dm17", "q3:q3tourney2", "q3:q3ctf2")
 # who's under a bot: a player at one of the map's starts, or an item, in each way that models are drawn
 UNDER = (("q2:q2dm8", "quake", 1), ("q2:q2dm8", "quake3", 2), ("dm6", "quake3", 1), ("q3:q3dm1", "quake", 0), ("q3:q3dm1", "quake3", 0),
 	("q3:q3dm1", "quake2", (672, 1288, 16)), ("q3:q3dm17", "quake3", (288, 672, 344)))		# its large health, and its rocket launcher
@@ -36,7 +39,7 @@ IMPULSE = {"grenade": 4, "rocket": 5, "BFG": 9}
 wait = flash_smoke.wait
 ARRIVE = "addbot\n" + wait (40)		# back when it's wanted
 START = "developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\nfraglimit 0\ntimelimit 0\n"
-LOOK = "r_enhanced 1\nr_contactshadows 0\nr_flashshadows 0\n"
+LOOK = "r_enhanced 1\nr_contactshadows 0\nr_flashshadows 0\nr_lightinfo 0\n"		# which waits for the light worked out in the background
 
 
 def match (name, gameplay):
@@ -174,6 +177,38 @@ def check_baked (log):
 	return f"{light[6]} doublings from the map's own" if light[6] > APART else None
 
 
+def baked3 (name, args):
+	x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[0]
+	text = START + f"r_enhanced 0\ndeveloper 1\ngameplay quake\nmap {name}\n" + wait (60) + "god\nnotarget\nnoclip\nshowpause 0\nr_drawviewmodel 0\nr_dynshadows 0\nr_contactshadows 0\n"
+	text += f"sv_setpos {x:g} {y:g} {z + 22:g} 5 {yaw:g}\n" + wait (60) + "pause\n" + wait (10) + "screenshot\n"
+	for look in ("r_enhanced 1\nr_bakedquake3 0\nr_lightinfo 0", "r_bakedquake3 1", "r_bakedquake3 0", "r_enhanced 0"):
+		text += look + "\n" + wait (10) + "screenshot\n"
+	return text + "pause\necho FINISHED\ntoggleconsole\nquit\n"
+
+
+def check_baked3 (log, pictures):
+	if len (pictures) != 5:
+		return f"{len (pictures)} pictures of 5"
+	if log.count ("ms in the background, brightness") != 1:
+		return f"baked {log.count ('ms in the background, brightness')} times"
+	found = re.search (r"flat walls: the map's own light: mean (\S+) (\S+) (\S+); the new: (\S+) (\S+) (\S+); (\S+) doublings", log)
+	if not found:
+		return "it didn't say how its light compares"
+	light = [float (v) for v in found.groups ()]
+	if not all (math.isfinite (v) for v in light):
+		return "non-finite lighting measurement"
+	for color, own, ours in zip (("red", "green", "blue"), light, light[3:]):
+		if not 0.6 < ours / max (own, 0.001) < 1.7:
+			return f"{ours / max (own, 0.001):.2f} times as {color} as the map's own"
+	if light[6] > APART:
+		return f"{light[6]} doublings from the map's own"
+	classic, new, own, again, back = map (flash_smoke.pixels, pictures)
+	apart = lambda a, b: sum (abs (p - q) > 3 for p, q in zip (a, b)) / len (a)
+	if apart (new, own) < 0.1 or apart (new, again) > 0.002:
+		return "r_bakedquake3 doesn't choose between the two"
+	return None if apart (classic, back) == 0 else "the original look didn't come back"
+
+
 def check (pictures, least):
 	if len (pictures) != 4:
 		return f"{len (pictures)} pictures of 4"
@@ -208,11 +243,13 @@ def main ():
 			by_itself = pool.map (lambda at: run (at, alone), ALONE)
 			flying = pool.map (lambda at: run (at, fired), FIRED)
 			lit = pool.map (lambda name: lighting.run (exe, args, (name, "enhanced"), baked (name, args), clock)[0], BAKED)
+			lit3 = pool.map (lambda name: lighting.run (exe, args, (name, "enhanced"), baked3 (name, args), clock)[:2], BAKED3)
 			dark = pool.map (lambda at: run (at, deep), DEEP)
 			played, beneath, by_itself, flying, dark = list (played), list (beneath), list (by_itself), list (flying), list (dark)
-			lit = list (lit)
+			lit, lit3 = list (lit), list (lit3)
 	results = [(f"shadows from the lamps of {name}", check (pictures, least)) for (name, _, least), pictures in zip (MAPS, played)]
 	results += [(f"the bake of {name}", check_baked (log)) for name, log in zip (BAKED, lit)]
+	results += [(f"the bake of {name}", check_baked3 (*got)) for name, got in zip (BAKED3, lit3)]
 	results += [(f"shadows on {'a player' if isinstance (where, int) else 'an item'} of {gameplay}'s in {name}", check_under (pictures))
 		for (name, gameplay, where), pictures in zip (UNDER, beneath)]
 	results += [(f"{'a player' if isinstance (where, int) else 'an item'} of {gameplay}'s casts in {name}", check_alone (pictures))

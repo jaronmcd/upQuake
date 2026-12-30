@@ -57,11 +57,13 @@ def commands (name, at, settings, args):
 	text = START + f"gameplay quake\nmap {name}\n" + wait (100) + "god\nnotarget\nnoclip\nsv_setpos " + " ".join (f"{v:g}" for v in at) + "\n" + wait (40) + "pause\n"
 	if "attack" in settings[-1]:
 		weapon = "8" if "r_beamlight" in settings[0] else "7"
-		text += settings[0] + "\nr_waterlightinfo wait\nr_splashes 0\npause\nimpulse 9\n" + wait (10)
+		text += settings[0] + "\nr_lightinfo 0\nr_waterlightinfo wait\nr_splashes 0\npause\nimpulse 9\n" + wait (10)
 		text += f"impulse {weapon}\n" + wait (70) + "screenshot\n" + settings[1] + "\n" + wait (2) + "screenshot\npause\n"
 	else:
 		for setting in settings:
 			text += setting + "\n"
+			if "r_enhanced 1" in setting:
+				text += "r_lightinfo 0\n"		# waits for the light worked out in the background
 			if "r_waterlight" in setting:
 				text += "r_waterlightinfo wait\n"
 			text += wait (40) + "screenshot\n"
@@ -86,8 +88,8 @@ def check (what, settings, pictures):
 		return f"{len (pictures)} pictures of 4"
 	a, b, c, d = map (flash_smoke.pixels, pictures)
 	if settings is BOLT:		# (the light along the beam itself is for Quake's maps only)
-		more, less = changed (b, d, 1)		# (by its light the pattern on the bottom is sharper too, so darker between its lines)
-		return None if sum (changed (a, c, 1)) < 0.002 * len (a) and more + less > 5000 and more > less else f"no pulse: {more} samples brighter, {less} darker"
+		more, less = changed (b, d)		# (by its light the pattern on the bottom is sharper too, so a little darker between its lines)
+		return None if sum (changed (a, c, 1)) < 0.002 * len (a) and sum (changed (b, d, 1)) > 5000 and more > 300 and more > 3 * less else f"no pulse: {more} samples brighter, {less} darker"
 	if settings is FLASH:
 		still, shot = (sum (max (y - x, 0) for x, y in zip (*pair)) for pair in ((a, c), (b, d)))
 		return None if shot > 1.2 * still and shot > 100000 else f"it lights the water no more than the lamps do: {shot}, {still} before"
@@ -137,7 +139,7 @@ def main ():
 	with tempfile.TemporaryDirectory (prefix="upquake-environment-") as temp:
 		clock = Path (temp) / "clock.so"		# the same time passes each frame
 		subprocess.run (["cc", "-shared", "-fPIC", "-O1", "-o", str (clock), "-xc", "-", "-ldl"], input=lighting.CLOCK.encode (), check=True)
-		with concurrent.futures.ThreadPoolExecutor () as pool:
+		with concurrent.futures.ThreadPoolExecutor (8) as pool:
 			seen = list (pool.map (lambda v: look (exe, args, clock, v), VIEWS.values ()))
 	for (what, (_, _, settings)), pictures in zip (VIEWS.items (), seen):
 		problem = check (what, settings, pictures)

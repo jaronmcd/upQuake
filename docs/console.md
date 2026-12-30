@@ -220,8 +220,20 @@ sources, and how the enhanced light compares with the map's own. Set
 Quake II's maps get enhanced lighting too, from the lamps, glowing panels
 and sky their makers placed. `r_bakedquake2` sets how much of the map's own
 light stays in the mix, from `0` to `1` (default `0.6`). `r_baked` does the
-same for Quake's maps (default `0.4`). Set `r_enhancedlighting 0` to see a
-map's own light alone.
+same for Quake's maps (default `0.4`).
+
+On Quake III maps, light from lamps, glowing surfaces, fog, sky and sun
+bounces off the walls. The engine calculates this in the background while
+you play. The original lighting stays visible until the new light fades in.
+Glowing surfaces and surfaces that share lightmap pixels keep their original
+lighting. Players and items still use the map's light grid.
+
+`r_bakedquake3` sets how much of the original lighting to keep. Use `0` for
+the new lighting alone or `1` for the map's own lighting (default `0.4`).
+On these maps, `r_lightinfo 0` waits for the new lighting, finishes the
+fade and compares the two. This can pause play for several seconds.
+
+Set `r_enhancedlighting 0` to see a map's own light alone.
 
 Torch and flame lights spread their light more evenly within their original
 radius. Fire flicker varies each flame independently and smooths the two

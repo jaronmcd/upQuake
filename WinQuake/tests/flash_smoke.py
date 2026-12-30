@@ -3,7 +3,7 @@
 in it takes light away and never adds any, that r_maplights sets how bright it is on Quake III's,
 with shadows or without, that it bounces off the walls (r_flashbounce) and only adds light by
 that, and that the original look has none of it. Maps with every surface claimed by all their models, as
-no sound one has, must run too. Needs all three games' files.
+no sound one has, must run too. Shared lightmap texels must keep the map's own light. Needs all three games' files.
 """
 
 import argparse
@@ -30,7 +30,7 @@ def commands (name, start, args):
 	x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[start]
 	at = (x + 80 * math.cos (math.radians (yaw)), y + 80 * math.sin (math.radians (yaw)))
 	text = f"developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\nr_enhanced 1\ngameplay quake\nfraglimit 0\ntimelimit 0\nbotmatch 1 {name}\n"
-	text += wait (400) + "r_bounceinfo\nr_flashbounce 0\n" + "god\nimpulse 9\n" + wait (20) + "impulse 3\nchase_back 70\nchase_up 50\nchase_right 70\nchase_active 1\n"
+	text += wait (400) + "r_bounceinfo\nr_lightinfo 0\nr_flashbounce 0\n" + "god\nimpulse 9\n" + wait (20) + "impulse 3\nchase_back 70\nchase_up 50\nchase_right 70\nchase_active 1\n"
 	text += f"sv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + "pause\n" + wait (2)
 	# the same moment each time, before and in the flash
 	text += "r_enhanced 1\nr_flashshadows 1\n" + wait (3) + f"screenshot\npause\n+attack\nsv_botplace 2 {at[0]:g} {at[1]:g} {z:g} {yaw + 180:g}\n" + wait (3)
@@ -89,6 +89,19 @@ def claimed (bsp, models, size, first, surfaces, each):
 	return bytes (bsp)
 
 
+def shared (bsp):
+	"""Make all lightmapped surfaces use the same texel."""
+	bsp = bytearray (bsp)
+	verts, size = struct.unpack_from ("<2i", bsp, 8 + 10 * 8)
+	for i in range (verts, verts + size, 44):
+		struct.pack_into ("<2f", bsp, i + 20, 0.5 / 128, 0.5 / 128)
+	faces, size = struct.unpack_from ("<2i", bsp, 8 + 13 * 8)
+	for i in range (faces, faces + size, 104):
+		if struct.unpack_from ("<i", bsp, i + 28)[0] >= 0:
+			struct.pack_into ("<i", bsp, i + 28, 0)
+	return bytes (bsp)
+
+
 def damaged (exe, args, temp):
 	"""Run one of each game's, from copies of its folder that only link to the files: never to one of the
 	names written here, which would write to the game's own"""
@@ -105,17 +118,22 @@ def damaged (exe, args, temp):
 	with open (temp / "quake2/baseq2" / own[0], "xb") as pak:		# x: only ever a new file
 		pak.write (b"PACK" + struct.pack ("<2i", 12 + len (bsp), 64) + bsp + entry)
 	with zipfile.ZipFile (temp / "quake3/baseq3" / own[1], "x") as z:
-		z.writestr ("maps/claimed.bsp", claimed (lighting.find_map ("q3:q3dm1", args), 7, 40, 24, 13, 104))
+		bsp = lighting.find_map ("q3:q3dm1", args)
+		z.writestr ("maps/claimed.bsp", claimed (bsp, 7, 40, 24, 13, 104))
+		z.writestr ("maps/shared.bsp", shared (bsp))
 	failed = False
-	for name in ("q2:claimed", "q3:claimed"):
-		text = f"developer 1\nr_enhanced 1\ngameplay quake\nmap {name}\n" + wait (60) + "r_bounceinfo\necho FINISHED\ntoggleconsole\nquit\n"
+	for name in ("q2:claimed", "q3:claimed", "q3:shared"):
+		text = f"developer 1\nr_enhanced 1\ngameplay quake\nmap {name}\n" + wait (60) + "r_bounceinfo\nr_lightinfo 0\necho FINISHED\ntoggleconsole\nquit\n"
 		try:
 			log = lighting.run (exe, made, (name, "enhanced"), text, None)[0]
-			expected = "Enhanced lighting: " if name.startswith ("q2:") else "bounced light: "
+			expected = "Enhanced lighting: " if name.startswith ("q2:") else "surfaces keep the map's own"
 			problem = None if expected in log else "its light was never worked out"
+			if name == "q3:shared" and ("flat walls:" in log or "curves:" in log):
+				problem = "baked over a shared texel"
 		except (Exception, SystemExit) as e:
 			problem = str (e)[:300]
-		print (f"{'FAIL' if problem else 'PASS'} surfaces claimed over and over, {name}" + (f": {problem}" if problem else ""))
+		what = "shared lightmap" if name == "q3:shared" else "surfaces claimed over and over"
+		print (f"{'FAIL' if problem else 'PASS'} {what}, {name}" + (f": {problem}" if problem else ""))
 		failed |= bool (problem)
 	return failed
 

@@ -5316,6 +5316,8 @@ static void E_LightInfo_f (void)
 	E_LightPoint (lightsurf, lightds, lightdt, light);
 	Con_Printf ("enhanced light below the view: %.3f %.3f %.3f\n", light[0], light[1], light[2]);
 	CompareLight ();
+	if (cl.worldmodel->quake3)
+		R_Quake3BakeInfo ();
 	if (map_has_sky && !sky_uses_box)
 		Con_Printf ("cloud skylight exposure: %.4f\n", SkyExposure ());
 }
@@ -5361,7 +5363,7 @@ void E_NewMap (void)
 	etextures = NULL;
 	surf_etex = NULL;
 	if (cl.worldmodel->quake3 || (cl.worldmodel->brushes && !cl.worldmodel->light.numlamps))
-		return;		// Quake III's keep the light their makers gave them, as does one that doesn't say what lit it
+		return;		// gl_quake3bake.c handles Quake III. Other maps need lamps for this bake.
 	AnalyzeTextures ();
 }
 
@@ -5411,6 +5413,7 @@ void E_Init (void)
 	Cvar_RegisterVariable (&r_maplights);
 	Cvar_RegisterVariable (&r_baked);
 	Cvar_RegisterVariable (&r_bakedquake2);
+	Cvar_RegisterVariable (&r_bakedquake3);
 	Cvar_RegisterVariable (&r_contrast);
 	Cvar_RegisterVariable (&r_fireflicker);
 	Cvar_RegisterVariable (&r_lamphue);

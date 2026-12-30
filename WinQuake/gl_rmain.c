@@ -2053,6 +2053,7 @@ void R_RenderScene (void)
 	R_ShadowFrame ();	// shadows of moving things: their cubes, before the view
 	CPU_End (CPU_SHADOWS);
 	CPU_Begin (CPU_BOUNCE);
+	R_Quake3BakeFrame ();
 	R_BounceFrame ();	// the dynamic lights' light bounced, before the lightmaps are built
 	CPU_End (CPU_BOUNCE);
 	R_TeleportFrame ();	// the places teleporters lead, pictured when the map's first drawn
