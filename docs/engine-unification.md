@@ -776,6 +776,69 @@ medium and produces one light. Test overlapping blasts and confirm that
 switching back to **Follow gameplay** restores each game's own effects
 after clearing overrides.
 
+## 12. All-weapons deathmatch on existing maps
+
+**Proposed.** Let players carry and fire Q1, Q2 and Q3 weapons in the same
+match. A player who knows where the rocket launcher is on a map can still
+go there for rockets. Which launcher they get depends on the match setting.
+
+At map load, use the pickup tables from section 8 to group weapons by
+family and assign them to the map's existing weapon spots. Offer two ways
+to share a spot.
+
+- **Crates** give the player every variant in the family in one pickup.
+  A rocket crate gives all three launchers. The player can cycle between
+  them on the rocket key.
+- **Random rotation** puts one visible weapon at the spot. Shuffle the
+  variants and offer a different one on each respawn until the spot has
+  offered them all. Leave the weapon in place until someone takes it.
+
+For weapons without a direct counterpart, use a spot of comparable
+power. If a map lacks a whole family, share an existing spot so every
+enabled weapon can still appear. Keep the map's pickup positions and
+respawn times. Give compatible variants a shared ammo pool so one crate
+doesn't triple the ammo supply.
+
+Each weapon keeps its own firing behavior. Apply the visual choices from
+section 11 independently. The server chooses the pickups so players and
+bots see the same weapon, including when someone joins mid-match.
+
+### Weapon selection and remembered variants
+
+Give each weapon family one slot in the wheel and remember each player's
+preferred variant separately for every family. A player can scroll from
+their Q1 rocket launcher to their Q3 lightning gun and back in two wheel
+steps, even if they own all three rocket launchers.
+
+| Input | Action |
+| --- | --- |
+| Mouse wheel | Move to the next or previous family with a usable weapon and equip its preferred variant. |
+| Shift + mouse wheel | Cycle usable variants within the current family in either direction. |
+| Number key | Select that family. Press it again while equipped to cycle variants. |
+| Direct weapon bind | Equip a specific variant, such as the Q2 rocket launcher. |
+
+Keep the controls rebindable. Briefly show the family and owned variants
+on the HUD when switching. Highlight the equipped variant and dim any
+that are out of ammo.
+
+Save a preference when the player explicitly cycles to a variant or
+successfully selects it with a direct bind. Keep it across deaths, map
+changes and restarts. If the preferred variant is missing or out of ammo,
+use another usable variant in that family without changing the preference.
+Pickups never overwrite it or force a switch back. Restore the preferred
+variant the next time the player selects the family and it is usable.
+
+**Pass when** both settings work on unedited Q1, Q2 and Q3 maps. Verify
+that every enabled weapon can be collected, selected, fired and resupplied,
+even on a map with no matching spawn for it. Switching back to regular
+deathmatch restores the usual pickups.
+
+Test both wheel directions with a full arsenal. Each family should appear
+once per pass. Select Q1 rockets, respawn with only Q2 rockets, then pick
+up Q1 rockets. Confirm Q2 stays equipped until the player switches away
+and returns to rockets. Repeat after a restart and check that another
+family's preference is unchanged.
+
 ## Release checks
 
 - Verify Q1 regressions, both mixed-map milestones and native Q2 and Q3
