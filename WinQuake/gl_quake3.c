@@ -474,37 +474,60 @@ static void PrepareShader (const q3shader_t *s, drawshader_t *d, pictures_t *fro
 			d->farbox[i] = FindPicture (from, va ("%s%s", s->farbox, sides[i]), true, true);
 }
 
-static void SendGrid (void)
+// a color some of the way from one to another
+static void Between (const byte *from, const byte *to, float much, byte *out)
+{
+	int		i;
+
+	for (i=0 ; i<3 ; i++)
+		out[i] = from[i] + (to[i] - from[i]) * much + 0.5f;
+}
+
+// A shadow leaves the ambient light. Fade it with the walls and models.
+static void SendGrid (const byte *g, float much)
 {
 	static PFNGLTEXIMAGE3DPROC	texImage3D;
+	static PFNGLTEXSUBIMAGE3DPROC	texSubImage3D;
 	const int	*size = scene->gridsize;
-	const byte	*g = scene->grid;
+	const byte	*own = scene->grid;
 	byte	*data;
 	GLint	most = 0;
 	size_t	i, count = (size_t)size[0] * size[1] * size[2];
 
-	if (!texImage3D)
+	if (!gridtexture)
+	{
 		texImage3D = SDL_GL_GetProcAddress ("glTexImage3D");
-	glGetIntegerv (GL_MAX_3D_TEXTURE_SIZE, &most);
-	if (!count || !texImage3D || size[0] > most || size[1] > most || size[2] > most)
-		return;
+		texSubImage3D = SDL_GL_GetProcAddress ("glTexSubImage3D");
+		glGetIntegerv (GL_MAX_3D_TEXTURE_SIZE, &most);
+		if (!count || !texImage3D || size[0] > most || size[1] > most || size[2] > most)
+			return;
+	}
 	data = calloc (count, 4);
 	if (!data)
 		return;
-	for (i=0 ; i<count ; i++, g+=8)
-		if (g[0] + g[1] + g[2])
+	for (i=0 ; i<count ; i++, g+=8, own+=8)
+		if (own[0] + own[1] + own[2])
 		{
-			memcpy (data + i*4, g, 3);
+			Between (own, g, much, data + i*4);
 			data[i*4+3] = 255;
 		}
-	gridtexture = texture_extension_number++;		// as GLQuake names all its textures: a name from glGenTextures would be another's
-	glBindTexture (GL_TEXTURE_3D, gridtexture);
-	texImage3D (GL_TEXTURE_3D, 0, GL_RGBA8, size[0], size[1], size[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+	if (gridtexture && texSubImage3D)
+	{
+		glBindTexture (GL_TEXTURE_3D, gridtexture);
+		texSubImage3D (GL_TEXTURE_3D, 0, 0, 0, 0, size[0], size[1], size[2], GL_RGBA, GL_UNSIGNED_BYTE, data);
+	}
+	else
+	{
+		if (!gridtexture)
+			gridtexture = texture_extension_number++;	// GLQuake names all its textures by counting
+		glBindTexture (GL_TEXTURE_3D, gridtexture);
+		texImage3D (GL_TEXTURE_3D, 0, GL_RGBA8, size[0], size[1], size[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+	}
 	glBindTexture (GL_TEXTURE_3D, 0);
 	free (data);
 }
@@ -556,7 +579,7 @@ void R_Quake3NewMap (void)
 	}
 	free (page);
 	memcpy (litverts, scene->verts, scene->numverts * sizeof(*litverts));
-	SendGrid ();
+	SendGrid (scene->grid, 0);
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
 		if (s->numindexes && !shaders[s->shader].ready)
 			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
@@ -575,17 +598,8 @@ void R_Quake3NewMap (void)
 	free (indexes);
 }
 
-// a color some of the way from one to another
-static void Between (const byte *from, const byte *to, float much, byte *out)
-{
-	int		i;
-
-	for (i=0 ; i<3 ; i++)
-		out[i] = from[i] + (to[i] - from[i]) * much + 0.5f;
-}
-
 // The light to draw the map with: gl_quake3bake.c's, or some of the way to it from the map's own
-void R_Quake3SetLight (const byte *light, const byte *covered, float much)
+void R_Quake3SetLight (const byte *light, const byte *covered, const byte *grid, float much)
 {
 	byte	page[Q3_LIGHTMAP * Q3_LIGHTMAP * 4];
 	const byte	*own = scene ? scene->lightmaps : NULL;
@@ -610,6 +624,7 @@ void R_Quake3SetLight (const byte *light, const byte *covered, float much)
 	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
 	qglBufferData (GL_ARRAY_BUFFER, scene->numverts * sizeof(q3vert_t), litverts, GL_STATIC_DRAW);
 	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+	SendGrid (grid, much);
 }
 
 /*
@@ -2138,7 +2153,7 @@ int R_Quake3Light (vec3_t p, vec3_t tint)
 	float	ambient[3], directed[3], dir[3], mean = 0;
 	int		i;
 
-	Quake3_Light (cl.worldmodel->quake3, p, ambient, directed, dir);
+	R_Quake3BakeLight (p, 0, ambient, directed, dir);
 	for (i=0 ; i<3 ; i++)
 	{
 		tint[i] = ambient[i] + directed[i] * 0.5f;

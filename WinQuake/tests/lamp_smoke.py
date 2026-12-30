@@ -25,6 +25,8 @@ BAKED = ("q2:base1", "q2:q2dm1", "q2:q2dm8", "q2:mine1")
 APART = 1.0
 # Quake III's, in the background, with some lit mostly by fog or sky whose color isn't in the game's files
 BAKED3 = ("q3:q3dm1", "q3:q3dm17", "q3:q3tourney2", "q3:q3ctf2")
+# who stands in that new light: one of a map's starts, by each game's players
+STOOD = (("q3:q3ctf3", "quake3", 1), ("q3:q3ctf3", "quake", 1), ("q3:q3ctf3", "quake2", 1))
 # who's under a bot: a player at one of the map's starts, or an item, in each way that models are drawn
 UNDER = (("q2:q2dm8", "quake", 1), ("q2:q2dm8", "quake3", 2), ("dm6", "quake3", 1), ("q3:q3dm1", "quake", 0), ("q3:q3dm1", "quake3", 0),
 	("q3:q3dm1", "quake2", (672, 1288, 16)), ("q3:q3dm17", "quake3", (288, 672, 344)))		# its large health, and its rocket launcher
@@ -202,11 +204,43 @@ def check_baked3 (log, pictures):
 			return f"{ours / max (own, 0.001):.2f} times as {color} as the map's own"
 	if light[6] > APART:
 		return f"{light[6]} doublings from the map's own"
+	found = re.search (r"models: .*? (\S+) doublings apart, .*?; (\S+) degrees apart", log)
+	if not found:
+		return "it didn't say how its models' light compares"
+	if not (float (found[1]) <= APART and float (found[2]) <= 45):
+		return f"its models' light is {found[1]} doublings and {found[2]} degrees from the map's own"
 	classic, new, own, again, back = map (flash_smoke.pixels, pictures)
 	apart = lambda a, b: sum (abs (p - q) > 3 for p, q in zip (a, b)) / len (a)
 	if apart (new, own) < 0.1 or apart (new, again) > 0.002:
 		return "r_bakedquake3 doesn't choose between the two"
 	return None if apart (classic, back) == 0 else "the original look didn't come back"
+
+
+def stood (name, gameplay, start, args):
+	x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[start]
+	text = START + f"gameplay {gameplay}\ndeathmatch 0\nmap {name}\n" + wait (60) + LOOK + "god\nnotarget\nshowpause 0\nr_dynshadows 0\nr_drawviewmodel 0\n"
+	text += f"chase_back 70\nchase_up 10\nchase_right 0\nchase_active 1\nsv_setpos {x:g} {y:g} {z + 2:g} 10 {yaw:g}\n" + wait (60) + "pause\n"
+	for look in ("r_enhanced 0", "r_enhanced 1\nr_bakedquake3 1", "r_bakedquake3 0", "r_drawentities 0", "r_drawentities 1\nr_enhanced 0"):
+		text += look + "\n" + wait (10) + "screenshot\n"
+	return text + "pause\necho FINISHED\ntoggleconsole\nquit\n"
+
+
+def check_stood (pictures):
+	if len (pictures) != 5:
+		return f"{len (pictures)} pictures of 5"
+	classic, own, new, empty, back = map (flash_smoke.pixels, pictures)
+	body = [(a, b) for a, b, none in zip (own, new, empty) if abs (b - none) > 6]
+	if len (body) < 3000:
+		return f"only {len (body)} samples of a model"
+	changed = sum (abs (a - b) > 3 for a, b in body)
+	if changed < 0.2 * len (body):
+		return f"it isn't lit by the new light: {changed} of {len (body)} samples differ"
+	bright, was = (sum (v[k] for v in body) for k in (1, 0))
+	if not was:
+		return "the model was black in the map's own light"
+	if not 0.5 < bright / was < 2:
+		return f"{bright / was:.2f} times as bright as by the map's own"
+	return None if classic == back else "the original look didn't come back"
 
 
 def check (pictures, least):
@@ -236,7 +270,7 @@ def main ():
 	with tempfile.TemporaryDirectory (prefix="upquake-lamps-") as temp:
 		clock = Path (temp) / "clock.so"		# the same time passes each frame
 		subprocess.run (["cc", "-shared", "-fPIC", "-O1", "-o", str (clock), "-xc", "-", "-ldl"], input=lighting.CLOCK.encode (), check=True)
-		with concurrent.futures.ThreadPoolExecutor () as pool:
+		with concurrent.futures.ThreadPoolExecutor (8) as pool:
 			run = lambda at, commands: lighting.run (exe, args, (at[0], "enhanced"), commands (*at, args), clock)[1]
 			played = pool.map (lambda at: run (at, commands), MAPS)
 			beneath = pool.map (lambda at: run (at, under), UNDER)
@@ -244,12 +278,14 @@ def main ():
 			flying = pool.map (lambda at: run (at, fired), FIRED)
 			lit = pool.map (lambda name: lighting.run (exe, args, (name, "enhanced"), baked (name, args), clock)[0], BAKED)
 			lit3 = pool.map (lambda name: lighting.run (exe, args, (name, "enhanced"), baked3 (name, args), clock)[:2], BAKED3)
+			standing = pool.map (lambda at: run (at, stood), STOOD)
 			dark = pool.map (lambda at: run (at, deep), DEEP)
 			played, beneath, by_itself, flying, dark = list (played), list (beneath), list (by_itself), list (flying), list (dark)
-			lit, lit3 = list (lit), list (lit3)
+			lit, lit3, standing = list (lit), list (lit3), list (standing)
 	results = [(f"shadows from the lamps of {name}", check (pictures, least)) for (name, _, least), pictures in zip (MAPS, played)]
 	results += [(f"the bake of {name}", check_baked (log)) for name, log in zip (BAKED, lit)]
 	results += [(f"the bake of {name}", check_baked3 (*got)) for name, got in zip (BAKED3, lit3)]
+	results += [(f"a player of {gameplay}'s in the new light of {name}", check_stood (pictures)) for (name, gameplay, _), pictures in zip (STOOD, standing)]
 	results += [(f"shadows on {'a player' if isinstance (where, int) else 'an item'} of {gameplay}'s in {name}", check_under (pictures))
 		for (name, gameplay, where), pictures in zip (UNDER, beneath)]
 	results += [(f"{'a player' if isinstance (where, int) else 'an item'} of {gameplay}'s casts in {name}", check_alone (pictures))

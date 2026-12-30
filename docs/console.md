@@ -226,10 +226,12 @@ On Quake III maps, light from lamps, glowing surfaces, fog, sky and sun
 bounces off the walls. The engine calculates this in the background while
 you play. The original lighting stays visible until the new light fades in.
 Glowing surfaces and surfaces that share lightmap pixels keep their original
-lighting. Players and items still use the map's light grid.
+lighting. Players, monsters and items take their light from the same
+calculation, so they match the walls.
 
 `r_bakedquake3` sets how much of the original lighting to keep. Use `0` for
 the new lighting alone or `1` for the map's own lighting (default `0.4`).
+It applies to models too.
 On these maps, `r_lightinfo 0` waits for the new lighting, finishes the
 fade and compares the two. This can pause play for several seconds.
 

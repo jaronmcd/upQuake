@@ -22,7 +22,8 @@ from one way, at places 64 units apart and 128 up.
 Its own models are lit as id's renderer lights them (tr_light.c).  With
 enhanced lighting (r_modellight) those of any game are, places a wall hides
 from the model are left out, and what that changes comes in over a moment
-(r_modelblend).  The bots see by the grid as it is (sv_botglue.c).
+(r_modelblend).  The grid is then the one worked out with the walls' new light
+(gl_quake3bake.c).  The bots see by the map's own (sv_botglue.c).
 
 A Quake II map has only its faces' light, and its models take the floor's.
 With enhanced lighting the lamps that lit it (maplight.h) say which way that
@@ -69,7 +70,7 @@ typedef struct
 typedef struct
 {
 	uintptr_t	key;
-	unsigned	map;
+	unsigned	map, changes;		// changes: of the walls' light, by R_Quake3BakeChanges
 	double		time;
 	vec3_t		at, looked;			// where it was last lit, and last looked for walls
 	int			cell, hidden;
@@ -121,7 +122,7 @@ static void Sample (vec3_t p, int hidden, gridlight_t *out)
 {
 	int		i;
 
-	Quake3_LightPast (cl.worldmodel->quake3, p, hidden, out->ambient, out->directed, out->towards);
+	R_Quake3BakeLight (p, hidden, out->ambient, out->directed, out->towards);
 	for (i=0 ; i<3 ; i++)
 	{
 		out->ambient[i] /= 255;
@@ -350,7 +351,8 @@ static void Enhanced (uintptr_t key, vec3_t p, gridlight_t *out)
 		Sample (p, m->hidden, &now);
 	else
 		LampLight (m->near, &now);
-	part = afresh || !r_modelblend.value ? 1 : 1 - expf (-passed / GRID_BLEND);
+	// new light on the walls is on the models at once, paused or not: it has its own fade
+	part = afresh || !r_modelblend.value || m->changes != R_Quake3BakeChanges () ? 1 : 1 - expf (-passed / GRID_BLEND);
 	for (i=0 ; i<3 ; i++)
 	{
 		m->light.ambient[i] += (now.ambient[i] - m->light.ambient[i]) * part;
@@ -362,6 +364,7 @@ static void Enhanced (uintptr_t key, vec3_t p, gridlight_t *out)
 		m->light = now;
 	m->key = key;
 	m->map = map;
+	m->changes = R_Quake3BakeChanges ();
 	m->time = cl.time;
 	VectorCopy (p, m->at);
 	*out = m->light;

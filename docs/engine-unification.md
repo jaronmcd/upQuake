@@ -554,6 +554,10 @@ Ragdolls and living rigs can proceed in parallel.
    `r_bakedquake3` sets how much original light stays in the mix. Glowing
    surfaces and surfaces with overlapping lightmap regions keep their
    original light. Animated stages don't change the light they cast yet.
+   The bake also works out a new light grid, in the layout of the map's own,
+   for every game's players, monsters and items. Places where the map's grid
+   has light and the bake finds almost none keep the original. Bots still
+   see by the map's own grid, so the setting doesn't change how they play.
 4. **Share lights and shadows.** Route muzzle flashes, projectiles,
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting

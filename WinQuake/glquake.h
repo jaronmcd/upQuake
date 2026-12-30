@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28, 2026-12-29.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -253,9 +253,12 @@ extern cvar_t	r_bakedquake3;
 void R_Quake3BakeFrame (void);
 void R_Quake3BakeStop (void);
 void R_Quake3BakeInfo (void);
+void R_Quake3BakeLight (vec3_t p, int hidden, vec3_t ambient, vec3_t directed, vec3_t dir);	// 0 to 255 each
+unsigned R_Quake3BakeChanges (void);
 // gl_quake3.c: light to draw the map with, three bytes for each texel of its
 // pages and then each corner, where covered isn't 0: how much of it, 0 for the map's own
-void R_Quake3SetLight (const byte *light, const byte *covered, float much);
+// grid's what its models are lit by, in the same way
+void R_Quake3SetLight (const byte *light, const byte *covered, const byte *grid, float much);
 void R_BounceMoversNow (void);
 brushpose_t *R_BounceMoverAt (int model);
 int R_BounceMoversNear (vec3_t mins, vec3_t maxs);
