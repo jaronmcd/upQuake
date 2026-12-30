@@ -5,6 +5,7 @@ Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
 Modified 2026-12-18 for enhanced lighting.
 Modified 2026-12-20 for underwater visibility and water quality.
 Modified 2026-12-29 for Quake III fog, sun shafts and lamp shadows.
+Modified 2026-12-30 for Quake III caustics.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -4264,7 +4265,8 @@ static const char *underwater_fragment_source =
 // take it): a floor wholly, a wall a part, a wall along the slant, whose
 // net would streak, and the underside of a ledge not at all.
 // top: the water's height over the face; body and stir: its body's, as the
-// liquid shader's; strength: r_caustics, scaling the move.  Fading out by
+// liquid shader's; strength: r_caustics, scaling the move; contrast: how
+// far the net stands out, 1 for all of it.  Fading out by
 // 256 units down, and where the water the light came in by isn't open to
 // the air (openwater, a map of it from above: openplace its least corner
 // and one over its size), softening with depth.  Written at half, to be doubled by the blend, so it can
@@ -4285,7 +4287,7 @@ static const char *caustics_vertex_source =
 
 static const char *caustics_fragment_source =
 	"#version 120\n"
-	"uniform float time, top, stir, strength;\n"
+	"uniform float time, top, stir, strength, contrast;\n"
 	"uniform bool cutaway;\n"
 	"uniform vec4 body, openplace, murk;\n"
 	"uniform vec3 eye, boxmin, boxmax;\n"
@@ -4359,7 +4361,7 @@ static const char *caustics_fragment_source =
 	"	mat2 move = mat2 (1.0) + reach * bend;\n"
 	"	float area = move[0][0] * move[1][1] - move[1][0] * move[0][1];\n"
 	"	float gather = min (1.0 / max (abs (area), 0.25), 4.0);\n"
-	"	return clamp (mix (1.0, gather, fade), 0.0, 2.0);\n"
+	"	return clamp (mix (1.0, gather, fade * contrast), 0.0, 2.0);\n"
 	"}\n"
 	CUTAWAY_FOG
 	"void main ()\n"
@@ -4396,7 +4398,7 @@ typedef struct
 	GLint	u_waves, u_shorefoam, u_waterpixels, u_waterdepth;
 	GLint	u_waterquality, u_foamcount, u_foampos, u_foamshape, u_contents;
 	GLint	u_casters, u_castercount;
-	GLint	u_top, u_stir, u_strength, u_simplace, u_openplace, u_cutaway;
+	GLint	u_top, u_stir, u_strength, u_contrast, u_simplace, u_openplace, u_cutaway;
 	GLint	u_lightfrom, u_lightper, u_lightsteps, u_scatter, u_viewforward, u_viewright, u_viewup;
 	GLint	u_bloodfrom, u_bloodper, u_bloodsteps, u_blood;
 	GLint	u_flashpos, u_flashcol;
@@ -4490,6 +4492,7 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_top = qglGetUniformLocation (prog->program, "top");
 	prog->u_stir = qglGetUniformLocation (prog->program, "stir");
 	prog->u_strength = qglGetUniformLocation (prog->program, "strength");
+	prog->u_contrast = qglGetUniformLocation (prog->program, "contrast");
 	prog->u_openplace = qglGetUniformLocation (prog->program, "openplace");
 	prog->u_cutaway = qglGetUniformLocation (prog->program, "cutaway");
 	prog->u_lightfrom = qglGetUniformLocation (prog->program, "lightfrom");
@@ -4769,7 +4772,7 @@ void GLSL_SetSim (const float *place, GLuint tex)
 }
 
 // Use the caustic shader for gathered light or for cutaway murk.
-void GLSL_UseCaustics (float time, float strength, qboolean cutaway, const float *openplace, GLuint opentex)
+void GLSL_UseCaustics (float time, float strength, float contrast, qboolean cutaway, const float *openplace, GLuint opentex)
 {
 	float spheres[WATER_CASTERS][4];
 	int count;
@@ -4778,6 +4781,7 @@ void GLSL_UseCaustics (float time, float strength, qboolean cutaway, const float
 	current_program = caustics_program.program;
 	qglUniform1f (caustics_program.u_time, time);
 	qglUniform1f (caustics_program.u_strength, strength);
+	qglUniform1f (caustics_program.u_contrast, contrast);
 	qglUniform1i (caustics_program.u_cutaway, cutaway);
 	if (cutaway)
 	{

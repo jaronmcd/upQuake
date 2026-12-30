@@ -101,7 +101,8 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   Use `r_waterlightinfo wait` to finish tracing before inspecting the results
   or taking a screenshot on the next frame. Use `r_caustics` to
   adjust the patterns on submerged walls and floors and the moving light
-  reflected onto nearby walls and low ceilings. With `r_dynshadows` enabled,
+  reflected onto nearby walls and low ceilings. They're fainter on Quake III
+  maps, whose water has light painted into it already. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.
   With `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
   a brief blue pulse through nearby water. With `r_splashes` enabled,
@@ -166,6 +167,7 @@ live**, **Light once a texel**, and **Glints**.
 | Lighting | `r_enhancedlighting` | Toggle |
 | Auto Color | `r_lamphue` | `0` off, `0.6` default, up to `1.2` for stronger color |
 | Fire flicker | `r_fireflicker` | `0` off, `1` default, up to `2` |
+| Pulsing lamps | `r_lamppulse` | `0` steady, up to `1` default. Quake III maps only. |
 | Sunlight | `r_sun` | `0` to `1.6` |
 | Sky light | `r_skylight` | `0` to `2` |
 | Light on models | `r_modellight` | Toggle |
@@ -234,6 +236,13 @@ the new lighting alone or `1` for the map's own lighting (default `0.4`).
 It applies to models too.
 On these maps, `r_lightinfo 0` waits for the new lighting, finishes the
 fade and compares the two. This can pause play for several seconds.
+
+Some of their lamps blink, flicker or fade in and out: warning lights, jump
+pads, torches. With the new lighting, the light they cast on walls, players
+and water goes up and down with them. `r_lamppulse` sets how far, from `0`
+for steady light to `1` (default). The original lighting that stays in the
+mix doesn't change, so a higher `r_bakedquake3` makes the effect weaker, and
+`1` turns it off. The way bots see is the same at every setting.
 
 Set `r_enhancedlighting 0` to see a map's own light alone.
 

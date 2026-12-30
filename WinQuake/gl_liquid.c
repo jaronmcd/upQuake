@@ -4,7 +4,7 @@ Copyright (C) 2026 the upQuake developers
 Modified 2026-12-20 for water quality settings.
 Modified 2026-12-18 for cutaway water.
 Modified 2026-12-16 and 2026-12-17 for water lighting, texture filtering and surfacing.
-Modified 2026-12-29 for Quake III underwater colors and caustics.
+Modified 2026-12-29 and 2026-12-30 for Quake III underwater colors and caustics.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1042,7 +1042,7 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 			GL_DisableMultitexture ();
 			if (!cutaway)
 				lit = BindWaterLighting ();
-			GLSL_UseCaustics (animtime, strength, cutaway, opentex ? openplace : NULL, opentex);
+			GLSL_UseCaustics (animtime, strength, 1, cutaway, opentex ? openplace : NULL, opentex);
 			glDepthMask (GL_FALSE);
 			glEnable (GL_BLEND);
 			GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
@@ -1255,6 +1255,11 @@ static void FindQuake3Wet (void)
 	Con_DPrintf ("%i triangles under %i brushes of water\n", numwetverts / 3, numwetpools);
 }
 
+// Its water has light painted in its pictures, and doesn't bend or cloud what's
+// seen through it from above, as the enhanced surfaces do: a net as strong as
+// theirs is all there is to see.  r_caustics scales this too
+#define	QUAKE3_CAUSTICS	0.3f
+
 static void DrawQuake3Caustics (void)
 {
 	float			body[BODY_SIZE] = {1, 0, 1, 1, kinds[LIQUID_WATER].motion[2]};		// one for all, so it runs on from brush to brush
@@ -1275,7 +1280,7 @@ static void DrawQuake3Caustics (void)
 			any = true;
 			GL_DisableMultitexture ();
 			lit = BindWaterLighting ();
-			GLSL_UseCaustics (animtime, strength, false, NULL, opentex);
+			GLSL_UseCaustics (animtime, strength, QUAKE3_CAUSTICS * fminf (strength, 2), false, NULL, opentex);
 			GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
 			place = R_LiquidSimPlace (-1, &simtex);
 			GLSL_SetSim (place, simtex);

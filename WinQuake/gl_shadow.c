@@ -3,6 +3,7 @@ Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-17 for underwater shadow bounds and 2026-12-18 for moving lights.
 Modified 2026-12-29 for shadows cast by Quake III items and players.
+Modified 2026-12-30 for shadows from pulsing lamps.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -2668,7 +2669,9 @@ static void LampsOf (caster_t *c, thinglamps_t *t)
 		if (DotProduct (d, d) > lampreach[i] * lampreach[i])
 			continue;
 		MapLight_Lamp (&lamps[i], p, NULL, way, color);
-		much = (color[0] + color[1] + color[2]) / 3 * d_lightstylevalue[lamps[i].style] / 256.0f;
+		much = (color[0] + color[1] + color[2]) / 3;
+		if (lamps[i].style < STYLE_PULSE)		// one that blinks is kept while it's out
+			much *= d_lightstylevalue[lamps[i].style] / 256.0f;
 		if (much < LAMP_FAINT || (num == LAMP_TRIED && much <= best[num-1].much))
 			continue;
 		k = num < LAMP_TRIED ? num++ : num - 1;

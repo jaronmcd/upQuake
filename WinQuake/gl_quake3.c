@@ -39,6 +39,7 @@ static PFNGLGENBUFFERSPROC		qglGenBuffers;
 static PFNGLDELETEBUFFERSPROC	qglDeleteBuffers;
 static PFNGLBINDBUFFERPROC		qglBindBuffer;
 static PFNGLBUFFERDATAPROC		qglBufferData;
+static PFNGLBUFFERSUBDATAPROC	qglBufferSubData;
 static PFNGLCREATESHADERPROC	qglCreateShader;
 static PFNGLSHADERSOURCEPROC	qglShaderSource;
 static PFNGLCOMPILESHADERPROC	qglCompileShader;
@@ -85,6 +86,11 @@ typedef struct
 	int			num, max;
 	void		*(*load) (void *context, const char *name, int *length);
 } pictures_t;
+
+#undef	min
+#undef	max
+#define	min(a,b)	((a) < (b) ? (a) : (b))
+#define	max(a,b)	((a) > (b) ? (a) : (b))
 
 static model_t		*world;			// whose surfaces these are
 static q3scene_t	*scene;
@@ -236,10 +242,21 @@ A NEW MAP
 // The map's light from all round by place, for how much of a wall's its lamps' shadows leave: none, and no alpha, in walls
 static GLuint	gridtexture;
 
+// How a glowing material's brightness goes up and down, by its stages: a lamp of it does the same (FindPulses)
+typedef struct
+{
+	const q3shader_t	*shader;
+	float		stages[Q3_STAGES][Q3_FRAMES];	// how bright each picture is as shown: 0 for one that isn't light
+	float		average;
+} pulse_t;
+static pulse_t	pulses[MAX_PULSES];
+static int		numpulses;
+
 static void FreeAll (void)
 {
 	int		i;
 
+	numpulses = 0;
 	for (i=0 ; i<mapspics.num ; i++)
 		if (mapspics.list[i].texture)
 			glDeleteTextures (1, &mapspics.list[i].texture);
@@ -293,6 +310,7 @@ static qboolean HaveBuffers (void)
 		qglDeleteBuffers = SDL_GL_GetProcAddress ("glDeleteBuffers");
 		qglBindBuffer = SDL_GL_GetProcAddress ("glBindBuffer");
 		qglBufferData = SDL_GL_GetProcAddress ("glBufferData");
+		qglBufferSubData = SDL_GL_GetProcAddress ("glBufferSubData");
 		qglCreateShader = SDL_GL_GetProcAddress ("glCreateShader");
 		qglShaderSource = SDL_GL_GetProcAddress ("glShaderSource");
 		qglCompileShader = SDL_GL_GetProcAddress ("glCompileShader");
@@ -308,7 +326,7 @@ static qboolean HaveBuffers (void)
 		qglMultiDrawElements = SDL_GL_GetProcAddress ("glMultiDrawElements");
 		qglActiveTexture = SDL_GL_GetProcAddress ("glActiveTexture");
 	}
-	return qglGenBuffers && qglDeleteBuffers && qglBindBuffer && qglBufferData;
+	return qglGenBuffers && qglDeleteBuffers && qglBindBuffer && qglBufferData && qglBufferSubData;
 }
 
 // A passing light on a surface, as bright as Quake's walls get it: what the surface is of is in its picture
@@ -532,6 +550,176 @@ static void SendGrid (const byte *g, float much)
 	free (data);
 }
 
+/*
+==============================================================================
+
+LAMPS THAT PULSE
+
+A material that glows can blink, flicker or fade in and out: its stages say
+how.  The light it casts was saved as if it never did.  Those that do it most
+are told apart here, each with a light style of its own past Quake's, for its
+lamps' light to follow (gl_quake3bake.c, gl_shadow.c, gl_waterlight.c).
+
+==============================================================================
+*/
+
+#define	PULSE_SAMPLES	512
+#define	PULSE_STEP		0.0401f		// seconds: 20 of them in all, the slowest being 10
+#define	PULSE_LEAST		0.1f		// one that changes by less than this much of its light may as well be still
+#define	PULSE_ALIKE		0.08f
+#define	PULSE_MOST		4.0f
+#define	PULSE_RATE		30			// a second: a flicker's no smoother for more, and it all has to be worked out
+
+static float Unit (float f)
+{
+	return f < 0 ? 0 : f > 1 ? 1 : f;
+}
+
+// in the measure the map's compiler added light up in, which gl_quake3bake.c takes to light as it is
+static float Glow (const pulse_t *p, float time)
+{
+	const q3stage_t	*g;
+	float	sum = 0, much;
+	int		i, frame;
+
+	for (i=0, g=p->shader->stages ; i<p->shader->numstages ; i++, g++)
+	{
+		frame = g->numframes > 1 ? (int)fmod (time * g->fps, g->numframes) : 0;
+		much = p->stages[i][max (frame, 0)];
+		if (g->rgbgen == Q3RGB_WAVE)
+			much *= Unit (Q3Shader_Wave (&g->rgbwave, time));
+		if (g->blends && g->src == Q3B_SRC_ALPHA && g->alphagen == Q3A_WAVE)
+			much *= Unit (Q3Shader_Wave (&g->alphawave, time));
+		sum += much;
+	}
+	return powf (sum, 2.2f / 1.6f);
+}
+
+// what of a material is light: what's added to what's there, and all of one that no light falls on
+static qboolean PulseOf (const q3shader_t *s, pulse_t *out)
+{
+	const q3stage_t	*g;
+	const picture_t	*p;
+	qboolean	lit = false, waves = false;
+	int			i, j, k;
+
+	memset (out, 0, sizeof(*out));
+	out->shader = s;
+	for (i=0, g=s->stages ; i<s->numstages ; i++, g++)
+		lit |= g->map == Q3MAP_LIGHTMAP || g->rgbgen == Q3RGB_VERTEX;
+	for (i=0, g=s->stages ; i<s->numstages ; i++, g++)
+	{
+		if (g->map != Q3MAP_IMAGE || (g->blends ? g->dst != Q3B_ONE : lit || i))
+			continue;
+		for (j=0 ; j<g->numframes ; j++)
+			for (k=0, p=mapspics.list ; k<mapspics.num ; k++, p++)
+				if (!Q_strcasecmp ((char *)p->name, (char *)g->frames[j]))
+				{
+					out->stages[i][j] = powf (p->mean[0]*0.299f + p->mean[1]*0.587f + p->mean[2]*0.114f, 1 / 2.2f);
+					break;
+				}
+		waves |= g->numframes > 1 || g->rgbgen == Q3RGB_WAVE || g->alphagen == Q3A_WAVE;
+	}
+	return waves;
+}
+
+typedef struct
+{
+	pulse_t	pulse;
+	double	light;				// of all the lamps that have it, by how much of it comes and goes
+	float	levels[PULSE_SAMPLES];
+} foundpulse_t;
+
+static int MostPulsing (const void *a, const void *b)
+{
+	const foundpulse_t	*x = a, *y = b;
+
+	return x->light > y->light ? -1 : x->light < y->light;
+}
+
+static void FindPulses (void)
+{
+	foundpulse_t	*found = malloc ((scene->numshaders + 1) * sizeof(*found)), *f;
+	double		*light = calloc (scene->numshaders + 1, sizeof(*light)), sum;
+	int			*is = malloc ((scene->numshaders + 1) * sizeof(*is));
+	const maplamp_t	*lamp;
+	float		least, most;
+	int			i, j, k, num = 0;
+
+	numpulses = 0;
+	if (!found || !light || !is)
+		Sys_Error ("FindPulses: out of memory");
+	for (i=0, lamp=scene->lamps ; i<scene->numlamps ; i++, lamp++)
+		if (lamp->texture >= 0)
+			light[lamp->texture] += max (lamp->color[0], max (lamp->color[1], lamp->color[2])) * lamp->area;
+	for (i=0 ; i<scene->numshaders ; i++)
+	{
+		is[i] = -1;
+		f = &found[num];
+		if (!(light[i] > 0) || !PulseOf (&scene->shaders[i], &f->pulse))
+			continue;
+		for (j=0, sum=0 ; j<PULSE_SAMPLES ; j++)
+			sum += f->levels[j] = Glow (&f->pulse, j * PULSE_STEP);
+		if (!(sum > 0))
+			continue;
+		f->pulse.average = sum / PULSE_SAMPLES;
+		least = most = f->levels[0] / f->pulse.average;
+		for (j=0 ; j<PULSE_SAMPLES ; j++)
+		{
+			f->levels[j] /= f->pulse.average;
+			least = min (least, f->levels[j]);
+			most = max (most, f->levels[j]);
+		}
+		if (most - least < PULSE_LEAST)
+			continue;
+		f->light = light[i] * (most - least);
+		for (k=0 ; k<num ; k++)
+		{	// many are the same but for their pictures
+			for (j=0 ; j<PULSE_SAMPLES && fabsf (found[k].levels[j] - f->levels[j]) < PULSE_ALIKE ; j++)
+				;
+			if (j == PULSE_SAMPLES)
+				break;
+		}
+		if (k < num)
+			found[k].light += f->light;
+		else
+			num++;
+		is[i] = k;
+	}
+	// is goes by the order they were found in, which the sorting forgets: it's kept in the first of the levels, done with now
+	for (i=0 ; i<num ; i++)
+		found[i].levels[0] = i;
+	qsort (found, num, sizeof(*found), MostPulsing);
+	numpulses = min (num, MAX_PULSES);
+	for (i=0 ; i<numpulses ; i++)
+		pulses[i] = found[i].pulse;
+	for (i=0 ; i<scene->numlamps ; i++)
+	{
+		if (scene->lamps[i].texture < 0 || is[scene->lamps[i].texture] < 0)
+			continue;
+		for (k=0 ; k<numpulses && (int)found[k].levels[0] != is[scene->lamps[i].texture] ; k++)
+			;
+		if (k < numpulses)
+			scene->lamps[i].style = STYLE_PULSE + k;
+	}
+	for (i=0 ; i<numpulses ; i++)
+		Con_DPrintf ("lamps that pulse as %s: style %i\n", pulses[i].shader->name, STYLE_PULSE + i);
+	free (found);
+	free (light);
+	free (is);
+}
+
+int R_Quake3Pulses (void)
+{
+	return scene && world == cl.worldmodel ? numpulses : 0;
+}
+
+// how bright those lamps are now, 1 being what they are over time
+float R_Quake3Pulse (int index)
+{
+	return min (Glow (&pulses[index], floor (cl.time * PULSE_RATE) / PULSE_RATE) / pulses[index].average, PULSE_MOST);
+}
+
 void R_Quake3NewMap (void)
 {
 	const q3surface_t	*s;
@@ -583,6 +771,7 @@ void R_Quake3NewMap (void)
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
 		if (s->numindexes && !shaders[s->shader].ready)
 			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
+	FindPulses ();
 
 	// each surface's corners by their place in the whole
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
@@ -627,6 +816,25 @@ void R_Quake3SetLight (const byte *light, const byte *covered, const byte *grid,
 	SendGrid (grid, much);
 }
 
+// One surface's, three bytes for each of its texels, or of its corners where it has none
+void R_Quake3PatchLight (int surface, int s, int t, int width, int height, const byte *light)
+{
+	const q3surface_t	*q = &scene->surfaces[surface];
+	int		i;
+
+	if (q->lightmap >= 0)
+	{
+		GL_Bind (lightpages[q->lightmap]);
+		glTexSubImage2D (GL_TEXTURE_2D, 0, s, t, width, height, GL_RGB, GL_UNSIGNED_BYTE, light);
+		return;
+	}
+	for (i=0 ; i<q->numverts ; i++, light+=3)
+		memcpy (litverts[q->firstvert + i].color, light, 3);
+	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+	qglBufferSubData (GL_ARRAY_BUFFER, q->firstvert * sizeof(q3vert_t), q->numverts * sizeof(q3vert_t), litverts + q->firstvert);
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+}
+
 /*
 ==============================================================================
 
@@ -637,11 +845,6 @@ STAGES
 
 static const GLenum	factors[] = {GL_ONE, GL_ZERO, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
 	GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_SRC_ALPHA_SATURATE};
-
-static float Unit (float f)
-{
-	return f < 0 ? 0 : f > 1 ? 1 : f;
-}
 
 static float		shadertime;		// which what's drawn goes by: a model's starts when it did
 static const byte	*entitycolor;	// a model's, NULL for a map's surfaces
@@ -1378,6 +1581,9 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 
 	if (!numdrawn)
 		return;
+	GL_DisableMultitexture ();
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	R_Quake3BakeShow (drawn, numdrawn);
 	shadertime = cl.time;
 	entitycolor = NULL;
 	qsort (drawn, numdrawn, sizeof(*drawn), InOrder);

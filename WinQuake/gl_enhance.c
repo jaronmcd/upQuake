@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29.
+Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
 Modified 2026-12-18 for enhanced lighting.
 
 This program is free software; you can redistribute it and/or
@@ -5414,6 +5414,7 @@ void E_Init (void)
 	Cvar_RegisterVariable (&r_baked);
 	Cvar_RegisterVariable (&r_bakedquake2);
 	Cvar_RegisterVariable (&r_bakedquake3);
+	Cvar_RegisterVariable (&r_lamppulse);
 	Cvar_RegisterVariable (&r_contrast);
 	Cvar_RegisterVariable (&r_fireflicker);
 	Cvar_RegisterVariable (&r_lamphue);

@@ -27,6 +27,12 @@ See the GNU General Public License for more details.
 // out again too, from the same lamps and bounce, by the sum the map's compiler
 // made it with, and mixed the same.  A model is then lit as the room it's in is.
 //
+// Some lamps blink, flicker or fade in and out (R_Quake3Pulse), and what the
+// map's compiler saved is what they give over time.  How much of the new light
+// comes from each kind of those is kept too, where there's enough to see, and
+// goes up and down with them: a surface's as it's about to be drawn, a model's
+// as it's asked for.  The map's own part of the mix stays as it is.
+//
 // It takes some seconds, in the background, among the triangles light
 // bounces off (gl_bouncemap.c).  The map's own light shows until it's done.
 
@@ -66,10 +72,26 @@ See the GNU General Public License for more details.
 #define	GRID_ROW		64			// places a thread takes at a time
 #define	FADE_TIME		0.6			// seconds for it to come in over the map's own
 
+#define	PULSE_FAINT		1.5f		// of 255 as shown: a kind of lamp that gives a surface no more than this may as well be still there
+#define	PULSE_CHANGE	1.0f		// ...and how far off what's shown may be
+#define	PULSE_TIME		1.0			// seconds for it to begin, once the new light's come in
+#define	PULSE_TEXELS	24000		// how many are worked out again a frame, at most
+#define	CURVE_STEPS		4096
+#define	CURVE_FINE		4			// steps for each of 255
+
 #define	BESIDE			0x80		// a texel next to a surface, only for what's in it to blend with
 
 enum {KIND_FLAT, KIND_CURVE, KIND_CORNERS, KINDS};
 static const char	*kindnames[KINDS] = {"flat walls", "curves", "lit by their corners"};
+
+// what of a surface's light pulses
+typedef struct
+{
+	int			num, kinds[MAX_PULSES];
+	size_t		first;					// in bake.pulsing: three for each of its texels, or corners, of the first kind, then of the next
+	float		much[MAX_PULSES];		// how far, of 255 as shown, the most lit of them goes with that kind out
+	float		levels[MAX_PULSES];		// what they're shown at
+} pulsed_t;
 
 typedef struct
 {
@@ -96,6 +118,19 @@ static struct
 	float			gridgain;
 	vec3_t			gridleast;			// what every place has: the map's makers can give it all some
 	q3scene_t		relit;				// the map's, but for its grid: the new, mixed
+	int				numpulses;			// kinds of lamp that pulse, and of the light above what's from each
+	float			*pulsedirect[MAX_PULSES], *pulsebounced[MAX_PULSES];	// only till it's gathered into pulsing
+	float			(*pulseall[MAX_PULSES])[3], (*pulseone[MAX_PULSES])[3];
+	byte			*gridkinds;			// a bit for each that a place has any of
+	unsigned		*gridshown;			// the pulseframe it was last mixed for
+	pulsed_t		*pulsed;			// each surface's
+	float			*pulsing;
+	size_t			numpulsing, maxpulsing;
+	int				numpulsed, texels, worked;
+	float			levels[MAX_PULSES];	// now
+	float			swing;				// how far they're followed
+	unsigned		pulseframe;
+	byte			*patch;
 	int				*groups;			// each lamp's, and then the sun's
 	int				numgroups, step, places;
 	vec3_t			fit[MAX_GROUPS];	// what brings each to the map's own light
@@ -110,6 +145,7 @@ static struct
 static unsigned	changes;		// of the light that's drawn, on any map
 
 extern cvar_t	r_enhancedlighting;
+cvar_t	r_lamppulse = {"r_lamppulse", "1", true};			// how far the light of lamps that blink or flicker goes with them, 0 to 1
 cvar_t	r_bakedquake3 = {"r_bakedquake3", "0.4", true};		// how much of the map's own light stays in the mix
 
 /*
@@ -156,6 +192,12 @@ static qboolean Walled (const float *point, const float *normal)
 	return Collide_TraceWorld (world, &query, &tr) && tr.startsolid;
 }
 
+// which kind of lamp that pulses one is, -1 for none
+static int Pulse (const maplamp_t *lamp)
+{
+	return lamp->style >= STYLE_PULSE && lamp->style < STYLE_PULSE + bake.numpulses ? lamp->style - STYLE_PULSE : -1;
+}
+
 // the lamps that could show on a surface.  How many
 static int LampsNear (const bounceface_t *f, near_t *list)
 {
@@ -187,15 +229,15 @@ static int LampsNear (const bounceface_t *f, near_t *list)
 What the lamps and the sun give a place, straight.  It's looked at from a few
 points close by, points[] and normals[], for the edge of a shadow to be soft:
 a faint lamp from just one of them, each its own.  Those faint all over the
-surface are asked after by themselves.  It's added to what's there.
+surface are asked after by themselves.  It's added to what's there, at.
 */
-static void Straight (near_t *list, int num, qboolean faint, int owner, float (*points)[3], float (*normals)[3], int numpoints, float *out)
+static void Straight (near_t *list, int num, qboolean faint, int owner, float (*points)[3], float (*normals)[3], int numpoints, int at)
 {
 	const q3scene_t	*scene = bake.scene;
 	const maplamp_t	*lamp;
 	mapstrike_t		hit;
 	vec3_t			way, color, end, side, up;
-	float			amount;
+	float			amount, *out = bake.direct + (size_t)at*3, *pulse;
 	const float		*fit;
 	int				i, j, k, first, looks, clear;
 
@@ -206,6 +248,7 @@ static void Straight (near_t *list, int num, qboolean faint, int owner, float (*
 		lamp = scene->lamps + list[i].lamp;
 		first = list[i].lamp % numpoints;
 		fit = bake.fit[bake.groups[list[i].lamp]];
+		pulse = Pulse (lamp) >= 0 ? bake.pulsedirect[Pulse (lamp)] + (size_t)at*3 : NULL;
 		MapLight_Lamp (lamp, points[first], normals[first], way, color);
 		amount = Most (color);
 		looks = numpoints;
@@ -225,7 +268,11 @@ static void Straight (near_t *list, int num, qboolean faint, int owner, float (*
 			if (Stopped (points[k], lamp, owner, &list[i].by))
 				continue;
 			for (k=0 ; k<3 ; k++)
+			{
 				out[k] += color[k] * fit[k] / looks;
+				if (pulse)
+					pulse[k] += color[k] * fit[k] / looks;
+			}
 		}
 	}
 	if (faint || Most (scene->sun) <= 0)
@@ -528,11 +575,16 @@ static void LightSurface (int index, near_t *list)
 	const q3surface_t	*q = &bake.scene->surfaces[index];
 	float		points[SOFT_POINTS][3], normals[SOFT_POINTS][3], *out;
 	int			num, s, t, i, at, within, looks, kind = f->list ? KIND_CORNERS : f->normals ? KIND_CURVE : KIND_FLAT;
+	int			pulses = 0;
 	qboolean	faint = false;
 
 	num = LampsNear (f, list);
 	for (i=0 ; i<num ; i++)
+	{
 		faint |= list[i].faint;
+		if (list[i].faint && Pulse (bake.scene->lamps + list[i].lamp) >= 0)
+			pulses |= 1 << Pulse (bake.scene->lamps + list[i].lamp);
+	}
 	if (faint)
 	{
 		for (t=0 ; t<f->height && !SDL_AtomicGet (&bake.cancel) ; t++)
@@ -547,9 +599,12 @@ static void LightSurface (int index, near_t *list)
 				if (Walled (points[0], normals[0]))
 					bake.covered[at] = 0;
 				else
-					Straight (list, num, true, f->owner, points, normals, 1, out);
+					Straight (list, num, true, f->owner, points, normals, 1, at);
 			}
 		FillBetween (f, q, bake.direct);
+		for (i=0 ; i<bake.numpulses ; i++)
+			if (pulses & 1<<i)
+				FillBetween (f, q, bake.pulsedirect[i]);
 	}
 	for (t=0 ; t<f->height && !SDL_AtomicGet (&bake.cancel) ; t++)
 		for (s=0 ; s<f->width ; s++)
@@ -577,27 +632,32 @@ static void LightSurface (int index, near_t *list)
 			at = (out - bake.direct) / 3;
 			bake.covered[at] = looks ? (kind + 1) | (within ? 0 : BESIDE) : 0;		// or it keeps the map's own
 			if (looks)
-				Straight (list, num, false, f->owner, points, normals, looks, out);
+				Straight (list, num, false, f->owner, points, normals, looks, at);
 		}
 }
 
-// the straight light where a ray came to
-static void LightAt (const mapstrike_t *hit, float *out)
+// the straight light where a ray came to, and what of it's from each kind of lamp that pulses
+static void LightAt (const mapstrike_t *hit, float *out, float (*pulses)[3])
 {
 	const q3scene_t		*scene = bake.scene;
 	const q3surface_t	*q = &scene->surfaces[hit->surface];
 	const unsigned		*in = scene->indexes + q->firstindex + hit->corner;
 	const float			*from;
 	float				at[2] = {0, 0};
-	int					i, k, s, t;
+	int					i, j, k, s, t;
 
 	VectorCopy (vec3_origin, out);
+	memset (pulses, 0, bake.numpulses * sizeof(*pulses));
 	if (q->lightmap < 0)
 	{
 		from = Corners (bake.direct, q);
 		for (i=0 ; i<3 ; i++)
 			for (k=0 ; k<3 ; k++)
 				out[k] += hit->part[i] * from[in[i]*3 + k];
+		for (j=0 ; j<bake.numpulses ; j++)
+			for (i=0, from=Corners (bake.pulsedirect[j], q) ; i<3 ; i++)
+				for (k=0 ; k<3 ; k++)
+					pulses[j][k] += hit->part[i] * from[in[i]*3 + k];
 		return;
 	}
 	for (i=0 ; i<3 ; i++)
@@ -612,16 +672,20 @@ static void LightAt (const mapstrike_t *hit, float *out)
 		const byte	*own = Own ((from - bake.direct) / 3);
 
 		VectorCopy (own, out);
+		return;
 	}
+	for (j=0 ; j<bake.numpulses ; j++)
+		memcpy (pulses[j], bake.pulsedirect[j] + (from - bake.direct), sizeof(pulses[j]));
 }
 
-static void BounceTo (const bounceface_t *f, int at, float *out)
+static void BounceTo (const bounceface_t *f, int at, int place)
 {
 	const float	*n = f->normals ? f->normals + at*3 : f->normal, *p = f->points + at*3;
 	float		(*dirs)[3];
 	mapstrike_t	hit;
 	vec3_t		tangent, bitangent, end, light;
-	int			i, k;
+	float		pulses[MAX_PULSES][3], *out = bake.bounced + (size_t)place*3;
+	int			i, j, k;
 
 	E_BounceRays (&dirs);
 	E_NormalFrame ((float *)n, tangent, bitangent);
@@ -632,9 +696,13 @@ static void BounceTo (const bounceface_t *f, int at, float *out)
 			end[k] = p[k] + BOUNCE_FAR * (tangent[k] * dirs[i][0] + bitangent[k] * dirs[i][1] + n[k] * dirs[i][2]);
 		if (!R_BounceMapStrikes ((float *)p, end, f->owner, &hit) || hit.sky || hit.behind)
 			continue;
-		LightAt (&hit, light);
+		LightAt (&hit, light, pulses);
 		for (k=0 ; k<3 ; k++)
 			out[k] += light[k] * hit.color[k] / ENH_RAYS;
+		for (j=0 ; j<bake.numpulses ; j++)
+			if (pulses[j][0] || pulses[j][1] || pulses[j][2])
+				for (k=0 ; k<3 ; k++)
+					bake.pulsebounced[j][(size_t)place*3 + k] += pulses[j][k] * hit.color[k] / ENH_RAYS;
 	}
 }
 
@@ -643,7 +711,7 @@ static void BounceSurface (int index)
 	const bounceface_t	*f = &bake.faces[index];
 	const q3surface_t	*q = &bake.scene->surfaces[index];
 	float		*out;
-	int			s, t;
+	int			s, t, i;
 
 	for (t=0 ; t<f->height && !SDL_AtomicGet (&bake.cancel) ; t++)
 		for (s=0 ; s<f->width ; s++)
@@ -651,10 +719,13 @@ static void BounceSurface (int index)
 			{
 				out = f->list ? Corners (bake.bounced, q) + s*3 : Texel (bake.bounced, q, f->s + s, f->t + t);
 				if (bake.covered[(out - bake.bounced) / 3])
-					BounceTo (f, t * f->width + s, out);
+					BounceTo (f, t * f->width + s, (out - bake.bounced) / 3);
 			}
-	if (!f->list)
-		FillBetween (f, q, bake.bounced);
+	if (f->list)
+		return;
+	FillBetween (f, q, bake.bounced);
+	for (i=0 ; i<bake.numpulses ; i++)
+		FillBetween (f, q, bake.pulsebounced[i]);
 }
 
 /*
@@ -668,6 +739,7 @@ THE GRID MODELS ARE LIT BY
 typedef struct
 {
 	vec3_t	way, light;
+	int		pulse;				// which kind of lamp that pulses it's from, or -1
 } given_t;
 
 // in a wall, or out of the map altogether
@@ -717,7 +789,8 @@ static void LightPlace (int index, near_t *list, given_t *given)
 	float			facing, r, turn, *all = bake.gridall[index], *one = bake.gridone[index];
 	const float		*fit;
 	const byte		*own = scene->grid + (size_t)index*8;
-	int				i, k, num, most;
+	float			pulses[GRID_RAYS][MAX_PULSES][3];
+	int				i, j, k, num, most, rays, first;
 
 	if (!GridPlace (index, p))
 		return;
@@ -732,6 +805,7 @@ static void LightPlace (int index, near_t *list, given_t *given)
 		fit = bake.fit[bake.groups[list[i].lamp]];
 		for (k=0 ; k<3 ; k++)
 			given[num].light[k] *= fit[k];
+		given[num].pulse = Pulse (scene->lamps + list[i].lamp);
 		num++;
 	}
 	if (Most (scene->sun) > 0)
@@ -743,9 +817,11 @@ static void LightPlace (int index, near_t *list, given_t *given)
 			VectorCopy (scene->sundir, given[num].way);
 			for (k=0 ; k<3 ; k++)
 				given[num].light[k] = scene->sun[k] * fit[k];
+			given[num].pulse = -1;
 			num++;
 		}
 	}
+	first = num;
 	for (i=0 ; i<GRID_RAYS ; i++)
 	{	// evenly every way: a spiral down the sphere
 		way[2] = 1 - (2 * i + 1) / (float)GRID_RAYS;
@@ -756,9 +832,15 @@ static void LightPlace (int index, near_t *list, given_t *given)
 		VectorMA (p, BOUNCE_FAR, way, end);
 		if (!R_BounceMapStrikes (p, end, 0, &hit) || hit.sky || hit.behind)
 			continue;
-		LightAt (&hit, given[num].light);
+		rays = num - first;
+		LightAt (&hit, given[num].light, pulses[rays]);
 		for (k=0 ; k<3 ; k++)
+		{
 			given[num].light[k] *= hit.color[k] * 4 / GRID_RAYS;
+			for (j=0 ; j<bake.numpulses ; j++)
+				pulses[rays][j][k] *= hit.color[k] * 4 / GRID_RAYS;
+		}
+		given[num].pulse = -1;
 		VectorCopy (way, given[num].way);
 		num++;
 	}
@@ -771,8 +853,21 @@ static void LightPlace (int index, near_t *list, given_t *given)
 		facing = bound (0, DotProduct (given[i].way, way), 1);
 		VectorMA (all, 0.25f * (1 - facing), given[i].light, all);
 		VectorMA (one, facing, given[i].light, one);
+		for (j=0 ; j<bake.numpulses ; j++)
+		{	// the same sum, of what's from those
+			float	*from = i >= first ? pulses[i - first][j] : given[i].pulse == j ? given[i].light : vec3_origin;
+
+			VectorMA (bake.pulseall[j][index], 0.25f * (1 - facing), from, bake.pulseall[j][index]);
+			VectorMA (bake.pulseone[j][index], facing, from, bake.pulseone[j][index]);
+		}
 	}
 	VectorMA (all, 0.25f, one, all);
+	for (j=0 ; j<bake.numpulses ; j++)
+	{
+		VectorMA (bake.pulseall[j][index], 0.25f, bake.pulseone[j][index], bake.pulseall[j][index]);
+		if (Most (bake.pulseall[j][index]) + Most (bake.pulseone[j][index]) > LAMP_LEAST)
+			bake.gridkinds[index] |= 1 << j;
+	}
 	VectorAdd (all, bake.gridleast, all);
 	VectorCopy (way, bake.gridway[index]);
 	bake.gridlit[index] = Grey (all) + Grey (one) > GRID_LOST * (Grey ((vec3_t){own[0], own[1], own[2]}) + Grey ((vec3_t){own[3], own[4], own[5]}));
@@ -826,28 +921,77 @@ static const byte *Own (int at)
 	return at < texels ? scene->lightmaps + (size_t)at*3 : scene->verts[at - texels].color;
 }
 
+static void OwnLight (float *own)
+{
+	int		i;
+
+	for (i=0 ; i<256 ; i++)
+		own[i] = powf (i / 255.0f, 2.2f);
+}
+
+static float	curve[CURVE_STEPS], shown[CURVE_STEPS], owns[256];
+
+static void MakeCurves (void)
+{
+	int		i;
+
+	for (i=0 ; i<CURVE_STEPS ; i++)
+	{
+		curve[i] = powf (i / (255.0f * CURVE_FINE), LIGHT_POWER);
+		shown[i] = powf ((float)i / (CURVE_STEPS - 1), 2 / 2.2f) * 255 + 0.5f;		// by its square root, for the dark to be as fine
+	}
+	OwnLight (owns);
+}
+
 // light as it adds up: 1 for all of a surface's own color
 static void Curve (const float *light, float gain, float *out)
 {
+	float	at;
 	int		k;
 
 	for (k=0 ; k<3 ; k++)
-		out[k] = gain * powf (light[k] / 255, LIGHT_POWER);
+	{
+		at = max (light[k], 0) * CURVE_FINE + 0.5f;
+		out[k] = gain * (at < CURVE_STEPS ? curve[(int)at] : powf (light[k] / 255, LIGHT_POWER));
+	}
+}
+
+static byte Shown (float light)
+{
+	return shown[(int)(sqrtf (bound (0, light, 1)) * (CURVE_STEPS - 1) + 0.5f)];
 }
 
 // a place's new light, near all of its own color only ever closer to it, in the same hue
-static void NewLight (int at, float gain, float *out)
+static void Bend (const float *light, float gain, float *out)
 {
-	vec3_t	light;
 	float	most, less;
 
-	VectorAdd ((bake.direct + at*3), (bake.bounced + at*3), light);
 	Curve (light, gain, out);
 	most = Most (out);
 	if (most <= 0.7f)
 		return;
 	less = (0.7f + 0.3f * (1 - expf ((0.7f - most) / 0.3f))) / most;
 	VectorScale (out, less, out);
+}
+
+static void NewLight (int at, float gain, float *out)
+{
+	vec3_t	light;
+
+	VectorAdd ((bake.direct + at*3), (bake.bounced + at*3), light);
+	Bend (light, gain, out);
+}
+
+// ...mixed with the map's own
+static void MixLight (int at, const float *light, float mix, byte *out)
+{
+	const byte	*from = Own (at);
+	vec3_t		ours;
+	int			k;
+
+	Bend (light, bake.gain, ours);
+	for (k=0 ; k<3 ; k++)
+		out[k] = Shown (owns[from[k]] * mix + ours[k] * (1 - mix));
 }
 
 // The map's lamps, as its makers wrote them, can come to more light than they
@@ -916,14 +1060,6 @@ static void MatchGrid (const float *own)
 	free (needs);
 }
 
-static void OwnLight (float *own)
-{
-	int		i;
-
-	for (i=0 ; i<256 ; i++)
-		own[i] = powf (i / 255.0f, 2.2f);
-}
-
 // which way a place of the map's own grid has its light from, as Quake3_LightPast reads it
 static void OwnWay (const byte *own, float *way)
 {
@@ -936,69 +1072,267 @@ static void OwnWay (const byte *own, float *way)
 
 /*
 The grid's: what's from all round, and that with what's from one way, are each
-mixed as a wall's light is, and the one way has the difference
+mixed as a wall's light is, and the one way has the difference.  levels is
+how bright the lamps that pulse are, NULL for as they are over time
 */
-static void MixGrid (float mix)
+static void MixPlace (int i, float mix, const float *levels)
 {
-	const byte	*own = bake.scene->grid;
-	byte		*to = bake.relit.grid;
-	vec3_t		all, both, way, ours;
+	const byte	*own = bake.scene->grid + (size_t)i*8;
+	byte		*to = bake.relit.grid + (size_t)i*8;
+	vec3_t		all, one, both, way, ours;
 	float		a, b, pitch, yaw;
-	int			i, k;
+	int			j, k;
 
-	for (i=0 ; i<bake.numgrid ; i++, own+=8, to+=8)
+	memcpy (to, own, 8);
+	if (!bake.gridlit[i] || mix >= 1)
+		return;
+	VectorCopy (bake.gridall[i], all);
+	VectorCopy (bake.gridone[i], one);
+	for (j=0 ; levels && j<bake.numpulses ; j++)
+		if (bake.gridkinds[i] & 1<<j)
+			for (k=0 ; k<3 ; k++)
+			{
+				all[k] = max (all[k] + bake.pulseall[j][i][k] * (levels[j] - 1), 0);
+				one[k] = max (one[k] + bake.pulseone[j][i][k] * (levels[j] - 1), 0);
+			}
+	VectorAdd (all, one, both);
+	Curve (both, bake.gridgain, ours);
+	VectorCopy (ours, both);
+	Curve (all, bake.gridgain, ours);
+	VectorCopy (ours, all);
+	for (k=0 ; k<3 ; k++)
 	{
-		memcpy (to, own, 8);
-		if (!bake.gridlit[i] || mix >= 1)
-			continue;
-		VectorAdd (bake.gridall[i], bake.gridone[i], both);
-		Curve (both, bake.gridgain, ours);
-		VectorCopy (ours, both);
-		Curve (bake.gridall[i], bake.gridgain, all);
-		for (k=0 ; k<3 ; k++)
-		{
-			a = powf (powf (own[k] / 255.0f, 2.2f) * mix + all[k] * (1 - mix), 1 / 2.2f) * 255;
-			b = powf (powf ((own[k] + own[3+k]) / 255.0f, 2.2f) * mix + both[k] * (1 - mix), 1 / 2.2f) * 255;
-			to[k] = min (a, 255) + 0.5f;
-			to[3+k] = bound (0, b - a, 255) + 0.5f;
-		}
-		if (!(to[0] + to[1] + to[2]))
-			to[0] = to[1] = to[2] = 1;		// without any it would be a place in a wall
-		OwnWay (own, way);
-		VectorScale (way, Grey ((vec3_t){own[3], own[4], own[5]}) * mix, way);
-		VectorMA (way, Grey (bake.gridone[i]) * (1 - mix), bake.gridway[i], way);
-		if (!VectorNormalize (way))
-			continue;
-		pitch = acosf (bound (-1, way[2], 1));
-		yaw = atan2f (way[1], way[0]);
-		if (yaw < 0)
-			yaw += 2 * M_PI;
-		to[6] = pitch * 255 / (2 * M_PI) + 0.5f;
-		to[7] = yaw * 255 / (2 * M_PI) + 0.5f;
+		a = powf (powf (own[k] / 255.0f, 2.2f) * mix + all[k] * (1 - mix), 1 / 2.2f) * 255;
+		b = powf (powf ((own[k] + own[3+k]) / 255.0f, 2.2f) * mix + both[k] * (1 - mix), 1 / 2.2f) * 255;
+		to[k] = min (a, 255) + 0.5f;
+		to[3+k] = bound (0, b - a, 255) + 0.5f;
 	}
+	if (!(to[0] + to[1] + to[2]))
+		to[0] = to[1] = to[2] = 1;		// without any it would be a place in a wall
+	OwnWay (own, way);
+	VectorScale (way, Grey ((vec3_t){own[3], own[4], own[5]}) * mix, way);
+	VectorMA (way, Grey (one) * (1 - mix), bake.gridway[i], way);
+	if (!VectorNormalize (way))
+		return;
+	pitch = acosf (bound (-1, way[2], 1));
+	yaw = atan2f (way[1], way[0]);
+	if (yaw < 0)
+		yaw += 2 * M_PI;
+	to[6] = pitch * 255 / (2 * M_PI) + 0.5f;
+	to[7] = yaw * 255 / (2 * M_PI) + 0.5f;
 }
 
 static void Mix (float mix)
 {
-	float		own[256];
 	vec3_t		light;
-	const byte	*from;
-	int			i, k;
+	int			i;
 
-	OwnLight (own);
 	bake.mix = mix;
-	MixGrid (mix);
+	for (i=0 ; i<bake.numgrid ; i++)
+		MixPlace (i, mix, NULL);
+	memset (bake.gridshown, 0, bake.numgrid * sizeof(*bake.gridshown));
 	for (i=0 ; i<bake.count ; i++)
-	{
-		from = Own (i);
 		if (!bake.covered[i] || mix >= 1)
+			memcpy (bake.shown + i*3, Own (i), 3);
+		else
 		{
-			memcpy (bake.shown + i*3, from, 3);
-			continue;
+			VectorAdd ((bake.direct + i*3), (bake.bounced + i*3), light);
+			MixLight (i, light, mix, bake.shown + i*3);
 		}
-		NewLight (i, bake.gain, light);
-		for (k=0 ; k<3 ; k++)
-			bake.shown[i*3+k] = powf (own[from[k]] * mix + light[k] * (1 - mix), 1 / 2.2f) * 255 + 0.5f;
+}
+
+/*
+==============================================================================
+
+LAMPS THAT PULSE
+
+==============================================================================
+*/
+
+// where a surface's texels, or its corners, are among all of them: the first of a row, and how many it has
+static int Row (int index, int t, int *width)
+{
+	const bounceface_t	*f = &bake.faces[index];
+	const q3surface_t	*q = &bake.scene->surfaces[index];
+
+	*width = f->width;
+	return ((f->list ? Corners (bake.direct, q) : Texel (bake.direct, q, f->s, f->t + t)) - bake.direct) / 3;
+}
+
+// What each kind gives a surface, where that's enough to see.  All that was worked out for them can go then
+static void GatherPulses (void)
+{
+	const bounceface_t	*f;
+	pulsed_t	*p;
+	vec3_t		light, less, all, left;
+	float		most, *out;
+	size_t		need;
+	int			i, j, k, s, t, at, width;
+
+	for (i=0 ; i<bake.numfaces && !SDL_AtomicGet (&bake.cancel) ; i++)
+	{
+		f = &bake.faces[i];
+		p = &bake.pulsed[i];
+		p->first = bake.numpulsing;
+		need = (size_t)f->width * f->height * 3;
+		for (j=0 ; j<bake.numpulses && bake.lit[i] && need ; j++)
+		{
+			if (bake.numpulsing + need > bake.maxpulsing)
+			{
+				bake.maxpulsing = bake.maxpulsing * 2 + need;
+				out = realloc (bake.pulsing, bake.maxpulsing * sizeof(*out));
+				if (!out)
+				{	// the rest stay as they are
+					bake.maxpulsing = bake.numpulsing;
+					return;
+				}
+				bake.pulsing = out;
+			}
+			out = bake.pulsing + bake.numpulsing;
+			for (t=0, most=0 ; t<f->height ; t++)
+				for (at=Row (i, t, &width), s=0 ; s<width ; s++, at++, out+=3)
+				{
+					VectorAdd ((bake.pulsedirect[j] + (size_t)at*3), (bake.pulsebounced[j] + (size_t)at*3), out);
+					if (!bake.covered[at] || Most (out) <= 0)
+						continue;
+					VectorAdd ((bake.direct + (size_t)at*3), (bake.bounced + (size_t)at*3), light);
+					VectorSubtract (light, out, less);
+					Bend (light, bake.gain, all);
+					Bend (less, bake.gain, left);
+					for (k=0 ; k<3 ; k++)
+						most = max (most, Shown (all[k]) - Shown (left[k]));
+				}
+			if (most < PULSE_FAINT)
+				continue;
+			p->much[p->num] = most;
+			p->levels[p->num] = 1;
+			p->kinds[p->num++] = j;
+			bake.numpulsing += need;
+		}
+		if (p->num)
+		{
+			bake.numpulsed++;
+			bake.texels += need / 3;
+		}
+	}
+	for (i=0 ; i<MAX_PULSES ; i++)
+	{
+		free (bake.pulsedirect[i]);
+		free (bake.pulsebounced[i]);
+		bake.pulsedirect[i] = bake.pulsebounced[i] = NULL;
+	}
+}
+
+// How bright they are this frame, for their light here, their shadows and
+// what they give water.  Till the new light's ready they're steady, and what
+// the bake's thread may still be at isn't looked at
+static void PulseLevels (float fade)
+{
+	float	swing, level;
+	int		i, num = R_Quake3Pulses ();
+
+	if (bake.map != cl.worldmodel || !bake.ready)
+	{
+		for (i=0 ; i<num ; i++)
+			d_lightstylevalue[STYLE_PULSE + i] = 256;
+		return;
+	}
+	swing = fade >= 1 && bake.mix < 1 ? bound (0, r_lamppulse.value, 1) * bound (0, (realtime - bake.came - FADE_TIME) / PULSE_TIME, 1) : 0;
+	if (swing != bake.swing)
+	{
+		bake.swing = swing;
+		changes++;			// models have it at once too, paused or not
+	}
+	for (i=0 ; i<num ; i++)
+	{
+		level = swing > 0 ? 1 + (R_Quake3Pulse (i) - 1) * swing : 1;
+		if (i < bake.numpulses && level != bake.levels[i])
+		{
+			bake.levels[i] = level;
+			bake.pulseframe = r_framecount;
+		}
+		// the map's own part stays.  In steps, as water's is worked out afresh at each
+		d_lightstylevalue[STYLE_PULSE + i] = (int)((bake.mix + (1 - bake.mix) * level) * 32 + 0.5f) * 8;
+	}
+}
+
+/*
+================
+R_Quake3BakeShow
+
+Surfaces about to be drawn: those whose lamps are brighter or dimmer than
+when their light was last sent have it worked out again.  When there are too
+many for one frame the rest wait for the next
+================
+*/
+void R_Quake3BakeShow (const int *surfaces, int num)
+{
+	const bounceface_t	*f;
+	const float	*from;
+	pulsed_t	*p;
+	vec3_t		light;
+	float		off, by[MAX_PULSES];
+	byte		*out;
+	qboolean	still;
+	int			i, j, k, n, s, t, at, width;
+
+	if (!bake.ready || bake.map != cl.worldmodel || bake.fade < 1 || !bake.numpulsed)
+		return;
+	for (n=0 ; n<num && bake.worked<PULSE_TEXELS ; n++)
+	{
+		i = surfaces[(n + (unsigned)r_framecount * 61) % num];		// not always the same that wait
+		p = &bake.pulsed[i];
+		if (!p->num)
+			continue;
+		for (j=0, off=0, still=true ; j<p->num ; j++)
+		{
+			by[j] = bake.levels[p->kinds[j]];
+			still &= by[j] == 1;
+			off += fabsf (by[j] - p->levels[j]) * p->much[j];
+		}
+		if (off * (1 - bake.mix) < PULSE_CHANGE && !(still && off > 0))
+			continue;
+		f = &bake.faces[i];
+		from = bake.pulsing + p->first;
+		for (t=0, out=bake.patch ; t<f->height ; t++)
+			for (at=Row (i, t, &width), s=0 ; s<width ; s++, at++, out+=3, from+=3)
+			{
+				if (!bake.covered[at])
+				{
+					memcpy (out, Own (at), 3);
+					continue;
+				}
+				VectorAdd ((bake.direct + (size_t)at*3), (bake.bounced + (size_t)at*3), light);
+				for (j=0 ; j<p->num ; j++)
+					for (k=0 ; k<3 ; k++)
+						light[k] += from[(size_t)j * f->width * f->height * 3 + k] * (by[j] - 1);
+				MixLight (at, light, bake.mix, out);
+			}
+		memcpy (p->levels, by, p->num * sizeof(by[0]));
+		R_Quake3PatchLight (i, f->s, f->t, f->width, f->height, bake.patch);
+		bake.worked += f->width * f->height;
+	}
+}
+
+// the places of the grid round one, as their lamps are now
+static void FreshenGrid (vec3_t p)
+{
+	const int	*size = bake.scene->gridsize;
+	float		corners[8][3];
+	int			i, j, cell, at;
+
+	if (!bake.pulseframe || bake.mix >= 1)
+		return;
+	Quake3_LightCorners (bake.scene, p, corners, &cell);
+	for (i=0 ; i<8 && cell>=0 ; i++)
+	{
+		at = cell + (i & 1) + ((i >> 1 & 1) + (i >> 2 & 1) * size[1]) * size[0];
+		if (at >= bake.numgrid || !bake.gridkinds[at] || bake.gridshown[at] == bake.pulseframe)
+			continue;
+		for (j=0 ; j<bake.numpulses && bake.levels[j] == 1 ; j++)
+			;
+		MixPlace (at, bake.mix, j < bake.numpulses ? bake.levels : NULL);
+		bake.gridshown[at] = bake.pulseframe;
 	}
 }
 
@@ -1052,7 +1386,6 @@ static void Together (int (*work) (void *))
 
 static int BakeThread (void *data)
 {
-	float	own[256];
 	double	start = CPU_Now ();
 
 	(void)data;
@@ -1069,10 +1402,10 @@ static int BakeThread (void *data)
 	}
 	if (!SDL_AtomicGet (&bake.cancel))
 	{
-		OwnLight (own);
-		MatchLight (own);
-		MatchGrid (own);
+		MatchLight (owns);
+		MatchGrid (owns);
 		Mix (bake.mix);
+		GatherPulses ();
 	}
 	bake.took = CPU_Now () - start;
 	SDL_AtomicSet (&bake.done, 1);
@@ -1082,6 +1415,8 @@ static int BakeThread (void *data)
 // The map's about to go, or the triangles it's worked out among
 void R_Quake3BakeStop (void)
 {
+	int		i;
+
 	if (bake.thread)
 	{
 		SDL_AtomicSet (&bake.cancel, 1);
@@ -1097,6 +1432,18 @@ void R_Quake3BakeStop (void)
 	free (bake.gridway);
 	free (bake.gridlit);
 	free (bake.relit.grid);
+	for (i=0 ; i<MAX_PULSES ; i++)
+	{
+		free (bake.pulsedirect[i]);
+		free (bake.pulsebounced[i]);
+		free (bake.pulseall[i]);
+		free (bake.pulseone[i]);
+	}
+	free (bake.gridkinds);
+	free (bake.gridshown);
+	free (bake.pulsed);
+	free (bake.pulsing);
+	free (bake.patch);
 	free (bake.groups);
 	free (bake.asked);
 	memset (&bake, 0, sizeof(bake));
@@ -1109,6 +1456,9 @@ static float WantedMix (void)
 
 static void Begin (bounceface_t *faces, int num)
 {
+	int			i, most = 0;
+	qboolean	room = true;
+
 	R_Quake3BakeStop ();
 	bake.map = cl.worldmodel;
 	bake.scene = bake.map->quake3;
@@ -1134,7 +1484,24 @@ static void Begin (bounceface_t *faces, int num)
 	bake.gridlit = calloc (bake.numgrid + 1, 1);
 	bake.relit = *bake.scene;
 	bake.relit.grid = calloc (bake.numgrid + 1, 8);
-	if (!bake.gridall || !bake.gridone || !bake.gridway || !bake.gridlit || !bake.relit.grid || !bake.lit || !bake.groups || !bake.direct || !bake.bounced || !bake.covered || !bake.shown)
+	bake.gridkinds = calloc (bake.numgrid + 1, 1);
+	bake.gridshown = calloc (bake.numgrid + 1, sizeof(*bake.gridshown));
+	bake.pulsed = calloc (num + 1, sizeof(*bake.pulsed));
+	for (i=0 ; i<num ; i++)
+		most = max (most, faces[i].width * faces[i].height);
+	bake.patch = malloc ((size_t)most * 3 + 1);
+	bake.numpulses = R_Quake3Pulses ();
+	for (i=0 ; i<bake.numpulses ; i++)
+	{
+		bake.levels[i] = 1;
+		bake.pulsedirect[i] = calloc (bake.count + 1, 3 * sizeof(float));
+		bake.pulsebounced[i] = calloc (bake.count + 1, 3 * sizeof(float));
+		bake.pulseall[i] = calloc (bake.numgrid + 1, sizeof(*bake.pulseall[i]));
+		bake.pulseone[i] = calloc (bake.numgrid + 1, sizeof(*bake.pulseone[i]));
+		room &= bake.pulsedirect[i] && bake.pulsebounced[i] && bake.pulseall[i] && bake.pulseone[i];
+	}
+	MakeCurves ();
+	if (!room || !bake.gridkinds || !bake.gridshown || !bake.pulsed || !bake.patch || !bake.gridall || !bake.gridone || !bake.gridway || !bake.gridlit || !bake.relit.grid || !bake.lit || !bake.groups || !bake.direct || !bake.bounced || !bake.covered || !bake.shown)
 	{
 		R_Quake3BakeStop ();
 		bake.map = cl.worldmodel;
@@ -1187,25 +1554,34 @@ Before a frame's drawn: the light it should have, if it hasn't already
 void R_Quake3BakeFrame (void)
 {
 	float	fade;
+	int		i, j;
 
 	if (!cl.worldmodel || !cl.worldmodel->quake3)
 		return;
+	bake.worked = 0;
 	if (!ENHANCED (r_enhancedlighting) || !Ready (false))
 		fade = 0;
 	else
 		fade = bound (0, (realtime - bake.came) / FADE_TIME, 1);
 	if (bake.map != cl.worldmodel || !bake.ready)
+	{
+		PulseLevels (0);
 		return;
+	}
 	if (fade > 0 && bake.mix != WantedMix ())
 	{
 		Mix (WantedMix ());
 		bake.fade = -1;
 	}
+	PulseLevels (fade);			// by the mix there is now, for models to be lit by both at once
 	if (fade == bake.fade)
 		return;
 	bake.fade = fade;
 	changes++;
 	R_Quake3SetLight (bake.shown, bake.covered, bake.relit.grid, fade);
+	for (i=0 ; i<bake.numfaces ; i++)		// which is as they are over time
+		for (j=0 ; j<bake.pulsed[i].num ; j++)
+			bake.pulsed[i].levels[j] = 1;
 }
 
 // changes whenever the light that's drawn does, so models can keep up with the walls
@@ -1233,6 +1609,7 @@ void R_Quake3BakeLight (vec3_t p, int hidden, vec3_t ambient, vec3_t directed, v
 		Quake3_LightPast (scene, p, hidden, ambient, directed, dir);
 	if (fade <= 0)
 		return;
+	FreshenGrid (p);
 	Quake3_LightPast (&bake.relit, p, hidden, all, one, way);
 	if (fade >= 1)
 	{
@@ -1307,18 +1684,21 @@ void R_Quake3BakeInfo (void)
 {
 	const q3scene_t	*scene = cl.worldmodel->quake3;
 	double		sums[2][3];
-	float		*apart, own[256];
+	float		*apart;
+	const float	*own = owns;
 	vec3_t		saved, light;
 	int			i, k, kind, num, left = 0;
 
 	if (!ENHANCED (r_enhancedlighting) || !Ready (true) || !(apart = malloc ((bake.count + 1) * sizeof(*apart))))
 		return;
-	OwnLight (own);
 	for (i=0 ; i<scene->numsurfaces ; i++)
 		if (scene->surfaces[i].numindexes && scene->surfaces[i].lightmap >= 0 && !bake.lit[i])
 			left++;
 	Con_Printf ("Quake III map's enhanced light: %i lamps, %.1f s, brightness x%.2f, %i surfaces keep the map's own\n",
 		scene->numlamps, bake.took, bake.gain, left);
+	for (i=k=0 ; i<scene->numlamps ; i++)
+		k += Pulse (&scene->lamps[i]) >= 0;
+	Con_Printf ("lamps that pulse: %i, of %i kinds, on %i surfaces with %i texels\n", k, bake.numpulses, bake.numpulsed, bake.texels);
 	for (k=0 ; k<=scene->numlamps ; k++)
 	{
 		for (i=0 ; i<k && bake.groups[i] != bake.groups[k] ; i++)

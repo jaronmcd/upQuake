@@ -20,6 +20,7 @@ See the GNU General Public License for more details.
 
 #define	MAPLIGHT_STYLES		4		// most a face can have (bspfile.h's MAXLIGHTMAPS)
 #define	MAPLIGHT_NOSTYLE	255
+#define	MAPLIGHT_PLAYED		64		// styles the game can animate, from 0: a light of any other is steady
 #define	MAPLIGHT_NORMAL		256		// a scale that leaves samples as they are
 
 // What the light came from, where the map says: not to be added to the

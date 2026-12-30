@@ -4,7 +4,8 @@ that there are some, that they only ever take light away, and that the original 
 player, and over an item, and check that they're in its shadow. And that Quake III's items, its players without rigs, and
 its rockets and grenades cast their own, and a BFG's ball, which is only light, none. On Quake III's maps a shadow keeps
 the light from all round. And that Quake II's and III's are baked, once, to about the map's own light, and Quake III's go
-back to exactly that with the enhancements off. Needs all three games' files.
+back to exactly that with the enhancements off. And that the light of Quake III's lamps that blink goes up and down with
+them, on walls and players, but not with r_lamppulse 0. Needs all three games' files.
 """
 
 import argparse
@@ -27,6 +28,8 @@ APART = 1.0
 BAKED3 = ("q3:q3dm1", "q3:q3dm17", "q3:q3tourney2", "q3:q3ctf2")
 # who stands in that new light: one of a map's starts, by each game's players
 STOOD = (("q3:q3ctf3", "quake3", 1), ("q3:q3ctf3", "quake", 1), ("q3:q3ctf3", "quake2", 1))
+# beside a lamp that blinks, looking at it: where from, pitch and yaw, how much of the picture has to change, and whether a player's there to be lit
+PULSED = (("q3:q3dm12", (103, 314, 86, 6, 18), 0.1, False), ("q3:q3dm7", (82, -740, -176, 25, 209), 0.03, False), ("q3:q3dm7", (30, -760, -198, 5, 209), 0.2, True))
 # who's under a bot: a player at one of the map's starts, or an item, in each way that models are drawn
 UNDER = (("q2:q2dm8", "quake", 1), ("q2:q2dm8", "quake3", 2), ("dm6", "quake3", 1), ("q3:q3dm1", "quake", 0), ("q3:q3dm1", "quake3", 0),
 	("q3:q3dm1", "quake2", (672, 1288, 16)), ("q3:q3dm17", "quake3", (288, 672, 344)))		# its large health, and its rocket launcher
@@ -243,6 +246,52 @@ def check_stood (pictures):
 	return None if classic == back else "the original look didn't come back"
 
 
+MOMENTS = 6		# of a blink, which none of these takes as long as
+
+
+def pulsed (name, spot, least, player, args):
+	x, y, z, pitch, yaw = spot
+	text = START + f"r_enhanced 1\ngameplay quake\nmap {name}\n" + wait (60) + "god\nnotarget\nnoclip\nshowpause 0\nr_drawviewmodel 0\nr_dynshadows 0\nr_contactshadows 0\n"
+	text += "chase_back 70\nchase_up 10\nchase_right 0\nchase_active 1\n" if player else ""
+	text += f"sv_setpos {x:g} {y:g} {z:g} {pitch:g} {yaw:g}\n" + wait (40) + "r_lightinfo 0\n" + wait (120)
+	for i in range (MOMENTS):
+		text += "pause\n" + wait (4) + "r_lamppulse 0\n" + wait (4)		# (which has a player's light catch up with the walls')
+		for look in ("r_lamppulse 1", "r_lamppulse 0") + (("r_drawentities 0",) if player else ()):
+			text += look + "\n" + wait (4) + "screenshot\n"
+		# the mix changed and put back, still paused, is as it was, players and all
+		text += "r_drawentities 1\nr_lamppulse 1\n" + wait (4) + "r_bakedquake3 1\n" + wait (4) + "r_bakedquake3 0.4\n" + wait (4) + "screenshot\n"
+		if i == MOMENTS - 1:		# with the map's own light it does nothing, nor in the original look
+			for look in ("r_bakedquake3 1\nr_lamppulse 0", "r_lamppulse 1", "r_enhanced 0", "r_lamppulse 0"):
+				text += look + "\n" + wait (4) + "screenshot\n"
+		text += "pause\n" + wait (9)
+	return text + "echo FINISHED\ntoggleconsole\nquit\n"
+
+
+def check_pulsed (pictures, least, player):
+	each = 4 if player else 3
+	if len (pictures) != MOMENTS * each + 4:
+		return f"{len (pictures)} pictures of {MOMENTS * each + 4}"
+	pictures = list (map (flash_smoke.pixels, pictures))
+	own, own_pulsed, classic, classic_pulsed = pictures[-4:]
+	if own != own_pulsed:
+		return "it changed the map's own light"
+	if classic != classic_pulsed:
+		return "it changed the original look"
+	up = down = 0
+	for i in range (MOMENTS):
+		now, steady, back = pictures[i*each], pictures[i*each + 1], pictures[i*each + each - 1]
+		if sum (abs (a - b) > 1 for a, b in zip (now, back)) > 0.0005 * len (now):
+			return f"its light isn't what it was once the mix is put back: {sum (abs (a - b) > 1 for a, b in zip (now, back))} samples differ"
+		of = [b - s for b, s, none in zip (now, steady, pictures[i*each + 2]) if abs (s - none) > 6] if player else [b - s for b, s in zip (now, steady)]
+		if player and len (of) < 3000:
+			return f"only {len (of)} samples of a model"
+		up = max (up, sum (v > 3 for v in of) / len (of))
+		down = max (down, sum (v < -3 for v in of) / len (of))
+	if up < least or down < least:
+		return f"its light doesn't go with it: {up:.1%} brighter at most, {down:.1%} darker"
+	return None
+
+
 def check (pictures, least):
 	if len (pictures) != 4:
 		return f"{len (pictures)} pictures of 4"
@@ -280,8 +329,9 @@ def main ():
 			lit3 = pool.map (lambda name: lighting.run (exe, args, (name, "enhanced"), baked3 (name, args), clock)[:2], BAKED3)
 			standing = pool.map (lambda at: run (at, stood), STOOD)
 			dark = pool.map (lambda at: run (at, deep), DEEP)
+			blinking = pool.map (lambda at: run (at, pulsed), PULSED)
 			played, beneath, by_itself, flying, dark = list (played), list (beneath), list (by_itself), list (flying), list (dark)
-			lit, lit3, standing = list (lit), list (lit3), list (standing)
+			lit, lit3, standing, blinking = list (lit), list (lit3), list (standing), list (blinking)
 	results = [(f"shadows from the lamps of {name}", check (pictures, least)) for (name, _, least), pictures in zip (MAPS, played)]
 	results += [(f"the bake of {name}", check_baked (log)) for name, log in zip (BAKED, lit)]
 	results += [(f"the bake of {name}", check_baked3 (*got)) for name, got in zip (BAKED3, lit3)]
@@ -293,6 +343,8 @@ def main ():
 	results += [(f"a {weapon}'s {'shadow' if least else 'light, and no shadow,'} in {name}", check_fired (pictures, least))
 		for (name, _, weapon, _, least), pictures in zip (FIRED, flying)]
 	results += [(f"a shadow in {name} keeps the light from all round", check_deep (pictures)) for (name, _), pictures in zip (DEEP, dark)]
+	results += [(f"the light of a lamp that blinks {'on a player ' if player else ''}in {name}", check_pulsed (pictures, least, player))
+		for (name, _, least, player), pictures in zip (PULSED, blinking)]
 	for what, problem in results:
 		print (f"{'FAIL' if problem else 'PASS'} {what}" + (f": {problem}" if problem else ""))
 		failed |= bool (problem)

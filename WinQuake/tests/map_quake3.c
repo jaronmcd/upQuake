@@ -495,12 +495,13 @@ static void CheckLamps (void)
 	int				i, glows = 0;
 
 	Convert (
-		"{ classname light origin \"256 128 200\" light 200 _color \"0.5 1 0\" }"
-		"{ classname light origin \"100 128 200\" target spot radius 56 }"
+		"{ classname light origin \"256 128 200\" light 200 style 63 _color \"0.5 1 0\" }"
+		"{ classname light origin \"100 128 200\" target spot radius 56 style 64 }"
 		"{ classname info_notnull targetname spot origin \"100 128 72\" }"
 		"{ classname light light 5 }");		// nowhere
 	s = made.scene;
 	assert (s->numlamps > 2 && !strcmp (s->shaders[2].lightimage, "textures/test/warm") && s->shaders[2].light == 1000);
+	assert (s->lamps[0].style == 63 && !s->lamps[1].style);		// one the game has, and one it hasn't
 	l = &s->lamps[0];
 	assert (l->texture == -1 && l->cone == -1 && l->origin[0] == 256 && fabsf (l->color[0] * 2 - l->color[1]) < 0.01f && !l->color[2]);
 	// 200 of light, 100 units above a floor: 7500 * 200 / 100 / 100 of 255, shown four times as bright

@@ -249,8 +249,9 @@ qboolean R_BounceMapStopped (vec3_t start, vec3_t end, int owner, const void **b
 qboolean R_BounceMapPlace (int index, float s, float t, vec3_t point, vec3_t normal);
 
 // gl_quake3bake.c: enhanced lighting for Quake III's maps
-extern cvar_t	r_bakedquake3;
+extern cvar_t	r_bakedquake3, r_lamppulse;
 void R_Quake3BakeFrame (void);
+void R_Quake3BakeShow (const int *surfaces, int num);		// those about to be drawn, in the light they have now
 void R_Quake3BakeStop (void);
 void R_Quake3BakeInfo (void);
 void R_Quake3BakeLight (vec3_t p, int hidden, vec3_t ambient, vec3_t directed, vec3_t dir);	// 0 to 255 each
@@ -259,6 +260,12 @@ unsigned R_Quake3BakeChanges (void);
 // pages and then each corner, where covered isn't 0: how much of it, 0 for the map's own
 // grid's what its models are lit by, in the same way
 void R_Quake3SetLight (const byte *light, const byte *covered, const byte *grid, float much);
+void R_Quake3PatchLight (int surface, int s, int t, int width, int height, const byte *light);
+// its lamps that blink or flicker: the light style of the first kind, past all of Quake's
+#define	STYLE_PULSE		MAPLIGHT_PLAYED		// no light of a map's own has it (PutLamp)
+#define	MAX_PULSES		8
+int R_Quake3Pulses (void);
+float R_Quake3Pulse (int index);
 void R_BounceMoversNow (void);
 brushpose_t *R_BounceMoverAt (int model);
 int R_BounceMoversNear (vec3_t mins, vec3_t maxs);
@@ -455,7 +462,7 @@ qboolean GLSL_SimReady (void);
 void GLSL_UseSimStep (float texelx, float texely, float *rates, float wavek, int count, float *source, float *way);
 void GLSL_UseSimShow (float texelx, float texely, float cell, float fall);
 void GLSL_UseSimPress (int count, float *press);
-void GLSL_UseCaustics (float time, float strength, qboolean cutaway, const float *openplace, GLuint opentex);
+void GLSL_UseCaustics (float time, float strength, float contrast, qboolean cutaway, const float *openplace, GLuint opentex);
 void GLSL_SetCaustics (float top, const float *body, const float *murk, const float *box);
 #define	NO_WATERLINE	-100000.0f
 void GLSL_SetWaterline (float z, const float *shore, const float *sim, GLuint simtex, const float *line);

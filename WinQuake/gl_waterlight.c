@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29.
+Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
 Modified 2026-12-16, 2026-12-17 and 2026-12-20 for water lighting and currents.
 
 This program is free software; you can redistribute it and/or
@@ -615,6 +615,7 @@ thread takes the next cells that are left
 #define	LAMP_FARTHEST	2048.0f
 #define	LAMP_THREADS	16
 #define	LAMP_CELLS		64
+#define	LAMP_STYLES		(STYLE_PULSE + MAX_PULSES)	// Quake's, and Quake III's lamps that pulse
 
 typedef struct
 {
@@ -768,7 +769,7 @@ static void FindLampLight (void)
 	work.started = true;
 	work.murk = MurkNow ();
 	work.lamps = malloc ((light->numlamps + 1) * sizeof(*work.lamps));
-	work.layers = calloc (MAX_LIGHTSTYLES, sizeof(*work.layers));
+	work.layers = calloc (LAMP_STYLES, sizeof(*work.layers));
 	if (!work.lamps || !work.layers)
 		Sys_Error ("FindLampLight: out of memory");
 	for (j=0 ; j<3 ; j++)
@@ -779,7 +780,7 @@ static void FindLampLight (void)
 	for (i=0, lamp=light->lamps ; i<light->numlamps ; i++, lamp++)
 	{
 		most = max (lamp->color[0], max (lamp->color[1], lamp->color[2]));
-		if (!(most > 0) || lamp->style >= MAX_LIGHTSTYLES)
+		if (!(most > 0) || lamp->style >= LAMP_STYLES)
 			continue;
 		reach = min (lamp->area > 0 ? sqrtf (most * lamp->area / LAMP_LEAST) : most, LAMP_FARTHEST);
 		for (j=0 ; j<3 && lamp->origin[j] + reach > box[0][j] && lamp->origin[j] - reach < box[1][j] ; j++)
@@ -838,7 +839,7 @@ static qboolean LampLightDone (qboolean wait)
 static qboolean AddLamps (void)
 {
 	wllayer_t	*l;
-	byte		changed[MAX_LIGHTSTYLES];
+	byte		changed[LAMP_STYLES];
 	qboolean	any = false, all = wl_mapscale != r_maplights.value;
 	float		sum[3], *dst, scale, lum, el;
 	int			c, i, k;

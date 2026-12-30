@@ -938,7 +938,7 @@ static void PutLamp (convert_t *c, const entities_t *list, const entity_t *e)
 	lamp.area = LAMP_NEAREST;
 	lamp.cone = lamp.texture = -1;
 	k = Number (e->style, 0);
-	lamp.style = k > 0 && k < MAPLIGHT_NOSTYLE ? k : 0;
+	lamp.style = k > 0 && k < MAPLIGHT_PLAYED ? k : 0;		// those past them are the engine's (STYLE_PULSE)
 	for (i=0, at=list->e ; i<list->num && *e->target ; i++, at++)
 		if (!strcmp (at->targetname, e->target) && Vector (at->origin, target))
 		{	// a spotlight, as wide at what it's aimed at as it says

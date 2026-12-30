@@ -553,11 +553,17 @@ Ragdolls and living rigs can proceed in parallel.
    bake estimates their strength and hue from the saved lightmaps.
    `r_bakedquake3` sets how much original light stays in the mix. Glowing
    surfaces and surfaces with overlapping lightmap regions keep their
-   original light. Animated stages don't change the light they cast yet.
+   original light.
    The bake also works out a new light grid, in the layout of the map's own,
    for every game's players, monsters and items. Places where the map's grid
    has light and the bake finds almost none keep the original. Bots still
    see by the map's own grid, so the setting doesn't change how they play.
+   Lamps that blink, flicker or fade take the light they cast with them
+   (`r_lamppulse`). Their materials' stages say how, and up to eight different
+   rhythms a map are told apart. Each gets a light style past Quake's own, which
+   the walls, models, lamp shadows and water follow. Only surfaces in view are
+   worked out again. A lamp whose color changes keeps its average color, and
+   the glowing surfaces themselves keep the map's light.
 4. **Share lights and shadows.** Route muzzle flashes, projectiles,
    explosions and moving lights through one interface regardless of gameplay.
    Apply dynamic and contact shadows, bounce, sunlight and sky lighting

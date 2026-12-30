@@ -121,7 +121,9 @@ def look (exe, args, clock, view):
 		runs = [(f"{settings[0]} {on}\n{settings[1]}", settings[2]) for on in (0, 1)]
 	elif settings in (FLASH, BOLT):
 		control = "r_beamlight" if settings is BOLT else "r_waterlight"
-		runs = [(f"{control} {on}\n{settings[0]}", settings[1]) for on in (0, 1)]
+		# from over Quake III's water a pulse only shows in the caustics, which are faint there unless they're turned up
+		up = "\nr_caustics 2" if settings is BOLT and name.startswith ("q3:") else ""
+		runs = [(f"{control} {on}\n{settings[0]}{up}", settings[1]) for on in (0, 1)]
 	else:
 		runs = [settings]
 	return [p for s in runs for p in lighting.run (exe, args, (name, "enhanced"), commands (name, at, s, args), clock)[1]]
