@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 Modified 2026-12-18 for enhanced lighting.
 
 This program is free software; you can redistribute it and/or
@@ -3344,6 +3345,7 @@ void E_StopWork (void)
 {
 	MovedStop ();
 	R_BounceStop ();
+	R_WaterLightStop ();
 }
 
 // as the bake has them: each blocker where it starts

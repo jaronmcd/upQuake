@@ -216,9 +216,9 @@ players, rockets and grenades cast their own, and that nothing gets brighter:
 python3 WinQuake/tests/lamp_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
 ```
 
-`environment_smoke.py` takes the same options too. It checks Quake III's fog and
-sun shafts, the mist over Quake II's and III's pools, and the light gathered
-under Quake III's water:
+`environment_smoke.py` checks fog, sun shafts and caustics on Quake III maps.
+On both Quake II and Quake III maps it checks pool mist and how lamps,
+weapon flashes and lightning illuminate water.
 
 ```sh
 python3 WinQuake/tests/environment_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"

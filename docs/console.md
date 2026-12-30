@@ -94,8 +94,12 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
 
 - `r_watertexture` controls surface texture strength from `0` to `1`.
   `r_waterwaves` controls surface swell from `0` to `2`.
-- With `r_waterlight` enabled, nearby lamps and flashes affect the strength
-  of caustics and the brightness of drifting sediment. Use `r_caustics` to
+- With `r_waterlight` enabled, nearby lamps and flashes light the inside of
+  water in all three games' maps, and affect the strength
+  of caustics and the brightness of drifting sediment. On Quake II and III
+  maps, `r_waterlightinfo` reports whether lamp tracing is still in progress.
+  Use `r_waterlightinfo wait` to finish tracing before inspecting the results
+  or taking a screenshot on the next frame. Use `r_caustics` to
   adjust the patterns on submerged walls and floors and the moving light
   reflected onto nearby walls and low ceilings. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.

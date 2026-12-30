@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 Modified 2026-12-16, 2026-12-17 and 2026-12-20 for water lighting and currents.
 
 This program is free software; you can redistribute it and/or
@@ -34,6 +35,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // way.  The bake's lights are traced once after each bake, a dynamic light
 // again when it moves; each frame only adds them up, and only where
 // something changed.
+//
+// Quake II's and III's maps aren't baked: what lights their water is the
+// lamps their own compilers lit them with, as it did, traced against their
+// brushes in the background once the map's loaded.  That's light as it's shown, not as it adds
+// up, so it's turned into the bake's measure once it's all in.
 //
 // The cells go to the GPU as a 3D texture: the light in RGB and how much of
 // the cell is water in alpha (1 or 0, so blended between cells it says how
@@ -111,6 +117,20 @@ typedef struct
 
 static wlstatic_t	*wl_lights;
 static int			wl_numlights;
+
+// Quake II's and III's lamps instead: what those of each style give each
+// cell, RGB, 255 being all of a surface's color
+typedef struct
+{
+	int		style;
+	float	scale;				// as last added up, below 0 for not yet
+	float	*lit;
+} wllayer_t;
+
+static wllayer_t	*wl_layers;
+static int			wl_numlayers;
+static float		wl_mapscale;	// r_maplights then
+static model_t		*wl_map;		// whose water it is
 static wlsample_t	*wl_samples;
 static int			wl_numsamples;
 static int			wl_bakecount = -1;
@@ -129,6 +149,7 @@ typedef struct
 	int				index, key;		// cl_dlights', -1: none
 	vec3_t			origin;			// where its samples were found
 	float			radius;			// out to how far
+	float			murk;			// attenuation when the samples were found
 	wlflashsample_t	*samples;
 	int				count, room;
 } wlflash_t;
@@ -151,9 +172,45 @@ static qboolean	wl_fresh;			// the bake's lights found again, to be sent
 
 static int		wl_dirty[2][3];		// the field cells to send: least and most
 
+// what lights the water: Quake's bake, or another game's own lamps
+static qboolean Lighting (void)
+{
+	return E_Active () || R_ForeignLit ();
+}
+
+static qboolean Between (const vec3_t from, const vec3_t to)
+{
+	const cworld_t	*world = wl_map->brushes;
+	cquery_t	query;
+	ctrace_t	tr;
+	vec3_t		left;
+
+	memset (&query, 0, sizeof(query));
+	query.mask = Collide_Mask (Collide_Format (world), CLIP_SIGHT);
+	VectorCopy (from, query.start);
+	VectorCopy (to, query.end);
+	if (!Collide_TraceWorld (world, &query, &tr) || tr.startsolid)
+		return true;
+	if (tr.fraction == 1)
+		return false;
+	VectorSubtract (to, tr.endpos, left);
+	return DotProduct (left, left) > 2 * 2;		// lights lie against walls
+}
+
+// whether light at a point reaches a cell
+static qboolean Reaches (vec3_t light, vec3_t cell)
+{
+	return E_Active () ? E_Visible (light, cell) : !Between (cell, light);
+}
+
+static float MurkNow (void)
+{
+	return ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk);
+}
+
 static int WaterAt (vec3_t p)
 {
-	return R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) == CONTENTS_WATER;
+	return R_LiquidMedium (Mod_PointInLeaf (p, wl_map)->contents) == CONTENTS_WATER;
 }
 
 static void Dirty (int g)
@@ -194,6 +251,8 @@ static void Clean (void)
 	}
 }
 
+static void FreeLayers (wllayer_t *layers, int num);
+
 /*
 ===============
 FreeField
@@ -203,6 +262,7 @@ static void FreeField (void)
 {
 	int		i;
 
+	R_WaterLightStop ();		// the lamp workers read wl_pos
 	for (i=0 ; i<WATER_BOLTS ; i++)
 		free (bolts[i].samples);
 	memset (bolts, 0, sizeof(bolts));
@@ -215,6 +275,10 @@ static void FreeField (void)
 	free (wl_upload);
 	free (wl_lights);
 	free (wl_samples);
+	FreeLayers (wl_layers, wl_numlayers);
+	wl_layers = NULL;
+	wl_numlayers = 0;
+	wl_murk = -1;
 	free (wl_touched);
 	free (wl_istouched);
 	wl_pos = NULL;
@@ -255,6 +319,7 @@ static void BuildField (void)
 	float	*texels;
 
 	FreeField ();
+	wl_map = m;
 	if (!wl_ok || !m)
 		return;
 
@@ -403,7 +468,7 @@ murk soaks it up along the part of the way that is water, as it does what's
 seen through the water (the liquid shader), taken at four points along it
 ===============
 */
-static float WaterOnTheWay (vec3_t from, vec3_t to, float dist)
+static int WetSpots (vec3_t from, vec3_t to)
 {
 	vec3_t	p;
 	float	f;
@@ -417,7 +482,17 @@ static float WaterOnTheWay (vec3_t from, vec3_t to, float dist)
 		p[2] = from[2] + (to[2] - from[2]) * f;
 		wet += WaterAt (p);
 	}
-	return expf (-dist * wet / 4.0f * wl_murk / 700.0f);
+	return wet;
+}
+
+static float Through (vec3_t from, vec3_t to, float dist, float murk)
+{
+	return expf (-dist * WetSpots (from, to) / 4.0f * murk / 700.0f);
+}
+
+static float WaterOnTheWay (vec3_t from, vec3_t to, float dist)
+{
+	return Through (from, to, dist, wl_murk);
 }
 
 // the field cells about a sphere, clamped to the field
@@ -455,7 +530,7 @@ static void FindStaticSamples (void)
 	wl_samples = NULL;
 	wl_numlights = wl_numsamples = 0;
 	wl_bakecount = E_BakeCount ();
-	wl_murk = ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk);
+	wl_murk = MurkNow ();
 	wl_haslight = false;
 
 	total = E_NumLights ();
@@ -530,6 +605,280 @@ static void FindStaticSamples (void)
 
 /*
 ===============
+FindLampLight
+
+What the map's own lamps give each cell, for Quake II's maps and III's: each
+thread takes the next cells that are left
+===============
+*/
+#define	LAMP_LEAST		1.0f		// of 255: past where a lamp gives this much, it's left out
+#define	LAMP_FARTHEST	2048.0f
+#define	LAMP_THREADS	16
+#define	LAMP_CELLS		64
+
+typedef struct
+{
+	const maplamp_t	*lamp;
+	float		reach;
+	int			layer;
+} waterlamp_t;
+
+// being worked out in the background, while what there was still shows
+static struct
+{
+	SDL_Thread		*thread;		// NULL: none is, or there was none to be had
+	qboolean		started;
+	float			murk;
+	wllayer_t		*layers;
+	int				numlayers;
+	waterlamp_t		*lamps;
+	int				num;
+	byte			*insight;		// for each leaf with water, whether each lamp's is in sight of it
+	int				*row;			// which of those each cell's is
+	SDL_atomic_t	next, samples, cancel, done;
+	double			took;
+} work;
+
+static int LampThread (void *arg)
+{
+	waterlamp_t	*l;
+	vec3_t		at, way, color, d;
+	byte		*insight;
+	float		*lit, keep, dist;
+	int			c, i, k, end, samples = 0;
+
+	(void)arg;
+	SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
+	while ((c = SDL_AtomicAdd (&work.next, LAMP_CELLS)) < wl_numcells && !SDL_AtomicGet (&work.cancel))
+		for (end = min (c + LAMP_CELLS, wl_numcells) ; c<end ; c++)
+			for (i=0, l=work.lamps, insight=work.insight+(size_t)work.row[c]*work.num ; i<work.num ; i++, l++)
+			{
+				if (!insight[i])
+					continue;
+				VectorSubtract (l->lamp->origin, wl_pos[c], d);
+				dist = DotProduct (d, d);
+				if (dist > l->reach * l->reach)
+					continue;
+				MapLight_Lamp (l->lamp, wl_pos[c], NULL, way, color);
+				if (max (color[0], max (color[1], color[2])) < LAMP_LEAST)
+					continue;
+				VectorCopy (l->lamp->origin, at);
+				if (Between (wl_pos[c], at))
+					continue;
+				keep = Through (at, wl_pos[c], sqrtf (dist), work.murk);
+				lit = work.layers[l->layer].lit + c*3;
+				for (k=0 ; k<3 ; k++)
+					lit[k] += color[k] * keep;
+				samples++;
+			}
+	SDL_AtomicAdd (&work.samples, samples);
+	return 0;
+}
+
+static int LampsThread (void *arg)
+{
+	SDL_Thread	*others[LAMP_THREADS];
+	int			i, n = max (1, min (SDL_GetCPUCount () / 2, LAMP_THREADS)) - 1;
+	double		start = CPU_Now ();
+
+	for (i=0 ; i<n ; i++)
+		others[i] = SDL_CreateThread (LampThread, "water light", NULL);
+	LampThread (arg);
+	for (i=0 ; i<n ; i++)
+		if (others[i])
+			SDL_WaitThread (others[i], NULL);
+	work.took = CPU_Now () - start;
+	SDL_AtomicSet (&work.done, 1);
+	return 0;
+}
+
+static void FreeLayers (wllayer_t *layers, int num)
+{
+	int		i;
+
+	for (i=0 ; i<num ; i++)
+		free (layers[i].lit);
+	free (layers);
+}
+
+// The map's about to go, or its lamps are to be looked for afresh
+void R_WaterLightStop (void)
+{
+	if (work.thread)
+	{
+		SDL_AtomicSet (&work.cancel, 1);
+		SDL_WaitThread (work.thread, NULL);
+	}
+	FreeLayers (work.layers, work.numlayers);
+	free (work.lamps);
+	free (work.insight);
+	free (work.row);
+	memset (&work, 0, sizeof(work));
+}
+
+// which lamps are in sight of each leaf with water, by the map itself
+static void LampsInSight (void)
+{
+	model_t	*m = wl_map;
+	int		*rows = calloc (m->numleafs + 2, sizeof(int)), *lampleafs = malloc ((work.num + 1) * sizeof(int));
+	byte	*pvs, *out;
+	vec3_t	p;
+	int		c, i, leaf, num = 0;
+
+	work.row = malloc (wl_numcells * sizeof(int));
+	if (!rows || !lampleafs || !work.row)
+		Sys_Error ("LampsInSight: out of memory");
+	for (c=0 ; c<wl_numcells ; c++)
+	{
+		leaf = Mod_PointInLeaf (wl_pos[c], m) - m->leafs;
+		if (!rows[leaf])
+			rows[leaf] = ++num;
+		work.row[c] = rows[leaf] - 1;
+	}
+	for (i=0 ; i<work.num ; i++)
+	{
+		VectorCopy (work.lamps[i].lamp->origin, p);
+		lampleafs[i] = Mod_PointInLeaf (p, m) - m->leafs - 1;
+	}
+	work.insight = malloc ((size_t)num * work.num + 1);
+	if (!work.insight)
+		Sys_Error ("LampsInSight: out of memory");
+	for (leaf=0 ; leaf<=m->numleafs ; leaf++)
+		if (rows[leaf])
+		{
+			pvs = Mod_LeafPVS (m->leafs + leaf, m);
+			out = work.insight + (size_t)(rows[leaf] - 1) * work.num;
+			for (i=0 ; i<work.num ; i++)
+				out[i] = lampleafs[i] < 0 || (pvs[lampleafs[i] >> 3] & (1 << (lampleafs[i] & 7))) != 0;
+		}
+	free (rows);
+	free (lampleafs);
+}
+
+static void FindLampLight (void)
+{
+	const maplight_t	*light = &wl_map->light;
+	const maplamp_t		*lamp;
+	waterlamp_t	*l;
+	vec3_t		p, box[2];
+	float		most, reach;
+	int			i, j, k;
+
+	R_WaterLightStop ();
+	work.started = true;
+	work.murk = MurkNow ();
+	work.lamps = malloc ((light->numlamps + 1) * sizeof(*work.lamps));
+	work.layers = calloc (MAX_LIGHTSTYLES, sizeof(*work.layers));
+	if (!work.lamps || !work.layers)
+		Sys_Error ("FindLampLight: out of memory");
+	for (j=0 ; j<3 ; j++)
+	{
+		box[0][j] = wl_origin[j];
+		box[1][j] = wl_origin[j] + wl_size[j] * wl_cell;
+	}
+	for (i=0, lamp=light->lamps ; i<light->numlamps ; i++, lamp++)
+	{
+		most = max (lamp->color[0], max (lamp->color[1], lamp->color[2]));
+		if (!(most > 0) || lamp->style >= MAX_LIGHTSTYLES)
+			continue;
+		reach = min (lamp->area > 0 ? sqrtf (most * lamp->area / LAMP_LEAST) : most, LAMP_FARTHEST);
+		for (j=0 ; j<3 && lamp->origin[j] + reach > box[0][j] && lamp->origin[j] - reach < box[1][j] ; j++)
+			;
+		VectorCopy (lamp->origin, p);
+		if (j < 3 || Mod_PointInLeaf (p, wl_map)->contents == CONTENTS_SOLID)
+			continue;
+		for (k=0 ; k<work.numlayers && work.layers[k].style != lamp->style ; k++)
+			;
+		if (k == work.numlayers)
+		{
+			work.layers[k].style = lamp->style;
+			work.layers[k].scale = -1;
+			work.layers[k].lit = calloc (wl_numcells * 3, sizeof(float));
+			if (!work.layers[k].lit)
+				Sys_Error ("FindLampLight: out of memory");
+			work.numlayers++;
+		}
+		l = &work.lamps[work.num++];
+		l->lamp = lamp;
+		l->reach = reach;
+		l->layer = k;
+	}
+
+	LampsInSight ();
+	work.thread = SDL_CreateThread (LampsThread, "water light", NULL);
+	if (!work.thread)
+		LampsThread (NULL);
+}
+
+// what's been worked out takes the place of what there was
+static qboolean LampLightDone (qboolean wait)
+{
+	if (!work.started || (!wait && !SDL_AtomicGet (&work.done)))
+		return false;
+	if (work.thread)
+		SDL_WaitThread (work.thread, NULL);
+	work.thread = NULL;
+	FreeLayers (wl_layers, wl_numlayers);
+	wl_layers = work.layers;
+	wl_numlayers = work.numlayers;
+	work.layers = NULL;
+	work.numlayers = 0;
+	wl_murk = work.murk;
+	wl_numlights = work.num;
+	wl_numsamples = SDL_AtomicGet (&work.samples);
+	wl_haslight = false;
+	memset (wl_static, 0, wl_numcells * 3 * sizeof(float));
+	Con_DPrintf ("Light in the water: %i lamps near it, %i samples, %i styles, %.0f ms in the background\n",
+		wl_numlights, wl_numsamples, wl_numlayers, work.took * 1000);
+	R_WaterLightStop ();
+	return true;
+}
+
+// AddStatic for them: only the cells a changed style lights
+static qboolean AddLamps (void)
+{
+	wllayer_t	*l;
+	byte		changed[MAX_LIGHTSTYLES];
+	qboolean	any = false, all = wl_mapscale != r_maplights.value;
+	float		sum[3], *dst, scale, lum, el;
+	int			c, i, k;
+
+	for (i=0, l=wl_layers ; i<wl_numlayers ; i++, l++)
+	{
+		scale = d_lightstylevalue[l->style] / 256.0f;
+		changed[i] = all || scale != l->scale;
+		l->scale = scale;
+		any = any || changed[i];
+	}
+	if (!any)
+		return false;
+	wl_mapscale = r_maplights.value;
+	for (c=0, dst=wl_static ; c<wl_numcells ; c++, dst+=3)
+	{
+		for (i=0, l=wl_layers ; i<wl_numlayers && !(changed[i] && (l->lit[c*3] || l->lit[c*3+1] || l->lit[c*3+2])) ; i++, l++)
+			;
+		if (i == wl_numlayers)
+			continue;
+		VectorCopy (vec3_origin, sum);
+		for (i=0, l=wl_layers ; i<wl_numlayers ; i++, l++)
+			VectorMA (sum, l->scale, l->lit + c*3, sum);
+		// no brighter than their own compilers would have it
+		lum = max (sum[0], max (sum[1], sum[2]));
+		if (lum > 255)
+			VectorScale (sum, 255 / lum, sum);
+		lum = 0.3f * sum[0] + 0.59f * sum[1] + 0.11f * sum[2];
+		// as a flash as bright there is, then through the knee
+		el = fmaxf (r_maplights.value, 0) * powf (lum / 128.0f, 2.2f);
+		scale = lum > 0 ? el * el / ((el + WATERLIGHT_KNEE) * lum) : 0;
+		for (k=0 ; k<3 ; k++)
+			dst[k] = sum[k] * scale;
+		wl_haslight = wl_haslight || scale > 0;
+	}
+	return true;
+}
+
+/*
+===============
 AddStatic
 
 The bake's lights added up again where any has changed (a flickering
@@ -545,6 +894,8 @@ static qboolean AddStatic (void)
 	float			*dst, scale;
 	int				i, j;
 
+	if (!E_Active ())
+		return AddLamps ();
 	for (i=0, sl=wl_lights ; i<wl_numlights ; i++, sl++)
 	{
 		E_LightInfo (sl->light, &info);
@@ -602,6 +953,7 @@ static void FindFlashSamples (wlflash_t *fl, dlight_t *dl, qboolean throughwater
 
 	VectorCopy (dl->origin, fl->origin);
 	fl->radius = dl->radius;
+	fl->murk = MurkNow ();		// wl_murk belongs to the last completed bake
 	fl->count = 0;
 	CellsAbout (dl->origin, dl->radius, lo, hi);
 	for (z0=lo[2] ; z0<=hi[2] ; z0++)
@@ -617,13 +969,21 @@ static void FindFlashSamples (wlflash_t *fl, dlight_t *dl, qboolean throughwater
 					continue;
 				if (throughwater)
 				{
-					trace_t trace = {0};
-					trace.fraction = 1;
-					SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, dl->origin, wl_pos[c], &trace);
-					if (trace.inopen || trace.fraction < 1)
-						continue;
+					if (cl.worldmodel->brushes)
+					{
+						if (Between (wl_pos[c], dl->origin) || WetSpots (dl->origin, wl_pos[c]) < 4)
+							continue;
+					}
+					else
+					{
+						trace_t trace = {0};
+						trace.fraction = 1;
+						SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, dl->origin, wl_pos[c], &trace);
+						if (trace.inopen || trace.fraction < 1)
+							continue;
+					}
 				}
-				else if (!E_Visible (dl->origin, wl_pos[c]))
+				else if (!Reaches (dl->origin, wl_pos[c]))
 					continue;
 				if (fl->count == fl->room)
 				{
@@ -635,7 +995,7 @@ static void FindFlashSamples (wlflash_t *fl, dlight_t *dl, qboolean throughwater
 				}
 				fl->samples[fl->count].cell = c;
 				fl->samples[fl->count].dist = dist;
-				fl->samples[fl->count].keep = WaterOnTheWay (dl->origin, wl_pos[c], dist);
+				fl->samples[fl->count].keep = Through (dl->origin, wl_pos[c], dist, fl->murk);
 				fl->count++;
 			}
 }
@@ -713,7 +1073,7 @@ static void ChooseFlashes (void)
 	{
 		fl = &wl_flashes[slot[i]];
 		dl = &cl_dlights[chosen[i]];
-		if (fl->index == chosen[i])
+		if (fl->index == chosen[i] && fl->murk == MurkNow ())
 		{
 			VectorSubtract (dl->origin, fl->origin, d);
 			if (DotProduct (d, d) < 4 * 4 && dl->radius <= fl->radius)
@@ -727,20 +1087,29 @@ static void ChooseFlashes (void)
 
 /*
 ===============
-R_WaterLightBake
+WaterLightBake
 
 After each bake, every frame whether there's water in sight or not, so
 the tracing is done before it's seen: the bake's lights found again; true
 when they were
 ===============
 */
-qboolean R_WaterLightBake (void)
+static qboolean WaterLightBake (qboolean wait)
 {
 	int		i;
 
-	if (R_WaterQuality () == WATER_LOW || !wl_numcells || !ENHANCED (r_waterlight) || !E_Active ())
+	if (R_WaterQuality () == WATER_LOW || !wl_numcells || !ENHANCED (r_waterlight) || !Lighting ())
 		return false;
-	if (wl_bakecount == E_BakeCount () && wl_murk == (ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk)))
+	if (!E_Active ())
+	{
+		if ((work.started ? work.murk : wl_murk) != MurkNow ())
+			FindLampLight ();
+		if (!LampLightDone (wait))
+			return false;
+		wl_fresh = true;
+		return true;
+	}
+	if (wl_bakecount == E_BakeCount () && wl_murk == MurkNow ())
 		return false;
 	FindStaticSamples ();
 	for (i=0 ; i<wl_numlights ; i++)
@@ -748,6 +1117,11 @@ qboolean R_WaterLightBake (void)
 	memset (wl_static, 0, wl_numcells * 3 * sizeof(float));
 	wl_fresh = true;
 	return true;
+}
+
+qboolean R_WaterLightBake (void)
+{
+	return WaterLightBake (false);
 }
 
 // A lightning gun crossing excites only water reachable through water.
@@ -758,7 +1132,7 @@ void R_WaterBolt (vec3_t p)
 	wlflash_t *fl;
 	int slot;
 
-	if (!wl_numcells || !E_Active () || ENHANCED (r_waterlight) <= 0 || ENHANCED (r_beamlight) <= 0)
+	if (!wl_numcells || !Lighting () || ENHANCED (r_waterlight) <= 0 || ENHANCED (r_beamlight) <= 0)
 		return;
 	slot = nextbolt++ % WATER_BOLTS;
 	fl = &bolts[slot];
@@ -795,7 +1169,7 @@ qboolean R_WaterLightFrame (void)
 	int			i, j, c, x, y, z, w, h, g;
 	qboolean	all;
 
-	if (R_WaterQuality () == WATER_LOW || !wl_numcells || !ENHANCED (r_waterlight) || !E_Active ())
+	if (R_WaterQuality () == WATER_LOW || !wl_numcells || !ENHANCED (r_waterlight) || !Lighting ())
 		return false;
 
 	R_WaterLightBake ();
@@ -853,6 +1227,8 @@ qboolean R_WaterLightFrame (void)
 		float age = cl.time - boltstart[i];
 		if (!fl->count)
 			continue;
+		if (age < 0 && age > -0.1f)
+			age = 0;		// the clock's drawn back a little to the server's
 		if (age < 0 || age >= 0.24f || ENHANCED (r_beamlight) <= 0)
 		{
 			fl->count = 0;
@@ -951,7 +1327,7 @@ const float *R_WaterLightAt (const vec3_t p)
 {
 	int cell;
 
-	if (R_WaterQuality () == WATER_LOW || !ENHANCED (r_waterlight) || !E_Active () || (cell = WaterCellAt (p)) < 0)
+	if (R_WaterQuality () == WATER_LOW || !ENHANCED (r_waterlight) || !Lighting () || (cell = WaterCellAt (p)) < 0)
 		return NULL;
 	return wl_light + 3 * cell;
 }
@@ -967,6 +1343,10 @@ static void R_WaterLightInfo_f (void)
 {
 	int		j, c;
 
+	if (Cmd_Argc () == 2 && !strcmp (Cmd_Argv (1), "wait") && cl.worldmodel == wl_map)
+		WaterLightBake (true);
+	if (work.started)
+		Con_Printf ("Water lamp tracing in progress\n");
 	Con_Printf ("%i water cells of %i units, %i x %i x %i; %i lights reach it with %i samples\n",
 		wl_numcells, (int)wl_cell, wl_size[0], wl_size[1], wl_size[2], wl_numlights, wl_numsamples);
 	if (!wl_numcells)
@@ -989,6 +1369,8 @@ static void R_WaterLightInfo_f (void)
 void R_WaterLightNewMap (void)
 {
 	BuildField ();
+	if (!E_Active ())
+		R_WaterLightBake ();		// with no bake to wait for
 }
 
 void R_WaterLightInit (void)

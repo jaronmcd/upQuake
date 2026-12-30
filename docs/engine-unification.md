@@ -583,11 +583,14 @@ Ragdolls and living rigs can proceed in parallel.
    lies over Q2's and Q3's water and slime, and never in authored fog. Q2's
    liquids already had the enhanced surfaces, caustics and view from inside. On Q3 maps,
    caustics fall on what's inside a brush of water, and the view from inside
-   takes that water's own color
+   takes that water's own color. Lamps, flashes and the lightning gun's pulse
+   [light the inside of water](../WinQuake/gl_waterlight.c) on Q2 and Q3 maps
+   too. The engine traces those maps' lamps in the background
    ([environment checks](../WinQuake/tests/environment_smoke.py)).
    **Left:** Q3 maps' liquid surfaces are still drawn by their own shaders,
-   without refraction, waves, foam or wet edges. Lamps and flashes don't yet
-   light the inside of water on Q2 and Q3 maps, as that needs a Quake bake.
+   without refraction, waves, foam or wet edges, and hide the light inside
+   the water from above. The light along the lightning beam itself is still
+   for Q1 maps only.
 6. **Integrate native Q3.** Connect its separate renderer to the same
    lighting interface. Verify it with `baseq3` alone, independently of Q3
    arenas loaded by upQuake.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Look at the fog Quake III's maps are made with, the sun's shafts on them, the mist over Quake II's and III's pools, and
-the light gathered under III's water. Each has to be there. Fog is in the original look too, and only ever draws the map
-toward its own color; a map without any has none. Shafts only add light. The original look has none of the rest. From
+the light gathered under III's water, and lamps' and flashes' light in both games' water. Each has to be there. Fog is in
+the original look too, and only ever draws the map toward its own color; a map without any has none. Shafts only add light. The original look has none of the rest. From
 inside, Quake III's water is its own color. Needs all three games' files.
 """
 
@@ -23,7 +23,10 @@ FOG = ("r_enhanced 0\nr_fogvolumes 0", "r_fogvolumes 1", "r_enhanced 1", "r_fogv
 SHAFTS = ("r_enhanced 1\nr_sunshafts 0", "r_sunshafts 1", "r_enhanced 0", "r_sunshafts 0")
 # in two runs, without it and with: water moves from one picture to the next, but the same in each run
 POOLS = ("r_enhanced 1", "r_enhanced 0")
-MIST, CAUSTICS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS
+MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_waterlight",) + POOLS
+# in two runs as well, without light in the water and with: before a shot and at it
+FLASH = ("r_enhanced 1", "+attack\nwait\nwait\n-attack")
+BOLT = ("r_enhanced 1", "+attack\n" + "wait\n" * 6 + "-attack")		# the same, by the pulse lightning sends through it from over it
 VIEWS = {
 	"over q3ctf1's fog": ("q3:q3ctf1", (768, -230, 74, 0, 270), FOG),
 	"in q3dm9's fog": ("q3:q3dm9", (104, 880, -56, 0, 270), FOG),
@@ -35,6 +38,12 @@ VIEWS = {
 	"q3tourney4's, over slime": ("q3:q3tourney4", (0, -250, 110, 25, 90), MIST),
 	"q3dm12's caustics": ("q3:q3dm12", (224, -1450, -190, 30, 90), CAUSTICS),
 	"q3ctf2's caustics": ("q3:q3ctf2", (300, -280, 190, 30, 90), CAUSTICS),
+	"lamps in q2dm5's water": ("q2:q2dm5", (-944, 900, -100, 0, 90), LAMPS),
+	"lamps in q3dm8's water": ("q3:q3dm8", (500, 1080, -60, 25, 0), LAMPS),
+	"a shot in q2dm5's water": ("q2:q2dm5", (-944, 900, -100, 0, 90), FLASH),
+	"a shot in q3dm8's water": ("q3:q3dm8", (500, 1080, -60, 25, 0), FLASH),
+	"lightning into q2dm5's water": ("q2:q2dm5", (-944, 900, 60, 40, 90), BOLT),
+	"lightning into q3dm8's water": ("q3:q3dm8", (500, 1080, 30, 30, 90), BOLT),
 	"under q3dm12's water": ("q3:q3dm12", (224, -1450, -330, 30, 90), ("r_enhanced 1",)),
 }
 TOWARD = {"q3:q3dm7": (-24, 220), "q3:q3dm8": (-27, 165)}		# the sun, from the first start
@@ -46,8 +55,16 @@ def commands (name, at, settings, args):
 		x, y, z, _, _ = lighting.starts (name, lighting.find_map (name, args))[0]
 		at = (x, y, z) + TOWARD[name]
 	text = START + f"gameplay quake\nmap {name}\n" + wait (100) + "god\nnotarget\nnoclip\nsv_setpos " + " ".join (f"{v:g}" for v in at) + "\n" + wait (40) + "pause\n"
-	for setting in settings:
-		text += setting + "\n" + wait (40) + "screenshot\n"
+	if "attack" in settings[-1]:
+		weapon = "8" if "r_beamlight" in settings[0] else "7"
+		text += settings[0] + "\nr_waterlightinfo wait\nr_splashes 0\npause\nimpulse 9\n" + wait (10)
+		text += f"impulse {weapon}\n" + wait (70) + "screenshot\n" + settings[1] + "\n" + wait (2) + "screenshot\npause\n"
+	else:
+		for setting in settings:
+			text += setting + "\n"
+			if "r_waterlight" in setting:
+				text += "r_waterlightinfo wait\n"
+			text += wait (40) + "screenshot\n"
 	return text + "pause\necho FINISHED\ntoggleconsole\nquit\n"
 
 
@@ -68,6 +85,12 @@ def check (what, settings, pictures):
 	if len (pictures) != 4:
 		return f"{len (pictures)} pictures of 4"
 	a, b, c, d = map (flash_smoke.pixels, pictures)
+	if settings is BOLT:		# (the light along the beam itself is for Quake's maps only)
+		more, less = changed (b, d, 1)		# (by its light the pattern on the bottom is sharper too, so darker between its lines)
+		return None if sum (changed (a, c, 1)) < 0.002 * len (a) and more + less > 5000 and more > less else f"no pulse: {more} samples brighter, {less} darker"
+	if settings is FLASH:
+		still, shot = (sum (max (y - x, 0) for x, y in zip (*pair)) for pair in ((a, c), (b, d)))
+		return None if shot > 1.2 * still and shot > 100000 else f"it lights the water no more than the lamps do: {shot}, {still} before"
 	if settings is FOG:
 		if what not in COLOR:
 			found = sum (changed (a, b)) + sum (changed (c, d))
@@ -92,7 +115,13 @@ def check (what, settings, pictures):
 
 def look (exe, args, clock, view):
 	name, at, settings = view
-	runs = [(f"{settings[0]} {on}\n{settings[1]}", settings[2]) for on in (0, 1)] if settings[1:] == POOLS else [settings]
+	if settings[1:] == POOLS:
+		runs = [(f"{settings[0]} {on}\n{settings[1]}", settings[2]) for on in (0, 1)]
+	elif settings in (FLASH, BOLT):
+		control = "r_beamlight" if settings is BOLT else "r_waterlight"
+		runs = [(f"{control} {on}\n{settings[0]}", settings[1]) for on in (0, 1)]
+	else:
+		runs = [settings]
 	return [p for s in runs for p in lighting.run (exe, args, (name, "enhanced"), commands (name, at, s, args), clock)[1]]
 
 

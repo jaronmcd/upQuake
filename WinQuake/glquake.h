@@ -634,6 +634,7 @@ int R_LiquidEye (float *murk, float *surface);	// 0 in the air, 1 in water, 2 in
 // gl_waterlight.c
 void R_WaterLightInit (void);
 void R_WaterLightNewMap (void);
+void R_WaterLightStop (void);
 qboolean R_WaterLightBake (void);
 qboolean R_WaterLightFrame (void);
 const float *R_WaterLightAt (const vec3_t p);
