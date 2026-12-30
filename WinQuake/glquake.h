@@ -418,7 +418,7 @@ void GLSL_Disable (void);
 #define	CAUSTIC_OPEN_UNIT	(LIQUID_BLOOD_UNIT + 2)	// where the water's open to the air, for the caustics (gl_liquid.c)
 #define	AIR_UNIT			(CAUSTIC_OPEN_UNIT + 1)	// the walls' colour and the sky in the air, for the sun's shafts (gl_atmosphere.c), and how thick it is on the next
 void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye, qboolean under, vec3_t fog, float glints);
-void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, int contents);
+void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, float *film, int contents);
 void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp, float emerging,
 	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up);
 void GLSL_SetWaterLight (float *from, float *per, int steps, float scatter);
@@ -463,6 +463,7 @@ void GLSL_UseSimStep (float texelx, float texely, float *rates, float wavek, int
 void GLSL_UseSimShow (float texelx, float texely, float cell, float fall);
 void GLSL_UseSimPress (int count, float *press);
 void GLSL_UseCaustics (float time, float strength, float contrast, qboolean cutaway, const float *openplace, GLuint opentex);
+void GLSL_SetRim (float rim, const float *stain);
 void GLSL_SetCaustics (float top, const float *body, const float *murk, const float *box);
 #define	NO_WATERLINE	-100000.0f
 void GLSL_SetWaterline (float z, const float *shore, const float *sim, GLuint simtex, const float *line);
@@ -862,6 +863,16 @@ void R_Quake3SkyLeafs (byte *leafs);		// marks those with sky, by their number
 void R_Quake3DrawLater (void);
 qboolean R_Quake3SkyAndSun (vec3_t sundir, vec3_t skycolor);	// as E_SkyAndSun
 qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color);	// what the liquid there is painted, on average, 0 to 1
+// how gl_liquid.c draws water or slime of one of its shaders
+typedef struct
+{
+	vec3_t		murk;			// its color where nothing's seen through it, 0 to 1
+	vec3_t		film;			// what its picture's multiplied by: or, seen through, what's behind it is
+	vec3_t		over;			// and what's added over that
+	float		level;			// its picture's own average
+	qboolean	thick;			// not seen through, however shallow
+} q3liquidlook_t;
+qboolean R_Quake3LiquidLook (const texture_t *t, q3liquidlook_t *look);
 qboolean R_Quake3Solid (int surface);		// one of the world's that's drawn over whatever's behind it
 int R_Quake3Stops (int shader, vec3_t color);	// light: 1, and the color it gives back; -1 for sky; 0 lets it through
 qboolean R_Quake3Painted (int shader);			// whether a passing light shows on it

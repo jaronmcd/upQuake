@@ -22,9 +22,10 @@ map_quake3.h -- a Quake III map as one of Quake's, and what's in it
 
 Its tree, visibility and entities are written out as a BSP2, as Quake II's
 are (map_quake2.h), for the server, the client and the renderer to find
-their way by.  That has no faces: Quake III's curves, meshes, colored
-lightmaps and shaders aren't anything Quake's faces can say, so what's drawn
-is a scene beside it.  Its collision is its own brushes and curves, in world.
+their way by.  Quake III's curves, meshes, colored lightmaps and shaders
+aren't anything Quake's faces can say, so what's drawn is a scene beside it.
+Only the tops of its water and slime are faces too, for gl_liquid.c to find
+and draw as Quake's own.  Its collision is its own brushes and curves, in world.
 
 What the map asks for is counted on the way, for mapinfo.  Needs neither
 quakedef.h nor a renderer.
@@ -72,6 +73,7 @@ typedef struct
 	int		firstindex, numindexes;	// from its first vertex
 	float	mins[3], maxs[3];
 	int		fog;					// the body of it that it's in, -1 for none
+	int		face;					// the BSP2's face that's the same water or slime, -1 for none
 } q3surface_t;
 
 #define	Q3FOG_PLANES	16

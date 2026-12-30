@@ -70,6 +70,7 @@ typedef struct
 	int			*newleaf;		// each leaf's: 0 for solid ones, as Quake has it
 	int			*leafcluster;	// by its new number, from 1
 	int			numleafs;
+	int			numfaces;
 	buf_t		verts, indexes, leafsurfaces, lamps;
 	buf_t		lumps[NUM_OUTPUT];
 	char		*error;
@@ -326,7 +327,7 @@ static void PutModels (convert_t *c)
 		PutInt (out, -1);
 		PutInt (out, i ? 0 : c->numleafs);
 		PutInt (out, 0);
-		PutInt (out, 0);
+		PutInt (out, i ? 0 : c->numfaces);
 		if (!c->scene->models)
 			continue;
 		c->scene->models[i][0] = Int (in + 24);
@@ -564,6 +565,7 @@ static int PutSurface (convert_t *c, int i)
 
 	s->shader = Int (in);
 	s->lightmap = Int (in + 28);
+	s->face = -1;
 	s->fog = Int (in + 4) >= 0 && Int (in + 4) < c->count[L_FOGS] ? Int (in + 4) : -1;
 	s->firstvert = (int)(c->verts.size / sizeof(q3vert_t));
 	s->firstindex = (int)(c->indexes.size / 4);
@@ -740,6 +742,210 @@ static int PutLiquids (convert_t *c)
 			}
 		}
 	}
+	return 1;
+}
+
+/*
+The tops of the world's water and slime as faces of Quake's, all it has:
+what's worked out from a liquid's faces (its bodies, their waves, what's seen
+through it) then goes for these.  Each shader's is a texture of no more than a
+name, that tells the kind and which shader it is.  The sides of what has a top
+are too.  A mover's, a curve, or one that isn't one flat convex piece isn't.
+*/
+#define	FACE_CORNERS	60			// no more than gl_liquid.c takes
+#define	FACE_LEVEL		0.99f
+#define	TEXTURE_SIDE	16
+#define	FACE_TILE		64			// how many units of Quake's texture go across the picture once
+
+static int LiquidContents (const convert_t *c, int shader)
+{
+	int		contents = Int (Record (c, L_SHADERS, shader) + 68);
+
+	return contents & C_LAVA ? 0 : contents & C_SLIME ? Q1_SLIME : contents & C_WATER ? Q1_WATER : 0;
+}
+
+// Twice the area of a flat piece's corners a, b and d, as they go round n
+static float Turn (const float n[3], const float a[3], const float b[3], const float d[3])
+{
+	float	u[3], v[3];
+	int		k;
+
+	for (k=0 ; k<3 ; k++)
+	{
+		u[k] = b[k] - a[k];
+		v[k] = d[k] - a[k];
+	}
+	return n[0]*(u[1]*v[2] - u[2]*v[1]) + n[1]*(u[2]*v[0] - u[0]*v[2]) + n[2]*(u[0]*v[1] - u[1]*v[0]);
+}
+
+// Whether a surface's corners go once round all it covers, and which way: 1 or -1, 0 if they don't
+static int Polygon (const convert_t *c, int i, float n[3])
+{
+	const q3surface_t	*s = &c->scene->surfaces[i];
+	const q3vert_t		*v = (q3vert_t *)c->verts.data + s->firstvert;
+	const int			*index = (int *)c->indexes.data + s->firstindex;
+	float				area = 0, covered = 0, turn;
+	int					j, k, way;
+
+	if (Int (Record (c, L_SURFACES, i) + 8) != MST_PLANAR || s->numverts < 3 || s->numverts > FACE_CORNERS || !s->numindexes)
+		return 0;
+	memcpy (n, v->normal, 3 * sizeof(float));
+	if (fabsf (n[2]) > 0.9999f)
+	{
+		n[0] = n[1] = 0;
+		n[2] = n[2] < 0 ? -1 : 1;
+	}
+	Normalize (n);
+	for (j=1 ; j<s->numverts ; j++)
+		if (fabsf (n[0]*(v[j].xyz[0] - v->xyz[0]) + n[1]*(v[j].xyz[1] - v->xyz[1]) + n[2]*(v[j].xyz[2] - v->xyz[2])) > 0.25f)
+			return 0;
+	for (j=1 ; j+1<s->numverts ; j++)
+		area += Turn (n, v->xyz, v[j].xyz, v[j+1].xyz);
+	for (j=0 ; j<s->numindexes ; j+=3)
+		covered += fabsf (Turn (n, v[index[j]].xyz, v[index[j+1]].xyz, v[index[j+2]].xyz));
+	if (!(fabsf (area) > 1) || fabsf (fabsf (area) - covered) > 1 + covered * 0.001f)
+		return 0;
+	way = area > 0 ? 1 : -1;
+	for (j=0 ; j<s->numverts ; j++)
+	{
+		k = s->numverts;
+		turn = Turn (n, v[j].xyz, v[(j+1)%k].xyz, v[(j+2)%k].xyz);
+		if (turn * way < -1)
+			return 0;
+	}
+	return way;
+}
+
+// How a face's picture lies on it, from its corners' places in the picture; its stages' own scales are gl_quake3.c's to add
+static int PutTexinfo (convert_t *c, const q3surface_t *s, const float n[3], int miptex)
+{
+	const q3vert_t		*v = (q3vert_t *)c->verts.data + s->firstvert, *b = v, *d = v;
+	buf_t				*out = &c->lumps[O_TEXINFO];
+	float				vecs[2][4] = {{0}}, most = 0, turn, u[2], w[2], ds, dt;
+	int					i, j, k, x = fabsf (n[2]) > 0.7f || fabsf (n[1]) > fabsf (n[0]) ? 0 : 1, y = fabsf (n[2]) > 0.7f ? 1 : 2;
+
+	for (i=1 ; i+1<s->numverts ; i++)
+		for (j=i+1 ; j<s->numverts ; j++)
+		{
+			turn = fabsf (Turn (n, v->xyz, v[i].xyz, v[j].xyz));
+			if (turn > most)
+			{
+				most = turn;
+				b = v + i;
+				d = v + j;
+			}
+		}
+	u[0] = b->xyz[x] - v->xyz[x];
+	u[1] = b->xyz[y] - v->xyz[y];
+	w[0] = d->xyz[x] - v->xyz[x];
+	w[1] = d->xyz[y] - v->xyz[y];
+	turn = u[0]*w[1] - u[1]*w[0];
+	for (i=0 ; i<2 && turn ; i++)
+	{
+		ds = b->st[i] - v->st[i];
+		dt = d->st[i] - v->st[i];
+		vecs[i][x] = (ds*w[1] - dt*u[1]) / turn * FACE_TILE;
+		vecs[i][y] = (dt*u[0] - ds*w[0]) / turn * FACE_TILE;
+		vecs[i][3] = v->st[i] * FACE_TILE - vecs[i][x] * v->xyz[x] - vecs[i][y] * v->xyz[y];
+	}
+	for (i=0 ; i<2 ; i++)
+		for (k=0 ; k<4 ; k++)
+			if (!(fabsf (vecs[i][k]) < 1e6f))
+				vecs[i][k] = 0;
+	for (i=0 ; i<2 ; i++)
+		for (k=0 ; k<4 ; k++)
+			PutFloat (out, vecs[i][k]);
+	PutInt (out, miptex);
+	PutInt (out, 1);			// no lightmap
+	return (int)(out->size / 40) - 1;
+}
+
+static int PutFaces (convert_t *c)
+{
+	const byte		*world = ModelRecord (&c->models, 0);
+	buf_t			*planes = &c->lumps[O_PLANES], *faces = &c->lumps[O_FACES], *edges = &c->lumps[O_EDGES],
+					*textures = &c->lumps[O_TEXTURES];
+	const q3vert_t	*v;
+	q3surface_t		*s;
+	int				first = Int (world + 24), num = Int (world + 28), i, j, k, way, side, numtextures = 0, edge, vertex, plane;
+	int				*picture;
+	float			n[3], dist;
+	char			name[32];
+
+	if (!c->scene->surfaces)
+		return 1;
+	picture = calloc ((size_t)c->count[L_SHADERS] + 1, sizeof(*picture));
+	if (!picture)
+		return Fail (c, "not enough memory");
+	for (i=first ; i<first+num ; i++)
+	{
+		s = &c->scene->surfaces[i];
+		if (LiquidContents (c, s->shader) && c->scene->shaders[s->shader].numstages && Polygon (c, i, n) && fabsf (n[2]) > FACE_LEVEL
+			&& !picture[s->shader])
+			picture[s->shader] = ++numtextures;
+	}
+	if (!numtextures)
+	{
+		free (picture);
+		return 1;
+	}
+	PutInt (textures, numtextures);
+	for (i=0 ; i<numtextures ; i++)
+		PutInt (textures, 4 + numtextures*4 + i * (40 + TEXTURE_SIDE*TEXTURE_SIDE/64*85));
+	for (j=1 ; j<=numtextures ; j++)
+	{
+		for (i=0 ; picture[i] != j ; i++)
+			;
+		memset (name, 0, sizeof(name));
+		snprintf (name, sizeof(name), "*%s%i", LiquidContents (c, i) == Q1_SLIME ? "slime" : "water", i);
+		Put (textures, name, 16);
+		PutInt (textures, TEXTURE_SIDE);
+		PutInt (textures, TEXTURE_SIDE);
+		for (k=0, side=40 ; k<4 ; side+=(TEXTURE_SIDE >> k) * (TEXTURE_SIDE >> k), k++)
+			PutInt (textures, side);
+		Put (textures, NULL, TEXTURE_SIDE*TEXTURE_SIDE/64*85);
+	}
+
+	Put (edges, NULL, 8);			// Quake's first is never used
+	for (i=first ; i<first+num ; i++)
+	{
+		s = &c->scene->surfaces[i];
+		if (!picture[s->shader] || !(way = Polygon (c, i, n)))
+			continue;
+		v = (q3vert_t *)c->verts.data + s->firstvert;
+		// Quake's planes face up their axis, and a face down it is on their back
+		side = n[0] + n[1] + n[2] < 0;
+		for (k=0 ; k<3 ; k++)
+			n[k] = side ? -n[k] : n[k];
+		dist = n[0]*v->xyz[0] + n[1]*v->xyz[1] + n[2]*v->xyz[2];
+		plane = (int)(planes->size / 20);
+		for (k=0 ; k<3 ; k++)
+			PutFloat (planes, n[k]);
+		PutFloat (planes, dist);
+		for (j=0, k=0 ; j<3 ; j++)
+			if (fabsf (n[j]) > fabsf (n[k]))
+				k = j;
+		PutInt (planes, n[k] == 1 ? k : 3 + k);
+
+		vertex = (int)(c->lumps[O_VERTEXES].size / 12);
+		edge = (int)(edges->size / 8);
+		s->face = c->numfaces++;
+		PutInt (faces, plane);
+		PutInt (faces, side);
+		PutInt (faces, (int)(c->lumps[O_SURFEDGES].size / 4));
+		PutInt (faces, s->numverts);
+		PutInt (faces, PutTexinfo (c, s, n, picture[s->shader] - 1));
+		PutInt (faces, -1);			// no styles,
+		PutInt (faces, -1);			// and no light
+		for (j=0 ; j<s->numverts ; j++)
+		{	// clockwise, seen from in front
+			Put (&c->lumps[O_VERTEXES], v[way < 0 ? j : s->numverts - 1 - j].xyz, 12);
+			PutInt (edges, vertex + j);
+			PutInt (edges, vertex + (j + 1) % s->numverts);
+			PutInt (&c->lumps[O_SURFEDGES], edge + j);
+		}
+	}
+	free (picture);
 	return 1;
 }
 
@@ -1742,8 +1948,9 @@ int Quake3_Convert (const void *data, size_t size, const q3files_t *files, q3map
 	{
 		out->report.leafs = c.numleafs;
 		PutTree (&c);
+		ok = PutFaces (&c);
 		PutModels (&c);
-		ok = PutVisibility (&c) && Finish (&c);
+		ok = ok && PutVisibility (&c) && Finish (&c);
 	}
 
 	if (!files)

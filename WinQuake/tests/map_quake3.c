@@ -196,6 +196,9 @@ static unsigned char *Build (size_t *size)
 	Surface (2, 4, 0, 0, -1, 0, 0);				// 4: a flare
 	Quad (4, 1, -1, 50, 1);						// 5: a mirror
 	Quad (5, 1, 0, 30, 1);						// 6: one with no script
+	Quad (7, 1, -1, 20, 1);						// 7: water's top
+	Quad (7, 1, -1, 24, 1);						// 8: and one that's only half of what its corners go round
+	memset (r.data[INDEXES] + r.size[INDEXES] - 12, 0, 12);
 
 	for (i=0 ; i<8 ; i++)
 	{
@@ -215,7 +218,7 @@ static unsigned char *Build (size_t *size)
 
 		for (j=0 ; j<6 ; j++)
 			F (MODELS, boxes[i][j]);
-		L (MODELS, 0); L (MODELS, i ? 0 : 7);
+		L (MODELS, 0); L (MODELS, i ? 0 : 9);
 		L (MODELS, i ? 5 + i : 0); L (MODELS, i ? 1 : 11);
 	}
 	for (i=0 ; i<128*128 ; i++)
@@ -440,6 +443,53 @@ static void CheckGrid (void)
 	assert (all[0] == was[0]);
 }
 
+static int BspInt (int lump, int at)
+{
+	const unsigned char	*bsp = made.bsp;
+	int		start, v;
+
+	memcpy (&start, bsp + 4 + lump*8, 4);
+	memcpy (&v, bsp + start + at, 4);
+	return v;
+}
+
+static float BspFloat (int lump, int at)
+{
+	int		i = BspInt (lump, at);
+	float	f;
+
+	memcpy (&f, &i, 4);
+	return f;
+}
+
+// the top of its water is a face of Quake's, and nothing else is
+static void CheckFaces (const q3scene_t *s)
+{
+	enum {B_PLANES = 1, B_TEXTURES, B_VERTEXES, B_TEXINFO = 6, B_FACES, B_EDGES = 12, B_SURFEDGES, B_MODELS};
+	const unsigned char	*bsp = made.bsp;
+	float	area = 0, x[4], y[4];
+	int		i, j, start, length, plane = BspInt (B_FACES, 0) * 20;
+
+	for (i=0 ; i<s->numsurfaces ; i++)
+		assert (s->surfaces[i].face == (i == 7 ? 0 : -1));
+	memcpy (&length, bsp + 8 + B_FACES*8, 4);
+	assert (length == 28 && BspInt (B_MODELS, 56) == 0 && BspInt (B_MODELS, 60) == 1 && BspInt (B_MODELS, 64 + 60) == 0);
+	assert (BspFloat (B_PLANES, plane + 8) == 1 && BspFloat (B_PLANES, plane + 12) == 20 && BspInt (B_PLANES, plane + 16) == 2);
+	assert (BspInt (B_FACES, 4) == 0 && BspInt (B_FACES, 12) == 4 && BspInt (B_FACES, 24) == -1);
+	memcpy (&start, bsp + 4 + B_TEXTURES*8, 4);
+	assert (BspInt (B_TEXTURES, 0) == 1 && !strcmp ((const char *)bsp + start + BspInt (B_TEXTURES, 4), "*water7"));
+	assert (fabsf (BspFloat (B_TEXINFO, 0) - 1) < 0.001f && fabsf (BspFloat (B_TEXINFO, 20) - 1) < 0.001f);	// 64 units a picture
+	for (i=0 ; i<4 ; i++)
+	{
+		j = BspInt (B_EDGES, BspInt (B_SURFEDGES, i*4) * 8) * 12;
+		x[i] = BspFloat (B_VERTEXES, j);
+		y[i] = BspFloat (B_VERTEXES, j + 4);
+	}
+	for (i=0 ; i<4 ; i++)
+		area += x[i] * y[(i+1)&3] - x[(i+1)&3] * y[i];
+	assert (area == -2 * 512 * 256);			// clockwise, from over it
+}
+
 static void CheckRoom (void)
 {
 	const q3scene_t	*s;
@@ -450,15 +500,16 @@ static void CheckRoom (void)
 	s = made.scene;
 	assert (!memcmp (made.bsp, "BSP2", 4) && made.world && Collide_Format (made.world) == COLLIDE_QUAKE3);
 	assert (made.report.leafs == 2 && made.report.clusters == 2 && made.report.models == 4 && made.report.lightmaps == 1);
-	assert (made.report.surfaces == 6 && made.report.patches == 1 && made.report.meshes == 1 && made.report.flares == 1 && made.report.sky == 1);
+	assert (made.report.surfaces == 8 && made.report.patches == 1 && made.report.meshes == 1 && made.report.flares == 1 && made.report.sky == 1);
 	assert (made.report.undone == 1 && strstr (made.report.firstundone, "mirror"));
-	assert (made.report.missing == 5 && !made.report.badlight);
-	assert (s->numsurfaces == 7 && s->numshaders == 8 && s->numlightmaps == 1);
+	assert (made.report.missing == 6 && !made.report.badlight);
+	assert (s->numsurfaces == 9 && s->numshaders == 8 && s->numlightmaps == 1);
 	assert (s->shaders[1].sky && s->shaders[1].cloudheight == 512 && s->shaders[2].cull == Q3CULL_NONE && s->shaders[5].numstages);
 	assert (s->numfogs == 3 && made.report.fogs == 3 && !s->fogs[1].opaque && !s->fogs[2].opaque && s->surfaces[0].fog == -1);
 	assert (s->fogs[0].opaque == 300 && s->fogs[0].color[0] == 0.5f && s->fogs[0].color[1] == 0.25f && s->fogs[0].color[2] == 1);
 	assert (s->fogs[0].numplanes == 6 && s->fogs[0].surface == 5 && s->fogs[0].planes[5][2] == 1 && s->fogs[0].planes[5][3] == 40);
 	assert (s->fogs[0].mins[2] == 0 && s->fogs[0].maxs[0] == 512 && s->fogs[0].maxs[2] == 40);
+	CheckFaces (s);
 	assert (s->numliquids == 1 && s->liquids[0].contents == -3 && s->liquids[0].shader == 7 && s->liquids[0].numplanes == 7);
 	assert (s->liquids[0].maxs[2] == 20 && s->liquids[0].planes[6][3] == 19.5f);
 	assert (s->liquids[0].mins[0] == 100 && s->liquids[0].maxs[0] == 200 && s->liquids[0].maxs[1] == 50 && s->liquids[0].maxs[2] == 20 && s->liquids[0].planes[5][3] == 20);

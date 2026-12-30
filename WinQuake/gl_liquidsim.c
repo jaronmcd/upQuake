@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-30 for where Quake III's pictures lie.
 Modified 2026-12-20 for buoyancy on impact waves and selectable update rates.
 Modified 2026-12-16 for water current support.
 
@@ -542,6 +543,11 @@ static void MeshVertex (simbody_t *b, float *depth, msurface_t *s, float *p)
 	v[3] = fminf (DepthAt (b, depth, p[0], p[1]) / SIM_MESH_DEPTH, 1);
 	v[4] = DotProduct (p, s->texinfo->vecs[0]);		// as Quake's own (gl_warp.c)
 	v[5] = DotProduct (p, s->texinfo->vecs[1]);
+	if (cl.worldmodel->quake3)
+	{	// which leaves out how far it's shifted: Quake III's isn't without it
+		v[4] += s->texinfo->vecs[0][3];
+		v[5] += s->texinfo->vecs[1][3];
+	}
 	nummeshverts++;
 }
 

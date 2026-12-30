@@ -4,7 +4,7 @@ Copyright (C) 2026 the upQuake developers
 Modified 2026-12-20 for water quality settings.
 Modified 2026-12-18 for cutaway water.
 Modified 2026-12-16 and 2026-12-17 for water lighting, texture filtering and surfacing.
-Modified 2026-12-29 and 2026-12-30 for Quake III underwater colors and caustics.
+Modified 2026-12-29 and 2026-12-30 for Quake III underwater colors, caustics and surfaces.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -109,6 +109,7 @@ static const struct
 	{{0, 0,   0,    1   },	{1, 0,   0,   0   },	1.0,	1.0/32,		1},		// teleporters
 };
 
+#define	WATER_LEAST	0.3f	// the least light Quake III's water is in
 #define	SLIME_BAND	48		// how far up the wall slime's glow reaches (R_SurfaceLine)
 #define	LAVA_BAND	10		// and lava's
 
@@ -117,6 +118,8 @@ typedef struct
 	texture_t	*texture;
 	int			kind;
 	vec3_t		mean;			// the texture's average colour, 0 to 1
+	qboolean	quake3;			// one of Quake III's, drawn by look
+	q3liquidlook_t	look;
 	float		line[8];		// the wall's band beside it (R_SurfaceLine)
 	int			lineframe;		// when that was worked out
 } liquidtexture_t;
@@ -142,6 +145,8 @@ static int				numentityliquids;
 
 static float	*surflight;		// each surface's light (below 0: not worked out yet)
 static int		numsurflight;
+static vec3_t	*surftint;		// and that light's colour, on Quake III's maps
+static int		surflightframe;	// when those were worked out: Quake III's walls change theirs, and its pools with them
 
 static float	*surfwaterline;	// the height of water, slime or lava beside each world surface
 static int		*surfwaterbody;	// and its body, -1 for none
@@ -262,6 +267,12 @@ static liquidtexture_t *LiquidTexture (texture_t *t)
 	else
 		lt->kind = LIQUID_WATER;
 
+	lt->quake3 = R_Quake3LiquidLook (t, &lt->look);
+	if (lt->quake3)
+	{
+		VectorCopy (lt->look.murk, lt->mean);
+		return lt;
+	}
 	VectorCopy (vec3_origin, lt->mean);
 	n = t->width * t->height;
 	pix = (byte *)t + t->offsets[0];
@@ -298,42 +309,104 @@ static float LightAt (vec3_t p, int kind)
 	return least + (1 - least) * l;
 }
 
+// Sample above the middle of the whole surface, including all its subdivisions.
+static void SurfaceLightPoint (msurface_t *s, vec3_t mid)
+{
+	glpoly_t	*p;
+	float		*v;
+	int			i, n = 0;
+
+	VectorCopy (vec3_origin, mid);
+	for (p=s->polys ; p ; p=p->next)
+		for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE, n++)
+			VectorAdd (mid, v, mid);
+	if (n)
+		VectorScale (mid, 1.0 / n, mid);
+	mid[2] += 2;
+}
+
+/*
+===============
+PoolLight
+
+Quake III's water in the map's own light, dark where that is and of its
+colour: one for the whole of a pool, the average over its faces, or it would
+change where they meet.  Sample each face the same way whichever is drawn first.
+===============
+*/
+static void PoolLight (int face)
+{
+	msurface_t	*s;
+	vec3_t		mid, tint, sum = {0, 0, 0};
+	float		light, mean;
+	int			i, k, num = 0, body = face < numsurfbody ? surfbody[face] : -1;
+
+	for (i=0, s=cl.worldmodel->surfaces ; i<numsurflight ; i++, s++)
+	{
+		if (i != face && (body < 0 || i >= numsurfbody || surfbody[i] != body))
+			continue;
+		SurfaceLightPoint (s, mid);
+		light = R_LightPoint (mid) / 128.0f;
+		R_LightPointTint (tint);
+		VectorMA (sum, light, tint, sum);
+		num++;
+	}
+	mean = (sum[0] + sum[1] + sum[2]) / 3;
+	for (k=0 ; k<3 ; k++)
+		tint[k] = mean > 0 ? sum[k] / mean : 1;
+	light = fminf (fmaxf (mean / num, WATER_LEAST), 1);
+	for (i=0 ; i<numsurflight ; i++)
+		if (i == face || (body >= 0 && i < numsurfbody && surfbody[i] == body))
+		{
+			surflight[i] = light;
+			VectorCopy (tint, surftint[i]);
+		}
+}
+
 /*
 ===============
 SurfaceLight
 
-A surface's light, from the ground under its middle, worked out once
+A surface's light, from the ground under its middle, worked out once.  On
+Quake III's maps it's from the light in the air there, and afresh each frame:
+the enhanced light comes in after the map does, and its lamps pulse
 ===============
 */
 static float SurfaceLight (msurface_t *s, int kind)
 {
-	glpoly_t	*p;
 	vec3_t		mid;
-	float		*l, *v;
+	float		*l;
 	int			i, n;
 
 	i = s - cl.worldmodel->surfaces;
 	if (i < 0 || i >= numsurflight)
 		return LightAt (r_origin, kind);
+	if (surftint && surflightframe != r_framecount)
+	{
+		surflightframe = r_framecount;
+		for (n=0 ; n<numsurflight ; n++)
+		{
+			surflight[n] = -1;
+			surftint[n][0] = surftint[n][1] = surftint[n][2] = 1;
+		}
+	}
 	l = &surflight[i];
 	if (*l >= 0)
 		return *l;
-	if (BodyHangs (i))
+	if (!surftint && BodyHangs (i))
 	{	// nothing under it but air: the ground below isn't its own, and
 		// it has only its own glow
 		*l = fminf (kinds[kind].minlight, 1);
 		return *l;
 	}
 
-	VectorCopy (vec3_origin, mid);
-	n = 0;
-	for (p=s->polys ; p ; p=p->next)
-		for (i=0, v=p->verts[0] ; i<p->numverts ; i++, v+=VERTEXSIZE, n++)
-			VectorAdd (mid, v, mid);
-	if (n)
-		VectorScale (mid, 1.0 / n, mid);
-	mid[2] += 2;		// above the surface, so the light comes from the ground beneath
-	*l = LightAt (mid, kind);
+	if (surftint && kind == LIQUID_WATER)
+		PoolLight (i);
+	else
+	{
+		SurfaceLightPoint (s, mid);
+		*l = LightAt (mid, kind);
+	}
 	return *l;
 }
 
@@ -599,6 +672,42 @@ static void LiquidLook (int kind, float *look)
 
 /*
 ===============
+Quake3Look
+
+What's different about Quake III's.  Its water's in coloured light, as dim as
+it is, and its pictures only make what's behind them glimmer.  Its slime is
+paint, that gives its own light, and it's laid a few units deep where it means
+to look like more: so that its floor doesn't show, it's as thick as that.
+===============
+*/
+#define	THICK_DENSITY	0.25f		// of slime no look gets far into, per unit
+#define	THICK_FILM		2.2f		// how many times the share of its picture shows, over other slime's
+#define	GLIMMER			0.7f		// how much water's picture brightens what's behind, with r_watertexture at its default
+
+static void Quake3Look (liquidtexture_t *lt, int surface, float *murk, float *paint, float *look, float *film, float *tint)
+{
+	int		k;
+
+	VectorCopy (lt->look.film, film);
+	memset (paint, 0, 4 * sizeof(*paint));
+	if (lt->look.thick)
+	{
+		look[3] = fminf (look[3] * THICK_FILM, 1);
+		if (!eyein)
+			murk[3] = fmaxf (murk[3], THICK_DENSITY);
+		return;
+	}
+	VectorCopy (lt->look.over, paint);
+	paint[3] = lt->look.level;
+	film[3] = fmaxf (look[3] / kinds[LIQUID_WATER].look[3] * GLIMMER, 0.001f);
+	if (surftint && surface >= 0 && surface < numsurflight)
+		VectorCopy (surftint[surface], tint);
+	for (k=0 ; k<3 ; k++)
+		murk[k] = eyein ? eyemurk[k] : murk[k] * tint[k];		// from under it, it's what's around the eye
+}
+
+/*
+===============
 DrawLiquidSurface
 
 One liquid surface, the world's or a brush entity's (el: where its
@@ -612,7 +721,8 @@ static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, 
 {
 	liquidtexture_t	*lt;
 	glpoly_t		*p;
-	float			*v, *m, murk[4], paint[4], look[4], light, w[3];
+	float			*v, *m, murk[4], paint[4], look[4], film[4] = {1, 1, 1, 0}, light, w[3];
+	vec3_t			tint = {1, 1, 1};
 	const float		*place;
 	GLuint			simtex = 0;
 	int				i, j, steps;
@@ -631,8 +741,10 @@ static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, 
 	LiquidPaint (lt, paint);
 	SetBlood (light);
 	LiquidLook (lt->kind, look);
+	if (lt->quake3)
+		Quake3Look (lt, s - cl.worldmodel->surfaces, murk, paint, look, film, tint);
 	GLSL_SetLiquid (murk, look, (float *)kinds[lt->kind].motion, SurfaceBody (s), s->texinfo->vecs,
-		el ? el->box : HangBox (s - cl.worldmodel->surfaces), paint, CONTENTS_WATER - (int)lt->kind);
+		el ? el->box : HangBox (s - cl.worldmodel->surfaces), paint, film, CONTENTS_WATER - (int)lt->kind);
 	place = NULL;
 	if (!el && surfbody)
 	{
@@ -646,7 +758,7 @@ static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, 
 		GL_Bind (s->texinfo->texture->gl_texturenum);
 		*last = lt;
 	}
-	glColor3f (light, light, light);
+	glColor3f (light * tint[0], light * tint[1], light * tint[2]);
 	if (place && (j = R_LiquidSimMesh (i, &v)))
 	{	// its body moving: a fine mesh, raised and lowered with its level
 		glEnableClientState (GL_VERTEX_ARRAY);
@@ -820,7 +932,7 @@ void R_DrawLiquids (void)
 	liquidtexture_t	*lt, *last, *eyeliquid;
 	float			viewport[4], depthrange[4], fog[4], eyelight = 1, lightfield[7];
 	int				i, eyekind, laststeps;
-	qboolean		under, lit, cutaway;
+	qboolean		under, lit, cutaway, cull;
 
 	blood_ready = translucent_depth_ready = false;
 	R_LiquidFxFrame ();
@@ -857,11 +969,16 @@ void R_DrawLiquids (void)
 			}
 		}
 		eyelight = LightAt (r_origin, eyekind);
-		if (eyeliquid)
+		if (eyeliquid && !eyeliquid->quake3)
 			LiquidMurk (eyeliquid, eyelight, fog);
 		else if (R_Quake3LiquidColor (r_origin, fog))
 		{
-			VectorScale (fog, kinds[eyekind].bright * eyelight, fog);
+			vec3_t	tint = {1, 1, 1};
+
+			if (eyekind == LIQUID_WATER)
+				R_LightPointTint (tint);		// LightAt's
+			for (i=0 ; i<3 ; i++)
+				fog[i] *= kinds[eyekind].bright * eyelight * tint[i];
 			fog[3] = kinds[eyekind].density * (ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk));
 		}
 		else
@@ -901,6 +1018,9 @@ void R_DrawLiquids (void)
 		GLSL_UseLiquid (viewport, depthrange, animtime, r_origin, under, fog, under ? 0 : ENHANCED (r_glints));
 		last = NULL;
 		laststeps = -1;
+		cull = glIsEnabled (GL_CULL_FACE);
+		if (cl.worldmodel->quake3)
+			glDisable (GL_CULL_FACE);		// its liquids have one face for both sides
 		// the world's water last, so that from out of it the sunlight in
 		// the air can go on into it where it's drawn (gl_atmosphere.c);
 		// brush entities' liquids before that, which the sunlight takes
@@ -923,6 +1043,8 @@ void R_DrawLiquids (void)
 			}
 			DrawLiquidSurface (s, NULL, lit, lightfield, &last, &laststeps);
 		}
+		if (cull)
+			glEnable (GL_CULL_FACE);
 		glColor3f (1, 1, 1);
 		GLSL_Disable ();
 		waterchain = NULL;
@@ -1122,6 +1244,8 @@ typedef struct
 	vec3_t	mins, maxs;
 	float	top;
 	int		first, num;
+	int		body;			// the body of water it's of, -1 where none of its surface was found
+	int		rim;			// a kind of liquid and one more: what's just over that; 0: what's under water
 } wetpool_t;
 
 static wetvert_t	*wetverts;
@@ -1130,8 +1254,10 @@ static int			numwetverts, maxwetverts, numwetpools;
 
 #define	WET_CORNERS	64
 
-// what of a polygon is behind a plane, but for a little
-static int CutWet (const wetvert_t *in, int num, const float *plane, wetvert_t *out)
+static int PointContents (vec3_t p);
+
+// what of a polygon is behind a plane, or less than slack before it
+static int CutWet (const wetvert_t *in, int num, const float *plane, float slack, wetvert_t *out)
 {
 	float	d, next, f;
 	int		i, k, n = 0;
@@ -1140,8 +1266,8 @@ static int CutWet (const wetvert_t *in, int num, const float *plane, wetvert_t *
 	{
 		const wetvert_t	*a = &in[i], *b = &in[(i+1) % num];
 
-		d = DotProduct (a->xyz, plane) - plane[3] - 0.25f;
-		next = DotProduct (b->xyz, plane) - plane[3] - 0.25f;
+		d = DotProduct (a->xyz, plane) - plane[3] - slack;
+		next = DotProduct (b->xyz, plane) - plane[3] - slack;
 		if (d <= 0 && n < WET_CORNERS)
 			out[n++] = *a;
 		if ((d < 0 && next > 0) || (d > 0 && next < 0))
@@ -1179,16 +1305,150 @@ static void AddWet (const wetvert_t *v, int num)
 	}
 }
 
+// the body whose surface is at top somewhere over a box, -1 for none
+static int BodyOver (const float *mins, const float *maxs, float top, int kind)
+{
+	msurface_t	*s = cl.worldmodel->surfaces;
+	glpoly_t	*p;
+	float		lo[2], hi[2];
+	int			i, j, k;
+
+	for (i=0 ; i<numsurfbody ; i++, s++)
+	{
+		if (surfbody[i] < 0 || fabsf (s->plane->dist / s->plane->normal[2] - top) > 2
+		|| LiquidTexture (s->texinfo->texture)->kind != kind)
+			continue;
+		lo[0] = lo[1] = 999999;
+		hi[0] = hi[1] = -999999;
+		for (p=s->polys ; p ; p=p->next)
+			for (j=0 ; j<p->numverts ; j++)
+				for (k=0 ; k<2 ; k++)
+				{
+					lo[k] = fminf (lo[k], p->verts[j][k]);
+					hi[k] = fmaxf (hi[k], p->verts[j][k]);
+				}
+		if (lo[0] < maxs[0] && hi[0] > mins[0] && lo[1] < maxs[1] && hi[1] > mins[1])
+			return surfbody[i];
+	}
+	return -1;
+}
+
+// What of a wall just over a liquid stands in it: a brush of that runs on
+// under floors, so a piece at a time
+#define	WET_RIM		24
+#define	WET_PIECE	16
+
+static void AddRim (const wetvert_t *v, int num, float top, int kind)
+{
+	wetvert_t	piece[2][WET_CORNERS];
+	vec3_t		along, mid;
+	float		plane[4], d, least = 999999, most = -999999, at;
+	int			i, n;
+
+	along[0] = -v->normal[1];
+	along[1] = v->normal[0];
+	along[2] = 0;
+	if (VectorNormalize (along) <= 0)
+		return;
+	for (i=0 ; i<num ; i++)
+	{
+		d = DotProduct (v[i].xyz, along);
+		least = fminf (least, d);
+		most = fmaxf (most, d);
+	}
+	for (at=floorf (least / WET_PIECE) * WET_PIECE ; at<most ; at+=WET_PIECE)
+	{
+		VectorCopy (along, plane);
+		plane[3] = at + WET_PIECE;
+		n = CutWet (v, num, plane, 0, piece[0]);
+		VectorScale (along, -1, plane);
+		plane[3] = -at;
+		n = n < 3 ? 0 : CutWet (piece[0], n, plane, 0, piece[1]);
+		if (n < 3)
+			continue;
+		VectorCopy (vec3_origin, mid);
+		for (i=0 ; i<n ; i++)
+			VectorMA (mid, 1.0f / n, piece[1][i].xyz, mid);
+		VectorMA (mid, 4, (float *)v->normal, mid);
+		mid[2] = top - 2;
+		if (PointContents (mid) == CONTENTS_WATER - kind)
+			AddWet (piece[1], n);
+	}
+}
+
+// what of the world's walls and floors is in a brush of liquid, or, for its
+// rim, of the walls just over it
+
+static void AddWetPool (const q3liquid_t *q, wetpool_t *pool)
+{
+	const q3scene_t		*scene = cl.worldmodel->quake3;
+	const q3surface_t	*s;
+	const q3vert_t		*v;
+	wetvert_t			cut[2][WET_CORNERS];
+	vec3_t				lo, hi;
+	float				plane[4];
+	int					j, k, n, t, now;
+
+	pool->first = numwetverts;
+	VectorCopy (q->mins, lo);
+	VectorCopy (q->maxs, hi);
+	if (pool->rim)
+	{
+		lo[2] = pool->top;
+		hi[2] = pool->top + WET_RIM;
+	}
+	for (j=scene->models[0][0] ; j<scene->models[0][0] + scene->models[0][1] ; j++)
+	{
+		s = &scene->surfaces[j];
+		if (!R_Quake3Solid (j))
+			continue;
+		for (k=0 ; k<3 && s->mins[k] <= hi[k] + 1 && s->maxs[k] >= lo[k] - 1 ; k++)
+			;
+		if (k < 3)
+			continue;
+		for (t=0 ; t+2<s->numindexes ; t+=3)
+		{
+			for (k=0 ; k<3 ; k++)
+			{
+				v = &scene->verts[s->firstvert + scene->indexes[s->firstindex + t + k]];
+				VectorCopy (v->xyz, cut[0][k].xyz);
+				VectorCopy (v->normal, cut[0][k].normal);
+			}
+			if (pool->rim && fabsf (cut[0][0].normal[2]) > 0.7f)
+				continue;		// it runs up walls
+			for (k=0, n=3, now=0 ; k<q->numplanes && n>=3 ; k++, now^=1)
+			{
+				memcpy (plane, q->planes[k], sizeof(plane));
+				if (pool->rim && fabsf (plane[2]) > 0.99f)
+				{	// between its surface and a little over that
+					plane[0] = plane[1] = 0;
+					plane[3] = plane[2] > 0 ? hi[2] : -lo[2];
+					plane[2] = plane[2] > 0 ? 1 : -1;
+				}
+				n = CutWet (cut[now], n, plane, 0.25f, cut[now^1]);
+			}
+			if (n >= 3 && pool->rim)
+				AddRim (cut[now], n, pool->top, pool->rim - 1);
+			else if (n >= 3)
+				AddWet (cut[now], n);
+		}
+	}
+	pool->num = numwetverts - pool->first;
+	if (!pool->num)
+		return;
+	VectorCopy (lo, pool->mins);
+	VectorCopy (hi, pool->maxs);
+	numwetpools++;
+}
+
 static void FindQuake3Wet (void)
 {
 	const q3scene_t		*scene = cl.worldmodel ? cl.worldmodel->quake3 : NULL;
 	const q3liquid_t	*q, *over;
-	const q3surface_t	*s;
-	const q3vert_t		*v;
-	wetvert_t			cut[2][WET_CORNERS];
 	wetpool_t			*pool;
 	vec3_t				p;
-	int					i, j, k, n, t, now;
+	float				top;
+	int					i, j, k, kind;
 	qboolean			more;
 
 	free (wetverts);
@@ -1198,81 +1458,68 @@ static void FindQuake3Wet (void)
 	numwetverts = maxwetverts = numwetpools = 0;
 	if (!scene || !scene->numliquids)
 		return;
-	wetpools = calloc (scene->numliquids, sizeof(*wetpools));
+	wetpools = calloc (scene->numliquids * 2, sizeof(*wetpools));
 	if (!wetpools)
 		Sys_Error ("FindQuake3Wet: out of memory");
 	for (i=0, q=scene->liquids ; i<scene->numliquids ; i++, q++)
 	{
-		if (q->contents != CONTENTS_WATER || q->maxs[2] >= 65536)
+		if ((q->contents != CONTENTS_WATER && q->contents != CONTENTS_SLIME) || q->maxs[2] >= 65536)
 			continue;
-		pool = &wetpools[numwetpools];
-		pool->first = numwetverts;
+		kind = q->contents == CONTENTS_WATER ? LIQUID_WATER : LIQUID_SLIME;
 		// up through what water's on this, to the air
 		for (k=0 ; k<2 ; k++)
 			p[k] = (q->mins[k] + q->maxs[k]) * 0.5f;
-		pool->top = q->maxs[2];
+		top = q->maxs[2];
 		do
 		{
 			more = false;
 			for (j=0, over=scene->liquids ; j<scene->numliquids ; j++, over++)
-				if (over->contents == CONTENTS_WATER && over->maxs[2] < 65536 && over->maxs[2] > pool->top + 1 && over->mins[2] <= pool->top + 1
+				if (over->contents == q->contents && over->maxs[2] < 65536 && over->maxs[2] > top + 1 && over->mins[2] <= top + 1
 					&& p[0] > over->mins[0] && p[0] < over->maxs[0] && p[1] > over->mins[1] && p[1] < over->maxs[1])
 				{
-					pool->top = over->maxs[2];
+					top = over->maxs[2];
 					more = true;
 				}
 		} while (more);
-		for (j=scene->models[0][0] ; j<scene->models[0][0] + scene->models[0][1] ; j++)
+		if (kind == LIQUID_WATER)
 		{
-			s = &scene->surfaces[j];
-			if (!R_Quake3Solid (j))
-				continue;
-			for (k=0 ; k<3 && s->mins[k] <= q->maxs[k] + 1 && s->maxs[k] >= q->mins[k] - 1 ; k++)
-				;
-			if (k < 3)
-				continue;
-			for (t=0 ; t+2<s->numindexes ; t+=3)
-			{
-				for (k=0 ; k<3 ; k++)
-				{
-					v = &scene->verts[s->firstvert + scene->indexes[s->firstindex + t + k]];
-					VectorCopy (v->xyz, cut[0][k].xyz);
-					VectorCopy (v->normal, cut[0][k].normal);
-				}
-				for (k=0, n=3, now=0 ; k<q->numplanes && n>=3 ; k++, now^=1)
-					n = CutWet (cut[now], n, q->planes[k], cut[now^1]);
-				if (n >= 3)
-					AddWet (cut[now], n);
-			}
+			pool = &wetpools[numwetpools];
+			pool->rim = 0;
+			pool->top = top;
+			pool->body = BodyOver (q->mins, q->maxs, top, kind);
+			AddWetPool (q, pool);
 		}
-		pool->num = numwetverts - pool->first;
-		if (!pool->num)
-			continue;
-		VectorCopy (q->mins, pool->mins);
-		VectorCopy (q->maxs, pool->maxs);
-		numwetpools++;
+		pool = &wetpools[numwetpools];
+		pool->rim = 1 + kind;
+		pool->top = top;
+		pool->body = BodyOver (q->mins, q->maxs, top, kind);
+		if (top == q->maxs[2] && pool->body >= 0)
+			AddWetPool (q, pool);
 	}
-	Con_DPrintf ("%i triangles under %i brushes of water\n", numwetverts / 3, numwetpools);
+	Con_DPrintf ("%i triangles wet by %i brushes of water and slime\n", numwetverts / 3, numwetpools);
 }
 
-// Its water has light painted in its pictures, and doesn't bend or cloud what's
-// seen through it from above, as the enhanced surfaces do: a net as strong as
-// theirs is all there is to see.  r_caustics scales this too
+// Its water's pictures are nets of light already, and its floors are lit to be
+// seen through them: as strong as Quake's this would be too much on top.
+// r_caustics scales it too
 #define	QUAKE3_CAUSTICS	0.3f
 
 static void DrawQuake3Caustics (void)
 {
-	float			body[BODY_SIZE] = {1, 0, 1, 1, kinds[LIQUID_WATER].motion[2]};		// one for all, so it runs on from brush to brush
+	float			still[BODY_SIZE] = {1, 0, 1, 1, kinds[LIQUID_WATER].motion[2]};		// for those with no body
+	static const vec3_t	stains[2] = {{0, 0, 0}, {-0.675f, 0.375f, -0.806f}};		// water's, and slime's as R_SurfaceLine has it for a green
 	const float		*place;
 	GLuint			simtex = 0;
-	float			strength = R_WaterQuality () < WATER_HIGH ? 0 : ENHANCED (r_caustics);
+	float			strength = R_WaterQuality () < WATER_HIGH ? 0 : ENHANCED (r_caustics), rim = fminf (ENHANCED (r_wetrim), 1);
 	qboolean		any = false, lit, cull = false;
 	int				i;
 
-	if (!ENHANCED (r_liquids) || strength <= 0)
+	if (!ENHANCED (r_liquids) || (strength <= 0 && rim <= 0))
 		return;
 	for (i=0 ; i<numwetpools ; i++)
 	{
+		if ((wetpools[i].rim ? rim : strength) <= 0)
+			continue;
 		if (R_CullBox (wetpools[i].mins, wetpools[i].maxs))
 			continue;
 		if (!any)
@@ -1280,10 +1527,8 @@ static void DrawQuake3Caustics (void)
 			any = true;
 			GL_DisableMultitexture ();
 			lit = BindWaterLighting ();
-			GLSL_UseCaustics (animtime, strength, QUAKE3_CAUSTICS * fminf (strength, 2), false, NULL, opentex);
+			GLSL_UseCaustics (animtime, strength, QUAKE3_CAUSTICS * fminf (strength, 2), false, opentex ? openplace : NULL, opentex);
 			GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
-			place = R_LiquidSimPlace (-1, &simtex);
-			GLSL_SetSim (place, simtex);
 			glDepthMask (GL_FALSE);
 			glEnable (GL_BLEND);
 			glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);
@@ -1297,7 +1542,10 @@ static void DrawQuake3Caustics (void)
 			glVertexPointer (3, GL_FLOAT, sizeof(wetvert_t), wetverts->xyz);
 			glNormalPointer (GL_FLOAT, sizeof(wetvert_t), wetverts->normal);
 		}
-		GLSL_SetCaustics (wetpools[i].top, body, NULL, NULL);
+		GLSL_SetRim (wetpools[i].rim ? rim : 0, wetpools[i].rim ? stains[wetpools[i].rim - 1] : NULL);
+		place = R_LiquidSimPlace (wetpools[i].body, &simtex);
+		GLSL_SetSim (place, simtex);
+		GLSL_SetCaustics (wetpools[i].top, wetpools[i].body >= 0 ? bodies + wetpools[i].body*BODY_SIZE : still, NULL, NULL);
 		glDrawArrays (GL_TRIANGLES, wetpools[i].first, wetpools[i].num);
 	}
 	if (!any)
@@ -2395,12 +2643,17 @@ void R_LiquidsNewMap (void)
 	numliquidtextures = 0;
 	numentityliquids = 0;
 	free (surflight);
+	free (surftint);
+	surftint = NULL;
+	surflightframe = -1;
 	numsurflight = cl.worldmodel ? cl.worldmodel->numsurfaces : 0;
 	surflight = malloc (numsurflight * sizeof(float) + 1);
 	if (!surflight)
 		Sys_Error ("R_LiquidsNewMap: out of memory");
 	for (i=0 ; i<numsurflight ; i++)
 		surflight[i] = -1;
+	if (cl.worldmodel && cl.worldmodel->quake3 && !(surftint = calloc (numsurflight + 1, sizeof(*surftint))))
+		Sys_Error ("R_LiquidsNewMap: out of memory");
 	FindBodies ();		// first: each wall along a waterline takes its body
 	R_LiquidFxNewMap ();
 	FindWaterlines ();

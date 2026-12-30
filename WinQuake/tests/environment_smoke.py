@@ -2,7 +2,7 @@
 """Look at the fog Quake III's maps are made with, the sun's shafts on them, the mist over Quake II's and III's pools, and
 the light gathered under III's water, and lamps' and flashes' light in both games' water. Each has to be there. Fog is in
 the original look too, and only ever draws the map toward its own color; a map without any has none. Shafts only add light. The original look has none of the rest. From
-inside, Quake III's water is its own color. Needs all three games' files.
+inside, Quake III's water is its own color. Its surface, and slime's, is drawn as Quake's is unless that's turned off. Needs all three games' files.
 """
 
 import argparse
@@ -24,6 +24,9 @@ SHAFTS = ("r_enhanced 1\nr_sunshafts 0", "r_sunshafts 1", "r_enhanced 0", "r_sun
 # in two runs, without it and with: water moves from one picture to the next, but the same in each run
 POOLS = ("r_enhanced 1", "r_enhanced 0")
 MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_waterlight",) + POOLS
+SURFACE = ("r_liquids",) + POOLS
+# in two runs, the water first drawn once its light has come, and before: by then it's the same
+LATE = ("r_liquids 0", "r_liquids 1")
 # in two runs as well, without light in the water and with: before a shot and at it
 FLASH = ("r_enhanced 1", "+attack\nwait\nwait\n-attack")
 BOLT = ("r_enhanced 1", "+attack\n" + "wait\n" * 6 + "-attack")		# the same, by the pulse lightning sends through it from over it
@@ -37,17 +40,29 @@ VIEWS = {
 	"q3dm12's mist": ("q3:q3dm12", (224, -1450, -190, 30, 90), MIST),
 	"q3tourney4's, over slime": ("q3:q3tourney4", (0, -250, 110, 25, 90), MIST),
 	"q3dm12's caustics": ("q3:q3dm12", (224, -1450, -190, 30, 90), CAUSTICS),
-	"q3ctf2's caustics": ("q3:q3ctf2", (300, -280, 190, 30, 90), CAUSTICS),
+	"q3ctf2's caustics": ("q3:q3ctf2", (200, -100, 150, 25, 120), CAUSTICS),
 	"lamps in q2dm5's water": ("q2:q2dm5", (-944, 900, -100, 0, 90), LAMPS),
 	"lamps in q3dm8's water": ("q3:q3dm8", (500, 1080, -60, 25, 0), LAMPS),
 	"a shot in q2dm5's water": ("q2:q2dm5", (-944, 900, -100, 0, 90), FLASH),
 	"a shot in q3dm8's water": ("q3:q3dm8", (500, 1080, -60, 25, 0), FLASH),
 	"lightning into q2dm5's water": ("q2:q2dm5", (-944, 900, 60, 40, 90), BOLT),
 	"lightning into q3dm8's water": ("q3:q3dm8", (500, 1080, 30, 30, 90), BOLT),
+	"q3dm12's surface": ("q3:q3dm12", (224, -1450, -190, 30, 90), SURFACE),
+	"q3ctf2's surface": ("q3:q3ctf2", (200, -100, 150, 25, 120), SURFACE),
+	"q3dm12's surface from below": ("q3:q3dm12", (224, -1450, -330, -30, 90), SURFACE),
+	"q3dm11's slime": ("q3:q3dm11", (752, -588, 74, 35, 90), SURFACE),
+	"q3ctf2's surface, there before its light": ("q3:q3ctf2", (200, -100, 150, 25, 120), LATE),
 	"under q3dm12's water": ("q3:q3dm12", (224, -1450, -330, 30, 90), ("r_enhanced 1",)),
 }
 TOWARD = {"q3:q3dm7": (-24, 220), "q3:q3dm8": (-27, 165)}		# the sun, from the first start
 COLOR = {"over q3ctf1's fog": (0.78, 0.729, 0.729), "in q3dm9's fog": (0.1, 0.11, 0.55)}		# blue, green, red
+
+
+def late (name, at, first):
+	"""Its lamps held steady, as they're elsewhere in their pulse once the two runs have waited differently"""
+	return START + f"r_enhanced 1\nr_lamppulse 0\nr_caustics 0\nr_waterlight 0\nr_liquids {first}\ngameplay quake\nmap {name}\n" + wait (60) + (
+		"god\nnotarget\nnoclip\nsv_setpos " + " ".join (f"{v:g}" for v in at) + "\n" + wait (40) + "r_lightinfo 0\n" + wait (250)
+		+ "r_liquids 1\n" + wait (60) + "screenshot\necho FINISHED\ntoggleconsole\nquit\n")
 
 
 def commands (name, at, settings, args):
@@ -76,6 +91,11 @@ def changed (a, b, by=4):
 
 
 def check (what, settings, pictures):
+	if settings is LATE:
+		if len (pictures) != 2:
+			return f"{len (pictures)} pictures of 2"
+		found = sum (changed (*map (flash_smoke.pixels, pictures), 2))
+		return f"it kept the light it first had: {found} samples differ" if found else None
 	if len (settings) == 1:
 		if len (pictures) != 1:
 			return "no picture"
@@ -106,8 +126,14 @@ def check (what, settings, pictures):
 				return f"{wrong} samples of the {look} look aren't between the map's color and the fog's"
 		return None
 	more, less = changed (a, b)
+	if settings is SURFACE:
+		more += less
 	if more < (5000 if settings is CAUSTICS else 20000):
 		return f"nothing there: {more} samples brighter"
+	if settings is SURFACE and what.endswith ("slime"):		# as shallow as it is, no floor shows through it
+		was, now = (sum (p[1::3]) - sum (p[2::3]) for p in (a, b))
+		if not 0.6 * was < now < 1.6 * was:
+			return f"it isn't as green as id's: {now} against {was}"
 	if settings is SHAFTS and less > 0.002 * len (a):
 		return f"shafts took light from {less} samples"
 	if sum (changed (c, d, 1)) > 0.002 * len (c):
@@ -117,13 +143,13 @@ def check (what, settings, pictures):
 
 def look (exe, args, clock, view):
 	name, at, settings = view
+	if settings is LATE:
+		return [lighting.run (exe, args, (name, "enhanced"), late (name, at, first), clock)[1][0] for first in (0, 1)]
 	if settings[1:] == POOLS:
 		runs = [(f"{settings[0]} {on}\n{settings[1]}", settings[2]) for on in (0, 1)]
 	elif settings in (FLASH, BOLT):
 		control = "r_beamlight" if settings is BOLT else "r_waterlight"
-		# from over Quake III's water a pulse only shows in the caustics, which are faint there unless they're turned up
-		up = "\nr_caustics 2" if settings is BOLT and name.startswith ("q3:") else ""
-		runs = [(f"{control} {on}\n{settings[0]}{up}", settings[1]) for on in (0, 1)]
+		runs = [(f"{control} {on}\n{settings[0]}", settings[1]) for on in (0, 1)]
 	else:
 		runs = [settings]
 	return [p for s in runs for p in lighting.run (exe, args, (name, "enhanced"), commands (name, at, s, args), clock)[1]]

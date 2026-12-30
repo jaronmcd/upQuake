@@ -5,7 +5,7 @@ Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
 Modified 2026-12-18 for enhanced lighting.
 Modified 2026-12-20 for underwater visibility and water quality.
 Modified 2026-12-29 for Quake III fog, sun shafts and lamp shadows.
-Modified 2026-12-30 for Quake III caustics.
+Modified 2026-12-30 for Quake III caustics and liquid surfaces.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -3614,13 +3614,17 @@ static const char *liquid_vertex_source =
 // under the surface.  boxmin and boxmax: what the liquid fills, a brush
 // entity's liquid its box (the world's, everywhere).  paint: slime's own
 // glow, its colour where the texture is as bright as it is on average,
-// and (a) one over that average (0: none).
+// and (a) one over that average (0: none).  film: what the texture's
+// multiplied by; or with (a) more than 0, Quake III's water, whose texture
+// is ripples that brighten what's behind it, that many times over, where
+// they're brighter than paint.a: then what's behind is multiplied by it, and
+// paint is added over that.
 static const char *liquid_fragment_source =
 	LIQUID_COMMON
 	WATER_TINT
 	"uniform sampler2D tex;\n"
 	"uniform vec3 eye, fog;\n"
-	"uniform vec4 murk, look, paint;\n"
+	"uniform vec4 murk, look, paint, film;\n"
 	"uniform vec4 motion;\n"		// Quake's warp, always going; how much its waves show; how much it stirs of its own; how much it breaks white
 	"uniform float shorefoam;\n"	// how much foam where it meets the shore (r_shorefoam)
 	// The eight nearest impact rings, matching LIQUID_DRAW_RINGS.
@@ -3752,7 +3756,9 @@ static const char *liquid_fragment_source =
 	"		vec2 snapped = edge + clamp ((cell - edge) / width, -0.5, 0.5);\n"
 	"		w = mix (snapped * waterpixels, w, smoothstep (0.5, 1.0, max (width.x, width.y)));\n"
 	"	}\n"
-	"	vec3 surf = texture2D (tex, w / 64.0).rgb * gl_Color.rgb * (1.0 + clamp (dot (slope, vec2 (1.6, 1.1)), -0.5, 0.6));\n"
+	"	vec3 surf = texture2D (tex, w / 64.0).rgb;\n"
+	"	vec3 glimmer = film.rgb * max (1.0 + film.a * (surf - paint.a), 0.0);\n"
+	"	surf = (film.a > 0.0 ? murk.rgb * glimmer : surf * film.rgb * gl_Color.rgb) * (1.0 + clamp (dot (slope, vec2 (1.6, 1.1)), -0.5, 0.6));\n"
 
 	"	if (layers > 0.0)\n"		// a teleporter with no view in it
 	"		surf = pow (pow (surf, vec3 (2.2)) + Layers (st, time) * gl_Color.rgb, vec3 (1.0 / 2.2));\n"
@@ -3852,7 +3858,7 @@ static const char *liquid_fragment_source =
 	"		behind = WaterTint (behind, murk.rgb, max (v.z, 0.0) * rthick, rthick);\n"
 	"		c = behind * keep + mix (gl_Fog.color.rgb, murk.rgb, air) * (1.0 - keep);\n"
 	// with a share of the texture lying over it
-	"		c = mix (c, surf, look.w);\n"
+	"		c = film.a > 0.0 ? c * glimmer + paint.rgb : mix (c, surf, look.w);\n"
 	// foam where it meets what stands in it or holds it, while something
 	// stirs it, and a faint wash as its own swell comes in, and no hard
 	// edge where it meets them, the edge drawing back off the shore as
@@ -3907,7 +3913,7 @@ static const char *liquid_fragment_source =
 	// there's of it to look into (all of it 24 units down), however it's
 	// seen: one colour, by how bright each texel is, those differences
 	// squared, as its texture is dull
-	"		if (paint.a > 0.0)\n"
+	"		if (paint.a > 0.0 && film.a <= 0.0)\n"
 	"		{\n"
 	"			float level = dot (surf, vec3 (0.3, 0.59, 0.11)) / max (dot (gl_Color.rgb, vec3 (0.3, 0.59, 0.11)), 0.001) * paint.a;\n"
 	"			c += (paint.rgb * level * level - surf * look.w * (1.0 - fres)) * (clamp (thick / ray / 24.0, 0.0, 1.0) * shore * (1.0 - foam));\n"
@@ -3915,6 +3921,7 @@ static const char *liquid_fragment_source =
 	// the light in the water shows as much as the texture over it and the
 	// room in it let through
 	"		lightshare = air * (1.0 - look.w) * (1.0 - fres) * shore;\n"
+	"		if (film.a > 0.0) lightshare *= 0.5;\n"		// clearer water
 	"		vec3 rdir = reflect (-v, nw);\n"
 	// Fade fine ripples before their wavelength falls below a few pixels.
 	"		vec3 reflected = rdir;\n"
@@ -3955,6 +3962,7 @@ static const char *liquid_fragment_source =
 			// more the lower the look along it, until at a glance it's all
 			// texture
 	"		float along = 1.0 - max (dot (n, v), 0.0);\n"
+	"		if (film.a > 0.0) behind = behind * glimmer + paint.rgb;\n"
 	"		c = mix (WaterTint (behind, murk.rgb, wpos.z - eye.z, dist), surf, mix (look.w, 1.0, along * along * along * along));\n"
 	"		c = mix (fog, c, exp (-dist * murk.a));\n"
 	// the light in the water between the eye and the surface
@@ -4287,7 +4295,8 @@ static const char *caustics_vertex_source =
 
 static const char *caustics_fragment_source =
 	"#version 120\n"
-	"uniform float time, top, stir, strength, contrast;\n"
+	"uniform float time, top, stir, strength, contrast, rim;\n"
+	"uniform vec3 stain;\n"			// what the stone just over the liquid is taken to where it's wet through
 	"uniform bool cutaway;\n"
 	"uniform vec4 body, openplace, murk;\n"
 	"uniform vec3 eye, boxmin, boxmax;\n"
@@ -4363,6 +4372,19 @@ static const char *caustics_fragment_source =
 	"	float gather = min (1.0 / max (abs (area), 0.25), 4.0);\n"
 	"	return clamp (mix (1.0, gather, fade * contrast), 0.0, 2.0);\n"
 	"}\n"
+	// The stone wet beside it, as the world shader has it: up to where it
+	// laps, and as high as its swell and its waves have lately run
+	"vec3 Wet ()\n"
+	"{\n"
+	"	float z = wpos.z - top, reach = 0.0;\n"
+	"	if (stir > 0.0)\n"
+	"		reach = 6.0 * max (Swell (wpos.xy, time, body, stir).x, Swell (wpos.xy, time - 0.8, body, stir).x - 0.3);\n"
+	"	if (simplace.x != 0.0)\n"
+	"		reach += 1.5 * max (texture2D (sim, (wpos.xy + facing.xy * 3.0) * simplace.xy + simplace.zw).w, 0.0);\n"
+	"	float lap = 8.0 + 3.0 * sin (wpos.x * 0.06 + wpos.y * 0.045);\n"
+	"	float wet = 0.4 * rim * max (0.7 * (1.0 - smoothstep (lap - 3.0, lap + 3.0, z)), 1.0 - clamp ((z - reach) / 3.0, 0.0, 1.0));\n"
+	"	return mix (vec3 (1.0), stain, wet * " FOG_KEPT ");\n"
+	"}\n"
 	CUTAWAY_FOG
 	"void main ()\n"
 	"{\n"
@@ -4383,6 +4405,11 @@ static const char *caustics_fragment_source =
 	"		gl_FragColor = vec4 (fog.rgb, fog.a * " FOG_KEPT ");\n"
 	"		return;\n"
 	"	}\n"
+	"	if (rim > 0.0)\n"
+	"	{\n"
+	"		gl_FragColor = vec4 (Wet () * 0.5, 1.0);\n"
+	"		return;\n"
+	"	}\n"
 	"	float light = CausticLight ();\n"
 	"	if (light == 1.0)\n"
 	"		discard;\n"
@@ -4393,12 +4420,12 @@ typedef struct
 {
 	GLuint	program;
 	GLint	u_viewport, u_depthrange, u_eye, u_fog, u_murk, u_look, u_motion, u_body, u_texaxes, u_time, u_under, u_tanhalf, u_warp, u_emerging;
-	GLint	u_paint;
+	GLint	u_paint, u_film;
 	GLint	u_boxmin, u_boxmax;
 	GLint	u_waves, u_shorefoam, u_waterpixels, u_waterdepth;
 	GLint	u_waterquality, u_foamcount, u_foampos, u_foamshape, u_contents;
 	GLint	u_casters, u_castercount;
-	GLint	u_top, u_stir, u_strength, u_contrast, u_simplace, u_openplace, u_cutaway;
+	GLint	u_top, u_stir, u_strength, u_contrast, u_rim, u_stain, u_simplace, u_openplace, u_cutaway;
 	GLint	u_lightfrom, u_lightper, u_lightsteps, u_scatter, u_viewforward, u_viewright, u_viewup;
 	GLint	u_bloodfrom, u_bloodper, u_bloodsteps, u_blood;
 	GLint	u_flashpos, u_flashcol;
@@ -4476,6 +4503,7 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_murk = qglGetUniformLocation (prog->program, "murk");
 	prog->u_look = qglGetUniformLocation (prog->program, "look");
 	prog->u_paint = qglGetUniformLocation (prog->program, "paint");
+	prog->u_film = qglGetUniformLocation (prog->program, "film");
 	prog->u_motion = qglGetUniformLocation (prog->program, "motion");
 	prog->u_body = qglGetUniformLocation (prog->program, "body");
 	prog->u_texaxes = qglGetUniformLocation (prog->program, "texaxes");
@@ -4493,6 +4521,8 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	prog->u_stir = qglGetUniformLocation (prog->program, "stir");
 	prog->u_strength = qglGetUniformLocation (prog->program, "strength");
 	prog->u_contrast = qglGetUniformLocation (prog->program, "contrast");
+	prog->u_rim = qglGetUniformLocation (prog->program, "rim");
+	prog->u_stain = qglGetUniformLocation (prog->program, "stain");
 	prog->u_openplace = qglGetUniformLocation (prog->program, "openplace");
 	prog->u_cutaway = qglGetUniformLocation (prog->program, "cutaway");
 	prog->u_lightfrom = qglGetUniformLocation (prog->program, "lightfrom");
@@ -4782,6 +4812,7 @@ void GLSL_UseCaustics (float time, float strength, float contrast, qboolean cuta
 	qglUniform1f (caustics_program.u_time, time);
 	qglUniform1f (caustics_program.u_strength, strength);
 	qglUniform1f (caustics_program.u_contrast, contrast);
+	qglUniform1f (caustics_program.u_rim, 0);
 	qglUniform1i (caustics_program.u_cutaway, cutaway);
 	if (cutaway)
 	{
@@ -4800,6 +4831,18 @@ void GLSL_UseCaustics (float time, float strength, float contrast, qboolean cuta
 	qglActiveTexture (GL_TEXTURE0 + CAUSTIC_OPEN_UNIT);
 	glBindTexture (GL_TEXTURE_2D, opentex);
 	qglActiveTexture (GL_TEXTURE0);
+}
+
+// What's drawn next with the caustic shader is what's wet just over the
+// liquid, for how strongly it shows and what the stone's taken to; 0, what
+// its light falls on
+void GLSL_SetRim (float rim, const float *stain)
+{
+	if (current_program != caustics_program.program)
+		return;
+	qglUniform1f (caustics_program.u_rim, rim);
+	if (rim > 0)
+		qglUniform3f (caustics_program.u_stain, stain[0], stain[1], stain[2]);
 }
 
 // Set the waterline and either the wave body or a new murk color.
@@ -4828,7 +4871,7 @@ void GLSL_SetCaustics (float top, const float *body, const float *murk, const fl
 // for each liquid surface in turn; box: what a brush entity's liquid
 // fills (mins, then maxs), NULL for the world's; paint: slime's own glow
 // (the liquid shader's paint)
-void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, int contents)
+void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, float *film, int contents)
 {
 	static const float	everywhere[6] = {-1e6, -1e6, -1e6, 1e6, 1e6, 1e6};
 
@@ -4841,13 +4884,14 @@ void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float
 	qglUniform4f (liquid_program.u_murk, murk[0], murk[1], murk[2], murk[3]);
 	qglUniform4f (liquid_program.u_look, look[0], look[1], look[2], look[3]);
 	qglUniform4f (liquid_program.u_paint, paint[0], paint[1], paint[2], paint[3]);
+	qglUniform4f (liquid_program.u_film, film[0], film[1], film[2], film[3]);
 	qglUniform4f (liquid_program.u_motion, motion[0], motion[1], motion[2], motion[3]);
 	qglUniform4f (liquid_program.u_body, body[0], body[1], body[2], body[3]);
 	qglUniform4f (liquid_program.u_texaxes, texvecs[0][0], texvecs[0][1], texvecs[1][0], texvecs[1][1]);
 	qglUniform1i (liquid_program.u_contents, contents);
 	qglUniform1f (liquid_program.u_layers, contents < CONTENTS_LAVA ? TeleportLayers () : 0);
 	qglUniform1f (liquid_program.u_waterdepth, contents == CONTENTS_WATER ? 0 : -1);
-	qglUniform1f (liquid_program.u_waterpixels, contents == CONTENTS_WATER ?
+	qglUniform1f (liquid_program.u_waterpixels, contents == CONTENTS_WATER && !cl.worldmodel->quake3 ?
 		floorf (fminf (4, fmaxf (0, r_waterpixels.value)) + 0.5f) : 0);
 }
 

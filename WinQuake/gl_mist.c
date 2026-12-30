@@ -305,13 +305,15 @@ void R_MistNewMap (void)
 	byte		*over;
 	float		(*found)[7], cell, *v, start;
 	int			*kinds, *in = NULL, i, j, k, n, body, kind, best, bodies = 0, size[2], area;
+	int			faces;
 	const q3liquid_t	*q;
 
 	numpools = 0;
 	if (!m || !qglTexImage3D)
 		return;
 	start = Sys_FloatTime ();
-	for (i=0, s=m->surfaces+m->firstmodelsurface ; i<m->nummodelsurfaces ; i++, s++)
+	faces = m->quake3 ? 0 : m->nummodelsurfaces;		// Quake III's brushes tell more
+	for (i=0, s=m->surfaces+m->firstmodelsurface ; i<faces ; i++, s++)
 		if ((body = R_LiquidPool (s, &kind)) >= bodies)
 			bodies = body + 1;
 	if (m->quake3 && m->quake3->numliquids)
@@ -336,7 +338,7 @@ void R_MistNewMap (void)
 		found[i][3] = found[i][4] = found[i][5] = -1e6;
 		found[i][6] = 0;
 	}
-	for (i=0, s=m->surfaces+m->firstmodelsurface ; i<m->nummodelsurfaces ; i++, s++)
+	for (i=0, s=m->surfaces+m->firstmodelsurface ; i<faces ; i++, s++)
 	{
 		if ((body = R_LiquidPool (s, &kind)) < 0)
 			continue;
@@ -386,7 +388,7 @@ void R_MistNewMap (void)
 		over = calloc (size[0] * size[1], 1);
 		if (!over)
 			Sys_Error ("R_MistNewMap: out of memory");
-		for (i=0, s=m->surfaces+m->firstmodelsurface ; i<m->nummodelsurfaces ; i++, s++)
+		for (i=0, s=m->surfaces+m->firstmodelsurface ; i<faces ; i++, s++)
 			if (R_LiquidPool (s, &kind) == best)
 				MarkFace (s, over, size, pool->mins, cell);
 		for (i=0 ; in && i<m->quake3->numliquids ; i++)

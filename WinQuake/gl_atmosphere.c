@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-18 for enhanced lighting.
-Modified 2026-12-29 for Quake III sun shafts.
+Modified 2026-12-29 and 2026-12-30 for Quake III sun shafts.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -73,6 +73,8 @@ cvar_t	r_shaftsky = {"r_shaftsky", "1", true};		// how much of the sky's light s
 #define	SHAFTS_DENSITY	0.0005f		// per unit, at r_sunshafts 1
 #define	SHAFTS_WATER	0.006f		// and in water
 #define	SHAFTS_THROUGH	0.6f		// how much of the water's shows through its surface from the air: past the texture over it and the room in it
+
+#define	SHAFTS_CLEAR	0.3f		// and of that in Quake III's, which is clearer
 
 #define	AIR_CELL		32			// the air's cells, as small as a shaft is wide (larger in a large map)
 #define	AIR_MOSTCELLS	(1 << 21)
@@ -596,6 +598,8 @@ void R_DrawAtmosphere (void)
 	if (in == 2)
 		return;
 	above = !in && murk[3] > 0 && waterdepthframe == r_framecount ? SHAFTS_WATER * ENHANCED (r_sunshafts) : 0;
+	if (cl.worldmodel->quake3)
+		above *= SHAFTS_CLEAR;
 	if (in || above)
 	{
 		// the way toward the sun in the water, bent at its surface (water

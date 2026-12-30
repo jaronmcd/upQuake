@@ -87,7 +87,12 @@ r_waterpixels 2
 ```
 
 Use `0` for ordinary texture filtering or `2` through `4` for larger pixels.
-This console setting affects only water and resets to `1` at startup.
+This console setting affects only water and resets to `1` at startup. It has
+no effect on Quake III maps, whose pictures were made to be smooth.
+
+Water and slime on Quake III maps get the enhanced surface as well, colored by
+the map's own. `r_liquids 0` brings back Quake III's. Lava there is always
+Quake III's.
 
 Longer views through water lose warm colors first. Deeper water also takes
 on more of the texture’s color. Use `r_murk` to adjust fog density separately.

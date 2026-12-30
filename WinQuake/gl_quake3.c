@@ -61,6 +61,8 @@ typedef struct
 	int		clamp, nomipmaps;
 	GLuint	texture;
 	vec3_t	mean;				// its color, as light adds up
+	vec3_t	shown;				// and as it's shown
+	float	vary;				// how far its brightness strays from that
 } picture_t;
 
 typedef struct
@@ -178,9 +180,10 @@ static GLuint Upload (const byte *rgba, int width, int height, int clamp, int no
 	return texture;
 }
 
-static void PictureMean (const byte *rgba, int num, vec3_t out)
+static void PictureMean (picture_t *p, const byte *rgba, int num)
 {
 	unsigned	counts[3][256];
+	double		sum = 0, squares = 0, level;
 	int			i, k;
 
 	memset (counts, 0, sizeof(counts));
@@ -189,7 +192,17 @@ static void PictureMean (const byte *rgba, int num, vec3_t out)
 			counts[k][rgba[i*4+k]]++;
 	for (i=0 ; i<256 ; i++)
 		for (k=0 ; k<3 ; k++)
-			out[k] += powf (i / 255.0f, 2.2f) * counts[k][i] / num;
+		{
+			p->mean[k] += powf (i / 255.0f, 2.2f) * counts[k][i] / num;
+			p->shown[k] += i / 255.0f * counts[k][i] / num;
+		}
+	for (i=0 ; i<num ; i++, rgba+=4)
+	{
+		level = (rgba[0] + rgba[1] + rgba[2]) / 765.0;
+		sum += level;
+		squares += level * level;
+	}
+	p->vary = num ? sqrt (max (squares / num - sum / num * (sum / num), 0)) : 0;
 }
 
 // 0 for one that can't be had
@@ -219,10 +232,12 @@ static GLuint FindPicture (pictures_t *from, const char *name, int clamp, int no
 	file = Quake3_LoadImage (&files, name, &length);
 	rgba = Q3Image_Decode (file, length, &width, &height);
 	VectorCopy (vec3_origin, p->mean);
+	VectorCopy (vec3_origin, p->shown);
+	p->vary = 0;
 	if (rgba)
 	{
 		p->texture = Upload (rgba, width, height, clamp, nomipmaps);
-		PictureMean (rgba, width * height, p->mean);
+		PictureMean (p, rgba, width * height);
 	}
 	else
 		Con_DPrintf ("%s: %s\n", name, file ? "a picture that can't be read" : "no such picture");
@@ -720,6 +735,165 @@ float R_Quake3Pulse (int index)
 	return min (Glow (&pulses[index], floor (cl.time * PULSE_RATE) / PULSE_RATE) / pulses[index].average, PULSE_MOST);
 }
 
+// which shader a texture of the world's liquid faces stands for (map_quake3.c's PutFaces), -1 for any other
+static int LiquidShader (const texture_t *t)
+{
+	int		shader;
+
+	if (!scene || (sscanf (t->name, "*water%i", &shader) != 1 && sscanf (t->name, "*slime%i", &shader) != 1))
+		return -1;
+	return shader >= 0 && shader < scene->numshaders && shaders[shader].ready ? shader : -1;
+}
+
+/*
+How gl_liquid.c's to draw a liquid's shader, from what its stages do between
+them to what's behind: how much of it they let through, on average, and what
+they put over that.  What covers it, as id's slime does, is painted.  Water's
+pictures are nets of ripples that brighten or darken what's seen through them:
+drawn as paint they'd be a grey skin, so they stay that.  The picture that
+varies most is the one that shows, one that's paint before one that isn't
+where there's any, and stage is its.
+*/
+#define	WATER_BRIGHTER	1.25f	// how much brighter it makes what's behind it, at most
+#define	WATER_MURK	0.13f		// what clear water is where there's nothing to see through it, for the light it's in
+
+static void LiquidLook (int shader, q3liquidlook_t *look, int *stage)
+{
+	const q3stage_t	*g = scene->shaders[shader].stages;
+	const picture_t	*p, *best = NULL;
+	vec3_t	through = {1, 1, 1}, over = {0, 0, 0};
+	float	keep, level;
+	int		i, j, k, paint, painted = 0;
+
+	memset (look, 0, sizeof(*look));
+	*stage = -1;
+	for (i=0 ; i<scene->shaders[shader].numstages ; i++, g++)
+	{
+		for (j=0, p=mapspics.list ; j<mapspics.num ; j++, p++)
+			if (p->texture && p->texture == shaders[shader].stages[i].frames[0])
+				break;
+		if (g->map != Q3MAP_IMAGE || j == mapspics.num)
+			continue;
+		paint = !g->blends || g->src == Q3B_ONE || g->src == Q3B_SRC_ALPHA;
+		if (!g->blends || !best || paint > painted || (paint == painted && p->vary > best->vary))
+		{	// (what covers all before it starts again)
+			best = p;
+			painted = paint;
+			*stage = i;
+		}
+		for (k=0 ; k<3 ; k++)
+		{
+			keep = !g->blends ? 0 : (g->src == Q3B_DST_COLOR ? p->shown[k] : 0)
+				+ (g->dst == Q3B_ONE ? 1 : g->dst == Q3B_SRC_COLOR ? p->shown[k] : 0);
+			through[k] *= keep;
+			over[k] = over[k] * keep + (paint ? p->shown[k] : 0);
+		}
+	}
+	if (!best)
+		return;
+	level = max ((best->shown[0] + best->shown[1] + best->shown[2]) / 3, 0.02f);
+	look->thick = through[0] + through[1] + through[2] < 0.03f;
+	look->level = level;
+	for (k=0 ; k<3 ; k++)
+	{
+		look->film[k] = look->thick ? over[k] / max (best->shown[k], 0.02f) : min (through[k], WATER_BRIGHTER);
+		look->over[k] = over[k];
+		look->murk[k] = min (over[k] + (look->thick ? 0 : min (through[k], 1) * WATER_MURK), 1);
+	}
+}
+
+/*
+The picture gl_liquid.c draws the world's liquid faces with, laid on them as
+its stage does.  Quake leaves out how far a liquid's is shifted, so their
+corners' places in it are worked out again with that
+*/
+#define	PICTURE_UNITS	64		// of a liquid face's s and t across its picture once, as Quake's liquids have it (map_quake3.c's FACE_TILE)
+
+static void ShowLiquids (void)
+{
+	const q3tcmods_t	*m;
+	msurface_t	*s;
+	glpoly_t	*p;
+	q3liquidlook_t	look;
+	float		turn[2][2], shift[2], v[2][4], st[2], f;
+	int			i, j, k, shader, stage;
+
+	for (i=0 ; i<world->numtextures ; i++)
+	{
+		if (!world->textures[i] || (shader = LiquidShader (world->textures[i])) < 0)
+			continue;
+		LiquidLook (shader, &look, &stage);
+		if (stage >= 0)
+			world->textures[i]->gl_texturenum = shaders[shader].stages[stage].frames[0];
+	}
+	for (i=0, s=world->surfaces ; i<world->numsurfaces ; i++, s++)
+	{
+		if ((shader = LiquidShader (s->texinfo->texture)) < 0)
+			continue;
+		LiquidLook (shader, &look, &stage);
+		if (stage < 0)
+			continue;
+		turn[0][0] = turn[1][1] = 1;		// the picture's s and t, from the surface's
+		turn[0][1] = turn[1][0] = 0;
+		shift[0] = shift[1] = 0;
+		m = scene->shaders[shader].stages[stage].tcmods;
+		for (j=0 ; j<scene->shaders[shader].stages[stage].numtcmods ; j++, m++)
+		{
+			for (k=0 ; k<2 ; k++)
+			{
+				st[0] = turn[0][k];
+				st[1] = turn[1][k];
+				if (m->type == Q3TM_SCALE)
+				{
+					turn[0][k] = st[0] * m->v[0];
+					turn[1][k] = st[1] * m->v[1];
+				}
+				else if (m->type == Q3TM_TRANSFORM)
+				{
+					turn[0][k] = st[0] * m->v[0] + st[1] * m->v[2];
+					turn[1][k] = st[0] * m->v[1] + st[1] * m->v[3];
+				}
+			}
+			st[0] = shift[0];
+			st[1] = shift[1];
+			if (m->type == Q3TM_SCALE)
+			{
+				shift[0] = st[0] * m->v[0];
+				shift[1] = st[1] * m->v[1];
+			}
+			else if (m->type == Q3TM_TRANSFORM)
+			{
+				shift[0] = st[0] * m->v[0] + st[1] * m->v[2] + m->v[4];
+				shift[1] = st[0] * m->v[1] + st[1] * m->v[3] + m->v[5];
+			}
+		}
+		memcpy (v, s->texinfo->vecs, sizeof(v));		// each face has a texinfo of its own
+		for (k=0 ; k<2 ; k++)
+		{
+			for (j=0 ; j<4 ; j++)
+				s->texinfo->vecs[k][j] = turn[k][0] * v[0][j] + turn[k][1] * v[1][j];
+			// whole pictures don't show, but the shader's ripples, which repeat otherwise, would part where two faces' differ
+			f = (s->texinfo->vecs[k][3] / PICTURE_UNITS) + shift[k];
+			s->texinfo->vecs[k][3] = (f - floorf (f + 0.001f)) * PICTURE_UNITS;
+		}
+		for (p=s->polys ; p ; p=p->next)
+			for (j=0 ; j<p->numverts ; j++)
+				for (k=0 ; k<2 ; k++)
+					p->verts[j][3+k] = DotProduct (p->verts[j], s->texinfo->vecs[k]) + s->texinfo->vecs[k][3];
+	}
+}
+
+// how to draw a texture of theirs; false for any other
+qboolean R_Quake3LiquidLook (const texture_t *t, q3liquidlook_t *look)
+{
+	int		stage, shader = R_Quake3World () ? LiquidShader (t) : -1;
+
+	if (shader < 0)
+		return false;
+	LiquidLook (shader, look, &stage);
+	return stage >= 0;
+}
+
 void R_Quake3NewMap (void)
 {
 	const q3surface_t	*s;
@@ -772,6 +946,7 @@ void R_Quake3NewMap (void)
 		if (s->numindexes && !shaders[s->shader].ready)
 			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
 	FindPulses ();
+	ShowLiquids ();
 
 	// each surface's corners by their place in the whole
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
@@ -2084,15 +2259,31 @@ qboolean R_Quake3World (void)
 	return scene && cl.worldmodel == world;
 }
 
+// Water and slime that gl_liquid.c draws instead, after all else, as Quake's own
+static qboolean Enhanced (int surface)
+{
+	extern cvar_t	r_liquids;
+
+	return scene->surfaces[surface].face >= 0 && ENHANCED (r_liquids);
+}
+
 void R_Quake3DrawWorld (void)
 {
+	extern msurface_t	*waterchain;
+	msurface_t	*face;
 	int		i;
 
 	frame++;
 	Look (world->nodes);
 	DrawSky ();
 	for (i=numdrawn=0 ; i<scene->numsurfaces ; i++)
-		if (seen[i] == frame && !scene->shaders[scene->surfaces[i].shader].sky && !Later (i))
+		if (seen[i] == frame && Enhanced (i))
+		{
+			face = world->surfaces + scene->surfaces[i].face;
+			face->texturechain = waterchain;
+			waterchain = face;
+		}
+		else if (seen[i] == frame && !scene->shaders[scene->surfaces[i].shader].sky && !Later (i))
 			drawn[numdrawn++] = i;
 	DrawSurfaces (NULL, true);
 }
@@ -2139,7 +2330,7 @@ void R_Quake3DrawLater (void)
 	if (!R_Quake3World ())
 		return;
 	for (i=numdrawn=0 ; i<scene->numsurfaces ; i++)
-		if (seen[i] == frame && !scene->shaders[scene->surfaces[i].shader].sky && Later (i))
+		if (seen[i] == frame && !scene->shaders[scene->surfaces[i].shader].sky && Later (i) && !Enhanced (i))
 			drawn[numdrawn++] = i;
 	DrawSurfaces (NULL, false);
 	for (i=0 ; i<cl_numvisedicts && r_drawentities.value ; i++)
@@ -2287,8 +2478,8 @@ qboolean R_Quake3SkyAndSun (vec3_t sundir, vec3_t skycolor)
 qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color)
 {
 	const q3liquid_t	*q;
-	const drawshader_t	*d;
-	int			i, j, k;
+	q3liquidlook_t	look;
+	int			i, j;
 
 	if (!R_Quake3World ())
 		return false;
@@ -2296,18 +2487,11 @@ qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color)
 	{
 		for (j=0 ; j<q->numplanes && DotProduct (p, q->planes[j]) <= q->planes[j][3] ; j++)
 			;
-		d = &shaders[q->shader];
-		if (j < q->numplanes || !d->ready)
+		if (j < q->numplanes || !shaders[q->shader].ready)
 			continue;
-		VectorCopy (vec3_origin, color);
-		for (j=0 ; j<mapspics.num ; j++)
-			for (k=0 ; k<scene->shaders[q->shader].numstages ; k++)
-				if (mapspics.list[j].texture && mapspics.list[j].texture == d->stages[k].frames[0]
-					&& mapspics.list[j].mean[0] + mapspics.list[j].mean[1] + mapspics.list[j].mean[2] > color[0] + color[1] + color[2])
-					VectorCopy (mapspics.list[j].mean, color);
-		for (j=0 ; j<3 ; j++)
-			color[j] = powf (color[j], 1 / 2.2f);
-		return color[0] + color[1] + color[2] > 0;
+		LiquidLook (q->shader, &look, &j);
+		VectorCopy (look.murk, color);
+		return j >= 0;
 	}
 	return false;
 }
