@@ -1393,6 +1393,12 @@ qboolean R_Quake3SkinCovers (const q3skin_t *skin)
 	return skin->shader.sort <= Q3SORT_DECAL;
 }
 
+// whether light stops at it
+qboolean R_Quake3SkinCasts (const q3skin_t *skin)
+{
+	return R_Quake3SkinCovers (skin) && !skin->shader.nodraw && skin->shader.numstages > 0;
+}
+
 /*
 A mesh as it is now, its corners' light in their colors.  look says where from
 in the mesh's own space; entity is what its shader's rgbGen entity asks for;

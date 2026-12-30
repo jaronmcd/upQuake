@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stand a bot in the light on Quake II's and III's maps and check the shadows it casts from the map's own lamps and sun:
 that there are some, that they only ever take light away, and that the original look has none. Then hold one over another
-player, and over an item, and check that they're in its shadow. Needs all three games' files.
+player, and over an item, and check that they're in its shadow. And that Quake III's items, and its players without rigs,
+cast their own. Needs all three games' files.
 """
 
 import argparse
@@ -18,37 +19,68 @@ MAPS = (("q2:q2dm8", 3), ("q3:q3dm1", 2), ("q3:q3dm17", 2))		# and which of its 
 # who's under a bot: a player at one of the map's starts, or an item, in each way that models are drawn
 UNDER = (("q2:q2dm8", "quake", 1), ("q2:q2dm8", "quake3", 2), ("q3:q3dm1", "quake", 0), ("q3:q3dm1", "quake3", 0),
 	("q3:q3dm1", "quake2", (672, 1288, 16)), ("q3:q3dm17", "quake3", (288, 672, 344)))		# its large health, and its rocket launcher
+# what casts with nobody else there: an item, and a player that gl_ragdoll.c doesn't have
+ALONE = (("q3:q3dm17", "quake3", (288, 672, 344)), ("q3:q3dm17", "quake3", 0), ("q2:q2dm8", "quake3", 3))
 wait = flash_smoke.wait
+ARRIVE = "addbot\n" + wait (40)		# back when it's wanted
+START = "developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\nfraglimit 0\ntimelimit 0\n"
+LOOK = "r_enhanced 1\nr_contactshadows 0\nr_flashshadows 0\n"
 
 
 def match (name, gameplay):
-	return "developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\n" + \
-		f"gameplay {gameplay}\nfraglimit 0\ntimelimit 0\nbotmatch 1 {name}\n" + wait (900) + "god\nr_enhanced 1\nr_contactshadows 0\nr_flashshadows 0\n"
+	"""A bot comes once it knows its way about, and shoots the player: there's no "god" in a deathmatch.
+	So it's sent away again, and the player brought back if it has killed them"""
+	return START + f"gameplay {gameplay}\nbotmatch 1 {name}\n" + wait (900) + "removebot\n" + wait (130) + "+attack\n" + wait (5) + "-attack\n" + \
+		wait (30) + LOOK
 
 
 def commands (name, start, args):
 	x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[start]
 	at = (x + 80 * math.cos (math.radians (yaw)), y + 80 * math.sin (math.radians (yaw)))
 	text = match (name, "quake") + "chase_back 70\nchase_up 50\nchase_right 70\nchase_active 1\n"
-	text += f"sv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + f"sv_botplace 2 {at[0]:g} {at[1]:g} {z:g} {yaw + 180:g}\n" + wait (14)
+	text += f"sv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + ARRIVE + f"sv_botplace 2 {at[0]:g} {at[1]:g} {z:g} {yaw + 180:g}\n" + wait (14)
 	# the same moment each time; what's chosen stays a while, and fades
 	text += "pause\n" + wait (40) + "screenshot\nr_shadowlights 0\n" + wait (60) + "screenshot\nr_enhanced 0\n" + wait (3)
 	return text + "screenshot\nr_shadowlights 8\n" + wait (40) + "screenshot\npause\necho FINISHED\ntoggleconsole\nquit\n"
 
 
 def under (name, gameplay, where, args):
-	"""The shadows, none, and no models: what differs between the last two is models"""
 	text = match (name, gameplay)
 	if isinstance (where, int):
 		x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[where]
-		text += f"chase_back 90\nchase_up 30\nchase_right 40\nchase_active 1\nsv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60)
+		text += f"chase_back 90\nchase_up 30\nchase_right 40\nchase_active 1\nsv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + ARRIVE
 		text += f"sv_botplace 2 {x:g} {y:g} {z + 75:g} {yaw + 180:g}\n" + wait (6)
 	else:		# from near it, the bot over it out of the picture
 		x, y, z = where
-		text += f"r_drawviewmodel 0\nsv_botplace 1 {x - 80:g} {y:g} {z + 10:g} 0\n" + wait (40) + "+lookdown\n" + wait (8) + "-lookdown\n"
+		text += wait (2600)		# whatever the bot took on its first visit is back in 35 seconds
+		text += f"r_drawviewmodel 0\nsv_botplace 1 {x - 80:g} {y:g} {z + 10:g} 0\n" + wait (40) + "+lookdown\n" + wait (8) + "-lookdown\n" + ARRIVE
 		text += f"sv_botplace 2 {x:g} {y:g} {z + 100:g} 0\n" + wait (5)
-	return text + "pause\n" + wait (40) + "screenshot\nr_shadowlights 0\n" + wait (60) + "screenshot\nr_drawentities 0\n" + wait (3) + \
-		"screenshot\npause\necho FINISHED\ntoggleconsole\nquit\n"
+	return text + THREE
+
+
+# the shadows, none, and no models: what differs between the last two is models
+THREE = "pause\n" + wait (40) + "screenshot\nr_shadowlights 0\n" + wait (60) + "screenshot\nr_drawentities 0\n" + wait (3) + \
+	"screenshot\npause\necho FINISHED\ntoggleconsole\nquit\n"
+
+
+def alone (name, gameplay, where, args):
+	text = START + f"gameplay {gameplay}\ndeathmatch 1\nmap {name}\n" + wait (100) + LOOK + "cl_ragdolls 0\nr_drawviewmodel 0\n"
+	if isinstance (where, int):
+		x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[where]
+		return text + f"chase_back 150\nchase_up 90\nchase_right 0\nchase_active 1\nsv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + THREE
+	x, y, z = where
+	return text + f"sv_botplace 1 {x - 90:g} {y:g} {z + 10:g} 0\n" + wait (40) + "+lookdown\n" + wait (14) + "-lookdown\n" + THREE
+
+
+def check_alone (pictures):
+	if len (pictures) != 3:
+		return f"{len (pictures)} pictures of 3"
+	shaded, plain, empty = map (flash_smoke.pixels, pictures)
+	taken = [a - b for a, b, none in zip (plain, shaded, empty) if abs (a - none) <= 3]
+	if sum (t > 4 for t in taken) < 300:
+		return f"no shadow: {sum (t > 4 for t in taken)} samples of the map darker"
+	added = sum (t < -4 for t in taken)
+	return f"shadows added light to {added} of {len (taken)}" if added > 0.002 * len (taken) else None
 
 
 def check_under (pictures):
@@ -95,10 +127,13 @@ def main ():
 			run = lambda at, commands: lighting.run (exe, args, (at[0], "enhanced"), commands (*at, args), clock)[1]
 			played = pool.map (lambda at: run (at, commands), MAPS)
 			beneath = pool.map (lambda at: run (at, under), UNDER)
-			played, beneath = list (played), list (beneath)
+			by_itself = pool.map (lambda at: run (at, alone), ALONE)
+			played, beneath, by_itself = list (played), list (beneath), list (by_itself)
 	results = [(f"shadows from the lamps of {name}", check (pictures)) for (name, _), pictures in zip (MAPS, played)]
 	results += [(f"shadows on {'a player' if isinstance (where, int) else 'an item'} of {gameplay}'s in {name}", check_under (pictures))
 		for (name, gameplay, where), pictures in zip (UNDER, beneath)]
+	results += [(f"{'a player' if isinstance (where, int) else 'an item'} of {gameplay}'s casts in {name}", check_alone (pictures))
+		for (name, gameplay, where), pictures in zip (ALONE, by_itself)]
 	for what, problem in results:
 		print (f"{'FAIL' if problem else 'PASS'} {what}" + (f": {problem}" if problem else ""))
 		failed |= bool (problem)

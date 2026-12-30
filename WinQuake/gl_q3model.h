@@ -65,6 +65,7 @@ typedef struct
 q3skin_t	*R_Quake3Skin (const char *name, qboolean flat);
 qboolean	R_Quake3HasShader (const char *name);		// whether a script has it
 qboolean	R_Quake3SkinCovers (const q3skin_t *skin);
+qboolean	R_Quake3SkinCasts (const q3skin_t *skin);
 void		R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, const unsigned *indexes, int numindexes,
 				const q3look_t *look, const byte *entity, double began, const q3paint_t *lit);	// lit: what its corners are, NULL if they aren't
 
@@ -92,6 +93,8 @@ struct model_s;
 qboolean	R_Q3LoadModel (struct model_s *mod);
 struct entity_s;
 void		R_Q3DrawEntity (struct entity_s *e, qboolean later);
+qboolean	R_Q3CasterBounds (const struct entity_s *e, vec3_t mins, vec3_t maxs);	// false if it casts no shadow
+void		R_Q3DrawCaster (const struct entity_s *e);	// bare triangles, as those bounds had them
 void		R_Q3DrawLater (void);			// what's seen through, of all of them
 void		R_Q3DrawGun (struct entity_s *gun);
 void		R_Q3Flash (int entnum, int weapon);		// it fires

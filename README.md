@@ -209,8 +209,8 @@ python3 WinQuake/tests/flash_smoke.py --data "/path/to/Quake" --quake2 "/path/to
 
 `lamp_smoke.py` takes the same options. It checks that a bot standing in the
 light of a Quake II or III map's lamps or sun casts a shadow, that the shadow
-falls on a player or an item under the bot, and that nothing
-gets brighter:
+falls on a player or an item under the bot, that Quake III's items and players
+cast their own, and that nothing gets brighter:
 
 ```sh
 python3 WinQuake/tests/lamp_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"

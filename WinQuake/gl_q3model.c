@@ -709,6 +709,14 @@ static q3md3_t *GunPart (int weapon, const char *part)
 	return R_Q3Md3 (va ("models/weapons2/%s%s.md3", guns[weapon].file, part));
 }
 
+// How far round its barrel is: 0.9 degrees each thousandth of a second, and a second to stop in
+static float BarrelAngle (const actor_t *a)
+{
+	double	since = cl.time - a->spun;
+
+	return a->barrel + (a->spinning ? since * 900 : min (since, 1) * 450 * (2 - min (since, 1)));
+}
+
 // On what holds it, whose tag_weapon place is
 static void DrawGun (int weapon, q3place_t place, q3paint_t *paint, actor_t *a, int entnum, qboolean firing, int powers)
 {
@@ -724,11 +732,9 @@ static void DrawGun (int weapon, q3place_t place, q3paint_t *paint, actor_t *a, 
 	part = GunPart (weapon, "_barrel");
 	at = place;
 	if (part && R_Q3Tag (gun, 0, 0, 0, "tag_barrel", &at))
-	{	// 0.9 degrees each thousandth of a second, and a second to stop in
-		float	angle;
+	{
+		float	angle = BarrelAngle (a);
 
-		since = cl.time - a->spun;
-		angle = a->barrel + (a->spinning ? since * 900 : min (since, 1) * 450 * (2 - min (since, 1)));
 		if (a->spinning != firing)
 		{
 			a->barrel = fmod (angle, 360);
@@ -1500,17 +1506,18 @@ THINGS
 ==============================================================================
 */
 
-static void DrawItem (entity_t *e, const char *name)
+// Its models, NULL for none, and where each is now.  lit: where its light is taken
+static const q3pitem_t *ItemPlaces (const entity_t *e, const char *name, q3md3_t *models[2], q3place_t places[2], vec3_t lit)
 {
 	const q3pitem_t	*item;
 	q3md3_t		*m;
 	q3place_t	place;
-	q3paint_t	paint;
 	vec3_t		turn, mid;
 	int			i, num = e - cl_entities;
 
+	models[0] = models[1] = NULL;
 	if (!name[0] || name[1] != ':' || !(i = Quake3_ItemNamed (name + 2)))
-		return;
+		return NULL;
 	item = Quake3_Item (i);
 	if (num <= 0 || num >= MAX_EDICTS)
 		num = 0;
@@ -1525,9 +1532,9 @@ static void DrawItem (entity_t *e, const char *name)
 		place.origin[1] += 16;
 	}
 	place.origin[2] += name[0] == '2' ? -9 : 15;
-	Begin (&paint, (uintptr_t)e, place.origin);
+	VectorCopy (place.origin, lit);
 	place.origin[2] += 4 + cos ((cl.time + 1) * (5 + num * 0.01)) * 4;
-	m = R_Q3Md3 (item->models[0]);
+	m = models[0] = R_Q3Md3 (item->models[0]);
 	if (m && item->kind == Q3I_WEAPON)
 	{	// its origin's in the hand: it's turned about its middle, and bigger than it's held
 		for (i=0 ; i<3 ; i++)
@@ -1536,10 +1543,7 @@ static void DrawItem (entity_t *e, const char *name)
 		place.origin[2] += 8;
 		Scale (&place, 1.5);
 	}
-	if (item->kind == Q3I_WEAPON || item->kind == Q3I_ARMOR)
-		for (i=0 ; i<3 ; i++)
-			paint.ambient[i] = max (paint.ambient[i], 0.15f);
-	R_Q3DrawMd3 (m, 0, 0, 0, &place, &paint);
+	places[0] = place;
 	if ((item->kind == Q3I_HEALTH || item->kind == Q3I_POWERUP) && item->models[1])
 	{
 		turn[YAW] = 0;
@@ -1549,9 +1553,30 @@ static void DrawItem (entity_t *e, const char *name)
 			turn[YAW] = fmod (cl.time, 1.024) * -360 / 1.024;
 		}
 		VectorCopy (place.origin, mid);
-		R_Q3Place (mid, turn, &place);
-		R_Q3DrawMd3 (R_Q3Md3 (item->models[1]), 0, 0, 0, &place, &paint);
+		R_Q3Place (mid, turn, &places[1]);
+		models[1] = R_Q3Md3 (item->models[1]);
 	}
+	return item;
+}
+
+static void DrawItem (entity_t *e, const char *name)
+{
+	const q3pitem_t	*item;
+	q3md3_t		*models[2];
+	q3place_t	places[2];
+	q3paint_t	paint;
+	vec3_t		lit;
+	int			i;
+
+	item = ItemPlaces (e, name, models, places, lit);
+	if (!item)
+		return;
+	Begin (&paint, (uintptr_t)e, lit);
+	if (item->kind == Q3I_WEAPON || item->kind == Q3I_ARMOR)
+		for (i=0 ; i<3 ; i++)
+			paint.ambient[i] = max (paint.ambient[i], 0.15f);
+	for (i=0 ; i<2 ; i++)
+		R_Q3DrawMd3 (models[i], 0, 0, 0, &places[i], &paint);
 }
 
 static void DrawMissile (entity_t *e, int weapon)
@@ -1591,6 +1616,235 @@ void R_Q3DrawEntity (entity_t *e, qboolean later)
 	else if (!strncmp (name, Q3_MISSILES, strlen (Q3_MISSILES)))
 		DrawMissile (e, atoi (name + strlen (Q3_MISSILES)));
 	pass = PASS_ALL;
+}
+
+/*
+==============================================================================
+
+THEIR SHADOWS
+
+What's in the map, but for the bodies gl_ragdoll.c has, as bare triangles for
+a light's cube (gl_shadow.c), where they'll be drawn.  Each is in several
+cubes' faces, so what it's made of is found once a frame and kept.  Most of it
+is rigid, and drawn from its file's own vertices: only what's between two
+frames is worked out.
+==============================================================================
+*/
+
+#define	MAX_POSED		256
+#define	POSED_PARTS		5			// legs, torso, head, a gun and its barrel
+
+typedef struct
+{
+	const q3md3_t		*md3;
+	const bodyskin_t	*skins;
+	float	matrix[16];
+	int		frame;
+	int		first;				// of bentpoints, surface after surface, or -1 for the file's own
+} posedpart_t;
+
+typedef struct
+{
+	const entity_t	*e;
+	int			num;
+	posedpart_t	parts[POSED_PARTS];
+	vec3_t		mins, maxs;
+} posed_t;
+
+static posed_t	posed[MAX_POSED];
+static vec3_t	*bentpoints;
+static int		numposed, numbent, maxbent, posedframe = -1;
+static double	posedtime;
+
+static void PosedBound (posed_t *p, const q3place_t *place, const vec3_t at)
+{
+	vec3_t	out;
+	int		i;
+
+	Along (place, at, out);
+	for (i=0 ; i<3 ; i++)
+	{
+		p->mins[i] = min (p->mins[i], out[i]);
+		p->maxs[i] = max (p->maxs[i], out[i]);
+	}
+}
+
+static void PosePart (posed_t *p, const q3md3_t *m, int frame, int old, float back, const q3place_t *place, const bodyskin_t *skins)
+{
+	const md3surface_t	*s;
+	const md3vert_t		*to, *from;
+	posedpart_t	*part;
+	vec3_t		corner;
+	float		*out;
+	int			i, j, k, verts = 0;
+
+	if (!m || p->num == POSED_PARTS)
+		return;
+	part = &p->parts[p->num++];
+	frame = bound (0, frame, m->numframes - 1);
+	old = bound (0, old, m->numframes - 1);
+	part->md3 = m;
+	part->skins = skins;
+	part->frame = frame;
+	part->first = -1;
+	memset (part->matrix, 0, sizeof(part->matrix));
+	for (i=0 ; i<3 ; i++)
+	{
+		for (k=0 ; k<3 ; k++)
+			part->matrix[i*4 + k] = place->axis[i][k] / 64;		// as an .md3 has its vertices
+		part->matrix[12 + i] = place->origin[i];
+	}
+	part->matrix[15] = 1;
+	if (!frame && (!back || !old))
+	{	// the box it came with is that frame's
+		for (i=0 ; i<8 ; i++)
+		{
+			for (k=0 ; k<3 ; k++)
+				corner[k] = i & 1<<k ? m->maxs[k] : m->mins[k];
+			PosedBound (p, place, corner);
+		}
+		return;
+	}
+	for (i=0 ; i<m->numsurfaces ; i++)
+		verts += m->surfaces[i].numverts;
+	if (numbent + verts > maxbent)
+	{
+		maxbent = (numbent + verts) * 2;
+		bentpoints = realloc (bentpoints, maxbent * sizeof(*bentpoints));
+		if (!bentpoints)
+			Sys_Error ("PosePart: out of memory");
+	}
+	part->first = numbent;
+	for (i=0, s=m->surfaces ; i<m->numsurfaces ; i++, s++)
+	{
+		to = s->verts + frame * s->numverts;
+		from = s->verts + old * s->numverts;
+		for (j=0 ; j<s->numverts ; j++, to++, from++)
+		{
+			out = bentpoints[numbent++];
+			for (k=0 ; k<3 ; k++)
+			{
+				out[k] = to->xyz[k] + (from->xyz[k] - to->xyz[k]) * back;
+				corner[k] = out[k] / 64;
+			}
+			PosedBound (p, place, corner);
+		}
+	}
+}
+
+static void PoseBody (posed_t *p, const entity_t *e, int weapon)
+{
+	const actor_t	*a;
+	q3md3_t		*gun, *barrel;
+	q3place_t	place[3], hand;
+	qboolean	dead = Dead (e);
+	int			num = e - cl_entities;
+
+	if (!Body () || e->skinnum & 1<<Q3P_INVIS)
+		return;
+	a = Act (num, e);
+	if (!BodyPlaces (a, e->origin, e->angles, dead, place))
+		return;
+	PosePart (p, lower, a->legs.frame, a->legs.old, a->legs.back, &place[0], skins[0]);
+	PosePart (p, upper, a->torso.frame, a->torso.old, a->torso.back, &place[1], skins[1]);
+	PosePart (p, head, 0, 0, 0, &place[2], skins[2]);
+	hand = place[1];
+	if (dead || weapon <= 0 || weapon >= NUM_Q3WEAPONS || !(gun = GunPart (weapon, ""))
+		|| !R_Q3Tag (upper, a->torso.frame, a->torso.old, a->torso.back, "tag_weapon", &hand))
+		return;
+	PosePart (p, gun, 0, 0, 0, &hand, NULL);
+	barrel = GunPart (weapon, "_barrel");
+	if (barrel && R_Q3Tag (gun, 0, 0, 0, "tag_barrel", &hand))
+	{
+		R_Q3Turn (&hand, BarrelAngle (a));
+		PosePart (p, barrel, 0, 0, 0, &hand, NULL);
+	}
+}
+
+// As it is this frame, NULL if there are too many
+static const posed_t *Posed (const entity_t *e)
+{
+	const char	*name = e->model->name;
+	q3md3_t		*models[2];
+	q3place_t	places[2];
+	vec3_t		lit;
+	posed_t		*p;
+	int			i;
+
+	if (posedframe != r_framecount || posedtime != cl.time)
+	{
+		posedframe = r_framecount;
+		posedtime = cl.time;
+		numposed = numbent = 0;
+	}
+	for (i=0, p=posed ; i<numposed ; i++, p++)
+		if (p->e == e)
+			return p;
+	if (numposed == MAX_POSED)
+		return NULL;
+	numposed++;
+	p->e = e;
+	p->num = 0;
+	for (i=0 ; i<3 ; i++)
+	{
+		p->mins[i] = 1e9;
+		p->maxs[i] = -1e9;
+	}
+	if (!strncmp (name, Q3_ITEMS, strlen (Q3_ITEMS)))
+	{
+		if (ItemPlaces (e, name + strlen (Q3_ITEMS), models, places, lit))
+			for (i=0 ; i<2 ; i++)
+				PosePart (p, models[i], 0, 0, 0, &places[i], NULL);
+	}
+	else if (!strncmp (name, Q3_BODIES, strlen (Q3_BODIES)))
+		PoseBody (p, e, atoi (name + strlen (Q3_BODIES)));
+	return p;
+}
+
+qboolean R_Q3CasterBounds (const entity_t *e, vec3_t mins, vec3_t maxs)
+{
+	const posed_t	*p = Posed (e);
+
+	if (!p || !p->num)
+		return false;
+	VectorCopy (p->mins, mins);
+	VectorCopy (p->maxs, maxs);
+	return true;
+}
+
+// Only what light stops at
+void R_Q3DrawCaster (const entity_t *e)
+{
+	const posed_t	*p = Posed (e);
+	const posedpart_t	*part;
+	const md3surface_t	*s;
+	const q3skin_t	*skin;
+	q3paint_t	paint;
+	int			i, j, first;
+
+	if (!p || !p->num)
+		return;
+	memset (&paint, 0, sizeof(paint));
+	glEnableClientState (GL_VERTEX_ARRAY);
+	for (i=0, part=p->parts ; i<p->num ; i++, part++)
+	{
+		paint.skins = part->skins;
+		glPushMatrix ();
+		glMultMatrixf (part->matrix);
+		for (j=0, first=part->first, s=part->md3->surfaces ; j<part->md3->numsurfaces ; first+=s->numverts, j++, s++)
+		{
+			skin = SkinOf (s, &paint);
+			if (!skin || !R_Quake3SkinCasts (skin))
+				continue;
+			if (part->first >= 0)
+				glVertexPointer (3, GL_FLOAT, 0, bentpoints[first]);
+			else
+				glVertexPointer (3, GL_SHORT, sizeof(md3vert_t), s->verts[part->frame * s->numverts].xyz);
+			glDrawElements (GL_TRIANGLES, s->numindexes, GL_UNSIGNED_INT, s->indexes);
+		}
+		glPopMatrix ();
+	}
+	glDisableClientState (GL_VERTEX_ARRAY);
 }
 
 void R_Q3DrawLater (void)

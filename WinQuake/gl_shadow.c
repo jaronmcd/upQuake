@@ -2,6 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-17 for underwater shadow bounds and 2026-12-18 for moving lights.
+Modified 2026-12-29 for shadows cast by Quake III items and players.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -81,6 +82,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <SDL.h>
 #include "quakedef.h"
 #include "q2native.h"
+#include "gl_q3model.h"
 
 extern cvar_t	r_enhancedlighting;
 cvar_t	r_dynshadows = {"r_dynshadows", "1", true};		// 0 off, 1 on, 2 finer
@@ -90,6 +92,7 @@ cvar_t	r_livelights = {"r_livelights", "1", true};		// every map light drawn liv
 
 #undef	min
 #undef	max
+#undef	bound
 #define	min(a,b)			((a) < (b) ? (a) : (b))
 #define	max(a,b)			((a) > (b) ? (a) : (b))
 #define	bound(lo,x,hi)		((x) < (lo) ? (lo) : (x) > (hi) ? (hi) : (x))
@@ -696,7 +699,10 @@ static void DrawEntityCaster (entity_t *e)
 	{
 		if (alpha < 1)
 			GLSL_SetShadowCutout (false, alpha);
-		R_DrawAliasCaster (e);
+		if (e->model->type == mod_quake3)
+			R_Q3DrawCaster (e);
+		else
+			R_DrawAliasCaster (e);
 		if (alpha < 1)
 			GLSL_SetShadowCutout (false, 1);
 	}
@@ -943,6 +949,11 @@ static void GatherCasters (void)
 				continue;		// fire and lightning cast no shadow
 			VectorAdd (e->origin, m->mins, mins);
 			VectorAdd (e->origin, m->maxs, maxs);
+		}
+		else if (m->type == mod_quake3)
+		{	// one of Quake III's, but for what it fires
+			if (Rag_HidesEntity (Rag_NumberOf (e)) || !R_Q3CasterBounds (e, mins, maxs))
+				continue;
 		}
 		else if (m->type == mod_brush && m != cl.worldmodel)
 		{

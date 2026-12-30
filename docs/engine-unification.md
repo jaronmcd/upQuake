@@ -560,10 +560,11 @@ Ragdolls and living rigs can proceed in parallel.
    each place there can see is
    [worked out in the background](../WinQuake/gl_bouncemap.c) after the map
    loads.
-   Still to do on Q2 and Q3 maps: Q3's items and players
-   without rigs don't cast yet. Four flashes and up to eight lamps at a time
-   have shadows. On Q2 maps those four flashes look somewhat brighter than
-   lights without, and one inside a lamp's shadow is dimmed along with it.
+   Q3's items, and its players that aren't on rigs, cast too, on every game's
+   maps. What Q3's weapons fire doesn't yet. Four flashes and up to eight
+   lamps at a time have shadows. On Q2 maps those four flashes look somewhat
+   brighter than lights without, and one inside a lamp's shadow is dimmed along
+   with it.
 5. **Light the environment.** Connect water, lava, caustics, underwater
    lighting, sun shafts and pool mist. Respect authored fog volumes on Q3
    maps and keep effects bounded by the rooms and liquids they belong to.
