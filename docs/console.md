@@ -234,12 +234,12 @@ and III's it starts up to a second or so after the map loads, once what each
 wall can see has been worked out in the background. `r_bounceinfo` waits for
 that, and shows what bounced in the last frame.
 
-On Quake II's and III's maps, players, monsters, items and doors also cast
-shadows from the map's lamps, and from the sun in Quake III's. They need
-enhanced lighting and `r_dynshadows`. `r_shadowlights` sets how many lamps
-cast at once, and `0` turns off the sun's shadows there too. The
-shadows fall on the map and on players, monsters and items, but not on the
-gun in your hand.
+On Quake II's and III's maps, players, monsters, items, doors, rockets
+and grenades also cast shadows from the map's lamps, and from the sun in
+Quake III's. They need enhanced lighting and `r_dynshadows`.
+`r_shadowlights` sets how many lamps cast at once, and `0` turns off the
+sun's shadows there too. The shadows fall on the map and on players,
+monsters and items, but not on the gun in your hand.
 
 With `r_flashshadows` enabled, rockets, muzzle flashes and explosions
 share up to four shadow maps (one on macOS). Close calls favor lights

@@ -951,7 +951,7 @@ static void GatherCasters (void)
 			VectorAdd (e->origin, m->maxs, maxs);
 		}
 		else if (m->type == mod_quake3)
-		{	// one of Quake III's, but for what it fires
+		{	// one of Quake III's
 			if (Rag_HidesEntity (Rag_NumberOf (e)) || !R_Q3CasterBounds (e, mins, maxs))
 				continue;
 		}

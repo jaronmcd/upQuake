@@ -1579,14 +1579,28 @@ static void DrawItem (entity_t *e, const char *name)
 		R_Q3DrawMd3 (models[i], 0, 0, 0, &places[i], &paint);
 }
 
-static void DrawMissile (entity_t *e, int weapon)
+// Its model and where that is now, NULL for what has none
+static q3md3_t *MissilePlace (const entity_t *e, int weapon, q3place_t *place)
 {
 	static const char	*const models[NUM_Q3WEAPONS] = {[Q3W_GRENADELAUNCHER] = "models/ammo/grenade1.md3",
 		[Q3W_ROCKETLAUNCHER] = "models/ammo/rocket/rocket.md3", [Q3W_BFG] = "models/weaphits/bfg.md3"};
+	vec3_t		turn;
+
+	if (weapon <= 0 || weapon >= NUM_Q3WEAPONS || !models[weapon])
+		return NULL;
+	VectorCopy (e->angles, turn);
+	turn[PITCH] = -turn[PITCH];
+	R_Q3Place (e->origin, turn, place);
+	R_Q3Turn (place, weapon == Q3W_GRENADELAUNCHER ? fmod (cl.time * 250, 360) : cl.time * 1000);
+	return R_Q3Md3 (models[weapon]);
+}
+
+static void DrawMissile (entity_t *e, int weapon)
+{
 	static const byte	white[4] = {255, 255, 255, 255};
 	q3place_t	place;
 	q3paint_t	paint;
-	vec3_t		turn;
+	q3md3_t		*m;
 
 	if (weapon == Q3W_PLASMAGUN)
 	{
@@ -1594,14 +1608,11 @@ static void DrawMissile (entity_t *e, int weapon)
 			R_Q3Sprite (R_Quake3Skin ("sprites/plasma1", false), e->origin, 16, 0, white, 0);
 		return;
 	}
-	if (weapon <= 0 || weapon >= NUM_Q3WEAPONS || !models[weapon])
+	m = MissilePlace (e, weapon, &place);
+	if (!m)
 		return;
-	VectorCopy (e->angles, turn);
-	turn[PITCH] = -turn[PITCH];
-	R_Q3Place (e->origin, turn, &place);
-	R_Q3Turn (&place, weapon == Q3W_GRENADELAUNCHER ? fmod (cl.time * 250, 360) : cl.time * 1000);
 	Begin (&paint, (uintptr_t)e, e->origin);
-	R_Q3DrawMd3 (R_Q3Md3 (models[weapon]), 0, 0, 0, &place, &paint);
+	R_Q3DrawMd3 (m, 0, 0, 0, &place, &paint);
 }
 
 void R_Q3DrawEntity (entity_t *e, qboolean later)
@@ -1669,6 +1680,24 @@ static void PosedBound (posed_t *p, const q3place_t *place, const vec3_t at)
 	}
 }
 
+// Whether light stops at any of it: a BFG's ball is only light itself
+static qboolean Solid (const q3md3_t *m, const bodyskin_t *skins)
+{
+	const q3skin_t	*skin;
+	q3paint_t	paint;
+	int			i;
+
+	memset (&paint, 0, sizeof(paint));
+	paint.skins = skins;
+	for (i=0 ; i<m->numsurfaces ; i++)
+	{
+		skin = SkinOf (&m->surfaces[i], &paint);
+		if (skin && R_Quake3SkinCasts (skin))
+			return true;
+	}
+	return false;
+}
+
 static void PosePart (posed_t *p, const q3md3_t *m, int frame, int old, float back, const q3place_t *place, const bodyskin_t *skins)
 {
 	const md3surface_t	*s;
@@ -1678,7 +1707,7 @@ static void PosePart (posed_t *p, const q3md3_t *m, int frame, int old, float ba
 	float		*out;
 	int			i, j, k, verts = 0;
 
-	if (!m || p->num == POSED_PARTS)
+	if (!m || p->num == POSED_PARTS || !Solid (m, skins))
 		return;
 	part = &p->parts[p->num++];
 	frame = bound (0, frame, m->numframes - 1);
@@ -1765,7 +1794,7 @@ static void PoseBody (posed_t *p, const entity_t *e, int weapon)
 static const posed_t *Posed (const entity_t *e)
 {
 	const char	*name = e->model->name;
-	q3md3_t		*models[2];
+	q3md3_t		*models[2], *m;
 	q3place_t	places[2];
 	vec3_t		lit;
 	posed_t		*p;
@@ -1798,6 +1827,11 @@ static const posed_t *Posed (const entity_t *e)
 	}
 	else if (!strncmp (name, Q3_BODIES, strlen (Q3_BODIES)))
 		PoseBody (p, e, atoi (name + strlen (Q3_BODIES)));
+	else if (!strncmp (name, Q3_MISSILES, strlen (Q3_MISSILES)))
+	{
+		m = MissilePlace (e, atoi (name + strlen (Q3_MISSILES)), &places[0]);
+		PosePart (p, m, 0, 0, 0, &places[0], NULL);
+	}
 	return p;
 }
 
