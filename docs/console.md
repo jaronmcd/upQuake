@@ -104,9 +104,12 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   the lightning gun throws a spray of Quake particles where the beam
   crosses water or slime. The spray catches the light at the surface.
 - `r_poolmist` controls the mist lying over pools of water and slime in
-  Quake's maps, from `0` for none to `2`. It ends at the pool's edge, shows
+  all three games' maps, from `0` for none to `2`. It ends at the pool's edge, shows
   only where the room is lit, and never hides more than about two fifths of
-  what's behind it. The Balanced preset turns it off.
+  what's behind it. There's none where a Quake III map has fog of its own.
+  The Balanced preset turns it off.
+- `r_fogvolumes 0` hides the fog Quake III's maps are made with. It's part of
+  the map, so it's drawn with `r_enhanced 0` too.
 - `r_teleportlayers` controls two more swirls turning over a teleporter's own,
   from `0` for none to `2`. `r_teleportviews 0` hides the place it leads to.
 - `r_wetrim` controls the damp band along liquid edges from `0` to `1`.
@@ -169,7 +172,8 @@ live**, **Light once a texel**, and **Glints**.
 | Shadows of flashes | `r_flashshadows` | Toggle |
 | Bounce of flashes | `r_flashbounce` | `0` to `2` |
 | Bounce off doors | `r_bouncemovers` | Toggle |
-| Sun shafts | `r_sunshafts` | `0` to `2` |
+| Sun shafts | `r_sunshafts` | `0` to `2`. On Quake's maps and Quake III's. |
+| Quake III's fog | `r_fogvolumes` | Toggle |
 | Relief | `r_relief` | `0` to `2` |
 | Joint relief | `r_reliefjoints` | `0` to `2` |
 | Worn edges | `r_wornedges` | `0` to `2` |

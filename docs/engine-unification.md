@@ -497,7 +497,8 @@ Use [matched views](../WinQuake/tests/lighting_baseline.py) of all three
 games' maps from before and after a change,
 [lighting checks](../WinQuake/tests/lighting_smoke.py), the
 [flash checks](../WinQuake/tests/flash_smoke.py), the
-[lamp shadow checks](../WinQuake/tests/lamp_smoke.py) and the
+[lamp shadow checks](../WinQuake/tests/lamp_smoke.py), the
+[environment checks](../WinQuake/tests/environment_smoke.py) and the
 [benchmark](../WinQuake/benchmark.py). Compare image quality in motion,
 frame time, memory and load time. Keep decorative geometry separate from
 gameplay collision and preserve the original look with enhancements off.
@@ -568,6 +569,19 @@ Ragdolls and living rigs can proceed in parallel.
 5. **Light the environment.** Connect water, lava, caustics, underwater
    lighting, sun shafts and pool mist. Respect authored fog volumes on Q3
    maps and keep effects bounded by the rooms and liquids they belong to.
+   **Done, except as below:** Q3 maps' own
+   [fog volumes](../WinQuake/gl_fogvol.c) are drawn, in Classic too, since
+   they're part of the map (`r_fogvolumes`). They fade what's in them whichever
+   game it's from. Q3's sun has shafts where the sky lets it in, but not inside
+   that fog. Q2's maps don't say where a sun is, so they have none. Pool mist
+   lies over Q2's and Q3's water and slime, and never in authored fog. Q2's
+   liquids already had the enhanced surfaces, caustics and view from inside. On Q3 maps,
+   caustics fall on what's inside a brush of water, and the view from inside
+   takes that water's own color
+   ([environment checks](../WinQuake/tests/environment_smoke.py)).
+   **Left:** Q3 maps' liquid surfaces are still drawn by their own shaders,
+   without refraction, waves, foam or wet edges. Lamps and flashes don't yet
+   light the inside of water on Q2 and Q3 maps, as that needs a Quake bake.
 6. **Integrate native Q3.** Connect its separate renderer to the same
    lighting interface. Verify it with `baseq3` alone, independently of Q3
    arenas loaded by upQuake.

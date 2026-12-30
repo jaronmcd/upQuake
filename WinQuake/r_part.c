@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-17.
+2026-12-09, 2026-12-13, 2026-12-17, 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -917,10 +917,14 @@ void R_DrawParticles (void)
 			{
 				byte water[3];
 				R_WaterParticleColor (p, water);
+				R_FogVolumeTint (p->org, water, water);
 				glColor3ubv (water);
 			}
 			else
-				glColor3ubv ((byte *)&d_8to24table[(int)p->color]);
+			{
+				byte *plain = (byte *)&d_8to24table[(int)p->color], fogged[3];
+				glColor3ubv (R_FogVolumeTint (p->org, plain, fogged) ? fogged : plain);
+			}
 			glTexCoord2f (0,0);
 			glVertex3fv (p->org);
 			glTexCoord2f (1,0);

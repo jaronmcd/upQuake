@@ -546,6 +546,7 @@ static float Unit (float f)
 
 static float		shadertime;		// which what's drawn goes by: a model's starts when it did
 static const byte	*entitycolor;	// a model's, NULL for a map's surfaces
+static const q3fog_t	*stagefog;	// what fog the see-through thing being drawn is in, NULL for none
 
 static GLuint StagePicture (const q3stage_t *g, const drawstage_t *d, int lightmap)
 {
@@ -740,6 +741,34 @@ static float Specular (const q3vert_t *v, const vec3_t eye)
 	return f > 0 ? f*f*f*f : 0;
 }
 
+// Of a stage that goes over what's there, only as much as its fog lets through: for that it's as if it weren't drawn
+static void FadeStage (const q3stage_t *g, int num)
+{
+	livevert_t	*out = live;
+	qboolean	rgb = false, alpha = false;
+	float		left;
+	int			i, k;
+
+	if (!g->blends)
+		return;
+	if ((g->src == Q3B_ONE && g->dst == Q3B_ONE) || (g->src == Q3B_ZERO && g->dst == Q3B_ONE_MINUS_SRC_COLOR))
+		rgb = true;
+	else if (g->src == Q3B_SRC_ALPHA && g->dst == Q3B_ONE_MINUS_SRC_ALPHA)
+		alpha = true;
+	else if (g->src == Q3B_ONE && g->dst == Q3B_ONE_MINUS_SRC_ALPHA)
+		rgb = alpha = true;
+	else
+		return;
+	for (i=0 ; i<num ; i++, out++)
+	{
+		left = R_FogVolumeLeft (stagefog, out->xyz);
+		for (k=0 ; k<3 && rgb ; k++)
+			out->color[k] *= left;
+		if (alpha)
+			out->color[3] *= left;
+	}
+}
+
 static void LiveStage (const q3stage_t *g, int num, const vec3_t eye)
 {
 	const q3vert_t	*v = bent;
@@ -781,6 +810,8 @@ static void LiveStage (const q3stage_t *g, int num, const vec3_t eye)
 			: g->alphagen == Q3A_ONE_MINUS_ENTITY ? 255 - (entitycolor ? entitycolor : v->color)[3]
 			: g->alphagen == Q3A_SPECULAR ? (byte)(Specular (v, eye) * 255) : (byte)(color[3] * 255);
 	}
+	if (stagefog)
+		FadeStage (g, num);
 }
 
 static void *Room (void *old, int *have, int want, size_t size)
@@ -896,7 +927,7 @@ static void DrawRun (const int *list, int num, const view_t *view, GLint depthfu
 			continue;			// its picture's missing
 		GL_Bind (texture);
 		StageState (s, g, depthfunc);
-		onlive = d->bends || d->stages[j].moves || d->stages[j].lit;
+		onlive = d->bends || d->stages[j].moves || d->stages[j].lit || (stagefog && g->blends);
 		if (!onlive)
 		{
 			colors = g->rgbgen == Q3RGB_VERTEX;
@@ -1226,6 +1257,8 @@ static int InOrder (const void *a, const void *b)
 		return x->shader - y->shader;
 	if (x->lightmap != y->lightmap)
 		return x->lightmap - y->lightmap;
+	if (x->fog != y->fog && scene->shaders[x->shader].sort > Q3SORT_DECAL)
+		return x->fog - y->fog;
 	return *(const int *)a - *(const int *)b;
 }
 
@@ -1267,10 +1300,14 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 	for (i=0 ; i<numdrawn ; i=j)
 	{
 		for (j=i+1 ; j<numdrawn && scene->surfaces[drawn[j]].shader == scene->surfaces[drawn[i]].shader
-			&& scene->surfaces[drawn[j]].lightmap == scene->surfaces[drawn[i]].lightmap ; j++)
+			&& scene->surfaces[drawn[j]].lightmap == scene->surfaces[drawn[i]].lightmap
+			&& (!Later (drawn[i]) || scene->surfaces[drawn[j]].fog == scene->surfaces[drawn[i]].fog) ; j++)
 			;
+		stagefog = !e && Later (drawn[i]) && scene->shaders[scene->surfaces[drawn[i]].shader].stages[0].blends
+			? R_FogVolume (scene->surfaces[drawn[i]].fog) : NULL;
 		DrawRun (drawn + i, j - i, &view, depthfunc);
 	}
+	stagefog = NULL;
 	if (lights)
 	{
 		ShadeSurfaces (e);
@@ -1459,6 +1496,7 @@ void R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, con
 	depthfunc = BeginStages ();
 	shadertime = cl.time - began;
 	entitycolor = entity;
+	stagefog = !skin->flat && !R_Quake3SkinCovers (skin) && s->stages[0].blends ? R_FogVolumeAt (verts[0].xyz) : NULL;
 	vertroom = bentroom = maxlive;
 	live = Room (live, &vertroom, num, sizeof(*live));
 	bent = Room (bent, &bentroom, num, sizeof(*bent));
@@ -1514,6 +1552,7 @@ void R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, con
 	if (s->offset)
 		glDisable (GL_POLYGON_OFFSET_FILL);
 	entitycolor = NULL;
+	stagefog = NULL;
 	EndStages ();
 }
 
@@ -1910,6 +1949,67 @@ void R_Quake3CastWorld (vec3_t origin, float radius)
 {
 	if (R_Quake3World () && scene->nummodels)
 		CastSurfaces (scene->models[0][0], scene->models[0][1], origin, radius);
+}
+
+// The way to the map's sun, and its sky's color as light adds up; false if it has none
+qboolean R_Quake3SkyAndSun (vec3_t sundir, vec3_t skycolor)
+{
+	const maplight_t	*light = &cl.worldmodel->light;
+	const q3shader_t	*s;
+	int			i, j, k;
+
+	if (!R_Quake3World () || !(light->sun[0] > 0 || light->sun[1] > 0 || light->sun[2] > 0))
+		return false;
+	VectorCopy (light->sundir, sundir);
+	VectorCopy (vec3_origin, skycolor);
+	for (i=0 ; i<scene->numsurfaces ; i++)
+	{
+		s = &scene->shaders[scene->surfaces[i].shader];
+		if (!s->sky || !scene->surfaces[i].numindexes)
+			continue;
+		for (j=0 ; j<mapspics.num ; j++)
+			for (k=0 ; k<s->numstages ; k++)
+				if (mapspics.list[j].texture && mapspics.list[j].texture == shaders[scene->surfaces[i].shader].stages[k].frames[0]
+					&& mapspics.list[j].mean[0] + mapspics.list[j].mean[1] + mapspics.list[j].mean[2] > skycolor[0] + skycolor[1] + skycolor[2])
+					VectorCopy (mapspics.list[j].mean, skycolor);
+		break;
+	}
+	return true;
+}
+
+qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color)
+{
+	const q3liquid_t	*q;
+	const drawshader_t	*d;
+	int			i, j, k;
+
+	if (!R_Quake3World ())
+		return false;
+	for (i=0, q=scene->liquids ; i<scene->numliquids ; i++, q++)
+	{
+		for (j=0 ; j<q->numplanes && DotProduct (p, q->planes[j]) <= q->planes[j][3] ; j++)
+			;
+		d = &shaders[q->shader];
+		if (j < q->numplanes || !d->ready)
+			continue;
+		VectorCopy (vec3_origin, color);
+		for (j=0 ; j<mapspics.num ; j++)
+			for (k=0 ; k<scene->shaders[q->shader].numstages ; k++)
+				if (mapspics.list[j].texture && mapspics.list[j].texture == d->stages[k].frames[0]
+					&& mapspics.list[j].mean[0] + mapspics.list[j].mean[1] + mapspics.list[j].mean[2] > color[0] + color[1] + color[2])
+					VectorCopy (mapspics.list[j].mean, color);
+		for (j=0 ; j<3 ; j++)
+			color[j] = powf (color[j], 1 / 2.2f);
+		return color[0] + color[1] + color[2] > 0;
+	}
+	return false;
+}
+
+qboolean R_Quake3Solid (int surface)
+{
+	const q3surface_t	*s = &scene->surfaces[surface];
+
+	return s->numindexes && !scene->shaders[s->shader].sky && scene->shaders[s->shader].numstages && !Later (surface);
 }
 
 void R_Quake3SkyLeafs (byte *leafs)

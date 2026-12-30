@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27, 2026-12-28.
+2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27, 2026-12-28, 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -831,7 +831,7 @@ static void PrintQuake3 (const q3report_t *r)
 	if (r->flares)
 		Con_Printf ("%i flares: not drawn\n", r->flares);
 	if (r->fogs)
-		Con_Printf ("%i bodies of fog: not drawn\n", r->fogs);
+		Con_Printf ("%i bodies of fog\n", r->fogs);
 	if (r->badlight)
 		Con_Printf ("no light for models that fits it: they're lit evenly\n");
 	if (r->undone)

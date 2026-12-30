@@ -578,7 +578,12 @@ static void Body (q3shader_t *s, text_t *t)
 		else if (Same (t->word, "noMipMaps"))
 			s->nomipmaps = 1;
 		else if (Same (t->word, "fogParms"))
-			Undone (s, "fog", "");
+		{
+			Triple (t, s->fogcolor);
+			s->fogopaque = Number (t);
+			if (!(s->fogopaque > 0))
+				s->fogopaque = 0;
+		}
 		else if (Same (t->word, "portal"))
 			Undone (s, "portal", "");
 		else if (Same (t->word, "q3map_surfacelight"))

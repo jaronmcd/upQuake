@@ -2,6 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-18 for enhanced lighting.
+Modified 2026-12-29 for Quake III sun shafts.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -49,12 +50,20 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // of the air round it the sun reaches: a shaft through a gap keeps most of
 // it, a room the sun floods very little.  Sunlit water is as thick under
 // cover, and a quarter of that out in the open.
+//
+// Quake III's maps have a sun of their own, and aren't baked: there the
+// looks go through the map's brushes, on as many threads as there are
+// processors to spare, and the hue is that of the map's own light by place.
+// No shaft is in the fog a map was made with (gl_fogvol.c), which has its
+// own color.  Quake II's say nothing of a sun, and have none.
 
 #include <SDL.h>
 
 #include "quakedef.h"
 
+#undef	min
 #undef	max
+#define	min(a,b)	((a) < (b) ? (a) : (b))
 #define	max(a,b)	((a) > (b) ? (a) : (b))
 
 cvar_t	r_sunshafts = {"r_sunshafts", "1", true};	// how thick the air is to sunlight (0 off)
@@ -67,6 +76,8 @@ cvar_t	r_shaftsky = {"r_shaftsky", "1", true};		// how much of the sky's light s
 
 #define	AIR_CELL		32			// the air's cells, as small as a shaft is wide (larger in a large map)
 #define	AIR_MOSTCELLS	(1 << 21)
+#define	AIR_MOSTTRACED	(1 << 19)	// where each look's a trace through brushes
+#define	AIR_THREADS		16
 #define	AIR_REACH		2048		// how far a look goes for the sky
 #define	AIR_WALLREACH	384			// and how near a wall must be to colour the air
 #define	AIR_SUNREACH	8192
@@ -74,6 +85,8 @@ cvar_t	r_shaftsky = {"r_shaftsky", "1", true};		// how much of the sky's light s
 #define	AIR_SKY			1.5f		// the sky's light in the air: as the bake's skylight (six times the sky's colour on a face open to all of it), scattered evenly (a quarter)
 #define	AIR_AROUND		2			// how many cells each way the sunlit air round a cell is counted
 #define	AIR_SPREAD		8.0f		// and how fast that thins it: a room the sun floods hazes very little
+#define	AIR_SKYFLAG		4			// Quake III's mark on a side that's sky
+#define	AIR_FOGGED		5			// of a cell's kind: in the map's own fog
 #define	AIR_OPENWATER	0.25f		// what's left of sunlit water's thickness out in the open
 
 static GLuint	depthtex, shafttex, historytex, waterdepthtex, fbo;
@@ -199,6 +212,96 @@ static void AirFill (byte *data, int stride, int channel, byte *kind, int want, 
 			}
 }
 
+// Quake III's cells, as the loop in R_AtmosphereNewMap does Quake's
+typedef struct
+{
+	const model_t	*m;
+	vec3_t		sun;
+	float		cell;
+	int			*size;
+	byte		*field, *sunlit, *kind, *skies;
+	SDL_atomic_t	layer, numsunlit;
+} airjob_t;
+
+static qboolean SkyThatWay (const cworld_t *world, int mask, const vec3_t from, const vec3_t way, float reach)
+{
+	cquery_t	query;
+	ctrace_t	tr;
+
+	memset (&query, 0, sizeof(query));
+	query.mask = mask;
+	VectorCopy (from, query.start);
+	VectorMA ((float *)from, reach, (float *)way, query.end);
+	return Collide_TraceWorld (world, &query, &tr) && !tr.startsolid && tr.fraction < 1 && (tr.surfaceflags & AIR_SKYFLAG);
+}
+
+static int AirThread (void *arg)
+{
+	airjob_t	*job = arg;
+	const cworld_t	*world = job->m->brushes;
+	int			mask = Collide_Mask (Collide_Format (world), CLIP_SIGHT);
+	float		all[3], one[3], dir[3], top;
+	vec3_t		c, d;
+	mleaf_t		*leaf;
+	int			i, j, k, x, y, z;
+
+	while ((z = SDL_AtomicAdd (&job->layer, 1)) < job->size[2])
+		for (y=0, i=z*job->size[0]*job->size[1] ; y<job->size[1] ; y++)
+			for (x=0 ; x<job->size[0] ; x++, i++)
+			{
+				c[0] = airfrom[0] + (x + 0.5f) * job->cell;
+				c[1] = airfrom[1] + (y + 0.5f) * job->cell;
+				c[2] = airfrom[2] + (z + 0.5f) * job->cell;
+				leaf = Mod_PointInLeaf (c, (model_t *)job->m);
+				if (!leaf || (leaf->contents != CONTENTS_EMPTY && leaf->contents != CONTENTS_WATER))
+					continue;
+				if (R_FogVolumeRound (c))
+				{
+					job->kind[i] = AIR_FOGGED;
+					continue;
+				}
+				job->kind[i] = leaf->contents == CONTENTS_EMPTY ? 1 : 2;
+				if (!SkyThatWay (world, mask, c, job->sun, AIR_SUNREACH))
+					continue;
+				job->kind[i] += 2;
+				for (k=0 ; k<AIR_RAYS ; k++)
+				{
+					VectorCopy (airrays[k], d);
+					VectorNormalize (d);
+					job->skies[i] += SkyThatWay (world, mask, c, d, AIR_REACH);
+				}
+				if (job->kind[i] == 4)
+					continue;
+				job->sunlit[i] = 1;
+				SDL_AtomicAdd (&job->numsunlit, 1);
+				Quake3_Light (job->m->quake3, c, all, one, dir);
+				for (j=0 ; j<3 ; j++)
+					all[j] += one[j] * 0.5f;
+				top = max (all[0], max (all[1], all[2]));
+				for (j=0 ; j<3 ; j++)
+					job->field[i*4+j] = top > 0 ? (byte)(255 * min (all[j] / top, 1) + 0.5f) : 255;
+				job->field[i*4+3] = (byte)(255.0f * job->skies[i] / AIR_RAYS + 0.5f);
+			}
+	return 0;
+}
+
+static int TraceCells (airjob_t *job)
+{
+	SDL_Thread	*threads[AIR_THREADS];
+	int			i, n = SDL_GetCPUCount () - 1;
+
+	n = n < 0 ? 0 : n > AIR_THREADS ? AIR_THREADS : n;
+	SDL_AtomicSet (&job->layer, 0);
+	SDL_AtomicSet (&job->numsunlit, 0);
+	for (i=0 ; i<n ; i++)
+		threads[i] = SDL_CreateThread (AirThread, "air", job);
+	AirThread (job);
+	for (i=0 ; i<n ; i++)
+		if (threads[i])
+			SDL_WaitThread (threads[i], NULL);
+	return SDL_AtomicGet (&job->numsunlit);
+}
+
 /*
 ===============
 R_AtmosphereNewMap
@@ -218,13 +321,14 @@ void R_AtmosphereNewMap (void)
 	byte	*field, *sunlit, *kind, *skies, *thick;
 	float	cell, light, dist, w, top;
 	int		size[3], count, i, j, k, x, y, z, n, sky, numsunlit = 0, start, around, lit, nx, ny, nz;
-	qboolean	liquid;
+	qboolean	liquid, traced;
 	mleaf_t	*leaf;
 
 	historyframe = -1;
 	airmade = false;
 	start = Sys_FloatTime () * 1000;
-	if (!m || !E_SkyAndSun (sun, airsky))
+	traced = m && m->quake3 && m->brushes;
+	if (!m || !(traced ? R_Quake3SkyAndSun (sun, airsky) : E_SkyAndSun (sun, airsky)))
 	{
 		AirUpload (NULL, NULL, NULL);
 		return;
@@ -235,7 +339,7 @@ void R_AtmosphereNewMap (void)
 		AirUpload (NULL, NULL, NULL);
 		return;
 	}
-	cell = max (AIR_CELL, cbrtf (extent[0] * extent[1] * extent[2] / AIR_MOSTCELLS));
+	cell = max (AIR_CELL, cbrtf (extent[0] * extent[1] * extent[2] / (traced ? AIR_MOSTTRACED : AIR_MOSTCELLS)));
 	for (j=0 ; j<3 ; j++)
 	{
 		size[j] = (int)ceilf (extent[j] / cell);
@@ -258,7 +362,13 @@ void R_AtmosphereNewMap (void)
 		field[i*4+3] = 0;
 	}
 
-	for (z=0, i=0 ; z<size[2] ; z++)
+	if (traced)
+	{
+		airjob_t	job = {m, {sun[0], sun[1], sun[2]}, cell, size, field, sunlit, kind, skies};
+
+		numsunlit = TraceCells (&job);
+	}
+	for (z=0, i=0 ; z<size[2] && !traced ; z++)
 		for (y=0 ; y<size[1] ; y++)
 			for (x=0 ; x<size[0] ; x++, i++)
 			{
@@ -336,6 +446,9 @@ void R_AtmosphereNewMap (void)
 			}
 	AirFill (thick, 2, 0, kind, 3, size);
 	AirFill (thick, 2, 1, kind, 4, size);
+	for (i=0 ; i<count && traced ; i++)
+		if (kind[i] == AIR_FOGGED)
+			thick[i*2] = thick[i*2+1] = 0;
 
 	// out of the sun's way beside a cell in it: what those beside it in it have
 	for (z=0, i=0 ; z<size[2] ; z++)

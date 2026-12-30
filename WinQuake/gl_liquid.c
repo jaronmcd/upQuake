@@ -4,6 +4,7 @@ Copyright (C) 2026 the upQuake developers
 Modified 2026-12-20 for water quality settings.
 Modified 2026-12-18 for cutaway water.
 Modified 2026-12-16 and 2026-12-17 for water lighting, texture filtering and surfacing.
+Modified 2026-12-29 for Quake III underwater colors and caustics.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -858,6 +859,11 @@ void R_DrawLiquids (void)
 		eyelight = LightAt (r_origin, eyekind);
 		if (eyeliquid)
 			LiquidMurk (eyeliquid, eyelight, fog);
+		else if (R_Quake3LiquidColor (r_origin, fog))
+		{
+			VectorScale (fog, kinds[eyekind].bright * eyelight, fog);
+			fog[3] = kinds[eyekind].density * (ENHANCED (r_murk) < 0.05 ? 0.05 : ENHANCED (r_murk));
+		}
 		else
 		{	// none in sight: Quake's own tint for it
 			fog[0] = (eyekind == LIQUID_LAVA ? 1.0 : eyekind == LIQUID_SLIME ? 0.0 : 0.51) * 0.45 * eyelight;
@@ -1095,6 +1101,214 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 	}
 }
 
+/*
+=============================================================================
+
+QUAKE III'S WATER
+
+Its own shaders draw it.  What's under it is found from its brushes: each
+triangle that's in one, cut to it.
+
+=============================================================================
+*/
+
+typedef struct
+{
+	float	xyz[3], normal[3];
+} wetvert_t;
+
+typedef struct
+{
+	vec3_t	mins, maxs;
+	float	top;
+	int		first, num;
+} wetpool_t;
+
+static wetvert_t	*wetverts;
+static wetpool_t	*wetpools;
+static int			numwetverts, maxwetverts, numwetpools;
+
+#define	WET_CORNERS	64
+
+// what of a polygon is behind a plane, but for a little
+static int CutWet (const wetvert_t *in, int num, const float *plane, wetvert_t *out)
+{
+	float	d, next, f;
+	int		i, k, n = 0;
+
+	for (i=0 ; i<num ; i++)
+	{
+		const wetvert_t	*a = &in[i], *b = &in[(i+1) % num];
+
+		d = DotProduct (a->xyz, plane) - plane[3] - 0.25f;
+		next = DotProduct (b->xyz, plane) - plane[3] - 0.25f;
+		if (d <= 0 && n < WET_CORNERS)
+			out[n++] = *a;
+		if ((d < 0 && next > 0) || (d > 0 && next < 0))
+		{
+			if (n == WET_CORNERS)
+				break;
+			f = d / (d - next);
+			for (k=0 ; k<3 ; k++)
+			{
+				out[n].xyz[k] = a->xyz[k] + f * (b->xyz[k] - a->xyz[k]);
+				out[n].normal[k] = a->normal[k] + f * (b->normal[k] - a->normal[k]);
+			}
+			n++;
+		}
+	}
+	return n;
+}
+
+static void AddWet (const wetvert_t *v, int num)
+{
+	int		i;
+
+	if (numwetverts + (num - 2)*3 > maxwetverts)
+	{
+		maxwetverts = (numwetverts + num*3) * 2;
+		wetverts = realloc (wetverts, maxwetverts * sizeof(*wetverts));
+		if (!wetverts)
+			Sys_Error ("AddWet: out of memory");
+	}
+	for (i=2 ; i<num ; i++)
+	{
+		wetverts[numwetverts++] = v[0];
+		wetverts[numwetverts++] = v[i-1];
+		wetverts[numwetverts++] = v[i];
+	}
+}
+
+static void FindQuake3Wet (void)
+{
+	const q3scene_t		*scene = cl.worldmodel ? cl.worldmodel->quake3 : NULL;
+	const q3liquid_t	*q, *over;
+	const q3surface_t	*s;
+	const q3vert_t		*v;
+	wetvert_t			cut[2][WET_CORNERS];
+	wetpool_t			*pool;
+	vec3_t				p;
+	int					i, j, k, n, t, now;
+	qboolean			more;
+
+	free (wetverts);
+	free (wetpools);
+	wetverts = NULL;
+	wetpools = NULL;
+	numwetverts = maxwetverts = numwetpools = 0;
+	if (!scene || !scene->numliquids)
+		return;
+	wetpools = calloc (scene->numliquids, sizeof(*wetpools));
+	if (!wetpools)
+		Sys_Error ("FindQuake3Wet: out of memory");
+	for (i=0, q=scene->liquids ; i<scene->numliquids ; i++, q++)
+	{
+		if (q->contents != CONTENTS_WATER || q->maxs[2] >= 65536)
+			continue;
+		pool = &wetpools[numwetpools];
+		pool->first = numwetverts;
+		// up through what water's on this, to the air
+		for (k=0 ; k<2 ; k++)
+			p[k] = (q->mins[k] + q->maxs[k]) * 0.5f;
+		pool->top = q->maxs[2];
+		do
+		{
+			more = false;
+			for (j=0, over=scene->liquids ; j<scene->numliquids ; j++, over++)
+				if (over->contents == CONTENTS_WATER && over->maxs[2] < 65536 && over->maxs[2] > pool->top + 1 && over->mins[2] <= pool->top + 1
+					&& p[0] > over->mins[0] && p[0] < over->maxs[0] && p[1] > over->mins[1] && p[1] < over->maxs[1])
+				{
+					pool->top = over->maxs[2];
+					more = true;
+				}
+		} while (more);
+		for (j=scene->models[0][0] ; j<scene->models[0][0] + scene->models[0][1] ; j++)
+		{
+			s = &scene->surfaces[j];
+			if (!R_Quake3Solid (j))
+				continue;
+			for (k=0 ; k<3 && s->mins[k] <= q->maxs[k] + 1 && s->maxs[k] >= q->mins[k] - 1 ; k++)
+				;
+			if (k < 3)
+				continue;
+			for (t=0 ; t+2<s->numindexes ; t+=3)
+			{
+				for (k=0 ; k<3 ; k++)
+				{
+					v = &scene->verts[s->firstvert + scene->indexes[s->firstindex + t + k]];
+					VectorCopy (v->xyz, cut[0][k].xyz);
+					VectorCopy (v->normal, cut[0][k].normal);
+				}
+				for (k=0, n=3, now=0 ; k<q->numplanes && n>=3 ; k++, now^=1)
+					n = CutWet (cut[now], n, q->planes[k], cut[now^1]);
+				if (n >= 3)
+					AddWet (cut[now], n);
+			}
+		}
+		pool->num = numwetverts - pool->first;
+		if (!pool->num)
+			continue;
+		VectorCopy (q->mins, pool->mins);
+		VectorCopy (q->maxs, pool->maxs);
+		numwetpools++;
+	}
+	Con_DPrintf ("%i triangles under %i brushes of water\n", numwetverts / 3, numwetpools);
+}
+
+static void DrawQuake3Caustics (void)
+{
+	float			body[BODY_SIZE] = {1, 0, 1, 1, kinds[LIQUID_WATER].motion[2]};		// one for all, so it runs on from brush to brush
+	const float		*place;
+	GLuint			simtex = 0;
+	float			strength = R_WaterQuality () < WATER_HIGH ? 0 : ENHANCED (r_caustics);
+	qboolean		any = false, lit, cull = false;
+	int				i;
+
+	if (!ENHANCED (r_liquids) || strength <= 0)
+		return;
+	for (i=0 ; i<numwetpools ; i++)
+	{
+		if (R_CullBox (wetpools[i].mins, wetpools[i].maxs))
+			continue;
+		if (!any)
+		{
+			any = true;
+			GL_DisableMultitexture ();
+			lit = BindWaterLighting ();
+			GLSL_UseCaustics (animtime, strength, false, NULL, opentex);
+			GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
+			place = R_LiquidSimPlace (-1, &simtex);
+			GLSL_SetSim (place, simtex);
+			glDepthMask (GL_FALSE);
+			glEnable (GL_BLEND);
+			glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);
+			// cut, its depths aren't to the last bit what they were drawn at
+			glEnable (GL_POLYGON_OFFSET_FILL);
+			glPolygonOffset (gldepthmin > gldepthmax ? 1 : -1, gldepthmin > gldepthmax ? 2 : -2);
+			cull = glIsEnabled (GL_CULL_FACE);
+			glDisable (GL_CULL_FACE);
+			glEnableClientState (GL_VERTEX_ARRAY);
+			glEnableClientState (GL_NORMAL_ARRAY);
+			glVertexPointer (3, GL_FLOAT, sizeof(wetvert_t), wetverts->xyz);
+			glNormalPointer (GL_FLOAT, sizeof(wetvert_t), wetverts->normal);
+		}
+		GLSL_SetCaustics (wetpools[i].top, body, NULL, NULL);
+		glDrawArrays (GL_TRIANGLES, wetpools[i].first, wetpools[i].num);
+	}
+	if (!any)
+		return;
+	glDisableClientState (GL_NORMAL_ARRAY);
+	glDisableClientState (GL_VERTEX_ARRAY);
+	glPolygonOffset (0, 0);
+	glDisable (GL_POLYGON_OFFSET_FILL);
+	if (cull)
+		glEnable (GL_CULL_FACE);
+	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glDisable (GL_BLEND);
+	glDepthMask (GL_TRUE);
+	GLSL_Disable ();
+}
+
 void R_DrawCaustics (void)
 {
 	// Particles draw before the water. Keep their lamp and flash samples
@@ -1103,6 +1317,7 @@ void R_DrawCaustics (void)
 		|| (r_viewleaf && R_LiquidMedium (r_viewleaf->contents) == CONTENTS_WATER)))
 		UpdateWaterLighting ();
 	DrawWaterOnSurfaces (false, false);
+	DrawQuake3Caustics ();
 }
 
 /*
@@ -2185,6 +2400,7 @@ void R_LiquidsNewMap (void)
 	R_LiquidFxNewMap ();
 	FindWaterlines ();
 	FindUnderwater ();
+	FindQuake3Wet ();
 }
 
 /*

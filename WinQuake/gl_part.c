@@ -2,6 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-17 and 2026-12-19 for particle lighting.
+Modified 2026-12-29 for particle colors in fog.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -351,6 +352,8 @@ void R_PartDraw (particle_t *p)
 			rgb = water;
 		}
 	}
+	if (R_FogVolumeTint (p->org, rgb, water))
+		rgb = water;
 	glColor4ub (rgb[0], rgb[1], rgb[2], shown >= 1 ? 255 : (byte)(shown * 255));
 	seed = (p - particles) * 0.6180339887f;
 	seed -= floor (seed);

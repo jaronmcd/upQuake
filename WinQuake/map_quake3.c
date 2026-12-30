@@ -564,6 +564,7 @@ static int PutSurface (convert_t *c, int i)
 
 	s->shader = Int (in);
 	s->lightmap = Int (in + 28);
+	s->fog = Int (in + 4) >= 0 && Int (in + 4) < c->count[L_FOGS] ? Int (in + 4) : -1;
 	s->firstvert = (int)(c->verts.size / sizeof(q3vert_t));
 	s->firstindex = (int)(c->indexes.size / 4);
 	if (s->shader < 0 || s->shader >= c->count[L_SHADERS])
@@ -626,6 +627,119 @@ static int PutSurface (convert_t *c, int i)
 			if (!j || v->xyz[k] > s->maxs[k])
 				s->maxs[k] = v->xyz[k];
 		}
+	return 1;
+}
+
+// The planes of a body of fog's brush; Collide_FromMap has checked the brushes
+static void PutFog (convert_t *c, q3fog_t *fog, const q3shader_t *shader, int brush, int side)
+{
+	const byte	*in, *plane;
+	float		dist;
+	int			i, k, axis, first, num;
+
+	fog->surface = -1;
+	if (!(shader->fogopaque > 0) || brush < 0 || brush >= c->count[L_BRUSHES])
+		return;
+	in = Record (c, L_BRUSHES, brush);
+	first = Int (in);
+	num = Int (in + 4);
+	if (num < 6)
+		return;
+	// its first six sides are a box round it, as Quake III takes them
+	for (i=0 ; i<num ; i++)
+	{
+		plane = Record (c, L_PLANES, Int (Record (c, L_BRUSHSIDES, first + i)));
+		dist = Float (plane + 12);
+		axis = i / 2;
+		if (i < 6 && !(fabsf (Float (plane + axis*4)) > 0.999f))
+			return;
+		if (i < 6 && i & 1)
+			fog->maxs[axis] = dist;
+		else if (i < 6)
+			fog->mins[axis] = -dist;
+		if (i >= Q3FOG_PLANES && i != side)
+			continue;
+		k = i < Q3FOG_PLANES ? i : Q3FOG_PLANES - 1;	// its surface matters most
+		memcpy (fog->planes[k], (float[4]){Float (plane), Float (plane + 4), Float (plane + 8), dist}, sizeof(fog->planes[k]));
+		if (i == side)
+			fog->surface = k;
+	}
+	fog->numplanes = num < Q3FOG_PLANES ? num : Q3FOG_PLANES;
+	for (k=0 ; k<3 ; k++)
+	{
+		if (!(fog->mins[k] < fog->maxs[k]))
+			return;
+		fog->color[k] = shader->fogcolor[k] < 0 ? 0 : shader->fogcolor[k] > 1 ? 1 : shader->fogcolor[k];
+	}
+	fog->opaque = shader->fogopaque;
+}
+
+// The world's brushes of liquid, their planes all in one piece
+static int PutLiquids (convert_t *c)
+{
+	q3scene_t	*scene = c->scene;
+	q3liquid_t	*q;
+	const byte	*model = Record (c, L_MODELS, 0), *in, *plane;
+	int			first = Int (model + 32), num = Int (model + 36), i, j, k, pass, contents, sides, axis;
+	int			found = 0, numplanes = 0;
+	float		(*planes)[4] = NULL;
+
+	for (pass=0 ; pass<2 ; pass++)
+	{
+		if (pass)
+		{
+			if (!found)
+				return 1;
+			scene->liquids = calloc (found, sizeof(*scene->liquids));
+			planes = malloc (numplanes * sizeof(*planes));
+			if (!scene->liquids || !planes)
+			{
+				free (planes);
+				return Fail (c, "out of memory");
+			}
+			scene->liquids[0].planes = planes;
+		}
+		for (i=0 ; i<num ; i++)
+		{
+			if (first + i < 0 || first + i >= c->count[L_BRUSHES])
+				continue;
+			in = Record (c, L_BRUSHES, first + i);
+			contents = Int (Record (c, L_SHADERS, Int (in + 8)) + 68);
+			sides = Int (in + 4);
+			if (!(contents & (C_LAVA|C_SLIME|C_WATER)) || sides < 6)
+				continue;
+			if (!pass)
+			{
+				// Brushes may share sides in the file. Count each copy we allocate.
+				if (sides > MAX_DRAWN - numplanes)
+					return Fail (c, "too many liquid planes");
+				found++;
+				numplanes += sides;
+				continue;
+			}
+			q = &scene->liquids[scene->numliquids++];
+			q->contents = contents & C_LAVA ? Q1_LAVA : contents & C_SLIME ? Q1_SLIME : Q1_WATER;
+			q->shader = Int (in + 8);
+			q->planes = planes;
+			q->numplanes = sides;
+			for (j=0 ; j<3 ; j++)
+			{
+				q->mins[j] = -65536;
+				q->maxs[j] = 65536;
+			}
+			for (j=0 ; j<sides ; j++, planes++)
+			{
+				plane = Record (c, L_PLANES, Int (Record (c, L_BRUSHSIDES, Int (in) + j)));
+				for (k=0 ; k<4 ; k++)
+					(*planes)[k] = Float (plane + k*4);
+				for (axis=0 ; axis<3 ; axis++)		// only axial planes bound the whole brush
+					if ((*planes)[axis] == 1)
+						q->maxs[axis] = fminf (q->maxs[axis], (*planes)[3]);
+					else if ((*planes)[axis] == -1)
+						q->mins[axis] = fmaxf (q->mins[axis], -(*planes)[3]);
+			}
+		}
+	}
 	return 1;
 }
 
@@ -1097,6 +1211,22 @@ static int FindShaders (convert_t *c)
 		}
 	}
 	i = !scripts->text.failed;
+	scene->fogs = calloc ((size_t)c->count[L_FOGS] + 1, sizeof(*scene->fogs));
+	s = malloc (sizeof(*s));
+	if (!scene->fogs || !s)
+		i = 0;
+	else
+		scene->numfogs = c->count[L_FOGS];
+	for (j=0 ; j<scene->numfogs && i ; j++)
+	{
+		in = Record (c, L_FOGS, j);
+		memcpy (name, in, Q3_NAME);
+		name[Q3_NAME] = 0;
+		if (!Q3Shader_Find ((char *)scripts->text.data, name, s))
+			memset (s, 0, sizeof(*s));
+		PutFog (c, &scene->fogs[j], s, Int (in + 64), Int (in + 68));
+	}
+	free (s);
 	free (scripts->text.data);
 	free (scripts);
 	free (used);
@@ -1607,7 +1737,7 @@ int Quake3_Convert (const void *data, size_t size, const q3files_t *files, q3map
 		out->world = Collide_FromMap (data, size, error, errorsize);
 		ok = out->world != NULL;
 	}
-	ok = ok && PutEntities (&c) && (!files || (FindShaders (&c) && PutScene (&c) && PutLight (&c) && PutLamps (&c))) && PutLeafs (&c);
+	ok = ok && PutEntities (&c) && (!files || (FindShaders (&c) && PutScene (&c) && PutLiquids (&c) && PutLight (&c) && PutLamps (&c))) && PutLeafs (&c);
 	if (ok)
 	{
 		out->report.leafs = c.numleafs;
@@ -1651,6 +1781,10 @@ void Quake3_FreeScene (q3scene_t *scene)
 	free (scene->lightmaps);
 	free (scene->grid);
 	free (scene->lamps);
+	free (scene->fogs);
+	if (scene->liquids)
+		free (scene->liquids[0].planes);
+	free (scene->liquids);
 	free (scene);
 }
 

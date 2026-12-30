@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28, 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -747,6 +747,20 @@ void R_MistNewMap (void);
 void R_DrawMist (void);
 void GLSL_UseMist (float *viewport, float *depthrange, float time, vec3_t eye, vec3_t forward, float amount);
 void GLSL_SetMist (vec3_t mins, vec3_t maxs, vec3_t color);
+void R_DrawBoxInside (vec3_t mins, vec3_t maxs);	// its sides that face away from the eye
+
+// the fog of Quake III's maps (gl_fogvol.c)
+extern cvar_t	r_fogvolumes;
+void R_FogVolumesInit (void);
+void R_FogVolumesNewMap (void);
+void R_DrawFogVolumes (void);
+const q3fog_t *R_FogVolumeAt (const vec3_t p);
+qboolean R_FogVolumeRound (const vec3_t p);
+const q3fog_t *R_FogVolume (int i);
+float R_FogVolumeLeft (const q3fog_t *fog, const vec3_t p);
+qboolean R_FogVolumeTint (const vec3_t p, const byte *in, byte out[3]);
+void GLSL_UseFogVolumes (float *viewport, float *depthrange, const vec3_t eye, const vec3_t forward);
+void GLSL_SetFogVolume (const q3fog_t *fog);
 int R_LiquidPool (msurface_t *s, int *contents);	// gl_liquid.c: the body of water or slime this is the top of, or -1
 // Quake II's and III's maps: what moves takes the light of the map's lamps and
 // sun off the surfaces behind it, over what's been drawn of them
@@ -804,6 +818,9 @@ void R_Quake3CastWorld (vec3_t origin, float radius);	// what's solid of it near
 void R_Quake3CastMover (entity_t *e);
 void R_Quake3SkyLeafs (byte *leafs);		// marks those with sky, by their number
 void R_Quake3DrawLater (void);
+qboolean R_Quake3SkyAndSun (vec3_t sundir, vec3_t skycolor);	// as E_SkyAndSun
+qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color);	// what the liquid there is painted, on average, 0 to 1
+qboolean R_Quake3Solid (int surface);		// one of the world's that's drawn over whatever's behind it
 int R_Quake3Stops (int shader, vec3_t color);	// light: 1, and the color it gives back; -1 for sky; 0 lets it through
 qboolean R_Quake3Painted (int shader);			// whether a passing light shows on it
 int R_Quake3Light (vec3_t p, vec3_t tint);

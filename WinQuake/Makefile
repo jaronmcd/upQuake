@@ -122,7 +122,7 @@ SW_SRCS := $(COMMON_SRCS) \
 GL_SRCS := $(COMMON_SRCS) \
 	cl_q2film.c q3native.c q3keys.c cl_q2native.c cl_q2quake.c cl_q2quake3.c cl_quake2.c cl_quake3.c gl_q3model.c q2_film.c standin.c sv_q2native.c gl_draw.c gl_mesh.c gl_model.c gl_refrag.c gl_rlight.c gl_rmain.c \
 	gl_rmisc.c gl_rsurf.c gl_screen.c gl_test.c gl_warp.c r_part.c gl_part.c gl_quake3.c q3_image.c \
-	gl_shader.c gl_enhance.c gl_lightgrid.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_bouncemap.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_mist.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
+	gl_shader.c gl_enhance.c gl_lightgrid.c gl_ragdoll.c gl_ragreview.c gl_autorig.c gl_shadow.c gl_liquid.c gl_liquidfx.c gl_liquidsim.c gl_waterlight.c gl_waterblood.c gl_bounce.c gl_bouncemap.c gl_marks.c gl_wounds.c gl_litter.c gl_held.c gl_teleport.c gl_relief.c gl_texel.c gl_atmosphere.c gl_mist.c gl_fogvol.c gl_fog.c gl_vidsdl.c vid_sdlmode.c
 
 GL_CXX_SRCS := gl_physics.cpp
 

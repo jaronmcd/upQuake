@@ -48,7 +48,7 @@ typedef struct
 	int		surfaces, patches, meshes, flares;
 	int		vertexes, triangles;	// drawn, the curves cut up
 	int		leafs, clusters, models, lightmaps, shaders;
-	int		sky, fogs;				// surfaces of it; brushes of it, not drawn
+	int		sky, fogs;				// surfaces of it; bodies of it
 	int		pads;
 	int		badlight;				// 1: its grid's the wrong size, and models are lit evenly
 	int		missing;				// pictures
@@ -71,7 +71,30 @@ typedef struct
 	int		firstvert, numverts;
 	int		firstindex, numindexes;	// from its first vertex
 	float	mins[3], maxs[3];
+	int		fog;					// the body of it that it's in, -1 for none
 } q3surface_t;
+
+#define	Q3FOG_PLANES	16
+
+// A brush of fog: thicker the farther into it, from its surface if one of its sides is
+typedef struct
+{
+	float	color[3], opaque;		// how far off nothing's seen in it: 0 for one that isn't drawn
+	float	mins[3], maxs[3];
+	float	planes[Q3FOG_PLANES][4];	// facing out
+	int		numplanes;
+	int		surface;				// the plane it's seen through from out of it, -1 for none
+} q3fog_t;
+
+// A brush of the world's water, slime or lava
+typedef struct
+{
+	int		contents;				// Quake's: -3 water, -4 slime, -5 lava
+	int		shader;
+	float	mins[3], maxs[3];
+	float	(*planes)[4];			// facing out: in what Quake3_FreeScene frees with the first's
+	int		numplanes;
+} q3liquid_t;
 
 typedef struct q3scene_s
 {
@@ -97,6 +120,10 @@ typedef struct q3scene_s
 	maplamp_t	*lamps;				// what lit it: a glowing surface's texture is its shader, and its color's still to come
 	int			numlamps;
 	float		sun[3], sundir[3];
+	q3fog_t		*fogs;
+	int			numfogs;
+	q3liquid_t	*liquids;
+	int			numliquids;
 } q3scene_t;
 
 typedef struct

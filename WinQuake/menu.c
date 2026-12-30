@@ -3,7 +3,7 @@ Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
 2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19, 2026-12-20,
-2026-12-27, 2026-12-28.
+2026-12-27, 2026-12-28, 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1942,6 +1942,7 @@ static enhancedrow_t	enhancedrows[] =
 	{"Worn edges", "r_wornedges", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Roundness", "r_reliefround", 4, {0, 1, 2, 3}, {"square", "round", "rounder", "roundest"}},
 	{"Teleporter layers", "r_teleportlayers", 5, {0, 0.5f, 1, 1.5f, 2}},
+	{"Quake III's fog", "r_fogvolumes"},
 	{"Mist over pools", "r_poolmist", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Water", "r_liquids"},
 	{"Water Quality", "r_waterquality", 4, {0, 1, 2, 3}, {"Low", "Medium", "High", "Ultra"}},

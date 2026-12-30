@@ -226,6 +226,7 @@ static int			numlightleafs;
 static GLuint		sunstatic, sundynamic, sundepth;
 static int			sunsize, sundepthsize;
 static float		sunstrength;			// fades in and out
+#define	SUN_FOREIGN	(2.0f / 400)		// Quake III's, as it's for its lightmaps, for the air: one of strength 100 as Quake's by a bright sky
 static qboolean		sunon;
 static vec3_t		sundir, suncolor, sunu, sunv, suneye;
 static float		sunfar;
@@ -2131,7 +2132,7 @@ static void SunFrame (void)
 	{
 		VectorCopy (m->light.sun, color);
 		VectorCopy (m->light.sundir, dir);
-		sunon = r_shadowlights.value > 0 && (color[0] > 0 || color[1] > 0 || color[2] > 0);
+		sunon = (r_shadowlights.value > 0 || ENHANCED (r_sunshafts) > 0) && (color[0] > 0 || color[1] > 0 || color[2] > 0);
 	}
 
 	// only when sky can be seen from here, across the liquids too when
@@ -2797,7 +2798,7 @@ int R_ShadowLampMask (const vec3_t mid, float reach)
 		if (k < slotcasters[i].num)
 			mask |= 1 << i;
 	}
-	if (sunon && sunstrength > 0)
+	if (sunon && sunstrength > 0 && r_shadowlights.value > 0)
 		for (i=0 ; i<numcasters ; i++)
 		{
 			VectorSubtract (mid, casters[i].center, to);
@@ -3150,7 +3151,7 @@ qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup
 		return false;
 	memset (sun, 0, sizeof(*sun));
 	memcpy (viewinverse, viewinv, sizeof(viewinv));
-	if (!sunon || sunstrength <= 0 || !E_Active ())		// Quake III's is only taken off its surfaces
+	if (!sunon || sunstrength <= 0 || !(E_Active () || (R_Quake3World () && ENHANCED (r_enhancedlighting))))
 		return warmup;
 	VectorCopy (suneye, sun->pos);
 	sun->pos[3] = 1;
@@ -3159,7 +3160,7 @@ qboolean R_ShadowSunNow (glsunshadow_t *sun, float *viewinverse, qboolean warmup
 	sun->u[3] = 1.0f / SUN_EXTENT;
 	VectorCopy (sunv, sun->v);
 	sun->v[3] = sunsize;
-	VectorScale (suncolor, sunstrength, sun->color);
+	VectorScale (suncolor, sunstrength * (E_Active () ? 1 : SUN_FOREIGN), sun->color);
 	sun->statictex = sunstatic;
 	sun->dynamictex = sundynamic;
 	return true;

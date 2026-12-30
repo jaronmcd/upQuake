@@ -4,6 +4,7 @@ Copyright (C) 2026 the upQuake developers
 Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
 Modified 2026-12-18 for enhanced lighting.
 Modified 2026-12-20 for underwater visibility and water quality.
+Modified 2026-12-29 for Quake III fog and sun shafts.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -179,6 +180,7 @@ static float		slotpos[SHADOW_SLOTS][4];	// where this frame's shadow lights are,
 
 static void GLSL_InitLiquids (void);
 static void GLSL_InitMist (void);
+static void GLSL_InitFogVolumes (void);
 static void GLSL_InitShafts (void);
 static void GLSL_InitLamps (void);
 static void BindLamps (qboolean on);
@@ -2309,6 +2311,7 @@ void GLSL_Init (void)
 	particle_ready = GLSL_TryProgram (&particle_program, particle_vertex_source, particle_fragment_source, "particles", false);
 	GLSL_InitLiquids ();
 	GLSL_InitMist ();
+	GLSL_InitFogVolumes ();
 	GLSL_InitSim ();
 	GLSL_InitShafts ();
 	GLSL_InitContacts ();
@@ -4099,6 +4102,47 @@ static const char *mist_fragment_source =
 	"	gl_FragColor = vec4 (color * (0.08 + 0.92 * light), " MIST_MOST " * (1.0 - exp (-thick * amount * 0.006)) * kept);\n"
 	"}\n";
 
+// The fog in a brush of one of Quake III's maps (gl_fogvol.c), drawn on the
+// far sides of its box, for what's in it at each pixel by the depth there:
+// Quake III's sum, which goes by how far ahead of the eye that is, not how
+// far away, and from out of the fog takes the share of the way under its
+// surface.  With the eye under that, what's seen out through it is hidden
+// by the fog as far as there.
+static const char *fogvol_fragment_source =
+	LIQUID_COMMON
+	"uniform vec3 eye, viewforward;\n"
+	"uniform vec4 planes[" GLSL_STRING (Q3FOG_PLANES) "], surface, thick;\n"
+	"uniform int numplanes;\n"
+	"varying vec3 wpos;\n"
+	"bool Inside (vec3 p)\n"
+	"{\n"
+	"	for (int i = 0; i < numplanes; i++)\n"
+	"		if (dot (p, planes[i].xyz) > planes[i].w + 0.3)\n"
+	"			return false;\n"
+	"	return true;\n"
+	"}\n"
+	"void main ()\n"
+	"{\n"
+	"	float z = EyeDepth (texture2D (scenedepth, (gl_FragCoord.xy - viewport.xy) / viewport.zw).r);\n"
+	"	vec3 way = wpos - eye;\n"
+	"	way /= max (dot (way, viewforward), 0.0001);\n"		// a unit ahead
+	"	vec3 p = eye + way * z;\n"
+	"	float eyeunder = surface.w - dot (eye, surface.xyz), under = surface.w - dot (p, surface.xyz);\n"
+	"	if (!Inside (p))\n"
+	"	{\n"
+	"		float up = dot (way, surface.xyz);\n"
+	"		if (up <= 0.0 || eyeunder < 0.0 || eyeunder / up > z)\n"
+	"			discard;\n"
+	"		z = eyeunder / up;\n"
+	"		if (!Inside (eye + way * z))\n"
+	"			discard;\n"
+	"		under = 0.0;\n"
+	"	}\n"
+	"	if (eyeunder < 0.0)\n"
+	"		z *= under < 1.0 ? 0.0 : under / (under - eyeunder);\n"
+	"	gl_FragColor = vec4 (thick.rgb, sqrt (clamp (z * thick.w, 0.0, 1.0)));\n"
+	"}\n";
+
 // The view from inside a liquid: the scene swims a little (warp), and
 // fades into the murk with distance, with the light in the water along the
 // way.  tanhalf is the field of view's half-width and -height as tangents,
@@ -4543,6 +4587,52 @@ static void GLSL_InitMist (void)
 	qglUseProgram (made.program);
 	qglUniform1i (qglGetUniformLocation (made.program, "field"), 0);
 	qglUseProgram (0);
+}
+
+static struct
+{
+	GLuint	program;
+	GLint	u_viewport, u_depthrange, u_eye, u_viewforward, u_planes, u_numplanes, u_surface, u_fog;
+} fogvol_program;
+
+static void GLSL_InitFogVolumes (void)
+{
+	glliquidprogram_t	made;
+
+	GLSL_CreateLiquidProgram (&made, mist_vertex_source, fogvol_fragment_source, "Quake III fog", true);
+	fogvol_program.program = made.program;
+	fogvol_program.u_viewport = made.u_viewport;
+	fogvol_program.u_depthrange = made.u_depthrange;
+	fogvol_program.u_eye = made.u_eye;
+	fogvol_program.u_viewforward = made.u_viewforward;
+	fogvol_program.u_planes = qglGetUniformLocation (made.program, "planes");
+	fogvol_program.u_numplanes = qglGetUniformLocation (made.program, "numplanes");
+	fogvol_program.u_surface = qglGetUniformLocation (made.program, "surface");
+	fogvol_program.u_fog = qglGetUniformLocation (made.program, "thick");
+}
+
+// for a frame's fog in Quake III's maps (gl_fogvol.c)
+void GLSL_UseFogVolumes (float *viewport, float *depthrange, const vec3_t eye, const vec3_t forward)
+{
+	qglUseProgram (fogvol_program.program);
+	current_program = fogvol_program.program;
+	qglUniform4f (fogvol_program.u_viewport, viewport[0], viewport[1], viewport[2], viewport[3]);
+	qglUniform4f (fogvol_program.u_depthrange, depthrange[0], depthrange[1], depthrange[2], depthrange[3]);
+	qglUniform3f (fogvol_program.u_eye, eye[0], eye[1], eye[2]);
+	qglUniform3f (fogvol_program.u_viewforward, forward[0], forward[1], forward[2]);
+}
+
+void GLSL_SetFogVolume (const q3fog_t *fog)
+{
+	const float	*s = fog->surface >= 0 ? fog->planes[fog->surface] : NULL;
+
+	qglUniform4fv (fogvol_program.u_planes, fog->numplanes, fog->planes[0]);
+	qglUniform1i (fogvol_program.u_numplanes, fog->numplanes);
+	if (s)
+		qglUniform4f (fogvol_program.u_surface, s[0], s[1], s[2], s[3]);
+	else		// as if it were always just over everything
+		qglUniform4f (fogvol_program.u_surface, 0, 0, 0, 1);
+	qglUniform4f (fogvol_program.u_fog, fog->color[0], fog->color[1], fog->color[2], 1 / fog->opaque);
 }
 
 // for a frame's mist over pools (gl_mist.c)
@@ -5929,6 +6019,12 @@ void GLSL_UseShafts (float *viewport, float *depthrange, float *tanhalf, float *
 	qglUniform4f (p->u_sunv, sun->v[0], sun->v[1], sun->v[2], sun->v[3]);
 	qglUniform3f (p->u_sundir, sun->dir[0], sun->dir[1], sun->dir[2]);
 	qglUniform3f (p->u_suncol, sun->color[0], sun->color[1], sun->color[2]);
+	// on maps that aren't baked they're there only while the lamps are drawn (gl_shadow.c)
+	qglActiveTexture (GL_TEXTURE0 + SUN_UNIT);
+	glBindTexture (GL_TEXTURE_2D, sun->statictex);
+	qglActiveTexture (GL_TEXTURE0 + SUN_UNIT + 1);
+	glBindTexture (GL_TEXTURE_2D, sun->dynamictex);
+	qglActiveTexture (GL_TEXTURE0);
 	float spheres[WATER_CASTERS][4];
 	int count = waterabove > 0 || waterunder > 0 ? R_WaterCasters (spheres) : 0;
 	qglUniform1i (p->u_castercount, count);

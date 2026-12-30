@@ -113,6 +113,52 @@ static void MarkFace (msurface_t *s, byte *over, int *size, vec3_t mins, float c
 			}
 }
 
+// the same for a brush of Quake III's
+static void MarkBrush (const q3liquid_t *q, byte *over, int *size, vec3_t mins, float cell)
+{
+	vec3_t	p;
+	int		i, j, k;
+
+	p[2] = q->maxs[2] - 0.5f;
+	for (j=0 ; j<size[1] ; j++)
+		for (i=0 ; i<size[0] ; i++)
+		{
+			p[0] = mins[0] + (i + 0.5f) * cell;
+			p[1] = mins[1] + (j + 0.5f) * cell;
+			for (k=0 ; k<q->numplanes && DotProduct (p, q->planes[k]) <= q->planes[k][3] ; k++)
+				;
+			if (k == q->numplanes)
+				over[j*size[0] + i] = 1;
+		}
+}
+
+// Quake III's pools: its brushes of water, and of slime, that touch and are
+// as high.  Which each is in, -1 for none, and how many there are.
+static int BrushPools (const q3scene_t *scene, int *in)
+{
+	const q3liquid_t	*a, *b;
+	int			i, j, from, to, num = 0;
+	qboolean	more;
+
+	for (i=0, a=scene->liquids ; i<scene->numliquids ; i++, a++)
+		in[i] = a->contents == CONTENTS_LAVA || a->maxs[2] >= 65536 ? -1 : num++;
+	do
+	{
+		more = false;
+		for (i=0, a=scene->liquids ; i<scene->numliquids ; i++, a++)
+			for (j=0, b=scene->liquids ; j<i ; j++, b++)
+				if (in[i] >= 0 && in[j] >= 0 && in[i] != in[j] && a->contents == b->contents && fabsf (a->maxs[2] - b->maxs[2]) < 1
+					&& a->mins[0] <= b->maxs[0] + 1 && b->mins[0] <= a->maxs[0] + 1 && a->mins[1] <= b->maxs[1] + 1 && b->mins[1] <= a->maxs[1] + 1)
+				{
+					from = max (in[i], in[j]);
+					to = min (in[i], in[j]);
+					in[i] = in[j] = to;
+					more = more || from != to;
+				}
+	} while (more);
+	return num;
+}
+
 static void AddLeaf (pool_t *pool, mleaf_t *leaf)
 {
 	int		i;
@@ -152,7 +198,7 @@ static void MakePool (pool_t *pool, byte *over, int *size, float cell)
 				if (!leaf || leaf->contents != CONTENTS_EMPTY)
 					continue;
 				kind[o] = CELL_AIR;
-				if (k ? kind[o - layer] != CELL_MIST : !over[j*size[0] + i])
+				if ((k ? kind[o - layer] != CELL_MIST : !over[j*size[0] + i]) || R_FogVolumeRound (p))
 					continue;
 				kind[o] = CELL_MIST;
 				AddLeaf (pool, leaf);
@@ -246,8 +292,8 @@ static void MakePool (pool_t *pool, byte *over, int *size, float cell)
 R_MistNewMap
 
 Once the map's liquids are sorted into bodies (R_LiquidsNewMap): the mist
-over each pool, the largest first where there are too many.  Only Quake's
-own maps: the others' have their fog where their makers put it.
+over each pool, the largest first where there are too many.  Quake III's
+are its brushes of liquid, and there's none in the fog its makers put there.
 ===============
 */
 void R_MistNewMap (void)
@@ -258,17 +304,28 @@ void R_MistNewMap (void)
 	pool_t		*pool;
 	byte		*over;
 	float		(*found)[7], cell, *v, start;
-	int			*kinds, i, j, k, n, body, kind, best, bodies = 0, size[2], area;
+	int			*kinds, *in = NULL, i, j, k, n, body, kind, best, bodies = 0, size[2], area;
+	const q3liquid_t	*q;
 
 	numpools = 0;
-	if (!m || m->brushes || !qglTexImage3D)
+	if (!m || !qglTexImage3D)
 		return;
 	start = Sys_FloatTime ();
 	for (i=0, s=m->surfaces+m->firstmodelsurface ; i<m->nummodelsurfaces ; i++, s++)
 		if ((body = R_LiquidPool (s, &kind)) >= bodies)
 			bodies = body + 1;
+	if (m->quake3 && m->quake3->numliquids)
+	{
+		in = malloc (m->quake3->numliquids * sizeof (*in));
+		if (!in)
+			Sys_Error ("R_MistNewMap: out of memory");
+		bodies = BrushPools (m->quake3, in);
+	}
 	if (!bodies)
+	{
+		free (in);
 		return;
+	}
 	found = malloc (bodies * sizeof (*found));		// each one's bounds, and its box's area
 	kinds = calloc (bodies, sizeof (int));
 	if (!found || !kinds)
@@ -291,6 +348,20 @@ void R_MistNewMap (void)
 					found[body][k] = min (found[body][k], v[k]);
 					found[body][k+3] = max (found[body][k+3], v[k]);
 				}
+		found[body][6] = (found[body][3] - found[body][0]) * (found[body][4] - found[body][1]);
+	}
+
+	for (i=0 ; in && i<m->quake3->numliquids ; i++)
+	{
+		if ((body = in[i]) < 0)
+			continue;
+		q = &m->quake3->liquids[i];
+		kinds[body] = q->contents;
+		for (k=0 ; k<3 ; k++)
+		{
+			found[body][k] = min (found[body][k], k == 2 ? q->maxs[2] : q->mins[k]);
+			found[body][k+3] = max (found[body][k+3], q->maxs[k]);
+		}
 		found[body][6] = (found[body][3] - found[body][0]) * (found[body][4] - found[body][1]);
 	}
 
@@ -318,6 +389,9 @@ void R_MistNewMap (void)
 		for (i=0, s=m->surfaces+m->firstmodelsurface ; i<m->nummodelsurfaces ; i++, s++)
 			if (R_LiquidPool (s, &kind) == best)
 				MarkFace (s, over, size, pool->mins, cell);
+		for (i=0 ; in && i<m->quake3->numliquids ; i++)
+			if (in[i] == best)
+				MarkBrush (&m->quake3->liquids[i], over, size, pool->mins, cell);
 		for (i=0, area=0, n=size[0]*size[1] ; i<n ; i++)
 			area += over[i];
 		if (area * cell * cell >= MIST_AREA)
@@ -335,8 +409,11 @@ void R_MistNewMap (void)
 	}
 	free (found);
 	free (kinds);
+	free (in);
 	currenttexture = -1;
 	Con_DPrintf ("Mist over %i pools: %.1f ms\n", numpools, (Sys_FloatTime () - start) * 1000);
+	for (i=0 ; i<numpools ; i++)
+		Con_DPrintf ("  (%.0f %.0f %.0f) to (%.0f %.0f)\n", pools[i].mins[0], pools[i].mins[1], pools[i].mins[2], pools[i].maxs[0], pools[i].maxs[1]);
 }
 
 /*
@@ -369,7 +446,7 @@ static qboolean PoolSeen (pool_t *pool)
 
 // the sides of a box away from the eye, so it's drawn once a pixel with the
 // eye outside it or in it (GLQuake culls what winds anticlockwise)
-static void DrawBox (vec3_t mins, vec3_t maxs)
+void R_DrawBoxInside (vec3_t mins, vec3_t maxs)
 {
 	static const byte	corners[24] = {0,4,6,2, 1,3,7,5, 0,1,5,4, 2,6,7,3, 0,2,3,1, 4,5,7,6};
 	int		i, c;
@@ -442,7 +519,7 @@ void R_DrawMist (void)
 		}
 		glBindTexture (GL_TEXTURE_3D, pools[i].tex);
 		GLSL_SetMist (pools[i].mins, pools[i].maxs, pools[i].color);
-		DrawBox (pools[i].mins, pools[i].maxs);
+		R_DrawBoxInside (pools[i].mins, pools[i].maxs);
 	}
 	if (!any)
 		return;

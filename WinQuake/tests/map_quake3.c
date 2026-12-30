@@ -65,7 +65,8 @@ static const char	script[] =
 	"textures/test/wall\n{\n\t{\n\t\tmap $lightmap\n\t}\n\t{\n\t\tmap textures/test/wall.tga\n\t\tblendFunc filter\n\t}\n}\n"
 	"textures/test/sky\n{\n\tsurfaceparm sky\n\tq3map_sun 3 0 4 100 90 30\n\tskyparms - 512 -\n\t{\n\t\tmap textures/test/cloud.tga\n\t\ttcMod scroll 0.1 0\n\t}\n}\n"
 	"textures/test/glow\n{\n\tcull none\n\tq3map_lightimage textures/test/warm.tga\n\tq3map_surfacelight 1000\n\t{\n\t\tclampmap textures/test/glow.tga\n\t\tblendFunc add\n\t\trgbGen wave sin 0.5 0.5 0 1\n\t}\n}\n"
-	"textures/test/mirror\n{\n\tportal\n\t{\n\t\tmap textures/test/m.tga\n\t}\n}\n";
+	"textures/test/mirror\n{\n\tportal\n\t{\n\t\tmap textures/test/m.tga\n\t}\n}\n"
+	"textures/test/fog\n{\n\tsurfaceparm nodraw\n\tfogparms ( .5 0.25 2 ) 300\n}\n";
 
 static void Shader (const char *name, int flags, int contents)
 {
@@ -145,6 +146,8 @@ static unsigned char *Build (size_t *size)
 	Shader ("textures/common/trigger", 0x80, TRIGGER);	// 3
 	Shader ("textures/test/mirror", 0, 0);				// 4
 	Shader ("textures/test/plain", 0, SOLID);			// 5
+	Shader ("textures/test/fog", 0, 64);				// 6
+	Shader ("textures/test/water", 0, 32);				// 7
 
 	for (i=0 ; i<7 ; i++)			// each wall parts what's behind it from the rest, then the middle
 	{
@@ -166,6 +169,21 @@ static unsigned char *Build (size_t *size)
 	Box (300, 100, 0, 364, 164, 8, 3);			// the pad's
 	Box (450, 0, 0, 512, 64, 64, 3);			// the teleporter's
 	Box (200, 200, 0, 264, 256, 16, 3);			// the drop's
+	Box (0, 0, 0, 512, 256, 40, 6);				// fog, 9: seen from over it
+	Box (100, 0, 0, 200, 50, 20, 7);			// water, 10, and what isn't the world's
+	// The near edge slopes down. The far edge still reaches the top of the box.
+	memcpy (r.data[BRUSHES] + r.size[BRUSHES] - 8, &(int){7}, 4);
+	L (SIDES, r.size[PLANES] / 16); L (SIDES, 7);
+	F (PLANES, 0); F (PLANES, -0.02f); F (PLANES, sqrtf (1 - 0.02f * 0.02f)); F (PLANES, 19.5f);
+	Box (0, 0, 0, 9, 9, 9, 7);
+	for (i=0 ; i<3 ; i++)						// and some that isn't there, or is of nothing
+	{
+		char	name[64] = "";
+
+		strcpy (name, i == 2 ? "textures/test/none" : "textures/test/fog");
+		Bytes (FOGS, name, 64);
+		L (FOGS, i == 1 ? 500 : 9); L (FOGS, i ? -1 : 5);
+	}
 
 	Quad (0, 1, 0, 0, 1);						// 0: the floor
 	Surface (0, 2, 9, 0, 0, 3, 3);				// 1: the curve, a quarter of a turn from the floor to the wall
@@ -198,7 +216,7 @@ static unsigned char *Build (size_t *size)
 		for (j=0 ; j<6 ; j++)
 			F (MODELS, boxes[i][j]);
 		L (MODELS, 0); L (MODELS, i ? 0 : 7);
-		L (MODELS, i ? 5 + i : 0); L (MODELS, i ? 1 : 6);
+		L (MODELS, i ? 5 + i : 0); L (MODELS, i ? 1 : 11);
 	}
 	for (i=0 ; i<128*128 ; i++)
 		Bytes (LIGHTMAPS, (unsigned char[3]){100, 50, 10}, 3);
@@ -435,8 +453,15 @@ static void CheckRoom (void)
 	assert (made.report.surfaces == 6 && made.report.patches == 1 && made.report.meshes == 1 && made.report.flares == 1 && made.report.sky == 1);
 	assert (made.report.undone == 1 && strstr (made.report.firstundone, "mirror"));
 	assert (made.report.missing == 5 && !made.report.badlight);
-	assert (s->numsurfaces == 7 && s->numshaders == 6 && s->numlightmaps == 1);
+	assert (s->numsurfaces == 7 && s->numshaders == 8 && s->numlightmaps == 1);
 	assert (s->shaders[1].sky && s->shaders[1].cloudheight == 512 && s->shaders[2].cull == Q3CULL_NONE && s->shaders[5].numstages);
+	assert (s->numfogs == 3 && made.report.fogs == 3 && !s->fogs[1].opaque && !s->fogs[2].opaque && s->surfaces[0].fog == -1);
+	assert (s->fogs[0].opaque == 300 && s->fogs[0].color[0] == 0.5f && s->fogs[0].color[1] == 0.25f && s->fogs[0].color[2] == 1);
+	assert (s->fogs[0].numplanes == 6 && s->fogs[0].surface == 5 && s->fogs[0].planes[5][2] == 1 && s->fogs[0].planes[5][3] == 40);
+	assert (s->fogs[0].mins[2] == 0 && s->fogs[0].maxs[0] == 512 && s->fogs[0].maxs[2] == 40);
+	assert (s->numliquids == 1 && s->liquids[0].contents == -3 && s->liquids[0].shader == 7 && s->liquids[0].numplanes == 7);
+	assert (s->liquids[0].maxs[2] == 20 && s->liquids[0].planes[6][3] == 19.5f);
+	assert (s->liquids[0].mins[0] == 100 && s->liquids[0].maxs[0] == 200 && s->liquids[0].maxs[1] == 50 && s->liquids[0].maxs[2] == 20 && s->liquids[0].planes[5][3] == 20);
 	assert (s->leafs[1][1] == 6 && s->leafs[2][1] == 6);		// all but the flare, in both
 	assert (s->lightmaps[0] == 255 && s->lightmaps[1] == 127);		// four times what's written, the hue kept
 

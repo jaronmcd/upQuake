@@ -117,6 +117,7 @@ typedef struct
 	float		light;			// what the map's compiler lit it with: how strongly it glows,
 	char		lightimage[Q3_NAME];	// ...the picture whose color that has, "" for its own,
 	float		sun[3], sundir[3];		// ...and a sky's sun, and the way to it
+	float		fogcolor[3], fogopaque;	// a body of fog: how far into it nothing's seen, 0 for none
 	char		undone[Q3_NAME];	// the first thing it asks for that isn't done, or ""
 } q3shader_t;
 
