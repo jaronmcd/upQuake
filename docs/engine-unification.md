@@ -504,7 +504,8 @@ games' maps from before and after a change,
 [lighting checks](../WinQuake/tests/lighting_smoke.py), the
 [flash checks](../WinQuake/tests/flash_smoke.py), the
 [lamp shadow checks](../WinQuake/tests/lamp_smoke.py), the
-[environment checks](../WinQuake/tests/environment_smoke.py) and the
+[environment checks](../WinQuake/tests/environment_smoke.py), the
+[weapon effect checks](../WinQuake/tests/weapon_effects_smoke.py) and the
 [benchmark](../WinQuake/benchmark.py). Compare image quality in motion,
 frame time, memory and load time. Keep decorative geometry separate from
 gameplay collision and preserve the original look with enhancements off.
@@ -778,6 +779,20 @@ Allow a player to use upQuake explosions with Q2 trails and Q3 beams, or
 select upQuake throughout and keep just the Q1 lightning gun's beam.
 Under load, reduce particle counts and geometry detail first so the main
 effect stays visible during a firefight.
+
+### Effects by damage
+
+The enhanced renderer scales splashes and wall marks by weapon damage across
+all three games. It uses Q1 as the reference, with 4 damage for a pellet,
+30 for lightning and 120 for a rocket or grenade. Splash strength and blast
+height scale with the square root of relative damage. Blast reach and mark
+width scale with the cube root. Quad Damage increases both splashes and
+marks. Q2 and Q3 weapons now disturb the water
+([checks](../WinQuake/tests/weapon_effects_smoke.py)).
+
+Native Q2 effects use estimated damage where the event omits the weapon
+or shooter. They omit the Quad multiplier. The blaster and hyperblaster
+share an impact event and leave the same mark under both Q2 implementations.
 
 ### Shared behavior and checks
 

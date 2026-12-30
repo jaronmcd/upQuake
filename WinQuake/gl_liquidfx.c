@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 Modified 2026-12-20 for player wakes and entry waves.
 Modified 2026-12-16 and 2026-12-17 for wakes, currents, sediment and wet models.
 
@@ -901,6 +902,7 @@ typedef enum {HEARD_NONE, HEARD_SMALL, HEARD_PELLET, HEARD_BEAM, HEARD_LARGE, HE
 #define	BEAM_SOUND_GAP		0.3		// seconds between a beam's hisses
 #define	SLOWEST_BODY_SPLASH	120		// units a second into the surface: a body's quietest
 #define	FASTEST_BODY_SPLASH	640		// and its loudest
+#define	SMALL_DAMAGE		60		// a missile that does less goes in as a nail does, not a rocket
 #define	SLOWEST_GIB_SPLASH	60		// a gib going in slower doesn't smoke in lava
 
 static sfx_t	*splashsfx, *sizzlesfx;
@@ -923,6 +925,10 @@ static qboolean SplashSounds (void)
 // a thing crossing a surface, by its model
 static heard_t HeardAs (model_t *m)
 {
+	float	damage = R_MissileDamage (m);
+
+	if (damage)
+		return damage < SMALL_DAMAGE ? HEARD_SMALL : HEARD_LARGE;
 	if (m->flags & (EF_GIB | EF_ZOMGIB))
 		return HEARD_GIB;
 	if (strstr (m->name, "missile") || strstr (m->name, "grenade") || strstr (m->name, "lavaball"))
@@ -1449,8 +1455,11 @@ void R_LiquidRipple (vec3_t a, vec3_t b, float speed, float size)
 // much wider.  A shot into the surface splashes as an impact four times as
 // hard (Splash's fall): pressed four times as deep, its drops and spray
 // twice as many, thrown twice as fast and spread twice as wide.
-#define	QUAD_HEIGHT		2.0f		// sqrt (4)
-#define	QUAD_REACH		1.587f		// cbrt (4)
+// Another game's weapons go by what they do against Quake's the same way: a
+// blast's energy is its damage against a rocket's, and a shot strikes the
+// surface as hard as the square root of its damage.
+#define	MOST_ENERGY		4.0f		// that a blast is shown with
+#define	MOST_REACH		1.587f		// cbrt (4)
 #define	QUAD_FALL		4.0f
 
 // Keep R_PartNew's stock Quake style and palette with slow gravity.
@@ -1521,11 +1530,12 @@ ShotPath
 A shot from start to end: where it crosses a liquid it splashes, as hard
 as strength, sounding as heard says, and under it leaves up to the given
 number of bubbles. Into lava or slime it throws drops as spatter says.
-Fall is as in Splash, QUAD_FALL for a shot fired with the Quad. Returns
+Fall is as in Splash, what a powerup has made of the shot. Returns
 the number of surfaces crossed.
 ===============
 */
 typedef enum {SHOT_PELLET, SHOT_BEAM, SHOT_LIGHTNING} shotkind_t;
+#define	PELLET_STRENGTH	0.2f
 
 static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int most, float spatter, heard_t heard, shotkind_t kind)
 {
@@ -1577,7 +1587,7 @@ static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int m
 				R_MarkSpatter (cross, cb, spatter, c);
 			}
 			if (cb == CONTENTS_LAVA && heard == HEARD_PELLET)
-				LavaEntry (cross, 1, false, true);
+				LavaEntry (cross, fminf (2, strength / PELLET_STRENGTH), false, true);
 		}
 		if (splash && IsLiquid (cb) && cb != CONTENTS_LAVA && bubbles < most && (rand () & 1))
 		{
@@ -1597,12 +1607,15 @@ static int ShotPath (vec3_t start, vec3_t end, float strength, float fall, int m
 R_LiquidShot
 
 A shotgun pellet from start to end (QuakeC's traceline, from
-FireBullets), in a game run here; quad if its shooter has the Quad
+FireBullets), or another game's shot that does damage; times is 4 if its
+shooter has the Quad (Quake III's is 3)
 ===============
 */
-void R_LiquidShot (vec3_t start, vec3_t end, qboolean quad)
+void R_LiquidShot (vec3_t start, vec3_t end, float damage, float times)
 {
-	ShotPath (start, end, 0.2, quad ? QUAD_FALL : 1, 8, 0.15, HEARD_PELLET, SHOT_PELLET);
+	float	hard = sqrtf (damage / DAMAGE_PELLET);
+
+	ShotPath (start, end, PELLET_STRENGTH * hard, times, 8, 0.15f * hard, HEARD_PELLET, SHOT_PELLET);
 }
 
 /*
@@ -1671,7 +1684,7 @@ only watched here (run on a server elsewhere, or a demo), where no
 traceline is seen: its way, from whoever fired it
 ===============
 */
-void R_LiquidShotHit (vec3_t hit)
+void R_LiquidShotHit (vec3_t hit, float damage)
 {
 	vec3_t		start;
 	entity_t	*from;
@@ -1679,7 +1692,7 @@ void R_LiquidShotHit (vec3_t hit)
 	if (sv.active)
 		return;		// a game run here: its traceline gave the shot's path
 	if ((from = R_ShotFrom (hit, start)) != NULL)
-		ShotPath (start, hit, 0.2, R_HasQuad (from - cl_entities) ? QUAD_FALL : 1, 8, 0.15, HEARD_PELLET, SHOT_PELLET);
+		R_LiquidShot (start, hit, damage, R_HasQuad (from - cl_entities) ? QUAD_FALL : 1);
 }
 
 /*
@@ -1693,7 +1706,7 @@ the beam fizzes with bubbles
 */
 static float	lastbeam[MAX_EDICTS], lastbeamsound[MAX_EDICTS];
 
-void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning)
+void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning, float damage, float times)
 {
 	int		slot = (unsigned)ent % MAX_EDICTS;
 	heard_t	heard;
@@ -1704,7 +1717,7 @@ void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning)
 	heard = HEARD_BEAM;
 	if (cl.time >= lastbeamsound[slot] && cl.time - lastbeamsound[slot] < BEAM_SOUND_GAP)
 		heard = HEARD_NONE;
-	if (ShotPath (start, end, 0.4, R_HasQuad (ent) ? QUAD_FALL : 1, 6, 0, heard, lightning ? SHOT_LIGHTNING : SHOT_BEAM) && heard != HEARD_NONE)
+	if (ShotPath (start, end, 0.4f * sqrtf (damage / DAMAGE_BOLT), times, 6, 0, heard, lightning ? SHOT_LIGHTNING : SHOT_BEAM) && heard != HEARD_NONE)
 		lastbeamsound[slot] = cl.time;
 }
 
@@ -1867,7 +1880,7 @@ in from it; where that's out of reach (under a ledge the blast is on),
 further out, past the ledge's lip.  Under liquid hanging over air it's
 the same turned over: up to its underside.  way: which way from the
 surface the blast is, 1 up or -1 down.  reach: how far it reaches,
-BLAST_REACH, or further for one set off with the Quad.
+BLAST_REACH, or further or less far by its energy.
 ===============
 */
 #define	BLAST_STEPS		5
@@ -2015,7 +2028,7 @@ static void PushInWater (vec3_t from, vec3_t to, double previousTime, vec3_t vel
 
 	if (!nextshock || cl.time <= previousTime ||
 		previousTime - shocks[(nextshock - 1) % WATER_SHOCKS].start >
-			(BLAST_REACH * QUAD_REACH - WATER_SHOCK_RADIUS) / WATER_SHOCK_SPEED)
+			(BLAST_REACH * MOST_REACH - WATER_SHOCK_RADIUS) / WATER_SHOCK_SPEED)
 		return;
 	for (i=0 ; i<WATER_SHOCKS && i<nextshock ; i++)
 	{
@@ -2094,10 +2107,10 @@ void R_SubmergedWake (vec3_t pos, vec3_t velocity, float top, float size, float 
 
 // The same Quake particle pool and palette as a dry explosion. The
 // smaller bubbles shine blue and silver among the round ones from Burst.
-void R_WaterBlastParticles (vec3_t org, qboolean quad)
+void R_WaterBlastParticles (vec3_t org, float energy)
 {
 	static const byte colors[] = {11, 13, 15, 46, 47, 244, 245, 246};
-	float reach = quad ? QUAD_REACH : 1;
+	float reach = cbrtf (energy = Within (0.05f, energy, MOST_ENERGY));
 	int row = R_PartRow (org);
 	vec3_t dir, surface;
 	// One depth probe for the burst. Individual exits use the actual BSP.
@@ -2105,17 +2118,17 @@ void R_WaterBlastParticles (vec3_t org, qboolean quad)
 	particle_t *p;
 	int i, j, slot = nextshock++ % WATER_SHOCKS;
 
-	R_WaterBloodBlast (org, quad);
+	R_WaterBloodBlast (org, energy);
 	VectorCopy (org, shocks[slot].org);
 	shocks[slot].start = cl.time;
 	shocks[slot].reach = BLAST_REACH * reach;
-	shocks[slot].strength = 200 * (quad ? QUAD_HEIGHT : 1);
+	shocks[slot].strength = 200 * sqrtf (energy);
 
 	// The core collapses first, leaving the expanding cloud lit for
 	// another fraction of a second.
 	WaterFlash (org, 24 * reach, 0.12f, 1);
 	WaterFlash (org, 58 * reach, 0.29f, 0.65f);
-	for (i=0 ; i<(quad && R_PartEnhanced () ? 240 : 192) ; i++)
+	for (i=0 ; i<(energy > 2 && R_PartEnhanced () ? 240 : 192 * fminf (1, energy)) ; i++)
 	{
 		qboolean grit = (i % 4 == 0);
 		p = R_PartNew ();
@@ -2186,14 +2199,15 @@ which slosh the whole of a pool), and breaking into spray from just under
 it.  One in the air presses the surface down where it reaches it, the
 less the further (over it, or against a wall or floor beside it), and
 close by throws up spray.  Liquid hanging over air is the same turned
-over from below: a blast under it presses its underside up into it.  One
-set off with the Quad (quad) has four times the energy: it heaves the
+over from below: a blast under it presses its underside up into it.
+energy is what it does against a rocket of Quake's.  One set off with the
+Quad has four times the energy: it heaves the
 surface twice as high, from as much as 1.6 times as deep, spread 1.6
 times as wide, and its spray is thrown as from a strike four times as
 hard; in the air it presses twice as hard and reaches 1.6 times as far.
 ===============
 */
-void R_LiquidExplosion (vec3_t at, qboolean quad, qboolean shock)
+void R_LiquidExplosion (vec3_t at, float energy, qboolean shock)
 {
 	vec3_t		org, p, surface;
 	float		depth, k, way, height, reach, fall, deepest;
@@ -2207,9 +2221,9 @@ void R_LiquidExplosion (vec3_t at, qboolean quad, qboolean shock)
 	if (contents == CONTENTS_SOLID && !OutOfSolid (org))
 		return;
 	contents = Contents (org);
-	height = quad ? QUAD_HEIGHT : 1;
-	reach = quad ? QUAD_REACH : 1;
-	fall = quad ? QUAD_FALL : 1;
+	fall = Within (0.05f, energy, MOST_ENERGY);
+	height = sqrtf (fall);
+	reach = cbrtf (fall);
 	if (!IsLiquid (contents))
 	{
 		depth = BlastReaches (org, surface, &way, BLAST_REACH * reach);
@@ -2750,9 +2764,25 @@ static void Drips (int i, entity_t *ent, vec3_t vel, float frametime)
 }
 
 // models that trail bubbles under a liquid
+// Quake II's and III's, by their models
+float R_MissileDamage (model_t *m)
+{
+	static const struct {const char *name; float damage;} missiles[] =
+	{
+		{"q3:missile:8", 20}, {"q3:missile:", 100},
+		{"objects/laser/", 15}, {"objects/rocket/", 120}, {"objects/grenade", 120}, {"sprites/s_bfg1", 200}
+	};
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(missiles)/sizeof(missiles[0])) ; i++)
+		if (strstr (m->name, missiles[i].name))
+			return missiles[i].damage;
+	return 0;
+}
+
 static qboolean Projectile (model_t *m)
 {
-	return strstr (m->name, "spike") || strstr (m->name, "missile") || strstr (m->name, "grenade")
+	return R_MissileDamage (m) || strstr (m->name, "spike") || strstr (m->name, "missile") || strstr (m->name, "grenade")
 		|| strstr (m->name, "lavaball") || strstr (m->name, "laser") || strstr (m->name, "w_spike")
 		|| strstr (m->name, "v_spike");
 }
@@ -2762,7 +2792,7 @@ static qboolean Projectile (model_t *m)
 // fly no faster than a hard landing, so splash as they did)
 static qboolean Flies (model_t *m)
 {
-	return Projectile (m) && !strstr (m->name, "grenade") && !strstr (m->name, "lavaball");
+	return Projectile (m) && !strstr (m->name, "grenade") && !strstr (m->name, "lavaball") && !strstr (m->name, "q3:missile:4");
 }
 
 /*
@@ -2810,11 +2840,13 @@ static void Wade (vec3_t org, float top, vec3_t vel, qboolean body, qboolean pla
 		Splash (surface, Contents (feet), 0.15, 1, SPLASH_STRUCK);
 }
 
+#define	ROCKET_STRENGTH	(1000 / 600.0f)		// Quake's, by its speed
+
 static void EntityCrossings (float frametime)
 {
 	entity_t	*ent;
 	vec3_t		move, cross, p, vel, bmins, bmaxs;
-	float		dist, speed, strength, s, into, fall, grow;
+	float		dist, speed, strength, s, into, fall, grow, damage;
 	int			i, c0, c1, n;
 	qboolean	large;
 
@@ -2892,7 +2924,10 @@ static void EntityCrossings (float frametime)
 				Crossing (lastorg[i], ent->origin, cross);
 				speed = dist / (frametime > 0.001 ? frametime : 0.001);
 				strength = speed / 600;
-				if (ent->model->radius > 20)
+				damage = R_MissileDamage (ent->model);
+				if (damage && Flies (ent->model))
+					strength = ROCKET_STRENGTH * sqrtf (damage / DAMAGE_BLAST);		// not all of what's fast is heavy
+				else if (!damage && ent->model->radius > 20)
 					strength *= 1.6;		// a body, not a nail
 				if (strength < 0.15)
 					strength = 0.15;
@@ -2903,7 +2938,7 @@ static void EntityCrossings (float frametime)
 				if (IsLiquid (c1) && !Flies (ent->model) && !Rag_DeadStandsIn (i))
 					fall = FallOf (into, IsBody (ent) ? FALL_BODY : 2 * ent->model->radius);
 				if (R_QuadShot (i, ent))
-					fall *= QUAD_FALL;		// fired with the Quad
+					fall *= strstr (ent->model->name, "q3:missile:") ? 3 : QUAD_FALL;
 				grow = sqrtf (fall);
 				if (!IsLiquid (c1) && Projectile (ent->model))
 				{
@@ -2939,7 +2974,7 @@ static void EntityCrossings (float frametime)
 					// a lot of it, a nail or a gib less; an item (a dead
 					// player's backpack) none
 					LiquidColor (c1, p);
-					large = Projectile (ent->model) && (strstr (ent->model->name, "missile")
+					large = damage ? damage >= SMALL_DAMAGE : Projectile (ent->model) && (strstr (ent->model->name, "missile")
 						|| strstr (ent->model->name, "grenade") || strstr (ent->model->name, "lavaball"));
 					if (Projectile (ent->model))
 						s = large ? 1 : 0.4f;

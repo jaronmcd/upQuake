@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 Modified 2026-12-20 for wave buoyancy, underwater gibbing, contact friction and directional drag.
 Modified 2026-12-17 and 2026-12-18 for water on animated models.
 
@@ -829,7 +830,7 @@ static void Rag_TraceHook (float *start, float *end, edict_t *hit)
 		int attacker = NUM_FOR_EDICT (PROG_TO_EDICT (pr_global_struct->self));
 		int n = hit ? NUM_FOR_EDICT (hit) : 0;
 
-		R_LiquidShot (start, end, R_HasQuad (attacker));
+		R_LiquidShot (start, end, DAMAGE_PELLET, R_HasQuad (attacker) ? 4 : 1);
 		if (n >= 1 && n <= svs.maxclients && n <= MAX_SCOREBOARD && ENHANCED (cl_hitreactions))
 		{
 			pelletgroup_t *g = &pellets[n-1];
@@ -847,7 +848,7 @@ static void Rag_TraceHook (float *start, float *end, edict_t *hit)
 	}
 	// one that struck a wall: where, for its mark (gl_marks.c)
 	if ((!strcmp (name, "FireBullets") || !strcmp (name, "W_FireAxe")) && hit && !hit->v.takedamage)
-		R_MarkTrace (start, end);
+		R_MarkTrace (start, end, R_HasQuad (NUM_FOR_EDICT (PROG_TO_EDICT (pr_global_struct->self))) ? 4 : 1);
 	if (!ENHANCED (cl_ragdolls) || !cl_corpsedamage.value)
 		return;
 	if (!strcmp (name, "FireBullets"))

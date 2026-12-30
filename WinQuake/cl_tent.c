@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17,
-2026-12-27, 2026-12-28.
+2026-12-27, 2026-12-28, 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -105,7 +105,7 @@ void CL_ParseBeam (model_t *m)
 	end[2] = MSG_ReadCoord (cl.protocolflags);
 
 #ifdef GLQUAKE
-	R_LiquidBeam (ent, start, end, !strcmp (m->name, "progs/bolt2.mdl"));		// into a liquid, it boils up
+	R_LiquidBeam (ent, start, end, !strcmp (m->name, "progs/bolt2.mdl"), DAMAGE_BOLT, R_HasQuad (ent) ? 4 : 1);		// into a liquid, it boils up
 	R_MarkBeam (ent, start, end, m);	// on a wall, it welds
 #endif
 
@@ -176,6 +176,7 @@ void CL_ParseTEnt (void)
 	int		colorStart, colorLength;
 #ifdef GLQUAKE
 	qboolean	quad, submerged;
+	float		energy;
 	vec3_t		blast;
 #endif
 
@@ -192,7 +193,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_RunParticleEffect (pos, vec3_origin, 20, 30);
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_ACID);
+		R_MarkShot (pos, MARK_ACID, 1);
 #endif
 		S_StartSound (-1, 0, cl_sfx_wizhit, pos, 1, 1);
 		break;
@@ -203,7 +204,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_RunParticleEffect (pos, vec3_origin, 226, 20);
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_BURN);
+		R_MarkShot (pos, MARK_BURN, 1);
 #endif
 		S_StartSound (-1, 0, cl_sfx_knighthit, pos, 1, 1);
 		break;
@@ -218,7 +219,7 @@ void CL_ParseTEnt (void)
 		R_RunParticleEffect (pos, vec3_origin, 0, 10);
 #endif
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_PIT);
+		R_MarkShot (pos, MARK_PIT, 1);
 		R_LitterNail (pos, false);
 #endif
 		if ( rand() % 5 )
@@ -240,7 +241,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_RunParticleEffect (pos, vec3_origin, 0, 20);
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_BIGPIT);
+		R_MarkShot (pos, MARK_BIGPIT, 1);
 		R_LitterNail (pos, true);
 #endif
 
@@ -259,13 +260,15 @@ void CL_ParseTEnt (void)
 		break;
 		
 	case TE_GUNSHOT:			// bullet hitting wall
+	case TE_Q2SHOT:
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
+		rnd = type == TE_Q2SHOT ? MSG_ReadByte () : 4;		// what it does; Quake's own do 4
 		R_RunParticleEffect (pos, vec3_origin, 0, 20);
 #ifdef GLQUAKE
-		R_LiquidShotHit (pos);		// a pellet's way into a liquid splashes
-		R_MarkShot (pos, MARK_HOLE);
+		R_LiquidShotHit (pos, rnd);		// a pellet's way into a liquid splashes
+		R_MarkShot (pos, MARK_HOLE, rnd / DAMAGE_PELLET);
 #endif
 		break;
 		
@@ -281,15 +284,16 @@ void CL_ParseTEnt (void)
 #endif
 			R_ParticleExplosion (pos);
 #ifdef GLQUAKE
-		quad = R_QuadBlast (pos);
-		R_LiquidExplosion (pos, quad, submerged);
+		energy = R_BlastEnergy (pos);
+		quad = energy > 2;
+		R_LiquidExplosion (pos, energy, submerged);
 		R_LitterBlast (submerged ? blast : pos, quad);
 		if (submerged)
-			R_WaterBlastParticles (blast, quad);
+			R_WaterBlastParticles (blast, energy);
 		else if (quad && R_PartEnhanced ())
 			QuadSparks (pos);
 		R_BloodBlastAt (pos, quad);		// bodies near it bleed, in a game only watched
-		R_MarkBlast (pos, MARK_SCORCH);
+		R_MarkBlast (pos, MARK_SCORCH, energy);
 #endif
 		dl = CL_AllocDlight (0);
 		VectorCopy (pos, dl->origin);
@@ -318,8 +322,8 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_BlobExplosion (pos);
 #ifdef GLQUAKE
-		R_LiquidExplosion (pos, false, false);
-		R_MarkBlast (pos, MARK_TAR);
+		R_LiquidExplosion (pos, 1, false);
+		R_MarkBlast (pos, MARK_TAR, 1);
 #endif
 
 		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
@@ -365,7 +369,7 @@ void CL_ParseTEnt (void)
 		colorLength = MSG_ReadByte ();
 		R_ParticleExplosion2 (pos, colorStart, colorLength);
 #ifdef GLQUAKE
-		R_MarkBlast (pos, MARK_SCORCH);
+		R_MarkBlast (pos, MARK_SCORCH, 1);
 #endif
 		dl = CL_AllocDlight (0);
 		VectorCopy (pos, dl->origin);

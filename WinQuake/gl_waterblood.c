@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 Modified 2026-12-17 and 2026-12-20 for current transport.
 
 This program is free software; you can redistribute it and/or
@@ -655,10 +656,10 @@ void R_LocalCurrent (vec3_t pos, int contents, qboolean ambient, vec3_t flow)
 
 // Move existing blood outward one connected cell. Accumulate transfers
 // before applying them so a pulse cannot move the same blood twice.
-void R_WaterBloodBlast (vec3_t org, qboolean quad)
+void R_WaterBloodBlast (vec3_t org, float energy)
 {
 	int i, c, o, side, axis, source, before = wb_numactive;
-	float reach = quad ? 144 : 96;
+	float reach = energy > 2 ? 144 : 96 * cbrtf (energy);
 	vec3_t d;
 
 	if (!before || !Shown () || !cl.worldmodel)
@@ -679,7 +680,7 @@ void R_WaterBloodBlast (vec3_t org, qboolean quad)
 		for (axis=0 ; axis<3 ; axis++)
 			if (wb_links[c] & (1 << (axis*2 + (d[axis] > 0))))
 				sum += fabsf (d[axis]);
-		amount = wb_amount[c] * (1 - distance / reach) * (quad ? 0.65f : 0.45f);
+		amount = wb_amount[c] * (1 - distance / reach) * (energy > 2 ? 0.65f : 0.45f * fminf (1, sqrtf (energy)));
 		for (side=0 ; side<6 ; side++)
 		{
 			float flow;

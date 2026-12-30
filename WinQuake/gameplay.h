@@ -182,6 +182,8 @@ typedef enum {Q3R_NONE, Q3R_IMPRESSIVE, Q3R_EXCELLENT, Q3R_HUMILIATION} q3reward
 #define	TE_Q3IMPACT			49		// weapon, 1 for someone hit and 2 for metal, place, the way it faces in bytes
 #define	TE_Q3RAIL			50		// start, end
 #define	TE_Q3BEAM			51		// entity (short), end: the lightning gun's
+#define	TE_Q2SHOT			52		// place, what it does without the Quad: a bullet's
+#define	Q3SHOT_QUAD			128		// with the weapon in TE_Q3FIRE, and what's hit in TE_Q3IMPACT
 
 /*
 sv_quake2.c

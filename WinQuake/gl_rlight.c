@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28, 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -461,6 +461,7 @@ static double	heardends[MAX_EDICTS][2];	// when each runs out, once that's been 
 static byte		quadshot[MAX_EDICTS];		// fired by a player with the Quad
 static double	shotseen[MAX_EDICTS];		// when each shot was last seen as one, and where
 static vec3_t	shotat[MAX_EDICTS];
+static int		quadblasts;
 
 static const float	quadblue[3] = {0.12, 0.34, 1}, pentred[3] = {1, 0.09, 0.06};
 
@@ -470,6 +471,7 @@ void R_ClearPowerups (void)
 	memset (heardends, 0, sizeof(heardends));
 	memset (quadshot, 0, sizeof(quadshot));
 	memset (shotseen, 0, sizeof(shotseen));
+	quadblasts = 0;
 }
 
 /*
@@ -571,12 +573,13 @@ static qboolean QuadShot (int num, entity_t *ent)
 
 /*
 =============
-R_HasQuad, R_QuadShot, R_QuadBlast
+R_HasQuad, R_QuadShot, R_NoteBlast, R_BlastEnergy
 
 For what the Quad's shots do to liquids (gl_liquidfx.c): whether the
-player num has it; whether the shot num was fired with it; and whether
-the blast at org was set off with it: in a game run here, as QuakeC's
-T_RadiusDamage tells (R_PowerupHook); otherwise if the shot last seen
+player num has it; whether the shot num was fired with it; and how much
+the blast at org does against a rocket of Quake's, 4 for one set off with
+it: in a game run here, as QuakeC's T_RadiusDamage tells (R_PowerupHook),
+or Quake II's rules (R_NoteBlast); otherwise if the shot last seen
 nearest there was fired with it.  The one that blew is no longer a shot
 in the message the explosion comes in: QuakeC turns it into the
 explosion's sprite (BecomeExplosion), and the server sends the entities
@@ -592,7 +595,7 @@ qboolean R_HasQuad (int num)
 
 qboolean R_QuadShot (int num, entity_t *ent)
 {
-	if (num <= cl.maxclients || num >= MAX_EDICTS || !ent->model || !IsShot (ent))
+	if (num <= cl.maxclients || num >= MAX_EDICTS || !ent->model || (!IsShot (ent) && !R_MissileDamage (ent->model)))
 		return false;
 	return QuadShot (num, ent);
 }
@@ -604,12 +607,21 @@ qboolean R_QuadShot (int num, entity_t *ent)
 
 static vec3_t	quadblastat[QUAD_BLASTS];
 static double	quadblasttime[QUAD_BLASTS];
-static int		quadblasts;
+static float	quadblastenergy[QUAD_BLASTS];
+
+void R_NoteBlast (vec3_t org, float damage)
+{
+	int		i = quadblasts++ % QUAD_BLASTS;
+
+	VectorCopy (org, quadblastat[i]);
+	quadblasttime[i] = realtime;
+	quadblastenergy[i] = damage / DAMAGE_BLAST;
+}
 
 void R_PowerupHook (prhook_t hook)
 {
 	edict_t	*attacker;
-	int		n, i;
+	int		n;
 
 	if (hook != PRHOOK_T_RADIUSDAMAGE || !sv.active)
 		return;
@@ -618,12 +630,10 @@ void R_PowerupHook (prhook_t hook)
 	n = NUM_FOR_EDICT (attacker);
 	if (n < 1 || n > svs.maxclients || !((int)attacker->v.items & IT_QUAD))
 		return;
-	i = quadblasts++ % QUAD_BLASTS;
-	VectorCopy (G_EDICT (OFS_PARM0)->v.origin, quadblastat[i]);
-	quadblasttime[i] = realtime;
+	R_NoteBlast (G_EDICT (OFS_PARM0)->v.origin, 4 * DAMAGE_BLAST);
 }
 
-qboolean R_QuadBlast (vec3_t org)
+float R_BlastEnergy (vec3_t org)
 {
 	vec3_t	d;
 	float	best, dd;
@@ -631,13 +641,14 @@ qboolean R_QuadBlast (vec3_t org)
 
 	if (sv.active)
 	{
-		for (i=0 ; i<QUAD_BLASTS ; i++)
+		for (n=quadblasts-1 ; n>=0 && n>=quadblasts-QUAD_BLASTS ; n--)		// the latest first
 		{
+			i = n % QUAD_BLASTS;
 			VectorSubtract (org, quadblastat[i], d);
 			if (realtime - quadblasttime[i] < 0.25 && DotProduct (d, d) < QUAD_BLAST_NEAR * QUAD_BLAST_NEAR)
-				return true;
+				return quadblastenergy[i];
 		}
-		return false;
+		return 1;
 	}
 	n = 0;
 	best = QUAD_SHOT_NEAR * QUAD_SHOT_NEAR;
@@ -653,7 +664,7 @@ qboolean R_QuadBlast (vec3_t org)
 			n = i;
 		}
 	}
-	return n && quadshot[n];
+	return n && quadshot[n] ? 4 : 1;
 }
 
 static dlight_t *LightOf (int key)
@@ -686,7 +697,7 @@ void R_PowerupLights (int num, entity_t *ent)
 		return;
 	if (num > cl.maxclients && ent->model && IsShot (ent))
 	{	// told when it's first seen, and where it was last seen, for the
-		// liquids too (R_QuadShot, R_QuadBlast)
+		// liquids too (R_QuadShot, R_BlastEnergy)
 		QuadShot (num, ent);
 		shotseen[num] = ent->msgtime;
 		VectorCopy (ent->msg_origins[0], shotat[num]);

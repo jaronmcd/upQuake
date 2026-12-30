@@ -493,19 +493,26 @@ int R_WaterCasters (float spheres[WATER_CASTERS][4]);
 void R_LiquidFxDraw (qboolean inliquid, float *fog);
 #define LIQUID_DRAW_RINGS 8
 int R_LiquidFoamRings (vec3_t eye, float pos[LIQUID_DRAW_RINGS][4], float shape[LIQUID_DRAW_RINGS][4]);
-void R_LiquidShot (vec3_t start, vec3_t end, qboolean quad);
-void R_LiquidShotHit (vec3_t hit);
+// What Quake's own weapons do, which how they splash and what they leave on
+// walls was made for: another game's are larger or smaller by what theirs do
+#define	DAMAGE_PELLET	4.0f
+#define	DAMAGE_BOLT		30.0f	// the lightning gun's, each time it strikes
+#define	DAMAGE_SPIKE	9.0f	// a death knight's
+#define	DAMAGE_BLAST	120.0f	// a rocket's and a grenade's
+void R_LiquidShot (vec3_t start, vec3_t end, float damage, float times);	// times: by which a powerup has made it more
+void R_LiquidShotHit (vec3_t hit, float damage);
+float R_MissileDamage (model_t *m);		// another game's missile's; 0 for Quake's and what isn't one
 entity_t *R_ShotFrom (vec3_t hit, vec3_t start);
 qboolean R_LiquidQuakeBubble (int entnum, entity_t *ent);	// QuakeC's bubble: shown as the liquids' own, its sprite left out
 qboolean R_WaterRocketTrail (vec3_t start, vec3_t end);
-void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning);
+void R_LiquidBeam (int ent, vec3_t start, vec3_t end, qboolean lightning, float damage, float times);
 void R_WaterBolt (vec3_t p);
-void R_LiquidExplosion (vec3_t org, qboolean quad, qboolean shock);
+void R_LiquidExplosion (vec3_t org, float energy, qboolean shock);	// energy: against a rocket's of Quake's
 qboolean R_WaterBlastAt (vec3_t at, vec3_t origin);
 qboolean R_WaterPressure (vec3_t pos, vec3_t velocity, float dt, float response);
 void R_WaterGibBubbles (vec3_t pos);
 void R_SubmergedWake (vec3_t pos, vec3_t velocity, float top, float size, float dt);
-void R_WaterBlastParticles (vec3_t org, qboolean quad);
+void R_WaterBlastParticles (vec3_t org, float energy);
 qboolean R_LiquidSound (int entnum, int channel, sfx_t *sfx);	// the server's splash, made here instead
 qboolean R_LiquidBlood (vec3_t org, vec3_t dir, int color, int count);
 enum {ENTER_QUIET, ENTER_BODY, ENTER_PIECE};		// how a part going into a liquid sounds
@@ -530,7 +537,8 @@ void R_PowerupSound (int ent, sfx_t *sfx);
 void R_PowerupLights (int num, entity_t *ent);
 qboolean R_HasQuad (int num);
 qboolean R_QuadShot (int num, entity_t *ent);
-qboolean R_QuadBlast (vec3_t org);
+void R_NoteBlast (vec3_t org, float damage);		// a server run here says what a blast does
+float R_BlastEnergy (vec3_t org);				// against a rocket's of Quake's
 
 // lightning lighting the room, your own beam on your aim, and others'
 // from their guns (gl_rlight.c)
@@ -585,9 +593,9 @@ void R_WoundsBind (int handle);
 qboolean R_WoundsBlood (vec3_t org, vec3_t dir, int count);
 void Rag_Carried (model_t *model, byte *out);	// gl_ragdoll.c
 qboolean R_SurfaceMarks (msurface_t *s, float *at);
-void R_MarkShot (vec3_t sent, int kind);
-void R_MarkTrace (vec3_t start, vec3_t end);	// a pellet's or the axe's trace that struck a wall
-void R_MarkBlast (vec3_t org, int kind);
+void R_MarkShot (vec3_t sent, int kind, float power);	// power: its damage against that of Quake's own that leaves one
+void R_MarkTrace (vec3_t start, vec3_t end, float times);	// a pellet's or the axe's trace that struck a wall
+void R_MarkBlast (vec3_t org, int kind, float power);
 void R_MarkBeam (int ent, vec3_t start, vec3_t end, model_t *model);
 void R_MarkBlood (vec3_t org, vec3_t dir, int count);
 void R_MarkBloodTrail (vec3_t start, vec3_t end, qboolean slight);
@@ -666,7 +674,7 @@ static inline int R_WaterShaftSteps (qboolean submerged)
 extern cvar_t	r_waterblood;
 void R_WaterBloodInit (void);
 void R_WaterBloodNewMap (void);
-void R_WaterBloodBlast (vec3_t org, qboolean quad);
+void R_WaterBloodBlast (vec3_t org, float energy);
 void R_WaterBloodFrame (void);
 GLuint R_WaterBloodField (float *from, float *per, float *thick);
 void R_WaterBloodColor (float light, float *color);

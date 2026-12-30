@@ -224,6 +224,14 @@ weapon flashes and lightning illuminate water.
 python3 WinQuake/tests/environment_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
 ```
 
+`weapon_effects_smoke.py` fires weapons from all three games at walls and
+into water. It checks that railguns leave larger marks and splashes than
+machineguns and that Quad Damage enlarges marks in each game.
+
+```sh
+python3 WinQuake/tests/weapon_effects_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"
+```
+
 To see whether a change alters any map's light, capture the same views before
 and after it and compare them pixel by pixel. `times` in place of `capture`
 measures frame times, load times and memory. `--quake2` and `--quake3` are

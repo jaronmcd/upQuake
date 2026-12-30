@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1665,12 +1666,13 @@ typedef struct
 {
 	vec3_t		sent, dir;
 	double		time;			// realtime; 0 matched already
+	float		times;			// by which a powerup made it more
 } strike_t;
 
 static strike_t	strikes[MAX_STRIKES];
 static int		nextstrike;
 
-void R_MarkTrace (vec3_t start, vec3_t end)
+void R_MarkTrace (vec3_t start, vec3_t end, float times)
 {
 	strike_t	*s = &strikes[nextstrike];
 	vec3_t		dir;
@@ -1682,6 +1684,7 @@ void R_MarkTrace (vec3_t start, vec3_t end)
 	VectorCopy (dir, s->dir);
 	VectorMA (end, -STRIKE_BACK, dir, s->sent);
 	s->time = realtime;
+	s->times = times;
 }
 
 /*
@@ -1692,12 +1695,13 @@ Where the shot whose puff QuakeC sent at sent struck the wall, and the
 wall's facing there: 4 units on along the way it went (as its trace had
 it in a game run here, else from whoever's muzzle flashed), on the face
 that way meets.  False if the way can't be told (the axe's, watched), or
-meets no face there
+meets no face there.  times: by which the shooter's Quad made it more
 ===============
 */
-static qboolean Struck (vec3_t sent, vec3_t at, vec3_t normal)
+static qboolean Struck (vec3_t sent, vec3_t at, vec3_t normal, float *times)
 {
 	strike_t	*s;
+	entity_t	*by;
 	trace_t		trace;
 	vec3_t		from, dir, end;
 	float		d;
@@ -1711,10 +1715,12 @@ static qboolean Struck (vec3_t sent, vec3_t at, vec3_t normal)
 	{
 		VectorCopy (s->sent, from);
 		VectorCopy (s->dir, dir);
+		*times = s->times;
 		s->time = 0;
 	}
-	else if (R_ShotFrom (sent, end))
+	else if ((by = R_ShotFrom (sent, end)) != NULL)
 	{
+		*times = R_HasQuad (by - cl_entities) ? 4 : 1;
 		VectorSubtract (sent, end, dir);
 		if (VectorNormalize (dir) < 1)
 			return false;
@@ -1741,32 +1747,35 @@ R_MarkShot
 
 Where a shot struck a wall: a pellet's puff (TE_GUNSHOT, sent 4 units back
 from the wall along the shot, so it's followed on to where it struck), a
-nail's or a spike's
+nail's or a spike's.  What a shot digs out goes as its energy, so how wide
+a mark is goes as the cube root of its damage, as super nails' pits are to
+nails'
 ===============
 */
-void R_MarkShot (vec3_t sent, int kind)
+void R_MarkShot (vec3_t sent, int kind, float power)
 {
 	mark_t	m;
 	vec3_t	org, at, normal;
-	float	scale;
+	float	scale, wide, times = 1;
 
 	if (ENHANCED (r_marks) <= 0 || !cl.worldmodel || InLiquid (sent))
 		return;
 	VectorCopy (sent, org);
-	if (kind == MARK_HOLE && Struck (sent, at, normal))
+	if (kind == MARK_HOLE && Struck (sent, at, normal, &times))
 		VectorMA (at, 0.25f, normal, org);	// just off it, over the face it struck
+	wide = cbrtf (power * times);
 	switch (kind)
 	{
 	case MARK_HOLE:
 		scale = fminf (2.0f, fmaxf (0.25f, r_impactmarkscale.value));
-		NewMark (&m, kind, org, 6, scale);
+		NewMark (&m, kind, org, 6 * fmaxf (1, wide), scale * wide);
 		break;
 	case MARK_ACID:
 		NewMark (&m, kind, org, 6, 3);
 		break;
 	case MARK_BURN:
 		NewMark (&m, kind, org, 6, 1);
-		m.reach = 5;
+		m.reach = 5 * wide;
 		break;
 	default:
 		NewMark (&m, kind, org, 4, 1);
@@ -1783,10 +1792,11 @@ void R_MarkShot (vec3_t sent, int kind)
 R_MarkBlast
 
 A rocket's or grenade's explosion (or a tarbaby's): soot on every face it
-reaches in sight of it, as far as r_marks says
+reaches in sight of it, as far as r_marks says, and as the cube root of
+its power, as a blast's reach goes
 ===============
 */
-void R_MarkBlast (vec3_t org, int kind)
+void R_MarkBlast (vec3_t org, int kind, float power)
 {
 	mark_t	m;
 	float	scale = ENHANCED (r_marks);
@@ -1795,7 +1805,7 @@ void R_MarkBlast (vec3_t org, int kind)
 		return;
 	if (scale > 2)
 		scale = 2;
-	NewMark (&m, kind, org, (kind == MARK_TAR ? 28 : 44) * scale, 1);
+	NewMark (&m, kind, org, (kind == MARK_TAR ? 28 : 44) * scale * cbrtf (power), 1);
 	PaintMark (&m, FIND_AROUND);
 }
 
@@ -3637,6 +3647,7 @@ void R_MarksNewMap (void)
 	numdrips = numpools = 0;
 	weldclock = 0;
 	numbloodseen = 0;
+	memset (strikes, 0, sizeof(strikes));
 	memset (gibs, 0, sizeof(gibs));
 	memset (spatters, 0, sizeof(spatters));
 	memset (wounds, 0, sizeof(wounds));

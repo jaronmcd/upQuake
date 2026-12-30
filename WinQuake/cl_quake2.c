@@ -25,7 +25,7 @@ After id's client/cl_scrn.c and cl_fx.c, and game/p_view.c and g_spawn.c for
 where things go, from https://github.com/id-Software/Quake-2 at revision
 372afde46e7defc9dd2d719a1732b8ace1fa096e.
 
-Modified by the upQuake developers on 2026-12-27, 2026-12-28.
+Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29.
 */
 
 #include "quakedef.h"
@@ -342,7 +342,7 @@ void CL_Q2BlasterHit (vec3_t org, vec3_t dir)
 	dl->radius = 150;
 	dl->die = cl.time + 0.3;
 	dl->decay = 400;
-	R_MarkShot (org, MARK_BURN);
+	R_MarkShot (org, MARK_BURN, 15 / DAMAGE_SPIKE);
 	S_StartSound (-1, 0, S_PrecacheSound ("q2:weapons/lashit.wav"), org, 1, 1);
 }
 
@@ -350,7 +350,8 @@ void CL_Q2RailTrail (vec3_t start, vec3_t end)
 {
 	vec3_t		along, right, up, dir;
 	particle_t	*p;
-	float		length, at, step;
+	entity_t	*by;
+	float		length, at, step, times, damage = cl.gametype == GAME_DEATHMATCH ? 100 : 150;
 	int			i, j;
 
 	VectorSubtract (end, start, along);
@@ -389,8 +390,12 @@ void CL_Q2RailTrail (vec3_t start, vec3_t end)
 			p->vel[j] = crand ()*3;
 		}
 	}
-	VectorMA (end, -2, along, dir);
-	R_MarkShot (dir, MARK_HOLE);
+	by = R_ShotFrom (end, dir);
+	times = by && R_HasQuad (by - cl_entities) ? 4 : 1;
+	R_LiquidShot (start, end, damage, times);
+	R_MarkTrace (start, end, times);
+	VectorMA (end, -4, along, dir);
+	R_MarkShot (dir, MARK_HOLE, damage / DAMAGE_PELLET);
 }
 
 static void GreenLight (vec3_t org, int key, float radius, double lasts, float decay)
@@ -409,6 +414,8 @@ static void GreenLight (vec3_t org, int key, float radius, double lasts, float d
 void CL_Q2BfgBlast (vec3_t org)
 {
 	particle_t	*p;
+	vec3_t		blast;
+	qboolean	submerged;
 	int			i, j;
 
 	for (i=0 ; i<256 && (p = R_PartNew ()) != NULL ; i++)
@@ -423,7 +430,11 @@ void CL_Q2BfgBlast (vec3_t org)
 		}
 	}
 	GreenLight (org, 0, 350, 0.5, 500);
-	R_MarkBlast (org, MARK_SCORCH);
+	submerged = R_WaterBlastAt (org, blast);
+	R_LiquidExplosion (org, 200 / DAMAGE_BLAST, submerged);
+	if (submerged)
+		R_WaterBlastParticles (blast, 200 / DAMAGE_BLAST);
+	R_MarkBlast (org, MARK_SCORCH, 200 / DAMAGE_BLAST);
 }
 
 // id's CL_ParticleEffect

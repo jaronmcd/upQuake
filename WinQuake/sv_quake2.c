@@ -32,7 +32,7 @@ say what this player has in Quake's terms, for it and for the bots, and what
 they do to anyone goes through its T_Damage.  It's kept from their buttons,
 and from its own swimming and falling.
 
-Modified by the upQuake developers on 2026-12-27, 2026-12-28.
+Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29.
 */
 
 #include "quakedef.h"
@@ -499,6 +499,9 @@ static void RadiusDamage (edict_t *inflictor, edict_t *attacker, float damage, e
 	int		i;
 
 	SV_WaterBlast (inflictor, damage);
+#ifdef GLQUAKE
+	R_NoteBlast (inflictor->v.origin, damage);
+#endif
 	for (i=1 ; i<sv.num_edicts ; i++)
 	{
 		ent = EDICT_NUM (i);
@@ -597,6 +600,7 @@ static void FireLead (edict_t *ent, vec3_t start, vec3_t aim, int damage, int ki
 	vec3_t	angles, forward, right, up, from, end;
 	trace_t	trace;
 	float	r, u;
+	int		quad = HasQuad (ent) ? 4 : 1;
 
 	VectorCopy (start, from);
 	trace = SV_Move (ent->v.origin, vec3_origin, vec3_origin, from, MOVE_NORMAL, ent);
@@ -618,16 +622,27 @@ static void FireLead (edict_t *ent, vec3_t start, vec3_t aim, int damage, int ki
 		VectorMA (end, u, up, end);
 		trace = SV_Move (from, vec3_origin, vec3_origin, end, MOVE_NORMAL, ent);
 	}
+	else
+		VectorCopy (ent->v.origin, from);
+#ifdef GLQUAKE
+	R_LiquidShot (from, trace.endpos, damage / quad, quad);
+#endif
 	if (trace.fraction == 1 || !trace.ent || SVP_IsSky (trace.endpos, aim))
 		return;
 	if (trace.ent->v.takedamage)
 		Damage (trace.ent, ent, ent, aim, trace.endpos, damage, kick, 0, mod);
 	else
 	{
-		vec3_t	near;
+		vec3_t	near, way;
 
-		VectorMA (trace.endpos, -4, aim, near);
-		SVP_BeginTempEntity (TE_GUNSHOT, near);
+		VectorSubtract (trace.endpos, from, way);		// not quite aim, so the mark's where it struck
+		VectorNormalize (way);
+		VectorMA (trace.endpos, -4, way, near);
+#ifdef GLQUAKE
+		R_MarkTrace (from, trace.endpos, quad);
+#endif
+		if (SVP_BeginTempEntity (TE_Q2SHOT, near))
+			MSG_WriteByte (&sv.datagram, damage / quad);
 	}
 }
 

@@ -124,6 +124,8 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   Players have a thin foam ring only where they cross the surface.
   Submerged swimming still moves the water.
   `r_splashes 0` disables wakes and suspended sediment along with splashes.
+  The more damage a weapon does, the harder it splashes, whichever game it's
+  from.
   Larger bodies leave wider wakes. Underwater blasts stir sediment.
   A rocket or grenade pressure wave pushes bubbles outward as it passes,
   then they resume rising. Shallow blasts lift a broader patch of water
@@ -294,7 +296,7 @@ below the waterline, with less red at depth. It uses the pool's color and
 | --- | --- | --- |
 | Particles | `r_particles` | `0` classic, `1` enhanced |
 | Particle size | `r_particlescale` | `0.25` to `2`, default `1` |
-| Weapon marks | `r_marks` | `0` to `2` |
+| Weapon marks | `r_marks` | `0` to `2`. The more damage a weapon does, the larger its mark. |
 | Pellet mark size | `r_impactmarkscale` | `0.25` to `2`, default `1`. Applies to new marks. |
 | Blood amount | `r_blood` | `0` to `2` |
 | Blood stays | `r_bloodtime` | `60`, `120`, `300`, or `600` seconds. Use `0` for always. |

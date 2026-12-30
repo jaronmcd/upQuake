@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -415,13 +416,18 @@ static void SmokeAndFlash (const vec3_t org)
 static void Explosion (const vec3_t org, int base, int frames, const char *sound)
 {
 	blast_t	*x = Blast (BLAST_FIRE, org, "models/objects/r_explode/tris.md2", base, frames, 350, 1, 0.5, 0.5);
-	vec3_t	at;
+	vec3_t	at, blast;
+	qboolean	submerged;
 
 	x->ent.angles[1] = rand () % 360;
 	Burst (org, 0xe0, 7, 128, 16, 192, 0.8);
 	PlayName (-1, org, 0, sound, 1, 1, 0);
 	VectorCopy (org, at);
-	R_MarkBlast (at, MARK_SCORCH);
+	submerged = R_WaterBlastAt (at, blast);
+	R_LiquidExplosion (at, 1, submerged);
+	if (submerged)
+		R_WaterBlastParticles (blast, 1);
+	R_MarkBlast (at, MARK_SCORCH, 1);
 }
 
 static void Cable (int ent, const vec3_t start, const vec3_t end)
@@ -444,13 +450,21 @@ static void Cable (int ent, const vec3_t start, const vec3_t end)
 	cables[to].die = cl.time + 0.2;
 }
 
-static void Mark (const vec3_t org, int kind)
+static void Hole (const vec3_t org, float damage)
 {
 	vec3_t	at;
 
 	VectorCopy (org, at);
-	R_MarkShot (at, kind);
+	R_MarkShot (at, MARK_HOLE, damage / DAMAGE_PELLET);
 }
+
+/*
+A bullet going into a liquid: id's says where, then what it struck, which
+tells a machinegun's from a shotgun's, and last how far it went under it
+*/
+static struct {qboolean in; vec3_t from; float damage;} bullet;
+#define	BULLET_DAMAGE	8.0f
+#define	SPLASH_BULLET	8			// how many sparks its splash has: a map's own have others
 
 void CL_Q2NEffect (const q2geffect_t *e)
 {
@@ -483,7 +497,7 @@ void CL_Q2NEffect (const q2geffect_t *e)
 		if (e->type == Q2TE_SPARKS)
 			break;
 		SmokeAndFlash (at);
-		Mark (at, MARK_HOLE);
+		Hole (at, bullet.damage = BULLET_DAMAGE);
 		i = rand () & 15;
 		if (i < 3)
 			PlayName (-1, at, 0, ricochets[i], 1, 1, 0);
@@ -491,7 +505,7 @@ void CL_Q2NEffect (const q2geffect_t *e)
 	case Q2TE_SHOTGUN:
 		Sparks (at, dir, 0, 7, 31, 20);
 		SmokeAndFlash (at);
-		Mark (at, MARK_HOLE);
+		Hole (at, bullet.damage = DAMAGE_PELLET);
 		break;
 
 	case Q2TE_SCREEN_SPARKS:
@@ -503,6 +517,12 @@ void CL_Q2NEffect (const q2geffect_t *e)
 	case Q2TE_SPLASH:
 		i = e->num[1];
 		Sparks (at, dir, i >= 0 && i < 7 ? splashes[i] : 0, 7, 31, e->num[0]);
+		if (i >= 2 && i <= 5 && e->num[0] == SPLASH_BULLET)
+		{
+			bullet.in = true;
+			bullet.damage = BULLET_DAMAGE;
+			VectorMA (at, 2, dir, bullet.from);
+		}
 		if (i == 1)
 			PlayName (-1, at, 0, crackles[rand () % 3], 1, 3, 0);
 		break;
@@ -559,6 +579,9 @@ void CL_Q2NEffect (const q2geffect_t *e)
 		break;
 
 	case Q2TE_BUBBLETRAIL:
+		if (bullet.in)
+			R_LiquidShot (bullet.from, end, bullet.damage, 1);
+		bullet.in = false;
 		Trail (at, end, 32, 4, 7, 2, 5, 6, 1.2);
 		break;
 	case Q2TE_PARASITE_ATTACK:
@@ -720,6 +743,7 @@ void CL_Q2NNewMap (void)
 	memset (playing, 0, sizeof(playing));
 	memset (fliessince, 0, sizeof(fliessince));
 	eventtick = numlasers = 0;
+	bullet.in = false;
 }
 
 int CL_Q2NNumber (const entity_t *ent)

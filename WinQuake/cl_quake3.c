@@ -431,6 +431,7 @@ static fx_t		fx[MAX_FX];
 static int		nextfx;
 
 static struct {double time; vec3_t end;}	beams[MAX_SCOREBOARD + 1];
+static struct {int ent; float times;}	fired = {0, 1};
 
 static fx_t *NewFx (fxkind_t kind, const vec3_t at, float lasts)
 {
@@ -449,6 +450,8 @@ void CL_Q3NewMap (void)
 	memset (&seen, 0, sizeof(seen));
 	memset (fx, 0, sizeof(fx));
 	memset (beams, 0, sizeof(beams));
+	fired.ent = 0;
+	fired.times = 1;
 	R_Q3NewMap ();
 }
 
@@ -540,6 +543,43 @@ static void Heard (vec3_t at, char *name)
 	S_StartSound (-1, 0, S_PrecacheSound (name), at, 1, 1);
 }
 
+// Direct and splash damage before the Quad
+static const float	does[NUM_Q3WEAPONS] = {0, 50, 7, 10, 100, 100, 8, 100, 20, 100};
+static const float	blasts[NUM_Q3WEAPONS] = {[Q3W_GRENADELAUNCHER] = 100, [Q3W_ROCKETLAUNCHER] = 100, [Q3W_PLASMAGUN] = 15, [Q3W_BFG] = 100};
+#define	QUADFACTOR		3
+
+static qboolean Muzzle (int ent, vec3_t from)
+{
+	if (ent < 1 || ent >= cl.num_entities || ent >= MAX_EDICTS || !cl_entities[ent].model)
+		return false;
+	VectorCopy (cl_entities[ent].msg_origins[0], from);
+	from[2] += 26;
+	return true;
+}
+
+// What it does to water, and how much of a mark it leaves, against Quake's own that does the same
+static float Reaches (int weapon, qboolean quad, vec3_t at)
+{
+	vec3_t		from, blast;
+	float		energy;
+	qboolean	submerged;
+
+	if (blasts[weapon])
+	{
+		energy = blasts[weapon] / DAMAGE_BLAST * (quad ? QUADFACTOR : 1);
+		submerged = R_WaterBlastAt (at, blast);
+		R_LiquidExplosion (at, energy, submerged);
+		if (submerged)
+			R_WaterBlastParticles (blast, energy);
+		return weapon == Q3W_PLASMAGUN ? does[weapon] / DAMAGE_SPIKE * (quad ? QUADFACTOR : 1) : energy;
+	}
+	if (weapon != Q3W_MACHINEGUN && weapon != Q3W_SHOTGUN)
+		return does[weapon] / DAMAGE_SPIKE * fired.times;
+	if (Muzzle (fired.ent, from))
+		R_LiquidShot (from, at, does[weapon], fired.times);
+	return does[weapon] / DAMAGE_PELLET * fired.times;
+}
+
 static void Impact (int weapon, int what, vec3_t at, vec3_t dir)
 {
 	static char	*const ricochets[4] = {"q3:weapons/machinegun/ric1.wav", "q3:weapons/machinegun/ric2.wav", "q3:weapons/machinegun/ric3.wav",
@@ -550,9 +590,14 @@ static void Impact (int weapon, int what, vec3_t at, vec3_t dir)
 	qboolean	sprite = false;
 	float		lasts = 0.6, light = 0;
 	int			mark = -1;
+	float		power;
 	vec3_t		push;
 	fx_t		*f;
 
+	if (weapon <= 0 || weapon >= NUM_Q3WEAPONS)
+		return;
+	power = Reaches (weapon, what & Q3SHOT_QUAD, at);
+	what &= ~Q3SHOT_QUAD;
 	if (what == 1 && weapon != Q3W_ROCKETLAUNCHER && weapon != Q3W_GRENADELAUNCHER && weapon != Q3W_BFG && weapon != Q3W_PLASMAGUN)
 	{	// blood, and no more
 		R_RunParticleEffect (at, dir, 73, 20);
@@ -597,16 +642,16 @@ static void Impact (int weapon, int what, vec3_t at, vec3_t dir)
 		mark = MARK_BURN;
 		break;
 	}
+	VectorMA (at, 1, dir, push);		// off the wall, which it's right on
 	if (weapon == Q3W_GRENADELAUNCHER || weapon == Q3W_ROCKETLAUNCHER || weapon == Q3W_BFG)
 	{
 		sprite = true;
 		light = weapon == Q3W_BFG ? 0 : 300;
 		Heard (at, "q3:weapons/rocket/rocklx1a.wav");
-		R_MarkBlast (at, MARK_SCORCH);
+		R_MarkBlast (push, MARK_SCORCH, power);
 	}
-	VectorMA (at, 1, dir, push);
 	if (mark >= 0 && what != 1)
-		R_MarkShot (push, mark);
+		R_MarkShot (push, mark, power);
 	if (!skin)
 		return;
 	f = NewFx (sprite ? FX_SPRITE : FX_MODEL, at, lasts);
@@ -636,6 +681,9 @@ qboolean CL_Q3TempEntity (int type)
 	case TE_Q3FIRE:
 		ent = MSG_ReadShort ();
 		weapon = MSG_ReadByte ();
+		fired.ent = ent;
+		fired.times = weapon & Q3SHOT_QUAD ? QUADFACTOR : 1;
+		weapon &= ~Q3SHOT_QUAD;
 		R_Q3Flash (ent, weapon);
 		if (ent > 0 && ent < cl.num_entities && ent < MAX_EDICTS)
 		{
@@ -656,6 +704,7 @@ qboolean CL_Q3TempEntity (int type)
 	case TE_Q3RAIL:
 		Read3 (at);
 		Read3 (end);
+		R_LiquidShot (at, end, does[Q3W_RAILGUN], fired.times);
 		at[2] -= 4;
 		f = NewFx (FX_RAIL, at, 0.4);
 		f->skin = R_Quake3Skin ("railCore", false);
@@ -664,6 +713,8 @@ qboolean CL_Q3TempEntity (int type)
 	case TE_Q3BEAM:
 		ent = MSG_ReadShort ();
 		Read3 (end);
+		if (Muzzle (ent, at))
+			R_LiquidBeam (ent, at, end, true, does[Q3W_LIGHTNING], ent == fired.ent ? fired.times : 1);
 		if (ent > 0 && ent <= MAX_SCOREBOARD)
 		{
 			beams[ent].time = cl.time;

@@ -291,7 +291,7 @@ else
 	// a shotgun pellet's blood (SpawnBlood, for its 4 damage): its way
 	// into a liquid splashes
 	if (color == 73 && msgcount == 8)
-		R_LiquidShotHit (org);
+		R_LiquidShotHit (org, DAMAGE_PELLET);
 	// a shot's blood throws drops on the way it went (gl_marks.c)
 	bloodquad = false;
 	bloodshot = color == 73 && count != 1024 && R_BloodShot (org, count, blooddrift, &bloodquad);

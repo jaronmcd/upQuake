@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Fire weapons of all three games at a wall and into water, on a map of Quake's and one of Quake II's. What does more
+damage has to leave a larger mark and make a larger splash, and each one some. The Quad makes a mark larger too. The
+original look has neither. Needs all three games' files, though no map of Quake III's.
+"""
+
+import argparse
+import concurrent.futures
+import subprocess
+import tempfile
+from pathlib import Path
+
+import flash_smoke
+import lighting_baseline as lighting
+
+# where each is fired: at a wall, and down into water
+PLACES = {"e1m4": ((720, 1500, 540, 0, 225), (720, 1500, 540, 60, 90)), "q2:q2dm5": ((-944, 900, 60, 0, 270), (-944, 900, 60, 40, 90))}
+CHEATS = {"quake": "impulse 9\n", "quake2": "give a\ngive p\n", "quake3": "give a\n"}
+QUAD = {"quake": "impulse 255\n", "quake2": "impulse 16\n", "quake3": "give p\n"}
+# by game: impulse, and what it does, by which each has to have more than those before it
+GUNS = {"quake": (("shotgun", 2), ), "quake2": (("machinegun", 4), ("railgun", 9)), "quake3": (("machinegun", 2), ("railgun", 7))}
+OTHERS = (("quake3", "lightning gun", 6), ("quake3", "plasma gun", 8), ("quake2", "rocket launcher", 7), ("quake3", "rocket launcher", 5))
+WAIT = 130		# till a weapon's up
+
+
+def wait (n):
+	return "wait\n" * n
+
+
+def commands (rules, name, at, impulse, quad, water, setting):
+	held = "sv_setpos " + " ".join (f"{v:g}" for v in at) + "\nwait\n"		# (they'd fall, and without falling Quake II's and III's don't fire)
+	text = (f"developer 0\nskill 0\ncrosshair 0\ncon_notifytime 0\nhost_framerate 0.0138889\nfraglimit 0\ntimelimit 0\ndeathmatch 0\nshowpause 0\nr_drawviewmodel 0\n"
+		f"r_contactshadows 0\ngameplay {rules}\nmap {name}\n" + wait (80) + "god\nnotarget\n" + CHEATS[rules] + wait (3) + (QUAD[rules] + wait (3) if quad else "") + setting + f"\nimpulse {impulse}\n" + wait (WAIT))
+	text += held * 2 + "+attack\n" + held * 4 + "-attack\n" + held * (16 if water else 150) + "screenshot\n"
+	return text + "echo FINISHED\ntoggleconsole\nquit\n"
+
+
+def effect (exe, args, clock, rules, name, impulse, water, quad=False, look="r_enhanced 1", at=None):
+	"""How many samples of the picture what it does shows in"""
+	which = "r_splashes" if water else "r_marks"
+	pictures = []
+	for on in (0, 1):
+		text = commands (rules, name, at or PLACES[name][water], impulse, quad, water, f"{look}\n{which} {on}")
+		pictures += lighting.run (exe, args, (name, "enhanced"), text, clock)[1]
+	if len (pictures) != 2:
+		return -1
+	return sum (abs (x - y) > 3 for x, y in zip (*map (flash_smoke.pixels, pictures)))
+
+
+def main ():
+	parser = argparse.ArgumentParser (description=__doc__)
+	parser.add_argument ("--data", type=Path, required=True)
+	parser.add_argument ("--quake2", type=Path, required=True)
+	parser.add_argument ("--quake3", type=Path, required=True)
+	parser.add_argument ("--build-dir", type=Path, default=Path (__file__).resolve ().parent.parent / "build")
+	parser.add_argument ("--timeout", type=float, default=90)
+	args = parser.parse_args ()
+	exe, failed = args.build_dir.resolve () / "glquake", False
+	with tempfile.TemporaryDirectory (prefix="upquake-weapons-") as temp:
+		clock = Path (temp) / "clock.so"		# the same time passes each frame
+		subprocess.run (["cc", "-shared", "-fPIC", "-O1", "-o", str (clock), "-xc", "-", "-ldl"], input=lighting.CLOCK.encode (), check=True)
+		with concurrent.futures.ThreadPoolExecutor (8) as pool:
+			def start (*what, **how):
+				return pool.submit (effect, exe, args, clock, *what, **how)
+
+			seen = {}
+			for name in PLACES:
+				for water in (0, 1):
+					for rules, guns in GUNS.items ():
+						for gun, impulse in guns:
+							seen[name, water, rules, gun] = start (rules, name, impulse, water)
+					for rules, gun, impulse in OTHERS:
+						seen[name, water, rules, gun] = start (rules, name, impulse, water)
+			quads = {rules: start (rules, "e1m4", GUNS[rules][-1][1], 0, quad=True) for rules in GUNS}
+			corner = start ("quake3", "e1m4", 5, 0, at=(720, 1500, 540, 0, 315))		# a rocket's burst rounded into the wall
+			classic = {(rules, water): start (rules, "e1m4", GUNS[rules][-1][1], water, look="r_enhanced 0") for rules in GUNS for water in (0, 1)}
+
+			def tell (what, problem):
+				nonlocal failed
+				print (f"{'FAIL' if problem else 'PASS'} {what}" + (f": {problem}" if problem else ""))
+				failed |= bool (problem)
+
+			for name in PLACES:
+				for water in (0, 1):
+					got = {(rules, gun): f.result () for (n, w, rules, gun), f in seen.items () if (n, w) == (name, water)}
+					none = [f"{rules}'s {gun}" for (rules, gun), n in got.items () if n < 30]
+					less = [f"{rules}'s {b[0]} no more than its {a[0]}: {got[rules, b[0]]}, {got[rules, a[0]]}" for rules, guns in GUNS.items ()
+						for a, b in zip (guns, guns[1:]) if got[rules, b[0]] < 1.5 * got[rules, a[0]]]
+					tell (f"{'splashes' if water else 'marks'} on {name}", "; ".join ([f"none by {n}" for n in none] + less))
+			for rules, f in quads.items ():
+				gun = GUNS[rules][-1][0]
+				plain = seen["e1m4", 0, rules, gun].result ()
+				tell (f"the Quad's marks under {rules}'s rules", None if f.result () > 1.3 * plain else f"no larger: {f.result ()}, {plain} without")
+			tell ("a rocket's mark on a wall it's rounded into", None if corner.result () > 1000 else f"{corner.result ()} samples")
+			for (rules, water), f in classic.items ():
+				tell (f"the original look's {'water' if water else 'walls'} under {rules}'s rules", None if f.result () == 0 else f"{f.result ()} samples differ")
+	raise SystemExit (failed)
+
+
+if __name__ == "__main__":
+	main ()

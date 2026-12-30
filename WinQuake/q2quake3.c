@@ -58,6 +58,7 @@ to 150.  So nothing needs more than its own.
 #define	TE_Q3IMPACT		(Q2G_QUAKE + 49)
 #define	TE_Q3RAIL		(Q2G_QUAKE + 50)
 #define	TE_Q3BEAM		(Q2G_QUAKE + 51)
+#define	Q3SHOT_QUAD		128
 #define	IMPRESSIVE		1					// and its q3reward_t
 
 static const q3player_t	*rules;
@@ -101,7 +102,7 @@ static qboolean IsSomeone (const edict_t *ent)
 	return ent->client || ent->svflags & SVF_MONSTER;
 }
 
-// What a shot did to what it hit: 1 for someone
+// What a shot did to what it hit: 1 for someone, and a missile's Q3SHOT_QUAD
 static void ShowImpact (int weapon, int what, vec3_t at, vec3_t normal)
 {
 	gi.WriteByte (svc_temp_entity);
@@ -220,7 +221,7 @@ static void Explode (edict_t *self, edict_t *other, vec3_t normal)
 
 	self->solid = SOLID_NOT;
 	self->touch = NULL;
-	ShowImpact (weapon, other && IsSomeone (other), self->s.origin, normal);
+	ShowImpact (weapon, (other && IsSomeone (other)) | (self->dmg > shots[weapon].damage ? Q3SHOT_QUAD : 0), self->s.origin, normal);
 	if (other && !other->takedamage)
 		other = NULL;
 	if (other)
@@ -453,7 +454,7 @@ static void Fire (edict_t *ent)
 	gi.WriteByte (svc_temp_entity);
 	gi.WriteByte (TE_Q3FIRE);
 	gi.WriteShort (ent - g_edicts);
-	gi.WriteByte (weapon);
+	gi.WriteByte (weapon | (quad > 1 ? Q3SHOT_QUAD : 0));
 	gi.multicast (ent->s.origin, MULTICAST_PVS);
 	PlayerNoise (ent, ent->s.origin, PNOISE_WEAPON);
 

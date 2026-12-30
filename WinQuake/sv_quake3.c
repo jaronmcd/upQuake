@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1999-2005 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-29.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -198,7 +199,7 @@ static void WriteDir (const vec3_t dir)
 		MSG_WriteChar (&sv.datagram, (int)(dir[i] * 127));
 }
 
-// What a shot did to what it hit: 1 for someone, 2 for metal
+// What a shot did to what it hit: 1 for someone, 2 for metal, and a missile's Q3SHOT_QUAD
 static void ShowImpact (int weapon, int what, const vec3_t at, const vec3_t normal)
 {
 	int		i;
@@ -569,7 +570,7 @@ static void Explode (edict_t *m, edict_t *other, const vec3_t normal, int what)
 
 	missiles[NUM_FOR_EDICT (m)].weapon = 0;		// whatever this sets off, it's gone off
 	m->v.solid = SOLID_NOT;
-	ShowImpact (info.weapon, what, m->v.origin, normal);
+	ShowImpact (info.weapon, what | (info.damage > shots[info.weapon].damage ? Q3SHOT_QUAD : 0), m->v.origin, normal);
 	if (other && other->v.takedamage)
 	{
 		MissileSpeed (&info, Now (), speed);
@@ -808,7 +809,7 @@ static void Fire (edict_t *ent, player_t *p)
 		MSG_WriteByte (&sv.datagram, svc_temp_entity);
 		MSG_WriteByte (&sv.datagram, TE_Q3FIRE);
 		MSG_WriteShort (&sv.datagram, NUM_FOR_EDICT (ent));
-		MSG_WriteByte (&sv.datagram, p->s.weapon);
+		MSG_WriteByte (&sv.datagram, p->s.weapon | (quad > 1 ? Q3SHOT_QUAD : 0));
 	}
 	Aim (ent, forward, right, up, muzzle);
 	switch (p->s.weapon)
