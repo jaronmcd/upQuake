@@ -600,7 +600,8 @@ Ragdolls and living rigs can proceed in parallel.
    game it's from. Q3's sun has shafts where the sky lets it in, but not inside
    that fog. Q2 maps with emissive sky faces use a fixed sun direction
    and derive the light's color and intensity from those faces. Pool mist
-   lies over Q2's and Q3's water and slime, and never in authored fog. Q2's
+   lies over Q2's and Q3's water and slime, and never in authored fog. On Q3
+   maps its light follows the walls' as that fades in and as lamps pulse. Q2's
    liquids already had the enhanced surfaces, caustics and view from inside. On Q3 maps,
    caustics fall on what's inside a brush of water, and the view from inside
    takes that water's own color. Lamps, flashes and the lightning gun's pulse

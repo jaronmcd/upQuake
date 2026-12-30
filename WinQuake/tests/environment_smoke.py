@@ -27,6 +27,8 @@ MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_wa
 SURFACE = ("r_liquids",) + POOLS
 # in two runs, the water first drawn once its light has come, and before: by then it's the same
 LATE = ("r_liquids 0", "r_liquids 1")
+# in two runs, without mist and with: by the map's own light, then by the new alone, which is dimmer over that pool
+MISTLIGHT = ("r_bakedquake3 1", "r_bakedquake3 0")
 # in two runs as well, without light in the water and with: before a shot and at it
 FLASH = ("r_enhanced 1", "+attack\nwait\nwait\n-attack")
 BOLT = ("r_enhanced 1", "+attack\n" + "wait\n" * 6 + "-attack")		# the same, by the pulse lightning sends through it from over it
@@ -52,6 +54,7 @@ VIEWS = {
 	"q3dm12's surface from below": ("q3:q3dm12", (224, -1450, -330, -30, 90), SURFACE),
 	"q3dm11's slime": ("q3:q3dm11", (752, -588, 74, 35, 90), SURFACE),
 	"q3ctf2's surface, there before its light": ("q3:q3ctf2", (200, -100, 150, 25, 120), LATE),
+	"q3dm12's mist, as its light changes": ("q3:q3dm12", (224, -1450, -190, 30, 90), MISTLIGHT),
 	"under q3dm12's water": ("q3:q3dm12", (224, -1450, -330, 30, 90), ("r_enhanced 1",)),
 }
 TOWARD = {"q3:q3dm7": (-24, 220), "q3:q3dm8": (-27, 165)}		# the sun, from the first start
@@ -91,6 +94,12 @@ def changed (a, b, by=4):
 
 
 def check (what, settings, pictures):
+	if settings is MISTLIGHT:
+		if len (pictures) != 4:
+			return f"{len (pictures)} pictures of 4"
+		clear, clearnew, misty, mistynew = map (flash_smoke.pixels, pictures)
+		own, new = (sum (y - x for x, y in zip (*pair)) for pair in ((clear, misty), (clearnew, mistynew)))
+		return None if 0 < new < 0.75 * own else f"it kept the light it first had: it adds {new} by the new light, {own} by the map's"
 	if settings is LATE:
 		if len (pictures) != 2:
 			return f"{len (pictures)} pictures of 2"
@@ -145,7 +154,9 @@ def look (exe, args, clock, view):
 	name, at, settings = view
 	if settings is LATE:
 		return [lighting.run (exe, args, (name, "enhanced"), late (name, at, first), clock)[1][0] for first in (0, 1)]
-	if settings[1:] == POOLS:
+	if settings is MISTLIGHT:
+		runs = [(f"r_poolmist {on}\nr_lamppulse 0\nr_enhanced 1\n{settings[0]}", settings[1]) for on in (0, 2)]
+	elif settings[1:] == POOLS:
 		runs = [(f"{settings[0]} {on}\n{settings[1]}", settings[2]) for on in (0, 1)]
 	elif settings in (FLASH, BOLT):
 		control = "r_beamlight" if settings is BOLT else "r_waterlight"

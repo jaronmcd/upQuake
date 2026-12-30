@@ -1314,20 +1314,32 @@ void R_Quake3BakeShow (const int *surfaces, int num)
 	}
 }
 
+// Only corners that contribute to the new light. An off-grid corner's
+// linear index can otherwise fall in the next row or layer.
+static int GridCorner (int cell, int lit, int i)
+{
+	const int	*size = bake.scene->gridsize;
+	int			at;
+
+	if (!(lit & (1 << i)))
+		return -1;
+	at = cell + (i & 1) + ((i >> 1 & 1) + (i >> 2 & 1) * size[1]) * size[0];
+	return at < bake.numgrid && bake.gridlit[at] && bake.gridkinds[at] ? at : -1;
+}
+
 // the places of the grid round one, as their lamps are now
 static void FreshenGrid (vec3_t p)
 {
-	const int	*size = bake.scene->gridsize;
 	float		corners[8][3];
-	int			i, j, cell, at;
+	int			i, j, cell, at, lit;
 
 	if (!bake.pulseframe || bake.mix >= 1)
 		return;
-	Quake3_LightCorners (bake.scene, p, corners, &cell);
+	lit = Quake3_LightCorners (bake.scene, p, corners, &cell);
 	for (i=0 ; i<8 && cell>=0 ; i++)
 	{
-		at = cell + (i & 1) + ((i >> 1 & 1) + (i >> 2 & 1) * size[1]) * size[0];
-		if (at >= bake.numgrid || !bake.gridkinds[at] || bake.gridshown[at] == bake.pulseframe)
+		at = GridCorner (cell, lit, i);
+		if (at < 0 || bake.gridshown[at] == bake.pulseframe)
 			continue;
 		for (j=0 ; j<bake.numpulses && bake.levels[j] == 1 ; j++)
 			;
@@ -1588,6 +1600,27 @@ void R_Quake3BakeFrame (void)
 unsigned R_Quake3BakeChanges (void)
 {
 	return changes;
+}
+
+// changes whenever a lamp that pulses is brighter or dimmer than it was
+unsigned R_Quake3BakePulse (void)
+{
+	return bake.pulseframe;
+}
+
+// whether any of those is part of a model's light at a place
+qboolean R_Quake3BakePulsesAt (vec3_t p)
+{
+	float	corners[8][3];
+	int		i, cell, lit;
+
+	if (!bake.ready || bake.map != cl.worldmodel)
+		return false;
+	lit = Quake3_LightCorners (bake.scene, p, corners, &cell);
+	for (i=0 ; i<8 && cell>=0 ; i++)
+		if (GridCorner (cell, lit, i) >= 0)
+			return true;
+	return false;
 }
 
 /*

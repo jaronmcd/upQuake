@@ -26,7 +26,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // shore or a doorway, which are air with no pool under them, but not toward
 // a wall; so it ends at the pool, and the rooms beside it stay clear.  Each
 // cell keeps Quake's light on the ground there too, as mist only shows by
-// the light in it.
+// the light in it.  Quake III's walls change theirs, as the enhanced light
+// comes in and as lamps pulse, and the mist in sight is lit again with them.
 //
 // After the liquids, before the sun's shafts and the gun, each pool's box in
 // sight is drawn over the scene, a few steps through its cells for each
@@ -62,6 +63,17 @@ typedef struct
 	vec3_t	color;
 	int		numleafs;		// those its mist is in, to tell whether it's in sight
 	mleaf_t	*leafs[MIST_LEAFS];
+
+	// to light it again, on Quake III's maps
+	int		size[2];
+	float	cell;
+	byte	*kind;			// each cell's
+	byte	*data;			// the texture's: how thick, and how light
+	int		*cells;			// those with mist, then those beside them that take their light
+	int		nummist, numcells;
+	unsigned	changes;	// R_Quake3BakeChanges when it was lit
+	unsigned	pulse;		// and R_Quake3BakePulse
+	qboolean	pulses;		// whether any lamp that pulses is part of its light
 } pool_t;
 
 static pool_t	pools[MIST_POOLS];
@@ -69,11 +81,13 @@ static int		numpools;
 static GLuint	depthtex;
 static int		depthwidth, depthheight;
 static PFNGLTEXIMAGE3DPROC	qglTexImage3D;
+static PFNGLTEXSUBIMAGE3DPROC	qglTexSubImage3D;
 
 void R_MistInit (void)
 {
 	Cvar_RegisterVariable (&r_poolmist);
 	qglTexImage3D = SDL_GL_GetProcAddress ("glTexImage3D");
+	qglTexSubImage3D = SDL_GL_GetProcAddress ("glTexSubImage3D");
 }
 
 /*
@@ -170,10 +184,72 @@ static void AddLeaf (pool_t *pool, mleaf_t *leaf)
 		pool->leafs[pool->numleafs++] = leaf;
 }
 
+static void FreePool (pool_t *pool)
+{
+	free (pool->kind);
+	free (pool->data);
+	free (pool->cells);
+	pool->kind = pool->data = NULL;
+	pool->cells = NULL;
+}
+
+// The light in each of a pool's cells, as it is now; whether any has changed
+static qboolean LightPool (pool_t *pool)
+{
+	const int	*size = pool->size;
+	int			i, j, k, n, o, x, y, near, layer = size[0] * size[1];
+	float		light;
+	byte		*out, was;
+	vec3_t		p;
+	qboolean	changed = false, look = false;
+
+	if (cl.worldmodel->quake3)
+	{
+		look = pool->changes != R_Quake3BakeChanges ();		// for its lamps, which are other ones then
+		if (look)
+			pool->pulses = false;
+		pool->changes = R_Quake3BakeChanges ();
+		pool->pulse = R_Quake3BakePulse ();
+	}
+	for (n=0 ; n<pool->numcells ; n++)
+	{
+		o = pool->cells[n];
+		out = pool->data + o*2 + 1;
+		was = *out;
+		i = o % size[0];
+		j = o / size[0] % size[1];
+		k = o / layer;
+		if (n < pool->nummist)
+		{
+			p[0] = pool->mins[0] + (i + 0.5f) * pool->cell;
+			p[1] = pool->mins[1] + (j + 0.5f) * pool->cell;
+			p[2] = pool->mins[2] + (k + 0.5f) * MIST_LAYER;
+			light = R_LightPoint (p) / 128.0f;
+			*out = (byte)(255 * (light > 1 ? 1 : light) + 0.5f);
+			if (look && !pool->pulses)
+				pool->pulses = R_Quake3BakePulsesAt (p);
+		}
+		else
+		{	// the mean of the mist's beside it, all done by now
+			light = near = 0;
+			for (y=max(j-1,0) ; y<=j+1 && y<size[1] ; y++)
+				for (x=max(i-1,0) ; x<=i+1 && x<size[0] ; x++)
+					if (pool->kind[(k*size[1] + y)*size[0] + x] == CELL_MIST)
+					{
+						light += pool->data[((k*size[1] + y)*size[0] + x)*2 + 1];
+						near++;
+					}
+			*out = (byte)(light / near);
+		}
+		changed |= *out != was;
+	}
+	return changed;
+}
+
 static void MakePool (pool_t *pool, byte *over, int *size, float cell)
 {
-	byte	*kind, *data, *out;
-	float	*thick, sum, all, light, up;
+	byte	*kind, *data;
+	float	*thick, sum, all, up;
 	int		i, j, k, x, y, o, count, layer = size[0] * size[1];
 	vec3_t	p;
 	mleaf_t	*leaf;
@@ -182,8 +258,18 @@ static void MakePool (pool_t *pool, byte *over, int *size, float cell)
 	kind = calloc (count, 1);
 	thick = calloc (count, sizeof (float));
 	data = calloc (count, 2);
-	if (!kind || !thick || !data)
+	FreePool (pool);
+	pool->cells = malloc (count * sizeof (int));
+	if (!kind || !thick || !data || !pool->cells)
 		Sys_Error ("MakePool: out of memory");
+	pool->kind = kind;
+	pool->data = data;
+	pool->size[0] = size[0];
+	pool->size[1] = size[1];
+	pool->cell = cell;
+	pool->numcells = 0;
+	pool->pulses = false;
+	pool->changes = cl.worldmodel->quake3 ? R_Quake3BakeChanges () - 1 : 0;
 
 	pool->numleafs = 0;
 	for (k=0 ; k<MIST_LAYERS ; k++)
@@ -233,22 +319,18 @@ static void MakePool (pool_t *pool, byte *over, int *size, float cell)
 			for (i=0 ; i<size[0] ; i++)
 			{
 				o = (k*size[1] + j)*size[0] + i;
-				out = data + o*2;
 				if (kind[o] == CELL_MIST)
 				{
-					p[0] = pool->mins[0] + (i + 0.5f) * cell;
-					p[1] = pool->mins[1] + (j + 0.5f) * cell;
-					p[2] = pool->mins[2] + (k + 0.5f) * MIST_LAYER;
-					light = R_LightPoint (p) / 128.0f;
-					out[0] = (byte)(255 * thick[o] + 0.5f);
-					out[1] = (byte)(255 * (light > 1 ? 1 : light) + 0.5f);
+					data[o*2] = (byte)(255 * thick[o] + 0.5f);
+					pool->cells[pool->numcells++] = o;
 				}
 			}
+	pool->nummist = pool->numcells;
 	// a wall's cells take what's beside them, so the mist doesn't thin
 	// where the texture blends the two; air's without mist take the light
 	for (o=0 ; o<count ; o++)
 	{
-		float	t = 0, l = 0;
+		float	t = 0;
 		int		n = 0;
 
 		if (kind[o] == CELL_MIST)
@@ -260,14 +342,14 @@ static void MakePool (pool_t *pool, byte *over, int *size, float cell)
 				if (i+x >= 0 && j+y >= 0 && i+x < size[0] && j+y < size[1] && kind[o + y*size[0] + x] == CELL_MIST)
 				{
 					t += data[(o + y*size[0] + x)*2];
-					l += data[(o + y*size[0] + x)*2 + 1];
 					n++;
 				}
 		if (!n)
 			continue;
 		data[o*2] = kind[o] == CELL_SOLID ? (byte)(t / n) : 0;
-		data[o*2+1] = (byte)(l / n);
+		pool->cells[pool->numcells++] = o;
 	}
+	LightPool (pool);
 
 	if (!pool->tex)
 		pool->tex = texture_extension_number++;
@@ -282,9 +364,21 @@ static void MakePool (pool_t *pool, byte *over, int *size, float cell)
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
 	glBindTexture (GL_TEXTURE_3D, 0);
 
-	free (kind);
 	free (thick);
-	free (data);
+	if (!cl.worldmodel->quake3)
+		FreePool (pool);		// Quake's stays as it is
+}
+
+// Quake III's, to be drawn, its texture bound: with the walls' light if that's changed
+static void FreshenPool (pool_t *pool)
+{
+	if (!pool->data || !qglTexSubImage3D || (pool->changes == R_Quake3BakeChanges () && (!pool->pulses || pool->pulse == R_Quake3BakePulse ())))
+		return;
+	if (!LightPool (pool))
+		return;
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	qglTexSubImage3D (GL_TEXTURE_3D, 0, 0, 0, 0, pool->size[0], pool->size[1], MIST_LAYERS, GL_RG, GL_UNSIGNED_BYTE, pool->data);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 }
 
 /*
@@ -309,6 +403,8 @@ void R_MistNewMap (void)
 	const q3liquid_t	*q;
 
 	numpools = 0;
+	for (i=0 ; i<MIST_POOLS ; i++)
+		FreePool (&pools[i]);
 	if (!m || !qglTexImage3D)
 		return;
 	start = Sys_FloatTime ();
@@ -520,6 +616,7 @@ void R_DrawMist (void)
 			glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		}
 		glBindTexture (GL_TEXTURE_3D, pools[i].tex);
+		FreshenPool (&pools[i]);
 		GLSL_SetMist (pools[i].mins, pools[i].maxs, pools[i].color);
 		R_DrawBoxInside (pools[i].mins, pools[i].maxs);
 	}

@@ -256,6 +256,8 @@ void R_Quake3BakeStop (void);
 void R_Quake3BakeInfo (void);
 void R_Quake3BakeLight (vec3_t p, int hidden, vec3_t ambient, vec3_t directed, vec3_t dir);	// 0 to 255 each
 unsigned R_Quake3BakeChanges (void);
+unsigned R_Quake3BakePulse (void);
+qboolean R_Quake3BakePulsesAt (vec3_t p);
 // gl_quake3.c: light to draw the map with, three bytes for each texel of its
 // pages and then each corner, where covered isn't 0: how much of it, 0 for the map's own
 // grid's what its models are lit by, in the same way
