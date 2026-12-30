@@ -90,9 +90,9 @@ Use `0` for ordinary texture filtering or `2` through `4` for larger pixels.
 This console setting affects only water and resets to `1` at startup. It has
 no effect on Quake III maps, whose pictures were made to be smooth.
 
-Water and slime on Quake III maps get the enhanced surface as well, colored by
-the map's own. `r_liquids 0` brings back Quake III's. Lava there is always
-Quake III's.
+Water, slime and lava on Quake III maps get the enhanced surface as well,
+colored by the map's own. `r_liquids 0` brings back Quake III's. Liquid that
+lies in a map's fog always keeps Quake III's surface.
 
 Longer views through water lose warm colors first. Deeper water also takes
 on more of the texture’s color. Use `r_murk` to adjust fog density separately.
@@ -118,6 +118,11 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   only where the room is lit, and never hides more than about two fifths of
   what's behind it. There's none where a Quake III map has fog of its own.
   The Balanced preset turns it off.
+- `r_lightflares` controls the faint glow round lamps, from `0` for none to `2`.
+  Quake III's maps say where theirs belong. On Quake II's maps it's round
+  glowing panels, and on Quake's round fires and lit wall panels. It fades up
+  close, from the side and behind walls, and lights nothing. The Balanced
+  preset turns it off.
 - `r_fogvolumes 0` hides the fog Quake III's maps are made with. It's part of
   the map, so it's drawn with `r_enhanced 0` too.
 - `r_teleportlayers` controls two more swirls turning over a teleporter's own,
@@ -159,8 +164,10 @@ water they drift gently. This effect leaves player movement unchanged.
 ## Enhanced video settings
 
 Set `r_enhanced 1` to enable enhancements or `r_enhanced 0` for classic mode.
-Choose **Balanced** or **Full** with the **Graphics preset** row in
-**Options → Enhanced video**. The menu shows the settings available in your
+Choose **Classic**, **Balanced** or **Full** with the **Graphics preset** row in
+**Options → Enhanced video**. **Classic** is the same as `r_enhanced 0`. It keeps
+your other settings, and they're back when you leave it. **Custom** shows when
+they match neither of the others. The menu shows the settings available in your
 build. Use `0` for off and `1` for on where the table says **Toggle**. Ranges
 show the lowest and highest menu choices. The macOS menu omits **Every light
 live**, **Light once a texel**, and **Glints**.
@@ -187,6 +194,7 @@ live**, **Light once a texel**, and **Glints**.
 | Bounce off doors | `r_bouncemovers` | Toggle |
 | Sun shafts | `r_sunshafts` | `0` to `2` on maps with sunlight. |
 | Quake III's fog | `r_fogvolumes` | Toggle |
+| Glow round lamps | `r_lightflares` | `0` off, `1` default, up to `2` |
 | Relief | `r_relief` | `0` to `2` |
 | Joint relief | `r_reliefjoints` | `0` to `2` |
 | Worn edges | `r_wornedges` | `0` to `2` |
@@ -331,13 +339,13 @@ below the waterline, with less red at depth. It uses the pool's color and
 | --- | --- | --- |
 | Particles | `r_particles` | `0` classic, `1` enhanced |
 | Particle size | `r_particlescale` | `0.25` to `2`, default `1` |
-| Weapon marks | `r_marks` | `0` to `2`. The more damage a weapon does, the larger its mark. |
+| Weapon marks | `r_marks` | `0` to `2`. The more damage a weapon does, the larger its mark. On every game's maps. |
 | Pellet mark size | `r_impactmarkscale` | `0.25` to `2`, default `1`. Applies to new marks. |
 | Blood amount | `r_blood` | `0` to `2` |
 | Blood stays | `r_bloodtime` | `60`, `120`, `300`, or `600` seconds. Use `0` for always. |
 | Wounds | `r_wounds` | Toggle |
 | Nails left | `r_nails` | Toggle |
-| Spent shells | `r_shells` | Toggle |
+| Spent shells | `r_shells` | Toggle the shells and bullet casings that guns of all three games throw out, and Quake II's soldiers' and machinegunners'. |
 | Blast moves litter | `r_litterblast` | Rocket and grenade blasts scatter nearby loose shells and nails on dry ground and along submerged floors. A second blast can redirect up to two airborne pieces without adding lift. Embedded nails stay put. Default on. |
 | Rocket wake | `r_litterrockets` | Passing rockets nudge loose litter within 20 units. Default on. |
 | Bodies move litter | `r_litterland` | A hard ragdoll landing nudges up to two loose pieces within 24 units on dry ground. Default on. |
@@ -537,8 +545,6 @@ Not there yet:
   which hasn't been tried with all four runes. Nobody has played them through.
 - Bots' rocket jumps. They make those only with Quake's gameplay.
 - A choice of player. Others see Sarge, or Quake's player in team games.
-- Quake III's items, and its players without a rig, cast no shadows. Its guns
-  throw out no empty shells.
 - Quake III's gameplay in the software renderer, or in Quake's mission packs.
 
 ## Quake II's campaign
@@ -718,8 +724,15 @@ launcher, or start it with `-rules quake3`. If only `baseq3` is in the folder
   isn't read. To bring yours over, copy it there.
 - `-width`, `-height`, `-window`, `-fullscreen`, `-novsync` and `-nosound` work
   as for Quake. Alt+Enter switches to full screen and back.
-- Quake III draws itself. upQuake's lighting, ragdolls and other enhancements,
-  its console commands and its bots aren't used.
+- Quake III draws itself, with upQuake's [enhanced lighting](#lighting-and-surfaces)
+  on its walls, players and items. The map starts in its own light, and the new
+  light fades in a few seconds later. Lamps that pulse don't take their light with
+  them here. **Setup > Game Options > Enhanced Lighting** turns it on and off at
+  any time, as `r_enhancedlighting` does, and `r_bakedquake3` sets how much of the
+  map's own light stays, from `0` to `1` (default `0.4`). With `r_vertexLight 1`
+  there's none.
+- upQuake's ragdolls and other enhancements, its console commands and its bots
+  aren't used.
 - You play against bots only. There's no network play, and no Team Arena or
   other mods.
 - Bots find their way by a map's `.aas` file. If it's missing, or was made for
@@ -759,5 +772,5 @@ With `gameplay quake`, Quake's own weapons and items stand in:
 Armor shards, small health, held items and the other powerups are there only with
 Quake III's gameplay. Flags are left out, with the maps' own sounds and music. With `gameplay quake2` you play the arenas with
 Quake II's movement and weapons instead, and these pickups become Quake II's as
-they do [on Quake's maps](#quake-iis-gameplay-on-quake-maps). Fog, mirrors, portals' views and lamps' flares
+they do [on Quake's maps](#quake-iis-gameplay-on-quake-maps). Mirrors and portals' views
 aren't drawn. `mapinfo` lists what a map loses.

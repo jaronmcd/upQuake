@@ -272,6 +272,7 @@ void	CL_Q3DrawHud (void);
 void	CL_Q3View (entity_t *gun);
 qboolean	CL_Q3TempEntity (int type);
 void	CL_Q3Trail (entity_t *ent, int key, vec3_t from);	// what one of its missiles leaves behind it
+void	CL_Q3BeamLights (void);
 void	CL_Q3DrawEffects (void);
 void	CL_Q3DrawGun (entity_t *gun);
 #else

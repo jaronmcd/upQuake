@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-30 for where Quake III's pictures lie.
+Modified 2026-12-30 for where Quake III's pictures lie, and its maps' walls.
 Modified 2026-12-20 for buoyancy on impact waves and selectable update rates.
 Modified 2026-12-16 for water current support.
 
@@ -446,7 +446,7 @@ static float ColumnDepth (float x, float y, float z)
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (end, trace.endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, start, end, &trace);
+	CL_TraceWorld (start, end, &trace);
 	if (trace.startsolid || trace.allsolid)
 		return 0;
 	return 0.5 + trace.fraction * (SIM_DEEPEST - 0.5);
@@ -470,7 +470,7 @@ static float HangingDepth (float x, float y, float z, float top)
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (end, trace.endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, start, end, &trace);
+	CL_TraceWorld (start, end, &trace);
 	if (trace.startsolid || trace.allsolid)
 		return 0;
 	return 0.5 + trace.fraction * (top - z - 0.5);

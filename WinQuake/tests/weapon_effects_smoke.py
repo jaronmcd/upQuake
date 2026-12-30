@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Fire weapons of all three games at a wall and into water, on a map of Quake's and one of Quake II's. What does more
+"""Fire weapons of all three games at a wall and into water, on a map of Quake's and one of Quake II's, and at a wall and a
+grate that moves on one of Quake III's. Shotguns and machineguns have to throw out what's spent, on any map. What does more
 damage has to leave a larger mark and make a larger splash, and each one some. The Quad makes a mark larger too. The
-original look has neither. Needs all three games' files, though no map of Quake III's.
+original look has neither. Needs all three games' files.
 """
 
 import argparse
 import concurrent.futures
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,6 +23,10 @@ QUAD = {"quake": "impulse 255\n", "quake2": "impulse 16\n", "quake3": "give p\n"
 GUNS = {"quake": (("shotgun", 2), ), "quake2": (("machinegun", 4), ("railgun", 9)), "quake3": (("machinegun", 2), ("railgun", 7))}
 OTHERS = (("quake3", "lightning gun", 6), ("quake3", "plasma gun", 8), ("quake2", "rocket launcher", 7), ("quake3", "rocket launcher", 5))
 WAIT = 130		# till a weapon's up
+ARENA = {"wall": (1120, -1600, -110, -31, 256), "grate": (1632, 200, -50, 50, 90)}		# on q3dm7
+# rules, map, impulse, and how many are left lying at least
+SPENT = (("quake", "e1m4", 2, 1), ("quake2", "e1m4", 4, 3), ("quake3", "e1m4", 2, 3), ("quake", "q3:q3dm7", 2, 1), ("quake2", "q3:q3dm7", 2, 1), ("quake3", "q3:q3dm7", 3, 2),
+	("quake2", "q2:base1", 4, 3))
 
 
 def wait (n):
@@ -45,6 +51,15 @@ def effect (exe, args, clock, rules, name, impulse, water, quad=False, look="r_e
 	if len (pictures) != 2:
 		return -1
 	return sum (abs (x - y) > 3 for x, y in zip (*map (flash_smoke.pixels, pictures)))
+
+
+def spent (exe, args, clock, rules, name, impulse, look):
+	"""How many shells and casings lie about after a second of firing"""
+	text = (f"developer 0\nskill 0\nhost_framerate 0.0138889\ndeathmatch 0\nr_enhanced {look}\ngameplay {rules}\nmap {name}\n" + wait (80) + "god\nnotarget\n"
+		+ ("give all\n" if name == "q2:base1" else CHEATS[rules]) + wait (10) + f"impulse {impulse}\n" + wait (WAIT) + "+attack\n" + wait (72) + "-attack\n" + wait (150)
+		+ "r_litterinfo\necho FINISHED\ntoggleconsole\nquit\n")
+	found = re.search (r"litter: .* (\d+) shells", lighting.run (exe, args, (name, "enhanced"), text, clock)[0])
+	return int (found[1]) if found else 0
 
 
 def main ():
@@ -73,6 +88,9 @@ def main ():
 						seen[name, water, rules, gun] = start (rules, name, impulse, water)
 			quads = {rules: start (rules, "e1m4", GUNS[rules][-1][1], 0, quad=True) for rules in GUNS}
 			corner = start ("quake3", "e1m4", 5, 0, at=(720, 1500, 540, 0, 315))		# a rocket's burst rounded into the wall
+			arena = {(what, rules): start (rules, "q3:q3dm7", GUNS[rules][-1][1], 0, at=at) for what, at in ARENA.items () for rules in GUNS}
+			shells = {(rules, name): (least, pool.submit (spent, exe, args, clock, rules, name, impulse, 1)) for rules, name, impulse, least in SPENT}
+			unspent = pool.submit (spent, exe, args, clock, "quake3", "e1m4", 2, 0)
 			classic = {(rules, water): start (rules, "e1m4", GUNS[rules][-1][1], water, look="r_enhanced 0") for rules in GUNS for water in (0, 1)}
 
 			def tell (what, problem):
@@ -87,6 +105,11 @@ def main ():
 					less = [f"{rules}'s {b[0]} no more than its {a[0]}: {got[rules, b[0]]}, {got[rules, a[0]]}" for rules, guns in GUNS.items ()
 						for a, b in zip (guns, guns[1:]) if got[rules, b[0]] < 1.5 * got[rules, a[0]]]
 					tell (f"{'splashes' if water else 'marks'} on {name}", "; ".join ([f"none by {n}" for n in none] + less))
+			for (what, rules), f in arena.items ():
+				tell (f"{rules}'s marks on q3dm7's {what}", None if f.result () >= 30 else f"{f.result ()} samples")
+			for (rules, name), (least, f) in shells.items ():
+				tell (f"shells on {name}" + (f" under {rules}'s rules" if name != "q2:base1" else ""), None if f.result () >= least else f"{f.result ()} of at least {least}")
+			tell ("shells in the original look", None if unspent.result () == 0 else f"{unspent.result ()}")
 			for rules, f in quads.items ():
 				gun = GUNS[rules][-1][0]
 				plain = seen["e1m4", 0, rules, gun].result ()

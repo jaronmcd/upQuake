@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -314,6 +314,8 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 
 	tr.frameCount++;
 	tr.frameSceneNum = 0;
+
+	R_RelightFrame();
 
 	//
 	// do overdraw measurement

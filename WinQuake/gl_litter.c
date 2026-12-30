@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-20 for underwater blast pressure, 2026-12-27 for Quake II's guns.
+Modified 2026-12-20 for underwater blast pressure, 2026-12-27 for Quake II's guns,
+2026-12-30 for the shells and casings of every game's.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -71,22 +72,25 @@ THE PIECES
 A nail is the game's own model of one (progs/spike.mdl, progs/s_spike.mdl),
 its first frame, tail at the origin and tip along x.  Quake has no model of
 a spent shell, so this is one in its palette: a short tube, brass at the
-base and red above, closed by a darker crimp.  Their skins share one
-texture.
+base and red above, closed by a darker crimp.  A bullet's casing is the
+same, smaller and brass all along.  Their skins share one texture.
 
 =============================================================================
 */
 
-enum {LIT_NAIL, LIT_SUPERNAIL, LIT_SHELL, LIT_KINDS};
+enum {LIT_NAIL, LIT_SUPERNAIL, LIT_SHELL, LIT_CASING, LIT_KINDS};
+#define	IS_SHELL(kind)	((kind) >= LIT_SHELL)	// a shotgun's, or a bullet's casing
 
 #define	MAX_NAILS		4096		// either kind; past that the oldest makes way
 #define	MAX_SHELLS		512
-#define	MAX_FLYERS		32
+#define	MAX_FLYERS		64
 #define	MAX_PIECEVERTS	108			// a shell's 36 triangles; a nail model is cut there
 
 #define	SHELL_LENGTH	5.0f		// not to scale, or it would hardly be seen
 #define	SHELL_RADIUS	0.8f
 #define	SHELL_SIDES		6
+#define	CASING_LENGTH	2.8f
+#define	CASING_RADIUS	0.45f
 
 #define	ATLAS_W			128
 #define	ATLAS_H			64
@@ -127,6 +131,15 @@ static byte	shellskin[4][8] =
 	{31, 31, 78, 78, 78, 78, 78, 70},
 	{30, 30, 76, 76, 76, 76, 76, 69},
 	{29, 29, 74, 74, 74, 74, 74, 68}
+};
+
+// a casing's: brass, dark in its mouth
+static byte	casingskin[4][8] =
+{
+	{198, 198, 198, 198, 198, 198, 198, 16},
+	{31, 31, 31, 31, 31, 31, 31, 16},
+	{30, 30, 30, 30, 30, 30, 30, 16},
+	{29, 29, 29, 29, 29, 29, 29, 16}
 };
 
 // an 8-bit skin into the atlas at row y, as wide and high as it can be
@@ -247,7 +260,7 @@ static qboolean LoadNail (char *name, piece_t *p, byte *atlas, int y)
 
 // a ring of the shell's tube at x, its texture's column u (the skin is
 // mirrored round the tube, so it needs no seam)
-static void ShellRing (vec3_t ring[SHELL_SIDES], vec3_t normals[SHELL_SIDES], float v[SHELL_SIDES], float x)
+static void ShellRing (vec3_t ring[SHELL_SIDES], vec3_t normals[SHELL_SIDES], float v[SHELL_SIDES], float x, float radius)
 {
 	float	a;
 	int		k;
@@ -256,7 +269,7 @@ static void ShellRing (vec3_t ring[SHELL_SIDES], vec3_t normals[SHELL_SIDES], fl
 	{
 		a = 2 * M_PI * k / SHELL_SIDES;
 		VectorSet (normals[k], 0, cos (a), sin (a));
-		VectorSet (ring[k], x, normals[k][1] * SHELL_RADIUS, normals[k][2] * SHELL_RADIUS);
+		VectorSet (ring[k], x, normals[k][1] * radius, normals[k][2] * radius);
 		v[k] = abs (k - SHELL_SIDES / 2) * 2.0f / SHELL_SIDES * 0.99f;
 	}
 }
@@ -271,18 +284,18 @@ static void ShellVert (piece_t *p, vec3_t xyz, vec3_t normal, float u, float v, 
 	pv->st[1] = (y + v * 4) / ATLAS_H;
 }
 
-static void MakeShell (piece_t *p, byte *atlas, int y)
+static void MakeShell (piece_t *p, byte *atlas, int y, byte *skin, float length, float radius)
 {
 	vec3_t	ring[4][SHELL_SIDES], normals[SHELL_SIDES], end, axis;
 	float	v[SHELL_SIDES], sw, sh, us[4] = {0.06f, 0.19f, 0.31f, 0.81f};
-	float	xs[4] = {0, SHELL_LENGTH * 0.25f, SHELL_LENGTH * 0.25f, SHELL_LENGTH};
+	float	xs[4] = {0, length * 0.25f, length * 0.25f, length};
 	int		r, k, n;
 
-	PutSkin (atlas, y, 16, shellskin[0], 8, 4, &sw, &sh);
+	PutSkin (atlas, y, 8, skin, 8, 4, &sw, &sh);
 	p->numverts = 0;
-	p->length = SHELL_LENGTH;
+	p->length = length;
 	for (r=0 ; r<4 ; r++)
-		ShellRing (ring[r], normals, v, xs[r]);
+		ShellRing (ring[r], normals, v, xs[r], radius);
 	for (r=0 ; r<4 ; r+=2)		// the brass, then the red
 		for (k=0 ; k<SHELL_SIDES ; k++)
 		{
@@ -296,7 +309,7 @@ static void MakeShell (piece_t *p, byte *atlas, int y)
 		}
 	for (r=0 ; r<2 ; r++)		// the base and the crimp
 	{
-		VectorSet (end, r ? SHELL_LENGTH : 0, 0, 0);
+		VectorSet (end, r ? length : 0, 0, 0);
 		VectorSet (axis, r ? 1 : -1, 0, 0);
 		for (k=0 ; k<SHELL_SIDES ; k++)
 		{
@@ -338,7 +351,8 @@ static qboolean Ready (void)
 			Con_Printf ("No litter: the nails' models won't load\n");
 		return false;
 	}
-	MakeShell (&pieces[LIT_SHELL], atlas, 48);
+	MakeShell (&pieces[LIT_SHELL], atlas, 48, shellskin[0], SHELL_LENGTH, SHELL_RADIUS);
+	MakeShell (&pieces[LIT_CASING], atlas, 56, casingskin[0], CASING_LENGTH, CASING_RADIUS);
 	nailslot = pieces[LIT_NAIL].numverts > pieces[LIT_SUPERNAIL].numverts
 		? pieces[LIT_NAIL].numverts : pieces[LIT_SUPERNAIL].numverts;
 
@@ -513,7 +527,7 @@ static int AddItem (int kind, vec3_t origin, vec3_t axes[3], litlight_t *l, int 
 	item_t		*it;
 	int			id, slot;
 
-	if (kind == LIT_SHELL)
+	if (IS_SHELL (kind))
 	{
 		id = MAX_NAILS + nextshell;
 		nextshell = (nextshell + 1) % MAX_SHELLS;
@@ -609,7 +623,7 @@ static qboolean HitWorld (vec3_t a, vec3_t b, vec3_t at, vec3_t n)
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (b, trace.endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, &trace);
+	CL_TraceWorld (a, b, &trace);
 	if (trace.fraction >= 1 || trace.startsolid || trace.allsolid)
 		return false;
 	VectorCopy (trace.endpos, at);
@@ -953,7 +967,7 @@ static qboolean TraceLitter (vec3_t a, vec3_t b, trace_t *out, int *brush)
 	out->fraction = 1;
 	out->allsolid = true;
 	VectorCopy (b, out->endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, out);
+	CL_TraceWorld (a, b, out);
 	if (out->startsolid || out->allsolid)
 		return false;
 	*brush = 0;
@@ -1006,7 +1020,7 @@ static void MoveFlyers (float dt)
 	{
 		if (!f->active)
 			continue;
-		shown = f->kind == LIT_SHELL ? ENHANCED (r_shells) > 0 : ENHANCED (r_nails) > 0;
+		shown = IS_SHELL (f->kind) ? ENHANCED (r_shells) > 0 : ENHANCED (r_nails) > 0;
 		f->age += dt;
 
 		// a liquid holds it as the liquid's own law has it (liquid.c's
@@ -1018,11 +1032,11 @@ static void MoveFlyers (float dt)
 		c = f->contents;
 		if (R_LiquidMedium (c) == CONTENTS_WATER && ENHANCED (r_litterblast)
 			&& !f->scattered)
-			R_WaterPressure (f->org, f->vel, dt, f->kind == LIT_SHELL ? 0.85f : 0.35f);
-		size = pieces[f->kind].length * (f->kind == LIT_SHELL ? 0.62f : 0.31f);
+			R_WaterPressure (f->org, f->vel, dt, IS_SHELL (f->kind) ? 0.85f : 0.35f);
+		size = pieces[f->kind].length * (IS_SHELL (f->kind) ? 0.62f : 0.31f);
 		R_LocalCurrent (f->org, c, false, flow);
 		VectorSubtract (f->vel, flow, relative);
-		if (LiquidHold (c, size, f->kind == LIT_SHELL ? 1500 : 7800, Length (relative), fabs (f->rate), &hold))
+		if (LiquidHold (c, size, IS_SHELL (f->kind) ? 1500 : 7800, Length (relative), fabs (f->rate), &hold))
 		{
 			// the motion the liquid takes, and the weight it leaves, together
 			// over the step, as near the speed they come to as can be
@@ -1048,8 +1062,8 @@ static void MoveFlyers (float dt)
 		if (!done && trace.fraction < 1)
 		{
 			VectorMA (trace.endpos, 0.25f, trace.plane.normal, f->org);
-			if (f->kind == LIT_SHELL && !f->bounces && !f->scattered)	// Quake has no sound of a shell landing
-				S_StartSound (-1, 0, cl_sfx_tink1, f->org, 0.25f, 1);
+			if (IS_SHELL (f->kind) && !f->bounces && !f->scattered)	// Quake has no sound of a shell landing
+				S_StartSound (-1, 0, cl_sfx_tink1, f->org, f->kind == LIT_SHELL ? 0.25f : 0.12f, 1);
 			if (trace.plane.normal[2] > 0.7f && (DotProduct (f->vel, f->vel) < REST_SPEED * REST_SPEED || f->bounces >= MOST_BOUNCES))
 			{
 				if (!brush || ENHANCED (r_litterbrush))
@@ -1257,7 +1271,7 @@ void R_LitterNail (vec3_t pos, qboolean super)
 	msurface_t	*face;
 	vec3_t		dir, start, end, at, n, look, fwd, right, up;
 	float		d, bestd = 160 * 160, nearest;
-	int			i, kind = super ? LIT_SUPERNAIL : LIT_NAIL;
+	int			i, wall, kind = super ? LIT_SUPERNAIL : LIT_NAIL;
 	char		*name;
 
 	if (ENHANCED (r_nails) <= 0 || !cl.worldmodel || !Ready ())
@@ -1319,9 +1333,10 @@ void R_LitterNail (vec3_t pos, qboolean super)
 	VectorMA (at, 2, n, start);
 	VectorMA (at, -2, n, end);
 	face = FaceOnLine (cl.worldmodel->nodes, start, end);
-	if (face && (face->flags & SURF_DRAWSKY))
+	wall = CL_WallKind (start, end);
+	if ((face && (face->flags & SURF_DRAWSKY)) || wall == WALL_SKY)
 		return;		// into the sky, it's gone
-	if (Rand () < StickChance (face ? MaterialOf (face->texinfo->texture->name) : SURF_STONE, -DotProduct (dir, n), super))
+	if (Rand () < StickChance (face ? MaterialOf (face->texinfo->texture->name) : wall == WALL_METAL ? SURF_METAL : SURF_STONE, -DotProduct (dir, n), super))
 		Stick (kind, at, dir, n);
 	else
 		Fall (kind, at, dir, n);
@@ -1337,6 +1352,10 @@ or two from the double-barrelled.  The player's own come from the gun in
 view, well ahead of the eyes; another player's from the shotgun frames of
 their model, and a grunt's from his.
 
+Quake II's guns and Quake III's do the same, and their machineguns throw a
+casing out with every shot.  Which gun it was is told by its model, or by
+whoever shows the flash (R_LitterShells).
+
 =============================================================================
 */
 
@@ -1349,18 +1368,56 @@ typedef struct
 	qboolean	active;
 	int			ent;
 	double		due;
-	int			shells;
+	int			kind, shells;
+	qboolean	placed;			// not one of cl_entities: from here
+	vec3_t		origin, angles;
 } eject_t;
 
 static eject_t	ejects[MAX_EJECTS];
 static double	lastflash[MAX_EDICTS];
 
-static int ShellsFor (int i, entity_t *ent)
+// what one of Quake II's guns throws out, by a name its model has in it
+static int Quake2Shells (const char *name, int *kind)
+{
+	static const struct {const char *view, *held; int kind, shells;} guns[] =
+	{
+		{"v_shotg2", "w_sshotgun", LIT_SHELL, 2}, {"v_shotg", "w_shotgun", LIT_SHELL, 1},
+		{"v_machn", "w_machinegun", LIT_CASING, 1}, {"v_chain", "w_chaingun", LIT_CASING, 2},
+	};
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(guns)/sizeof(guns[0])) ; i++)
+		if (strstr (name, guns[i].view) || strstr (name, guns[i].held))
+		{
+			*kind = guns[i].kind;
+			return guns[i].shells;
+		}
+	return 0;
+}
+
+static int ShellsFor (int i, entity_t *ent, int *kind)
 {
 	aliashdr_t	*hdr;
+	entity_t	*gun;
+	vec3_t		d;
+	int			k;
 
-	if (i == CL_ViewBody () && (CL_Q2Active () || CL_Q3Active ()))
-		return 0;		// only Quake's own guns throw any out
+	*kind = LIT_SHELL;
+	if (i == CL_ViewBody () && CL_Q3Active ())
+		return 0;		// told as it fires
+	if (i == CL_ViewBody () && CL_Q2Active ())
+		return cl.viewent.model ? Quake2Shells (cl.viewent.model->name, kind) : 0;
+	if (!strncmp (ent->model->name, "q2:players/", 11))
+	{	// its gun goes along with it
+		for (k=1, gun=cl_entities+1 ; k<cl.num_entities ; k++, gun++)
+			if (gun->model && gun->msgtime == cl.mtime[0] && !strncmp (gun->model->name, "q2:players/", 11) && strstr (gun->model->name, "/w_"))
+			{
+				VectorSubtract (gun->msg_origins[0], ent->msg_origins[0], d);
+				if (DotProduct (d, d) < 4)
+					return Quake2Shells (gun->model->name, kind);
+			}
+		return 0;
+	}
 	if (i == CL_ViewBody ())
 		return cl.stats[STAT_ACTIVEWEAPON] == IT_SHOTGUN ? 1 : cl.stats[STAT_ACTIVEWEAPON] == IT_SUPER_SHOTGUN ? 2 : 0;
 	if (!strcmp (ent->model->name, "progs/soldier.mdl"))
@@ -1374,41 +1431,74 @@ static int ShellsFor (int i, entity_t *ent)
 	return 0;
 }
 
+static eject_t *NewEject (int ent, int kind, int shells, float delay)
+{
+	eject_t	*e;
+	int		k;
+
+	for (k=0, e=ejects ; k<MAX_EJECTS && e->active ; k++, e++)
+		;
+	if (k == MAX_EJECTS)
+		return NULL;
+	memset (e, 0, sizeof(*e));
+	e->active = true;
+	e->ent = ent;
+	e->kind = kind;
+	e->shells = shells;
+	e->due = cl.time + delay;
+	return e;
+}
+
+/*
+===============
+R_LitterShells
+
+Another game's gun has thrown out this many shotgun shells, or a bullet's
+casings.  Whose it is is a number in cl_entities, or for one that isn't
+there, where it is
+===============
+*/
+void R_LitterShells (int ent, const float *origin, const float *angles, qboolean casing, int shells)
+{
+	eject_t	*e;
+
+	if (ENHANCED (r_shells) <= 0 || !cl.worldmodel || (!origin && (ent <= 0 || ent >= MAX_EDICTS)))
+		return;
+	e = NewEject (ent, casing ? LIT_CASING : LIT_SHELL, shells, casing ? 0 : shells == 2 ? SUPER_DELAY : SHOTGUN_DELAY);
+	if (e && origin)
+	{
+		e->placed = true;
+		VectorCopy (origin, e->origin);
+		VectorCopy (angles, e->angles);
+	}
+}
+
 static void Flashes (void)
 {
 	entity_t	*ent;
-	eject_t		*e;
-	int			i, k, n;
+	int			i, n, kind;
 
 	for (i=1, ent=cl_entities+1 ; i<cl.num_entities && i<MAX_EDICTS ; i++, ent++)
 	{
 		if (!ent->model || !(ent->effects & EF_MUZZLEFLASH) || ent->msgtime != cl.mtime[0] || lastflash[i] == cl.mtime[0])
 			continue;
 		lastflash[i] = cl.mtime[0];
-		n = ShellsFor (i, ent);
-		if (!n)
-			continue;
-		for (k=0, e=ejects ; k<MAX_EJECTS && e->active ; k++, e++)
-			;
-		if (k == MAX_EJECTS)
-			return;
-		e->active = true;
-		e->ent = i;
-		e->shells = n;
-		e->due = cl.time + (n == 2 ? SUPER_DELAY : SHOTGUN_DELAY);
+		n = ShellsFor (i, ent, &kind);
+		if (n)
+			NewEject (i, kind, n, kind == LIT_CASING ? 0 : n == 2 ? SUPER_DELAY : SHOTGUN_DELAY);
 	}
 }
 
 static void Eject (eject_t *e)
 {
-	entity_t	*ent = &cl_entities[e->ent];
+	entity_t	*ent = e->placed ? NULL : &cl_entities[e->ent];
 	vec3_t		eyes, start, angles, fwd, right, up, vel, thrown, hit, n;
 	float		dt;
 	int			k;
 
-	if (!ent->model || cl.time - ent->msgtime > 0.5)
-		return;		// gone
-	if (e->ent == CL_ViewBody ())
+	if (ent && e->ent != CL_ViewBody () && (!ent->model || cl.time - ent->msgtime > 0.5))
+		return;		// gone.  The player's own may have no model, as in Quake II's campaign
+	if (ent && e->ent == CL_ViewBody ())
 	{	// the gun in view is drawn well ahead of the eyes
 		VectorCopy (r_refdef.vieworg, eyes);
 		VectorCopy (cl.viewangles, angles);
@@ -1420,16 +1510,16 @@ static void Eject (eject_t *e)
 	}
 	else
 	{
-		VectorCopy (ent->origin, eyes);
-		eyes[2] += strcmp (ent->model->name, "progs/player.mdl") ? 16 : 22;
-		VectorSet (angles, 0, ent->angles[YAW], 0);
+		VectorCopy ((ent ? ent->origin : e->origin), eyes);
+		eyes[2] += !ent || strcmp (ent->model->name, "progs/player.mdl") ? 16 : 22;
+		VectorSet (angles, 0, ent ? ent->angles[YAW] : e->angles[YAW], 0);
 		AngleVectors (angles, fwd, right, up);
 		VectorMA (eyes, 12, fwd, start);
 		VectorMA (start, 6, right, start);
 		VectorMA (start, -4, up, start);
 		dt = cl.mtime[0] - cl.mtime[1];
 		VectorClear (vel);
-		if (dt > 0.001f && dt < 0.5f)
+		if (ent && dt > 0.001f && dt < 0.5f)
 			for (k=0 ; k<3 ; k++)
 				vel[k] = (ent->msg_origins[0][k] - ent->msg_origins[1][k]) / dt;
 	}
@@ -1443,7 +1533,7 @@ static void Eject (eject_t *e)
 		VectorMA (thrown, 110 + 50 * Rand (), up, thrown);
 		VectorMA (thrown, 15 * Crand (), fwd, thrown);
 		VectorAdd (thrown, vel, thrown);
-		Launch (LIT_SHELL, start, thrown, false);
+		Launch (e->kind, start, thrown, false);
 	}
 }
 
@@ -1720,7 +1810,7 @@ static void RedirectFlyers (int *moved)
 		f = &flyers[i];
 		if (!f->active || !f->age || f->contents != CONTENTS_EMPTY)
 			continue;
-		if (f->kind == LIT_SHELL ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
+		if (IS_SHELL (f->kind) ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
 			continue;
 		best = -1;
 		weight = 0;
@@ -1745,7 +1835,7 @@ static void RedirectFlyers (int *moved)
 		lastchecks++;
 		if (!R_TraceSolid (f->org, blasts[best].org, &tr) || tr.fraction < 1 || tr.inwater)
 			continue;
-		speed = f->kind == LIT_SHELL ? 145 : 95;
+		speed = IS_SHELL (f->kind) ? 145 : 95;
 		if (blasts[best].quad)
 			speed *= 1.5f;
 		f->vel[0] += weight * (speed * away[0] - f->vel[0]);
@@ -1786,7 +1876,7 @@ static void Scatter (void)
 			it = Item (i);
 			if (!it->used || (it->cell < 0 && !it->support))
 				continue;	// embedded or untracked
-			if (it->kind == LIT_SHELL ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
+			if (IS_SHELL (it->kind) ? !ENHANCED (r_shells) : !ENHANCED (r_nails))
 				continue;
 			VectorCopy (blasts[b].org, source);
 			VectorSubtract (it->center, source, delta);
@@ -1842,8 +1932,8 @@ static void Scatter (void)
 			delta[1] = sin (i * 2.4f);
 		}
 		strength = best[k].strength;
-		VectorScale (delta, (it->kind == LIT_SHELL ? 145 : 95) * strength, vel);
-		vel[2] = (it->kind == LIT_SHELL ? 108 : 76) * strength;
+		VectorScale (delta, (IS_SHELL (it->kind) ? 145 : 95) * strength, vel);
+		vel[2] = (IS_SHELL (it->kind) ? 108 : 76) * strength;
 		if (blasts[b].quad)
 		{
 			vel[0] *= 1.5f;

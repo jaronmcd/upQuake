@@ -365,13 +365,48 @@ static void Normal (const md3vert_t *v, vec3_t out)
 	out[2] = sines[(v->lng + 64) & 255];
 }
 
+// what a side facing this way has of a cube's light: linear, 1 being all of its own color
+static void CubeSide (const float *cube, const vec3_t way, float scale, float *out)
+{
+	int		i, k;
+
+	VectorCopy (vec3_origin, out);
+	for (i=0 ; i<3 ; i++)
+		for (k=0 ; k<3 ; k++)
+			out[k] += way[i] * way[i] * cube[(i*2 + (way[i] * scale < 0))*3 + k];
+}
+
+// the light on each side of a cube as id's models want it: some from all
+// round, and the rest from the side that has most
+static void FromCube (const float *cube, q3paint_t *paint)
+{
+	vec3_t	bright, dark;
+	int		i, k;
+
+	for (i=0 ; i<3 ; i++)
+		for (k=0, paint->towards[i]=0 ; k<3 ; k++)
+			paint->towards[i] += cube[i*6 + k] - cube[i*6 + 3 + k];
+	if (VectorNormalize (paint->towards) < 0.001f)
+	{	// as much from everywhere
+		VectorCopy (vec3_origin, paint->towards);
+		paint->towards[2] = 1;
+	}
+	CubeSide (cube, paint->towards, 1, bright);
+	CubeSide (cube, paint->towards, -1, dark);
+	for (k=0 ; k<3 ; k++)
+	{
+		paint->ambient[k] = powf (fminf (fmaxf (dark[k], 0), 1), 1 / 2.2f);
+		paint->directed[k] = fmaxf (powf (fminf (fmaxf (bright[k], 0), 1), 1 / 2.2f) - paint->ambient[k], 0);
+	}
+}
+
 void R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint)
 {
 	static const vec3_t	above = {0.35, 0.25, 0.9};
 	gridlight_t	grid;
 	vec3_t		tint, off;
 	dlight_t	*dl;
-	float		light, more, length;
+	float		light, more, length, cube[18];
 	int			i, j;
 
 	if (R_GridLight (key, at, &grid))
@@ -380,6 +415,12 @@ void R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint)
 		VectorCopy (grid.directed, paint->directed);
 		VectorCopy (grid.towards, paint->towards);
 		paint->lamp = grid.lamp;
+		return;
+	}
+	if (R_ModelCube (key, at, cube))
+	{	// Quake's baked light, from the side it comes from, as its own models have it
+		FromCube (cube, paint);
+		paint->lamp = key != (uintptr_t)&cl.viewent && r_maplights.value > 0 ? powf (r_maplights.value, 1 / 2.2f) / 128 : 0;
 		return;
 	}
 	light = R_LightPoint (at) / 200.0;

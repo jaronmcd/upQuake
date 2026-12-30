@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified 2026-12-17 and 2026-12-20 for underwater sound filtering.
+Modified 2026-12-17 and 2026-12-20 for underwater sound filtering,
+2026-12-30 for the walls of Quake III's maps.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -303,7 +304,15 @@ static qboolean LineOpen (model_t *world, vec3_t a, vec3_t b)
 {
 	vec3_t	hit;
 	mnode_t	*node;
+	trace_t	trace;
 
+	if (world->brushes && Collide_Format (world->brushes) == COLLIDE_QUAKE3)
+	{	// much of what's in its way isn't in the nodes
+		memset (&trace, 0, sizeof(trace));
+		trace.fraction = 1;
+		CL_TraceWorld (a, b, &trace);
+		return trace.fraction == 1 && !trace.startsolid;
+	}
 	return !RayHit (world->nodes, a, b, NULL, hit, &node);
 }
 
@@ -349,7 +358,9 @@ static float Hardness (msurface_t *surf)
 
 static void MeasureRoom (vec3_t eye, room_t *out)
 {
-	int		x, y, z, c, walls, open, directions;
+	int		x, y, z, c, walls, open, directions, kind;
+	qboolean	brushes = cl.worldmodel->brushes && Collide_Format (cl.worldmodel->brushes) == COLLIDE_QUAKE3;
+	trace_t	trace;
 	float	distance, hard;
 	vec3_t	dir, end, hit, d;
 	mnode_t	*node;
@@ -367,10 +378,22 @@ static void MeasureRoom (vec3_t eye, room_t *out)
 				dir[0] = x; dir[1] = y; dir[2] = z;
 				VectorNormalize (dir);
 				VectorMA (eye, ROOM_REACH, dir, end);
-				c = RayHit (cl.worldmodel->nodes, eye, end, NULL, hit, &node);
+				node = NULL;
+				kind = 0;
+				if (brushes)
+				{
+					memset (&trace, 0, sizeof(trace));
+					trace.fraction = 1;
+					CL_TraceWorld (eye, end, &trace);
+					c = trace.fraction < 1 && !trace.startsolid ? CONTENTS_SOLID : 0;
+					VectorCopy (trace.endpos, hit);
+					kind = c ? CL_WallKind (eye, end) : 0;
+				}
+				else
+					c = RayHit (cl.worldmodel->nodes, eye, end, NULL, hit, &node);
 				surf = c ? SurfaceAt (node, hit) : NULL;
 				// id's compiler made the sky solid: it's known by its faces
-				if (!c || c == CONTENTS_SKY || (surf && (surf->flags & SURF_DRAWSKY)))
+				if (!c || c == CONTENTS_SKY || (surf && (surf->flags & SURF_DRAWSKY)) || kind == WALL_SKY)
 				{
 					open++;
 					continue;
@@ -378,7 +401,7 @@ static void MeasureRoom (vec3_t eye, room_t *out)
 				walls++;
 				VectorSubtract (hit, eye, d);
 				distance += Length (d);
-				hard += Hardness (surf);
+				hard += kind == WALL_METAL ? 1 : Hardness (surf);
 			}
 	out->open = (float)open / directions;
 	out->distance = walls ? distance / walls : ROOM_REACH;

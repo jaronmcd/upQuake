@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -1005,6 +1005,8 @@ extern cvar_t	*r_primitives;			// "0" = based on compiled vertex array existance
 extern cvar_t	*r_inGameVideo;				// controls whether in game video should be draw
 extern cvar_t	*r_fastsky;				// controls whether sky should be cleared or drawn
 extern cvar_t	*r_drawSun;				// controls drawing of sun quad
+extern cvar_t	*r_enhancedlighting;	// light the map anew, softer and with bounces
+extern cvar_t	*r_bakedquake3;			// how much of its own light stays in that
 extern cvar_t	*r_dynamiclight;		// dynamic lights enabled/disabled
 extern cvar_t	*r_dlightBacks;			// dlight non-facing surfaces for continuity
 
@@ -1236,6 +1238,14 @@ void		GLimp_Init( void );
 // pictures (q3video.c); each is freed by R_FreeImage
 void		R_LoadImage( const char *name, byte **pic, int *width, int *height );
 void		R_FreeImage( byte *pic );
+
+// a map's enhanced light (q3video.c, tr_bsp.c)
+void		R_BeginRelight( const void *bsp, int length, float mix );
+const struct q3relit_s	*R_Relit( void );
+void		R_RelightFrame( void );
+void		R_StopRelight( void );
+void		R_ReplaceImage( image_t *image, const byte *pic );
+int			Sys_Milliseconds( void );
 void		GLimp_Shutdown( void );
 void		GLimp_EndFrame( void );
 

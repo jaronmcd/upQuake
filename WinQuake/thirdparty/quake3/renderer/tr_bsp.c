@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_map.c
 
 #include "tr_local.h"
+#include "../../../q3game.h"
 
 /*
 
@@ -1781,6 +1782,216 @@ qboolean R_GetEntityToken( char *buffer, int size ) {
 }
 
 /*
+=============================================================================
+
+ENHANCED LIGHT
+
+The program works out a map's light anew in the background while it's played by
+its own (gl_q3relight.c).  Once that's there it's faded in, in the places the
+map's has: the lightmaps, the corners of what's lit by those and the grid that
+models are lit from.  r_enhancedlighting 0 fades back to the map's own.
+
+=============================================================================
+*/
+
+#define	RELIGHT_STEPS	12			// it fades in this many, as each sends every lightmap
+#define	RELIGHT_MSEC	50			// of each
+
+static struct {
+	qboolean	kept;				// there's a map whose light can be replaced
+	int			state;				// 0 none asked for, 1 on its way or here
+	float		mix;				// it was asked for with
+	int			step, since;		// how much of it is shown, and when that last changed
+	int			pages;
+	byte		*light;				// the map's own, as it was sent, three bytes each
+	byte		*grid;
+	int			gridbytes;
+	int			*first;				// of each surface's corners, -1 for none
+	byte		*corners;
+} relight;
+
+// a surface's corners' colors, that many bytes apart
+static byte *CornerColors( const msurface_t *surf, int *num, int *stride ) {
+	srfSurfaceFace_t	*face;
+	srfTriangles_t		*tri;
+
+	*num = 0;
+	if ( *surf->data == SF_FACE ) {
+		face = (srfSurfaceFace_t *)surf->data;
+		*num = face->numPoints;
+		*stride = sizeof( face->points[0] );
+		return (byte *)&face->points[0][7];
+	}
+	if ( *surf->data == SF_TRIANGLES ) {
+		tri = (srfTriangles_t *)surf->data;
+		*num = tri->numVerts;
+		*stride = sizeof( tri->verts[0] );
+		return tri->verts[0].color;
+	}
+	return NULL;
+}
+
+// as the map's loaded: its own light, to go back to
+static void KeepLight( void ) {
+	const lump_t	*l = &( (dheader_t *)fileBase )->lumps[LUMP_LIGHTMAPS];
+	byte	color[4], shifted[4], *from;
+	int		i, j, num, stride, total;
+
+	R_StopRelight();
+	if ( r_vertexLight->integer || glConfig.hardwareType == GLHW_PERMEDIA2 || r_lightmap->integer == 2 ) {
+		return;
+	}
+	relight.pages = l->filelen / ( LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3 );
+	relight.light = ri.Hunk_Alloc( relight.pages * LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3 + 1, h_low );
+	color[3] = 255;
+	for ( i = 0 ; i < relight.pages * LIGHTMAP_SIZE * LIGHTMAP_SIZE ; i++ ) {
+		VectorCopy( ( fileBase + l->fileofs + i * 3 ), color );
+		R_ColorShiftLightingBytes( color, shifted );
+		VectorCopy( shifted, ( relight.light + i * 3 ) );
+	}
+	if ( s_worldData.lightGridData ) {
+		relight.gridbytes = s_worldData.lightGridBounds[0] * s_worldData.lightGridBounds[1] * s_worldData.lightGridBounds[2] * 8;
+		relight.grid = ri.Hunk_Alloc( relight.gridbytes, h_low );
+		Com_Memcpy( relight.grid, s_worldData.lightGridData, relight.gridbytes );
+	}
+	relight.first = ri.Hunk_Alloc( ( s_worldData.numsurfaces + 1 ) * sizeof( int ), h_low );
+	for ( i = 0, total = 0 ; i < s_worldData.numsurfaces ; i++ ) {
+		relight.first[i] = CornerColors( &s_worldData.surfaces[i], &num, &stride ) ? total : -1;
+		total += num;
+	}
+	relight.corners = ri.Hunk_Alloc( total * 3 + 1, h_low );
+	for ( i = 0 ; i < s_worldData.numsurfaces ; i++ ) {
+		from = CornerColors( &s_worldData.surfaces[i], &num, &stride );
+		for ( j = 0 ; j < num ; j++, from += stride ) {
+			VectorCopy( from, ( relight.corners + ( relight.first[i] + j ) * 3 ) );
+		}
+	}
+	relight.kept = qtrue;
+}
+
+// The new light was brightened for a screen that shows it as it is
+static void AsShown( const byte *in, byte *out ) {
+	int		shift = r_mapOverBrightBits->integer - tr.overbrightBits - 2;
+	int		i, most, c[3];
+
+	for ( i = 0, most = 255 ; i < 3 ; i++ ) {
+		c[i] = shift >= 0 ? in[i] << shift : in[i] >> -shift;
+		most = c[i] > most ? c[i] : most;
+	}
+	for ( i = 0 ; i < 3 ; i++ ) {
+		out[i] = c[i] * 255 / most;
+	}
+}
+
+static void Between( const byte *own, const byte *in, byte *out ) {
+	byte	lit[3];
+	int		i;
+
+	AsShown( in, lit );
+	for ( i = 0 ; i < 3 ; i++ ) {
+		out[i] = own[i] + ( lit[i] - own[i] ) * relight.step / RELIGHT_STEPS;
+	}
+}
+
+static void ShowRelight( const q3relit_t *relit ) {
+	static byte	image[LIGHTMAP_SIZE * LIGHTMAP_SIZE * 4];
+	const byte	*own, *in;
+	byte		*to;
+	int			i, j, num, stride;
+
+	R_SyncRenderThread();
+	own = relight.light;
+	in = relit->light;
+	for ( i = 0 ; i < relight.pages && i < relit->pages && i < MAX_LIGHTMAPS ; i++ ) {
+		for ( j = 0 ; j < LIGHTMAP_SIZE * LIGHTMAP_SIZE ; j++, own += 3, in += 3 ) {
+			Between( own, in, &image[j * 4] );
+			image[j * 4 + 3] = 255;
+		}
+		if ( tr.lightmaps[i] ) {
+			R_ReplaceImage( tr.lightmaps[i], image );
+		}
+	}
+	for ( i = 0 ; i < s_worldData.numsurfaces && i < relit->surfaces ; i++ ) {
+		to = CornerColors( &s_worldData.surfaces[i], &num, &stride );
+		if ( !to || relit->first[i] < 0 || relit->num[i] != num ) {
+			continue;
+		}
+		own = relight.corners + relight.first[i] * 3;
+		in = relit->corners + relit->first[i] * 3;
+		for ( j = 0 ; j < num ; j++, own += 3, in += 3, to += stride ) {
+			Between( own, in, to );
+		}
+	}
+	if ( relight.grid && relight.gridbytes == relit->gridbytes ) {
+		for ( i = 0 ; i < relight.gridbytes ; i += 8 ) {
+			own = relight.grid + i;
+			in = relit->grid + i;
+			to = s_worldData.lightGridData + i;
+			Between( own, in, to );
+			Between( own + 3, in + 3, to + 3 );
+			to[6] = relight.step * 2 > RELIGHT_STEPS ? in[6] : own[6];
+			to[7] = relight.step * 2 > RELIGHT_STEPS ? in[7] : own[7];
+		}
+	}
+}
+
+/*
+=================
+R_RelightFrame
+
+Before a frame: brings the light a step nearer to what it should be
+=================
+*/
+void R_RelightFrame( void ) {
+	const q3relit_t	*relit;
+	qboolean		want;
+	float			mix;
+	void			*file;
+	int				length, now;
+
+	if ( !relight.kept || !tr.world ) {
+		return;
+	}
+	want = r_enhancedlighting->integer != 0;
+	mix = Com_Clamp( 0, 1, r_bakedquake3->value );
+	if ( want && ( !relight.state || mix != relight.mix ) ) {
+		length = ri.FS_ReadFile( s_worldData.name, &file );
+		if ( !file ) {
+			relight.kept = qfalse;
+			return;
+		}
+		R_BeginRelight( file, length, mix );
+		ri.FS_FreeFile( file );
+		relight.state = 1;
+		relight.mix = mix;
+		relight.since = 0;
+		// what's shown stays till there's another, which then comes at once
+	}
+	relit = R_Relit();
+	if ( !relit ) {
+		return;
+	}
+	now = Sys_Milliseconds();		// not the game's, which timescale changes
+	if ( relight.since && ( relight.step == ( want ? RELIGHT_STEPS : 0 ) || now - relight.since < RELIGHT_MSEC ) ) {
+		return;
+	}
+	if ( relight.step != ( want ? RELIGHT_STEPS : 0 ) ) {
+		relight.step += want ? 1 : -1;
+	}
+	if ( !relight.since ) {
+		ri.Printf( PRINT_DEVELOPER, "The map's enhanced light is ready\n" );
+	}
+	relight.since = now ? now : 1;
+	ShowRelight( relit );
+}
+
+// the map's over, and its light with it
+void R_StopRelight( void ) {
+	R_BeginRelight( NULL, 0, 0 );
+	Com_Memset( &relight, 0, sizeof( relight ) );
+}
+
+/*
 =================
 RE_LoadWorldMap
 
@@ -1857,6 +2068,8 @@ void RE_LoadWorldMap( const char *name ) {
 
 	// only set tr.world now that we know the entire level has loaded properly
 	tr.world = &s_worldData;
+
+	KeepLight();
 
     ri.FS_FreeFile( buffer );
 }

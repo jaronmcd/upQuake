@@ -87,7 +87,7 @@ def alone (name, gameplay, where, args):
 	text = START + f"gameplay {gameplay}\ndeathmatch 1\nmap {name}\n" + wait (100) + LOOK + "cl_ragdolls 0\nr_drawviewmodel 0\n"
 	if isinstance (where, int):
 		x, y, z, _, yaw = lighting.starts (name, lighting.find_map (name, args))[where]
-		return text + f"chase_back 150\nchase_up 90\nchase_right 0\nchase_active 1\nsv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + THREE
+		return text + f"viewsize 120\nchase_back 260\nchase_up 70\nchase_right 0\nchase_active 1\nsv_botplace 1 {x:g} {y:g} {z:g} {yaw:g}\n" + wait (60) + THREE
 	x, y, z = where
 	return text + f"sv_botplace 1 {x - 90:g} {y:g} {z + 10:g} 0\n" + wait (40) + "+lookdown\n" + wait (14) + "-lookdown\n" + THREE
 

@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28.
+Modified by the upQuake developers on 2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -688,6 +688,50 @@ qboolean SV_RecursiveHullCheck (const hull_t *hull, int num, float p1f, float p2
 	VectorCopy (c.normal, trace->plane.normal);
 	trace->plane.dist = c.dist;
 	return check == HULL_THROUGH;
+}
+
+#define	Q3_SKY			0x4			// Quake III's marks on a brush's side
+#define	Q3_METALSTEPS	0x1000
+
+// a line against the brushes of the client's map, if it's one of Quake III's
+static qboolean TraceBrushes (vec3_t a, vec3_t b, ctrace_t *out)
+{
+	const cworld_t	*world = cl.worldmodel ? cl.worldmodel->brushes : NULL;
+	cquery_t		query;
+
+	if (!world || Collide_Format (world) != COLLIDE_QUAKE3)
+		return false;
+	memset (&query, 0, sizeof(query));
+	VectorCopy (a, query.start);
+	VectorCopy (b, query.end);
+	query.mask = Collide_Mask (COLLIDE_QUAKE3, CLIP_PROJECTILE);
+	return Collide_TraceWorld (world, &query, out);
+}
+
+qboolean CL_TraceWorld (vec3_t a, vec3_t b, trace_t *trace)
+{
+	ctrace_t	c;
+
+	if (!TraceBrushes (a, b, &c))
+		return SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, trace);
+	trace->allsolid = c.allsolid;
+	trace->startsolid = c.startsolid;
+	trace->inopen = c.inopen;
+	trace->inwater = c.inwater;
+	trace->fraction = c.fraction;
+	VectorCopy (c.endpos, trace->endpos);
+	VectorCopy (c.normal, trace->plane.normal);
+	trace->plane.dist = c.dist;
+	return c.fraction == 1 && !c.startsolid;
+}
+
+int CL_WallKind (vec3_t a, vec3_t b)
+{
+	ctrace_t	c;
+
+	if (!TraceBrushes (a, b, &c) || c.startsolid || c.fraction == 1)
+		return 0;
+	return c.surfaceflags & Q3_SKY ? WALL_SKY : c.surfaceflags & Q3_METALSTEPS ? WALL_METAL : 0;
 }
 
 

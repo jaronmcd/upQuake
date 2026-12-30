@@ -156,6 +156,11 @@ LIGHT ON A SURFACE
 ==============================================================================
 */
 
+static qboolean Cancelled (void)
+{
+	return SDL_AtomicGet (&bake.cancel) || R_RelightStopping ();
+}
+
 static float Most (const float *c)
 {
 	return max (c[0], max (c[1], c[2]));
@@ -383,7 +388,7 @@ static void FindSurfaces (void)
 	int		i, s, t, pass;
 
 	for (pass=0 ; pass<2 ; pass++)
-		for (i=0 ; i<bake.numfaces && !SDL_AtomicGet (&bake.cancel) ; i++)
+		for (i=0 ; i<bake.numfaces && !Cancelled () ; i++)
 		{
 			f = &bake.faces[i];
 			q = &bake.scene->surfaces[i];
@@ -421,7 +426,7 @@ static int FitThread (void *data)
 
 	(void)data;
 	SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
-	while (list && bake.asked && (index = SDL_AtomicAdd (&bake.next, 1)) < bake.numfaces && !SDL_AtomicGet (&bake.cancel))
+	while (list && bake.asked && (index = SDL_AtomicAdd (&bake.next, 1)) < bake.numfaces && !Cancelled ())
 	{
 		f = &bake.faces[index];
 		if (!bake.lit[index] || scene->surfaces[index].lightmap < 0)
@@ -468,7 +473,7 @@ static void Fit (void)
 	float		weight, off;
 
 	bake.fit[0][0] = bake.fit[0][1] = bake.fit[0][2] = 0;
-	for (turn=0 ; turn<FIT_TURNS && s && bake.asked && !SDL_AtomicGet (&bake.cancel) ; turn++)
+	for (turn=0 ; turn<FIT_TURNS && s && bake.asked && !Cancelled () ; turn++)
 	{
 		memset (s, 0, 3 * MAX_GROUPS * sizeof(*s));
 		for (at=0, gives=bake.asked ; at<num ; at++, gives+=(n+1)*3)
@@ -587,7 +592,7 @@ static void LightSurface (int index, near_t *list)
 	}
 	if (faint)
 	{
-		for (t=0 ; t<f->height && !SDL_AtomicGet (&bake.cancel) ; t++)
+		for (t=0 ; t<f->height && !Cancelled () ; t++)
 			for (s=0 ; s<f->width ; s++)
 			{
 				out = Texel (bake.direct, q, f->s + s, f->t + t);
@@ -606,7 +611,7 @@ static void LightSurface (int index, near_t *list)
 			if (pulses & 1<<i)
 				FillBetween (f, q, bake.pulsedirect[i]);
 	}
-	for (t=0 ; t<f->height && !SDL_AtomicGet (&bake.cancel) ; t++)
+	for (t=0 ; t<f->height && !Cancelled () ; t++)
 		for (s=0 ; s<f->width ; s++)
 		{
 			within = f->list;
@@ -713,7 +718,7 @@ static void BounceSurface (int index)
 	float		*out;
 	int			s, t, i;
 
-	for (t=0 ; t<f->height && !SDL_AtomicGet (&bake.cancel) ; t++)
+	for (t=0 ; t<f->height && !Cancelled () ; t++)
 		for (s=0 ; s<f->width ; s++)
 			if (f->list || Counts (f, s, t))
 			{
@@ -747,7 +752,9 @@ static qboolean Outside (vec3_t p)
 {
 	static const vec3_t	up = {0, 0, 1};
 
-	return Mod_PointInLeaf (p, bake.map)->contents == CONTENTS_SOLID || Walled (p, up);
+	if (bake.map->nodes ? Mod_PointInLeaf (p, bake.map)->contents == CONTENTS_SOLID : Collide_PointArea (bake.map->brushes, p) < 0)
+		return true;		// a map that's only lit has no nodes here (gl_q3relight.c)
+	return Walled (p, up);
 }
 
 // A place in a wall is lit from the open near it, if there's any, as the map's compiler has it
@@ -893,8 +900,8 @@ static int GridThread (void *data)
 
 	(void)data;
 	SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
-	while (list && given && !SDL_AtomicGet (&bake.cancel) && (at = SDL_AtomicAdd (&bake.next, 1) * GRID_ROW) < bake.numgrid)
-		for (i=at ; i<at+GRID_ROW && i<bake.numgrid && !SDL_AtomicGet (&bake.cancel) ; i++)
+	while (list && given && !Cancelled () && (at = SDL_AtomicAdd (&bake.next, 1) * GRID_ROW) < bake.numgrid)
+		for (i=at ; i<at+GRID_ROW && i<bake.numgrid && !Cancelled () ; i++)
 		{
 			own = bake.scene->grid + (size_t)i*8;
 			if (own[0] + own[1] + own[2])
@@ -1169,7 +1176,7 @@ static void GatherPulses (void)
 	size_t		need;
 	int			i, j, k, s, t, at, width;
 
-	for (i=0 ; i<bake.numfaces && !SDL_AtomicGet (&bake.cancel) ; i++)
+	for (i=0 ; i<bake.numfaces && !Cancelled () ; i++)
 	{
 		f = &bake.faces[i];
 		p = &bake.pulsed[i];
@@ -1363,7 +1370,7 @@ static int LightThread (void *data)
 
 	(void)data;
 	SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
-	while (list && (i = SDL_AtomicAdd (&bake.next, 1)) < bake.numfaces && !SDL_AtomicGet (&bake.cancel))
+	while (list && (i = SDL_AtomicAdd (&bake.next, 1)) < bake.numfaces && !Cancelled ())
 		if (bake.lit[i])
 			LightSurface (i, list);
 	free (list);
@@ -1376,7 +1383,7 @@ static int BounceThread (void *data)
 
 	(void)data;
 	SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
-	while ((i = SDL_AtomicAdd (&bake.next, 1)) < bake.numfaces && !SDL_AtomicGet (&bake.cancel))
+	while ((i = SDL_AtomicAdd (&bake.next, 1)) < bake.numfaces && !Cancelled ())
 		if (bake.lit[i])
 			BounceSurface (i);
 	return 0;
@@ -1407,12 +1414,12 @@ static int BakeThread (void *data)
 	Fit ();
 	Together (LightThread);
 	Together (BounceThread);
-	if (!SDL_AtomicGet (&bake.cancel))
+	if (!Cancelled ())
 	{
 		FindLeast ();
 		Together (GridThread);
 	}
-	if (!SDL_AtomicGet (&bake.cancel))
+	if (!Cancelled ())
 	{
 		MatchLight (owns);
 		MatchGrid (owns);
@@ -1553,6 +1560,17 @@ static qboolean Ready (qboolean finish)
 	}
 	if (finish)
 		bake.came = realtime - FADE_TIME - 1;	// finish any fade already in progress too
+	return true;
+}
+
+// All of it at once, for gl_q3relight.c, which waits.  False for a map that doesn't say what lit it
+qboolean R_Quake3BakeNow (const byte **light, const byte **covered, const byte **grid)
+{
+	if (!Ready (true))
+		return false;
+	*light = bake.shown;
+	*covered = bake.covered;
+	*grid = bake.relit.grid;
 	return true;
 }
 

@@ -253,6 +253,9 @@ extern cvar_t	r_bakedquake3, r_lamppulse;
 void R_Quake3BakeFrame (void);
 void R_Quake3BakeShow (const int *surfaces, int num);		// those about to be drawn, in the light they have now
 void R_Quake3BakeStop (void);
+qboolean R_Quake3BakeNow (const byte **light, const byte **covered, const byte **grid);
+qboolean R_RelightStopping (void);		// native Quake III is leaving this map
+void R_Quake3Undrawn (model_t *m);				// its surfaces as light has them, for a program that doesn't draw it
 void R_Quake3BakeInfo (void);
 void R_Quake3BakeLight (vec3_t p, int hidden, vec3_t ambient, vec3_t directed, vec3_t dir);	// 0 to 255 each
 unsigned R_Quake3BakeChanges (void);
@@ -631,6 +634,7 @@ qboolean R_SurfaceMarks (msurface_t *s, float *at);
 void R_MarkShot (vec3_t sent, int kind, float power);	// power: its damage against that of Quake's own that leaves one
 void R_MarkTrace (vec3_t start, vec3_t end, float times);	// a pellet's or the axe's trace that struck a wall
 void R_MarkBlast (vec3_t org, int kind, float power);
+void R_DrawSheets (int model);		// what's marked of a Quake III map, or of one of its movers
 void R_MarkBeam (int ent, vec3_t start, vec3_t end, model_t *model);
 void R_MarkBlood (vec3_t org, vec3_t dir, int count);
 void R_MarkBloodTrail (vec3_t start, vec3_t end, qboolean slight);
@@ -650,6 +654,7 @@ void R_LitterStep (vec3_t foot, float base, qboolean heavy);
 void R_LitterLanding (vec3_t pos, float bottom);
 void R_LitterBlast (vec3_t pos, qboolean quad);
 void R_LitterNail (vec3_t pos, qboolean super);
+void R_LitterShells (int ent, const float *origin, const float *angles, qboolean casing, int shells);	// of Quake II's and III's guns
 
 // each body of liquid moving as a whole (gl_liquidsim.c)
 void R_LiquidSimInit (void);
@@ -789,6 +794,13 @@ extern cvar_t	r_poolmist;
 void R_MistInit (void);
 void R_MistNewMap (void);
 void R_DrawMist (void);
+
+// gl_flare.c: the glow round lamps
+void R_FlaresInit (void);
+void R_FlaresClear (void);
+void R_FlaresNewMap (void);
+void R_AddFlare (vec3_t origin, vec3_t dir, vec3_t color, float area, int style);
+void R_DrawFlares (void);
 void GLSL_UseMist (float *viewport, float *depthrange, float time, vec3_t eye, vec3_t forward, float amount);
 void GLSL_SetMist (vec3_t mins, vec3_t maxs, vec3_t color);
 void R_DrawBoxInside (vec3_t mins, vec3_t maxs);	// its sides that face away from the eye
@@ -816,6 +828,10 @@ void GLSL_LampSurface (int mask, qboolean grey);	// the light it's drawn with is
 void GLSL_LampGrid (GLuint tex, const float *from, const float *step, const int *size);	// likewise: Quake III's surfaces', the light from all round by place, its alpha 0 in walls
 void GLSL_LampModel (const float *ambient);	// before the first: they're a model's, and in its light this is from all round
 void GLSL_EndLamps (void);
+qboolean GLSL_BeginSheets (GLuint marks);		// marks over a Quake III map
+void GLSL_SheetPass (int glowing);
+void GLSL_Sheet (const float *at);
+void GLSL_EndSheets (void);
 int GLSL_LampSurfaceMask (msurface_t *s, entity_t *e);
 void GLSL_SetShadows (float *viewinverse, vec3_t campos, float facesize, glshadowslot_t *slots, glsunshadow_t *sun,
 	glflash_t *flashes, float flashsize, float flashscale);

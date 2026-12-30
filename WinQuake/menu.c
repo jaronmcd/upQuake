@@ -1944,6 +1944,7 @@ static enhancedrow_t	enhancedrows[] =
 	{"Roundness", "r_reliefround", 4, {0, 1, 2, 3}, {"square", "round", "rounder", "roundest"}},
 	{"Teleporter layers", "r_teleportlayers", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Quake III's fog", "r_fogvolumes"},
+	{"Glow round lamps", "r_lightflares", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Mist over pools", "r_poolmist", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Water", "r_liquids"},
 	{"Water Quality", "r_waterquality", 4, {0, 1, 2, 3}, {"Low", "Medium", "High", "Ultra"}},
@@ -1991,10 +1992,11 @@ static enhancedrow_t	enhancedrows[] =
 static int	enhanced_cursor, enhanced_first;
 
 #ifdef GLQUAKE
-enum {PRESET_BALANCED, PRESET_FULL, PRESET_CUSTOM};
+enum {PRESET_CLASSIC, PRESET_BALANCED, PRESET_FULL, PRESET_CUSTOM};
 
-static char	*presetnames[] = {"Balanced", "Full", "Custom"};
+static char	*presetnames[] = {"Classic", "Balanced", "Full", "Custom"};
 
+// Classic only turns everything off: the settings stay for when it's left.
 // Full uses the default quality levels. Balanced keeps enhanced rendering
 // and reduces the cost of water, lighting and living rigs.
 static const struct
@@ -2017,6 +2019,7 @@ static const struct
 	{"r_waterlight", 0, 1},
 	{"r_waterblood", 0, 1},
 	{"r_poolmist", 0, 1},
+	{"r_lightflares", 0, 1},
 	{"r_particles", 1, 1},
 	{"cl_ragdolls", 1, 1},
 	{"cl_liverigs", 4, 8},
@@ -2024,12 +2027,15 @@ static const struct
 
 #define	PRESET_SETTINGS	(int)(sizeof(presetsettings) / sizeof(presetsettings[0]))
 
-static int EnhancedPreset (void)
+// what the settings come to, or Classic if that counts and nothing's on
+static int EnhancedPreset (qboolean classic)
 {
 	qboolean	balanced = true, full = true;
 	float		value;
 	int		i;
 
+	if (classic && !r_enhanced.value)
+		return PRESET_CLASSIC;
 	for (i=0 ; i<PRESET_SETTINGS ; i++)
 	{
 		value = Cvar_VariableValue (presetsettings[i].cvar);
@@ -2045,12 +2051,24 @@ static int EnhancedPreset (void)
 
 static void EnhancedChangePreset (int dir)
 {
-	int	preset = EnhancedPreset (), i;
+	int	preset = EnhancedPreset (true), i;
 
-	if (preset == PRESET_CUSTOM)
+	if (preset == PRESET_CLASSIC)
+	{
+		Cvar_SetValue ("r_enhanced", 1);
+		if (EnhancedPreset (false) == PRESET_CUSTOM)
+			return;				// the player's own are as they were
+		preset = dir < 0 ? PRESET_FULL : PRESET_BALANCED;
+	}
+	else if (preset == PRESET_CUSTOM)
 		preset = dir < 0 ? PRESET_BALANCED : PRESET_FULL;
 	else
-		preset = preset == PRESET_BALANCED ? PRESET_FULL : PRESET_BALANCED;
+		preset = preset == PRESET_BALANCED ? (dir < 0 ? PRESET_CLASSIC : PRESET_FULL) : dir < 0 ? PRESET_BALANCED : PRESET_CLASSIC;
+	if (preset == PRESET_CLASSIC)
+	{
+		Cvar_SetValue ("r_enhanced", 0);
+		return;
+	}
 	for (i=0 ; i<PRESET_SETTINGS ; i++)
 		Cvar_SetValue (presetsettings[i].cvar,
 			preset == PRESET_BALANCED ? presetsettings[i].balanced : presetsettings[i].full);
@@ -2130,7 +2148,7 @@ static void M_Enhanced_Draw (void)
 		M_Print (192 - 8 * strlen (row->label), y, row->label);
 #ifdef GLQUAKE
 		if (!row->cvar)
-			M_Print (220, y, presetnames[EnhancedPreset ()]);
+			M_Print (220, y, presetnames[EnhancedPreset (true)]);
 		else
 #endif
 		if (!row->numsteps)

@@ -37,7 +37,7 @@ One game to a process, from one thread, which has the GL context.
 #ifndef Q3GAME_H
 #define Q3GAME_H
 
-#define	Q3GAME_VERSION		1		// goes up with any change below
+#define	Q3GAME_VERSION		2		// goes up with any change below
 #define	Q3GAME_ENTRY		"Q3Game_Open"
 
 typedef enum
@@ -69,6 +69,19 @@ typedef struct
 	int				channels, samples, bits, speed;	// samples: of all channels, a power of two
 	unsigned char	*buffer;		// played round and round
 } q3sound_t;
+
+// A map's light worked out anew, three bytes of color at a time, brightened as
+// with r_mapOverBrightBits 2.  The host's, till the next Relight
+typedef struct q3relit_s
+{
+	int					pages;				// of 128 by 128, as the map's own
+	const unsigned char	*light;
+	int					surfaces;			// the map's.  One that's lit by its corners
+	const int			*first, *num;		// has num of them, from first in corners: -1 for any other
+	const unsigned char	*corners;
+	int					gridbytes;			// of the light by place, laid out as the map's own
+	const unsigned char	*grid;
+} q3relit_t;
 
 // why the game is over
 typedef enum {Q3QUIT_EXIT, Q3QUIT_LAUNCHER} q3quit_t;
@@ -111,6 +124,11 @@ typedef struct
 	// RGBA, top row first, for FreeImage; NULL if it isn't a sound JPEG or Targa
 	unsigned char	*(*DecodeImage) (const void *file, int length, int *width, int *height);
 	void		(*FreeImage) (unsigned char *image);
+
+	// works out a map's enhanced light in the background, with mix of its own
+	// left in; NULL when a map's over.  Relit is NULL till it's done
+	void		(*Relight) (const void *bsp, int length, float mix);
+	const q3relit_t	*(*Relit) (void);
 } q3host_t;
 
 // what the game does for the program

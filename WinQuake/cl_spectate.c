@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-30 for the walls of Quake III's maps.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -798,7 +799,7 @@ void CL_CameraTrace (vec3_t from, vec3_t to, trace_t *out)
 	out->fraction = 1;
 	out->allsolid = true;
 	VectorCopy (to, out->endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, from, to, out);
+	CL_TraceWorld (from, to, out);
 
 	for (i=1 ; i<cl.num_entities ; i++)
 	{

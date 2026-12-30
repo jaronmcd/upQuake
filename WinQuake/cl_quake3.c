@@ -649,6 +649,7 @@ static void Impact (int weapon, int what, vec3_t at, vec3_t dir)
 		light = weapon == Q3W_BFG ? 0 : 300;
 		Heard (at, "q3:weapons/rocket/rocklx1a.wav");
 		R_MarkBlast (push, MARK_SCORCH, power);
+		R_LitterBlast (push, power > 2);
 	}
 	if (mark >= 0 && what != 1)
 		R_MarkShot (push, mark, power);
@@ -685,6 +686,8 @@ qboolean CL_Q3TempEntity (int type)
 		fired.times = weapon & Q3SHOT_QUAD ? QUADFACTOR : 1;
 		weapon &= ~Q3SHOT_QUAD;
 		R_Q3Flash (ent, weapon);
+		if (weapon == Q3W_MACHINEGUN || weapon == Q3W_SHOTGUN)
+			R_LitterShells (ent, NULL, NULL, weapon == Q3W_MACHINEGUN, weapon == Q3W_MACHINEGUN ? 1 : 2);
 		if (ent > 0 && ent < cl.num_entities && ent < MAX_EDICTS)
 		{
 			VectorCopy (cl_entities[ent].origin, at);
@@ -789,6 +792,39 @@ static void Rail (const fx_t *f, float left)
 	R_Q3Ribbon (f->skin, f->place.origin, f->place.axis[0], side, 6, length / 256, color);
 }
 
+static qboolean BoltFired (int ent)
+{
+	return beams[ent].time && cl.time >= beams[ent].time && cl.time - beams[ent].time < 0.1;
+}
+
+static qboolean BoltFrom (int ent, vec3_t start)
+{
+	if (R_Q3Muzzle (ent, start))
+		return true;
+	if (ent >= cl.num_entities || !cl_entities[ent].model)
+		return false;
+	VectorCopy (cl_entities[ent].origin, start);
+	start[2] += ent == cl.viewentity ? cl.viewheight - 8 : 16;
+	return true;
+}
+
+// The room lit along each bolt, as along Quake's: before the frame, as its lights cast shadows
+void CL_Q3BeamLights (void)
+{
+	beam_t	beam;
+	int		i;
+
+	memset (&beam, 0, sizeof(beam));
+	for (i=1 ; i<=MAX_SCOREBOARD ; i++)
+	{
+		if (!BoltFired (i) || !BoltFrom (i, beam.start))
+			continue;
+		beam.entity = i;
+		VectorCopy (beams[i].end, beam.end);
+		R_BeamLights (&beam, MAX_BEAMS + i);
+	}
+}
+
 static void Bolt (int ent)
 {
 	const char	*names[2] = {"lightningBoltNew", "lightningBolt"};
@@ -801,13 +837,8 @@ static void Bolt (int ent)
 
 	if (!skin)
 		skin = R_Quake3Skin (R_Quake3HasShader (names[0]) ? names[0] : names[1], false);
-	if (!R_Q3Muzzle (ent, start))
-	{
-		if (ent >= cl.num_entities || !cl_entities[ent].model)
-			return;
-		VectorCopy (cl_entities[ent].origin, start);
-		start[2] += ent == cl.viewentity ? cl.viewheight - 8 : 16;
-	}
+	if (!BoltFrom (ent, start))
+		return;
 	VectorSubtract (beams[ent].end, start, along);
 	length = VectorNormalize (along);
 	VectorSubtract (start, r_origin, off);
@@ -847,7 +878,7 @@ void CL_Q3DrawEffects (void)
 	int			i;
 
 	for (i=1 ; i<=MAX_SCOREBOARD ; i++)
-		if (beams[i].time && cl.time >= beams[i].time && cl.time - beams[i].time < 0.1)
+		if (BoltFired (i))
 			Bolt (i);
 	for (i=0, f=fx ; i<MAX_FX ; i++, f++)
 	{

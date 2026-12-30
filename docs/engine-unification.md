@@ -289,8 +289,7 @@ files included, in `make check`. Given real maps, the same program compares
 their curves. [The game test](../WinQuake/tests/quake3_smoke.py) covers pads, the
 void, whole matches and the rotation below, with and without bots.
 
-Not drawn or played: fog, mirrors, portals' views, flares, shots' marks on
-walls, the maps' sounds and music, and items with no like in Quake. A person
+Not drawn or played: mirrors, portals' views, the maps' sounds and music, and items with no like in Quake. A person
 hasn't played a whole match against the bots yet, and it has run only on Linux.
 
 **Pass when** both maps support complete local matches. Rotate Q1 → Q2 → Q3
@@ -512,7 +511,7 @@ gameplay collision and preserve the original look with enhancements off.
 
 ## 9. Unify lighting across Q1, Q2 and Q3
 
-**Started.** Use [upQuake's enhanced lighting](../WinQuake/gl_enhance.c)
+**Done, except for mirrors, portals' views and timings on other machines.** Use [upQuake's enhanced lighting](../WinQuake/gl_enhance.c)
 as the shared foundation. Keep each map's authored lightmaps and materials.
 Build the lighting interface before porting the remaining graphics effects.
 Ragdolls and living rigs can proceed in parallel.
@@ -525,7 +524,9 @@ Ragdolls and living rigs can proceed in parallel.
    [one description](../WinQuake/maplight.h), and both renderers, the enhanced
    light and the bots read it. Q2's lightmaps already arrive through it. Q2's
    sky, emissive surfaces and light entities do too, and so do Q3's, with its
-   sun. Q1's are still read where they were.
+   sun. Q1's lamps, sky and glowing walls have no list in the map. The
+   [enhanced bake](../WinQuake/gl_enhance.c) works them out from its entities
+   and pictures, and is the only thing that needs them.
 2. **Bring in Q2.** Read RGB lightmaps and surface emission. Check that
    adding bounce and dynamic lights doesn't count baked light twice.
    [The loader](../WinQuake/map_quake2.c) lists the lamps, glowing faces
@@ -543,9 +544,9 @@ Ragdolls and living rigs can proceed in parallel.
    **Done for the light grid:** [every model on a Q3 map](../WinQuake/gl_lightgrid.c)
    takes its direction and color, Q3's own always and by id's formula, Q1's
    and Q2's with enhanced lighting on. That also leaves out samples behind
-   walls. Q3 players receive lamp shadows on Q1 maps. Their base lighting
-   still comes from a fixed direction there and on Q2 maps in the original
-   look.
+   walls. Q3 players receive lamp shadows on Q1 maps, and with
+   enhanced lighting take the direction of their light from the bake there and on
+   Q2 maps. In the original look it still comes from a fixed direction.
    The [enhanced bake](../WinQuake/gl_quake3bake.c) now runs in the
    background for walls, curves and vertex-lit map geometry. It preserves
    the original lightmap layout so existing shader stages can use the new
@@ -613,11 +614,23 @@ Ragdolls and living rigs can proceed in parallel.
    [map converter](../WinQuake/map_quake3.c) writes their tops as Quake faces,
    and each one's color comes from [its own shader](../WinQuake/gl_quake3.c).
    With `r_liquids 0` or `r_enhanced 0` they're drawn by that shader, as before.
-   **Left:** Q3 maps' lava is still drawn by its own shaders. The light along
-   the lightning beam itself is still for Q1 maps only.
+   Q3 maps' lava has the enhanced surface as well, except in authored fog. The
+   light along the lightning beam works on every map and turns a deeper blue
+   with Quad Damage. Lamps have [a faint glow](../WinQuake/gl_flare.c) (`r_lightflares`):
+   Q3 maps' own flares, Q2's glowing faces, and Q1's fires and lit panels.
 6. **Integrate native Q3.** Connect its separate renderer to the same
    lighting interface. Verify it with `baseq3` alone, independently of Q3
    arenas loaded by upQuake.
+   **Done for the walls, vertex-lit geometry and light grid.** The library asks
+   the program to light its map again ([gl_q3relight.c](../WinQuake/gl_q3relight.c)),
+   which runs the same bake in the background and hands back lightmaps, corner
+   colors and a grid in the layout of the map's own. The library fades them in.
+   The switch is in Quake III's own Game Options. On four maps the new light
+   came 1.5 to 5 seconds after it was asked for
+   ([native checks](../WinQuake/tests/quake3_native_smoke.py)). Curves lit by
+   their corners keep the map's light, and lamps that pulse don't take theirs
+   with them. Native Q3 has none of the other effects: shadows, bounce of
+   flashes, water, mist or marks.
 
 **Bring the gains back to Q1.** Test Q2-style colored emission and flowing
 surfaces and Q3-style directional probes, layered materials, local fog,
@@ -625,6 +638,10 @@ flares and portal reflections on original Q1 assets. Use existing texture
 and entity information where possible. Leave surfaces unchanged when the
 map gives no reliable indication of flow or reflection. Check that dynamic
 lights affect fog, water and particles consistently.
+
+Colored emission, layered teleporters, pool mist and the views teleporters
+show were already in for Q1, and flares are now. Q1 maps give no sign of which
+surfaces flow, beyond the currents in its liquids, so none are made to.
 
 ### Lighting modes and graphics presets
 
@@ -661,11 +678,18 @@ Reuse existing controls and ranges. Names for new controls are proposals.
 | Smooth model lighting, dynamic shadows | `r_modelblend`, `r_dynshadows` |
 | Pool mist, teleporter layers | `r_poolmist`, `r_teleportlayers` |
 
-| Proposed controls | Settings |
+| Proposed control | What it became |
 | --- | --- |
-| `r_lightprobes`, `r_materiallayers`, `r_flowing` | Off / On |
-| `r_indirectlight`, `r_volumetricfog`, `r_reflections` | Off / Low / High |
-| `r_lightflares` | 0–2 |
+| `r_lightflares` | Added, 0–2 |
+| `r_lightprobes` | `r_modellight` |
+| `r_indirectlight` | `r_bounce` and `r_flashbounce` |
+| `r_volumetricfog` | `r_fogvolumes` and `r_sunshafts` |
+| `r_materiallayers` | `r_teleportlayers` |
+| `r_reflections` | Left. Water's are part of `r_liquids`. Q3's mirrors and portals aren't drawn. |
+| `r_flowing` | Not needed, as above |
+
+The **Graphics preset** row has Classic, Balanced, Full and Custom. Classic
+only turns `r_enhanced` off, so the player's settings come back after it.
 
 **Control checks.** Toggle each effect separately through both interfaces.
 Verify that the menu and console agree, Custom survives a restart and cycling
@@ -684,7 +708,8 @@ results separately.
 
 **Started.** Quake II's player, bots and campaign monsters fall as
 ragdolls, react to hits and stay on living rigs, and so do Quake III's player
-and bots in upQuake. The rest is planned.
+and bots in upQuake. Marks, shells and the other effects work on all three
+games' maps. Bodies in native Q3 are left.
 Track the player model, the map and the renderer separately.
 Quake's player on a Q3 map can use a Quake rig. That doesn't give Sarge a
 rig. Native Q3 runs its own renderer and game modules, so test it separately
@@ -760,6 +785,14 @@ from Q3 gameplay in upQuake.
    shells for Q3 weapons.
    Check marks, liquid effects, debris and positional audio per game before
    deciding what else needs porting.
+   - **Shells: done.** Every game's shotguns and machineguns throw out what's
+     spent, and so do Quake II's campaign monsters'.
+   - **Marks: done on Q3 maps.** They have no Quake faces to paint, so
+     [gl_marks.c](../WinQuake/gl_marks.c) lays sheets over the map's triangles,
+     curves and movers. Surfaces in authored fog get none.
+   - **Debris and sound: done.** Litter, splashes, ragdolls' effects and sounds
+     muffled by walls meet Q3 maps' detail brushes and curves, not only the walls
+     that shape the map. Blasts of every game move litter.
 
 **Pass when** the same hit, death and respawn scenarios work with each
 supported body in local play and bot matches, with enhancements on and off.

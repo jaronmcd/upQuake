@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Look at the fog Quake III's maps are made with, the sun's shafts on them, the mist over Quake II's and III's pools, and
-the light gathered under III's water, and lamps' and flashes' light in both games' water. Each has to be there. Fog is in
+the light gathered under III's water, lamps' and flashes' light in both games' water, the light along lightning, and the
+glow round lamps. Each has to be there. Fog is in
 the original look too, and only ever draws the map toward its own color; a map without any has none. Shafts only add light. The original look has none of the rest. From
-inside, Quake III's water is its own color. Its surface, and slime's, is drawn as Quake's is unless that's turned off. Needs all three games' files.
+inside, Quake III's water is its own color. Its surface, slime's and lava's are drawn as Quake's are unless that's turned off. Needs all three games' files.
 """
 
 import argparse
@@ -25,6 +26,7 @@ SHAFTS = ("r_enhanced 1\nr_sunshafts 0", "r_sunshafts 1", "r_enhanced 0", "r_sun
 POOLS = ("r_enhanced 1", "r_enhanced 0")
 MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_waterlight",) + POOLS
 SURFACE = ("r_liquids",) + POOLS
+FLARES = ("r_lightflares",) + POOLS
 # in two runs, the water first drawn once its light has come, and before: by then it's the same
 LATE = ("r_liquids 0", "r_liquids 1")
 # in two runs, without mist and with: by the map's own light, then by the new alone, which is dimmer over that pool
@@ -52,6 +54,13 @@ VIEWS = {
 	"q3dm12's surface": ("q3:q3dm12", (224, -1450, -190, 30, 90), SURFACE),
 	"q3ctf2's surface": ("q3:q3ctf2", (200, -100, 150, 25, 120), SURFACE),
 	"q3dm12's surface from below": ("q3:q3dm12", (224, -1450, -330, -30, 90), SURFACE),
+	"q3dm7's lava": ("q3:q3dm7", (64, -960, -330, 25, 60), SURFACE),
+	"q3dm15's lava": ("q3:q3dm15", (-64, -2112, -234, 25, 60), SURFACE),
+	"lightning along q3dm7's hall": ("q3:q3dm7", (1260, -760, -100, 0, 270), BOLT),
+	"q3dm7's lamps": ("q3:q3dm7", (1260, -760, -100, -10, 270), FLARES),
+	"q3dm12's lamps": ("q3:q3dm12", (100, -1750, 400, 10, 180), FLARES),
+	"base1's lamps": ("q2:base1", None, FLARES),
+	"start's fires": ("start", None, FLARES),
 	"q3dm11's slime": ("q3:q3dm11", (752, -588, 74, 35, 90), SURFACE),
 	"q3ctf2's surface, there before its light": ("q3:q3ctf2", (200, -100, 150, 25, 120), LATE),
 	"q3dm12's mist, as its light changes": ("q3:q3dm12", (224, -1450, -190, 30, 90), MISTLIGHT),
@@ -69,10 +78,10 @@ def late (name, at, first):
 
 
 def commands (name, at, settings, args):
-	if not at:
+	if not at and name in TOWARD:
 		x, y, z, _, _ = lighting.starts (name, lighting.find_map (name, args))[0]
 		at = (x, y, z) + TOWARD[name]
-	text = START + f"gameplay quake\nmap {name}\n" + wait (100) + "god\nnotarget\nnoclip\nsv_setpos " + " ".join (f"{v:g}" for v in at) + "\n" + wait (40) + "pause\n"
+	text = START + f"gameplay quake\nmap {name}\n" + wait (100) + "god\nnotarget\nnoclip\n" + ("sv_setpos " + " ".join (f"{v:g}" for v in at) + "\n" if at else "") + wait (40) + "pause\n"
 	if "attack" in settings[-1]:
 		weapon = "8" if "r_beamlight" in settings[0] else "7"
 		text += settings[0] + "\nr_lightinfo 0\nr_waterlightinfo wait\nr_splashes 0\npause\nimpulse 9\n" + wait (10)
@@ -116,7 +125,7 @@ def check (what, settings, pictures):
 	if len (pictures) != 4:
 		return f"{len (pictures)} pictures of 4"
 	a, b, c, d = map (flash_smoke.pixels, pictures)
-	if settings is BOLT:		# (the light along the beam itself is for Quake's maps only)
+	if settings is BOLT:
 		more, less = changed (b, d)		# (by its light the pattern on the bottom is sharper too, so a little darker between its lines)
 		return None if sum (changed (a, c, 1)) < 0.002 * len (a) and sum (changed (b, d, 1)) > 5000 and more > 300 and more > 3 * less else f"no pulse: {more} samples brighter, {less} darker"
 	if settings is FLASH:
@@ -137,6 +146,12 @@ def check (what, settings, pictures):
 	more, less = changed (a, b)
 	if settings is SURFACE:
 		more += less
+	if settings is FLARES:		# faint, and only light
+		more, less = changed (a, b, 1)
+		most = max (y - x for x, y in zip (a, b))
+		if more < 300 or less or most > 90 or more > 0.2 * len (a):
+			return f"{more} samples brighter by at most {most}, {less} darker"
+		more = 20000
 	if more < (5000 if settings is CAUSTICS else 20000):
 		return f"nothing there: {more} samples brighter"
 	if settings is SURFACE and what.endswith ("slime"):		# as shallow as it is, no floor shows through it
@@ -173,14 +188,19 @@ def main ():
 	parser.add_argument ("--quake3", type=Path, required=True)
 	parser.add_argument ("--build-dir", type=Path, default=Path (__file__).resolve ().parent.parent / "build")
 	parser.add_argument ("--timeout", type=float, default=90)
+	parser.add_argument ("--jobs", type=int, default=4, help="games at once: they share the graphics card")
+	parser.add_argument ("--only", default="", help="just the views with this in their names")
 	args = parser.parse_args ()
+	views = {what: view for what, view in VIEWS.items () if args.only in what}
+	if not views:
+		parser.error (f"no view matches {args.only!r}")
 	exe, failed = args.build_dir.resolve () / "glquake", False
 	with tempfile.TemporaryDirectory (prefix="upquake-environment-") as temp:
 		clock = Path (temp) / "clock.so"		# the same time passes each frame
 		subprocess.run (["cc", "-shared", "-fPIC", "-O1", "-o", str (clock), "-xc", "-", "-ldl"], input=lighting.CLOCK.encode (), check=True)
-		with concurrent.futures.ThreadPoolExecutor (8) as pool:
-			seen = list (pool.map (lambda v: look (exe, args, clock, v), VIEWS.values ()))
-	for (what, (_, _, settings)), pictures in zip (VIEWS.items (), seen):
+		with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:
+			seen = list (pool.map (lambda v: look (exe, args, clock, v), views.values ()))
+	for (what, (_, _, settings)), pictures in zip (views.items (), seen):
 		problem = check (what, settings, pictures)
 		print (f"{'FAIL' if problem else 'PASS'} {what}" + (f": {problem}" if problem else ""))
 		failed |= bool (problem)

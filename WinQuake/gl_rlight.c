@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28, 2026-12-29.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28, 2026-12-29, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -412,7 +412,7 @@ int R_LightPointBox (vec3_t mins, vec3_t maxs)
 			tr.fraction = 1;
 			tr.allsolid = true;
 			VectorCopy (corner, tr.endpos);
-			SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, top, corner, &tr);
+			CL_TraceWorld (top, corner, &tr);
 			if (tr.fraction < 1)
 				continue;		// behind a wall
 		}
@@ -766,6 +766,7 @@ cvar_t	cl_beamfollow = {"cl_beamfollow", "1", true};	// your own beam on your ai
 
 #define	BEAM_LIGHTS		3
 #define	BEAM_APART		200
+#define	BEAM_FOREIGN	0.45f	// of it on Quake III's maps, whose light adds as it's shown: all of it would wash them out
 
 typedef struct
 {
@@ -774,8 +775,10 @@ typedef struct
 	float	peak;
 } beampulse_t;
 
-static beampulse_t	pulses[MAX_BEAMS][BEAM_LIGHTS];
-static double		pulsed[MAX_BEAMS];
+#define	ALL_BEAMS		(MAX_BEAMS + MAX_SCOREBOARD + 1)	// the client's, then one for each player's Quake III gun
+
+static beampulse_t	pulses[ALL_BEAMS][BEAM_LIGHTS];
+static double		pulsed[ALL_BEAMS];
 
 static void NewPulse (beampulse_t *p)
 {
@@ -836,7 +839,8 @@ void R_BeamFrom (beam_t *b)
 =============
 R_BeamLights
 
-Each beam in sight, each frame (n: which of the client's beams it is)
+Each beam in sight, each frame (n: which of the client's beams it is, or
+MAX_BEAMS and the player whose Quake III lightning gun it's from)
 =============
 */
 void R_BeamLights (beam_t *b, int n)
@@ -849,7 +853,7 @@ void R_BeamLights (beam_t *b, int n)
 	double		passed;
 	int			count, i, k;
 
-	if (n < 0 || n >= MAX_BEAMS || ENHANCED (r_beamlight) <= 0 || !E_Active ())
+	if (n < 0 || n >= ALL_BEAMS || ENHANCED (r_beamlight) <= 0 || (!E_Active () && !R_ForeignLit ()))
 		return;
 	VectorSubtract (b->end, b->start, dir);
 	len = VectorNormalize (dir);
@@ -901,6 +905,6 @@ void R_BeamLights (beam_t *b, int n)
 		dl->radius = fmaxf (r_beamreach.value, 1) * (0.6f + 0.2f * fminf (swell, 2));
 		dl->die = cl.time + 0.001;
 		for (k=0 ; k<3 ; k++)
-			dl->color[k] = col[k] * ENHANCED (r_beamlight);
+			dl->color[k] = col[k] * ENHANCED (r_beamlight) * (E_Active () ? 1 : BEAM_FOREIGN);
 	}
 }

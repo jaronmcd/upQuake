@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28.
+2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -365,7 +365,7 @@ What lit a Quake III map (maplight.h), its glowing surfaces in the colors of
 their pictures: the mean, as strong as its strongest
 =================
 */
-static void Mod_LoadQuake3Lamps (model_t *mod, const q3files_t *files)
+void Mod_LoadQuake3Lamps (model_t *mod, const q3files_t *files)
 {
 	q3scene_t	*scene = mod->quake3;
 	q3shader_t	*s;

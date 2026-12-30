@@ -7,7 +7,7 @@
 # any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
 
 """Check that glquake starts from Quake III's folder alone, and plays it by its
-own rules. The first part makes a baseq3 with nothing in it to look at, so it
+own rules, in the enhanced light too. The first part makes a baseq3 with nothing in it to look at, so it
 needs no game: the menus' library starts, settings are kept in the user's
 folder, and a map without a file for bots says so. Given an installation of
 Quake III's with --quake3, plays matches of every kind to their end."""
@@ -258,7 +258,56 @@ def capitals (exe, _, user, timeout):
 	empty (exe, _, user, timeout, "BaseQ3", "Scripts/Extra.Cfg")
 
 
-MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost)
+def relit (exe, root, user, timeout):
+	"""The enhanced light comes, goes back to the map's own when it's turned off, and is left behind by the next map"""
+	def picture ():
+		folder = user / "quake3" / "baseq3" / "screenshots"
+		before = set (folder.glob ("*.tga"))
+		game.say ("screenshot silent")
+		end = time.monotonic () + 15
+		while time.monotonic () < end:
+			for path in set (folder.glob ("*.tga")) - before:
+				data = path.read_bytes ()
+				if len (data) >= 18 + 640 * 480 * 3:
+					return data[18:]
+			time.sleep (0.1)
+		raise SystemExit ("No picture")
+
+	def apart (a, b):
+		return sum (abs (x - y) for x, y in zip (a[::7], b[::7])) / len (a[::7])
+
+	still = ("cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "noclip", "setviewpos 216 1328 24 0")
+	with Game (exe, root, user, "+set", "developer", "1", "+set", "r_enhancedlighting", "0", "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say (*still)
+		time.sleep (4)
+		game.say ("timescale 0.01")		# so nothing moves, though the light still fades by the clock
+		time.sleep (1)
+		own = picture ()
+		if "enhanced light is ready" in game.output:
+			raise SystemExit ("It was worked out with r_enhancedlighting 0")
+		game.say ("r_enhancedlighting 1")
+		game.wait ("enhanced light is ready", timeout)
+		time.sleep (3)
+		new = picture ()
+		game.say ("r_enhancedlighting 0")
+		time.sleep (3)
+		back = picture ()
+		if apart (own, new) < 5 or apart (own, back) > 0.3 * apart (own, new):
+			raise SystemExit (f"The light is {apart (own, new):.1f} from the map's own, and {apart (own, back):.1f} once it's off")
+		# away while it's being worked out, and then again to the end
+		# Let the renderer start the new bake before the map command runs.
+		game.say ("timescale 1", "r_enhancedlighting 1", "r_bakedquake3 0.5", "wait 4", "devmap q3dm17")
+		game.wait (r"InitGame.*InitGame.*ClientBegin: 0", timeout, game.matches)
+		game.wait (r"enhanced light is ready.*enhanced light is ready", timeout)
+		game.say ("vid_restart")
+		game.wait (r"(enhanced light is ready.*){3}", timeout)
+		game.quit ()
+	if not re.search (r'^seta r_enhancedlighting "1"', config (user), re.M):
+		raise SystemExit ("The setting isn't kept")
+
+
+MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit)
 
 
 def main ():

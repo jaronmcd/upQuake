@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29.
+Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -428,6 +428,7 @@ static void Explosion (const vec3_t org, int base, int frames, const char *sound
 	if (submerged)
 		R_WaterBlastParticles (blast, 1);
 	R_MarkBlast (at, MARK_SCORCH, 1);
+	R_LitterBlast (submerged ? blast : at, false);
 }
 
 static void Cable (int ent, const vec3_t start, const vec3_t end)
@@ -682,6 +683,10 @@ void CL_Q2NFlash (int ent, int kind, int monster, const float origin[3], const f
 		default:
 			return;
 		}
+		if (kind == 2 || kind == 13)
+			R_LitterShells (ent, ent == PLAYER ? NULL : origin, angles, false, kind == 13 ? 2 : 1);
+		else if (kind == 1 || (kind >= 3 && kind <= 5))
+			R_LitterShells (ent, ent == PLAYER ? NULL : origin, angles, true, kind == 1 ? 1 : kind - 2);
 		Light (at, ent, radius, 0.1, 0, colors[color][0], colors[color][1], colors[color][2]);
 		PlayName (ent, origin, CHAN_WEAPON, sound, volume, 1, 0);
 		for (i=1 ; i<=more ; i++)
@@ -705,7 +710,12 @@ void CL_Q2NFlash (int ent, int kind, int monster, const float origin[3], const f
 	if (guns[i].smoke > 1)
 		Sparks (at, vec3_origin, 0, 7, 31, 40);
 	if (guns[i].smoke)
+	{	// a shotgun, 1, or a machinegun: what it throws out comes from behind where it's lit
 		SmokeAndFlash (at);
+		VectorMA (at, -26, forward, at);
+		at[2] -= 12;			// Eject's own height over a place
+		R_LitterShells (ent, at, angles, guns[i].smoke > 1, 1);
+	}
 	if (guns[i].sound)
 		PlayName (ent, origin, CHAN_WEAPON, va ((char *)guns[i].sound, 'a' + rand () % 5), 1, kind >= 73 && kind <= 77 ? 0 : 1, 0);
 }

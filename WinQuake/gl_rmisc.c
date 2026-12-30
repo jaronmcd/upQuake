@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28, 2026-12-29.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-28, 2026-12-29, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -187,6 +187,7 @@ void R_Init (void)
 	R_ReliefInit ();
 	R_TexelInit ();
 	R_AtmosphereInit ();
+	R_FlaresInit ();
 	R_MistInit ();
 	R_FogVolumesInit ();
 	Fog_Init ();
@@ -449,6 +450,7 @@ void R_NewMap (void)
 	R_ShadowNewMap ();
 	R_LiquidsNewMap ();
 	R_FogVolumesNewMap ();
+	R_FlaresNewMap ();
 	R_MistNewMap ();		// not where there's fog
 	R_TeleportNewMap ();
 	R_WaterLightNewMap ();

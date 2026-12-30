@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-27.
+2026-12-09, 2026-12-13, 2026-12-27, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -82,6 +82,16 @@ trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, e
 
 qboolean SV_RecursiveHullCheck (const hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace);
 int SV_HullPointContents (const hull_t *hull, int num, vec3_t p);
+
+qboolean CL_TraceWorld (vec3_t a, vec3_t b, trace_t *trace);
+// a line through the client's map, added to a trace the caller has filled in.
+// Quake III's hull has only what splits its space: its brushes have the rest
+
+#define	WALL_SKY		1
+#define	WALL_METAL		2
+int CL_WallKind (vec3_t a, vec3_t b);
+// what the first wall between them is, WALL_, on a map that says so by its
+// brushes and not by Quake's faces: Quake III's.  0 for nothing told
 
 const cworld_t *SV_Collision (void);
 // the map's collision, for anything that outlives a frame to hold: NULL if its hulls are broken

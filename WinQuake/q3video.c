@@ -389,3 +389,12 @@ void R_LoadImage( const char *name, byte **pic, int *width, int *height ) {
 void R_FreeImage( byte *pic ) {
 	q3host->FreeImage( pic );
 }
+
+// a map's enhanced light, worked out by the program (tr_bsp.c)
+void R_BeginRelight( const void *bsp, int length, float mix ) {
+	q3host->Relight( bsp, length, mix );
+}
+
+const q3relit_t *R_Relit( void ) {
+	return q3host->Relit();
+}

@@ -60,6 +60,10 @@ Fitted to upQuake
 - Video: r_mode -2 is the window as it is, and larger modes were added. Gamma and
   overbright light are drawn, not set for the display, so they work in a window too.
   Textures are 32-bit, unreduced and trilinear at first.
+- Enhanced lighting: the program works out a map's light again in the background
+  (gl_q3relight.c), and tr_bsp.c fades it into the lightmaps, the corners' colors and
+  the light grid (tr_cmds.c, tr_image.c). r_enhancedlighting and r_bakedquake3 are in
+  tr_init.c, and Enhanced Lighting is in Game Options (ui_preferences.c).
 - Bots aren't offered, nor added, where a map's .aas file is missing, damaged or made
   for another map or version: Q3_BotsKnowMap, sv_bot.c, g_bot.c, ui_confirm.c.
 - Menus: Skirmish in place of Multiplayer, Other Games in place of Mods.

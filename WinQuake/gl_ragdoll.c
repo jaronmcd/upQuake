@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29.
+Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
 Modified 2026-12-20 for wave buoyancy, underwater gibbing, contact friction and directional drag.
 Modified 2026-12-17 and 2026-12-18 for water on animated models.
 
@@ -3069,7 +3069,7 @@ static qboolean ClearLine (vec3_t a, vec3_t b)
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (b, trace.endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, &trace);
+	CL_TraceWorld (a, b, &trace);
 	return trace.fraction == 1;
 }
 

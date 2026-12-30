@@ -98,6 +98,13 @@ typedef struct
 	int		numplanes;
 } q3liquid_t;
 
+// Where its compiler put a flare: on a lamp
+typedef struct
+{
+	float	origin[3], dir[3];
+	float	color[3];				// 0 to 1, as it's shown
+} q3flare_t;
+
 typedef struct q3scene_s
 {
 	q3vert_t	*verts;
@@ -126,6 +133,8 @@ typedef struct q3scene_s
 	int			numfogs;
 	q3liquid_t	*liquids;
 	int			numliquids;
+	q3flare_t	*flares;
+	int			numflares;
 } q3scene_t;
 
 typedef struct

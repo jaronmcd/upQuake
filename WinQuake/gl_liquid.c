@@ -690,7 +690,7 @@ static void Quake3Look (liquidtexture_t *lt, int surface, float *murk, float *pa
 
 	VectorCopy (lt->look.film, film);
 	memset (paint, 0, 4 * sizeof(*paint));
-	if (lt->look.thick)
+	if (lt->look.thick || lt->kind == LIQUID_LAVA)
 	{
 		look[3] = fminf (look[3] * THICK_FILM, 1);
 		if (!eyein)
@@ -1463,9 +1463,9 @@ static void FindQuake3Wet (void)
 		Sys_Error ("FindQuake3Wet: out of memory");
 	for (i=0, q=scene->liquids ; i<scene->numliquids ; i++, q++)
 	{
-		if ((q->contents != CONTENTS_WATER && q->contents != CONTENTS_SLIME) || q->maxs[2] >= 65536)
+		if ((q->contents != CONTENTS_WATER && q->contents != CONTENTS_SLIME && q->contents != CONTENTS_LAVA) || q->maxs[2] >= 65536)
 			continue;
-		kind = q->contents == CONTENTS_WATER ? LIQUID_WATER : LIQUID_SLIME;
+		kind = CONTENTS_WATER - q->contents;
 		// up through what water's on this, to the air
 		for (k=0 ; k<2 ; k++)
 			p[k] = (q->mins[k] + q->maxs[k]) * 0.5f;
@@ -1496,7 +1496,7 @@ static void FindQuake3Wet (void)
 		if (top == q->maxs[2] && pool->body >= 0)
 			AddWetPool (q, pool);
 	}
-	Con_DPrintf ("%i triangles wet by %i brushes of water and slime\n", numwetverts / 3, numwetpools);
+	Con_DPrintf ("%i triangles wet by %i brushes of liquid\n", numwetverts / 3, numwetpools);
 }
 
 // Its water's pictures are nets of light already, and its floors are lit to be
@@ -1507,7 +1507,7 @@ static void FindQuake3Wet (void)
 static void DrawQuake3Caustics (void)
 {
 	float			still[BODY_SIZE] = {1, 0, 1, 1, kinds[LIQUID_WATER].motion[2]};		// for those with no body
-	static const vec3_t	stains[2] = {{0, 0, 0}, {-0.675f, 0.375f, -0.806f}};		// water's, and slime's as R_SurfaceLine has it for a green
+	static const vec3_t	stains[3] = {{0, 0, 0}, {-0.675f, 0.375f, -0.806f}, {-0.875f, -0.875f, -0.875f}};		// water's, and slime's (for a green) and lava's as R_SurfaceLine has them
 	const float		*place;
 	GLuint			simtex = 0;
 	float			strength = R_WaterQuality () < WATER_HIGH ? 0 : ENHANCED (r_caustics), rim = fminf (ENHANCED (r_wetrim), 1);

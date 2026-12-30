@@ -25,7 +25,7 @@ After id's client/cl_scrn.c and cl_fx.c, and game/p_view.c and g_spawn.c for
 where things go, from https://github.com/id-Software/Quake-2 at revision
 372afde46e7defc9dd2d719a1732b8ace1fa096e.
 
-Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29.
+Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30.
 */
 
 #include "quakedef.h"
@@ -435,6 +435,7 @@ void CL_Q2BfgBlast (vec3_t org)
 	if (submerged)
 		R_WaterBlastParticles (blast, 200 / DAMAGE_BLAST);
 	R_MarkBlast (org, MARK_SCORCH, 200 / DAMAGE_BLAST);
+	R_LitterBlast (submerged ? blast : org, false);
 }
 
 // id's CL_ParticleEffect

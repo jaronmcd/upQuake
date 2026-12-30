@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-17 and 2026-12-19 for particle lighting.
-Modified 2026-12-29 for particle colors in fog.
+Modified 2026-12-29 for particle colors in fog, and 2026-12-30 for lightning on other games' maps.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -140,7 +140,7 @@ static qboolean SkyFace (vec3_t a, vec3_t b)
 {
 	msurface_t	*s = R_FaceOnLine (a, b);
 
-	return s && (s->flags & SURF_DRAWSKY);
+	return (s && (s->flags & SURF_DRAWSKY)) || CL_WallKind (a, b) == WALL_SKY;
 }
 
 /*
@@ -283,7 +283,7 @@ qboolean R_PartBegin (void)
 	if (!R_PartEnhanced () || !GLSL_UseParticles ())
 		return false;
 	numbolts = 0;
-	if (ENHANCED (r_beamlight) > 0 && E_Active ())
+	if (ENHANCED (r_beamlight) > 0 && (E_Active () || R_ForeignLit ()))
 		for (i=0 ; i<MAX_DLIGHTS ; i++)
 		{
 			dlight_t *l = &cl_dlights[i];

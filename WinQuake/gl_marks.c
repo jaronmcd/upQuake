@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29.
+Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <SDL.h>
 #include "quakedef.h"
+#include "map_quake3.h"
 
 cvar_t	r_marks = {"r_marks", "1", true};	// weapons' marks; how far a blast's scorch reaches (0: none)
 static cvar_t	r_impactmarkscale = {"r_impactmarkscale", "1", true};	// pellet hole size (0.25 to 2)
@@ -133,7 +134,10 @@ static GLuint		marktex;
 static qboolean		mark_ok;		// the unit and the calls for it
 static int			*surftable;		// each world face's table: its tile times 4 plus its quarter, -1 none
 static short		*surftiles;		// how many tiles each face has
-static int			numsurfs;
+static int			numsurfs;			// the map's own, and on one of Quake III's the sheets after them
+static int			worldsurfs;
+static int			SurfNumber (const msurface_t *s);
+#define	SHEET_SCALE		2				// texels a unit on a sheet
 static int			dirtytiles[MARK_NUMTILES], numdirty;
 static int			keepsurf = -1;	// the face being painted, whose table stays even with no tile left
 static qboolean		shown[NUM_LAYERS] = {true, true, true};	// as last sent
@@ -539,6 +543,11 @@ static float WeldCool (void)
 // how rough a face's texel is where a weld burns it, 0 to 1
 static float WeldGrain (int surf, int i, int j)
 {
+	if (surf >= worldsurfs)
+	{	// a sheet's texels are finer
+		i /= SHEET_SCALE;
+		j /= SHEET_SCALE;
+	}
 	return Hash (i, j, surf * 7 + 0x5bd1e995);
 }
 
@@ -823,7 +832,7 @@ qboolean R_SurfaceMarks (msurface_t *s, float *at)
 	int		i, t;
 
 	if (!tiles || !cl.worldmodel || (ENHANCED (r_marks) <= 0 && ENHANCED (r_blood) <= 0)
-		|| s < cl.worldmodel->surfaces || s >= cl.worldmodel->surfaces + numsurfs)
+		|| s < cl.worldmodel->surfaces || s >= cl.worldmodel->surfaces + worldsurfs)
 		return false;
 	i = s - cl.worldmodel->surfaces;
 	t = surftable[i];
@@ -968,6 +977,240 @@ static void IntoEntity (entity_t *e, vec3_t v, vec3_t out, qboolean point)
 	}
 }
 
+/*
+A Quake III map has no faces of Quake's to mark.  What's struck there gets a
+sheet: a face made up for one flat piece of what's drawn, SHEET_UNITS a side at
+most, with two texels a unit.  Its tiles are the layer's like any other's.
+What the map's own triangles leave of a sheet is drawn over them
+(R_DrawSheets).  A curve's triangles are each a piece of their own.
+*/
+#define	MAX_SHEETS		4096
+#define	SHEET_UNITS		(MARK_EXTENT / SHEET_SCALE)
+#define	SHEET_HINT		0.7f			// a curve's triangles don't face quite as what stops a shot there
+
+typedef struct
+{
+	msurface_t	surf;					// first, so that a face's place tells whose it is
+	mtexinfo_t	tex;
+	mplane_t	plane;
+	int			model;					// 0 the world
+	int			(*tris)[3];				// corners in the scene's
+	int			numtris;
+	vec3_t		mins, maxs;
+	int			asked;					// by the last mark to
+} sheet_t;
+
+static sheet_t	*sheets;
+static int		numsheets, sheetasked;
+static byte		sheetgrey;
+
+static sheet_t *SheetOf (const msurface_t *s)
+{
+	return sheets && (const byte *)s >= (const byte *)sheets && (const byte *)s < (const byte *)(sheets + MAX_SHEETS) ? (sheet_t *)s : NULL;
+}
+
+static int SurfNumber (const msurface_t *s)
+{
+	sheet_t	*sh = SheetOf (s);
+
+	return sh ? worldsurfs + (int)(sh - sheets) : (int)(s - cl.worldmodel->surfaces);
+}
+
+static void FreeSheets (void)
+{
+	int		i;
+
+	for (i=0 ; i<numsheets ; i++)
+		free (sheets[i].tris);
+	numsheets = sheetasked = 0;
+}
+
+// a triangle's plane, facing as its corners do; false for one with no width
+static qboolean TrianglePlane (const q3scene_t *scene, const int *v, vec3_t n, float *dist)
+{
+	const q3vert_t	*a = &scene->verts[v[0]], *b = &scene->verts[v[1]], *c = &scene->verts[v[2]];
+	vec3_t	e1, e2;
+	float	facing;
+
+	VectorSubtract (b->xyz, a->xyz, e1);
+	VectorSubtract (c->xyz, a->xyz, e2);
+	CrossProduct (e1, e2, n);
+	if (VectorNormalize (n) < 0.01f)
+		return false;
+	facing = DotProduct (n, a->normal) + DotProduct (n, b->normal) + DotProduct (n, c->normal);
+	if (facing < 0)
+		VectorScale (n, -1, n);
+	*dist = DotProduct (n, a->xyz);
+	return true;
+}
+
+static void SheetAxes (const vec3_t n, vec3_t s, vec3_t t)
+{
+	vec3_t	up = {0, 0, 1}, way;
+
+	if (fabs (n[2]) > 0.9f)
+		VectorSet (up, 1, 0, 0);
+	VectorCopy (n, way);
+	CrossProduct (up, way, s);
+	VectorNormalize (s);
+	CrossProduct (way, s, t);
+}
+
+// whether a triangle's own bounds along a sheet's axes meet one of its cells
+static qboolean InCell (const q3scene_t *scene, const int *v, const vec3_t s, const vec3_t t, int cs, int ct)
+{
+	float	lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f}, at[2];
+	int		i, k;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		at[0] = DotProduct (scene->verts[v[i]].xyz, s);
+		at[1] = DotProduct (scene->verts[v[i]].xyz, t);
+		for (k=0 ; k<2 ; k++)
+		{
+			lo[k] = fminf (lo[k], at[k]);
+			hi[k] = fmaxf (hi[k], at[k]);
+		}
+	}
+	return hi[0] > cs * SHEET_UNITS && lo[0] < (cs + 1) * SHEET_UNITS && hi[1] > ct * SHEET_UNITS && lo[1] < (ct + 1) * SHEET_UNITS;
+}
+
+static qboolean Markable (const q3scene_t *scene, int surface)
+{
+	return scene->surfaces[surface].fog < 0 && scene->surfaces[surface].face < 0 && R_Quake3Solid (surface);
+}
+
+static sheet_t *FindSheet (const q3scene_t *scene, int model, vec3_t n, float dist, vec3_t s, vec3_t t, int cs, int ct)
+{
+	const q3surface_t	*f;
+	sheet_t	*sh, built;
+	vec3_t	on;
+	float	d;
+	int		i, j, k, slot, v[3], room = 0, (*more)[3];
+
+	for (i=0, sh=sheets ; i<numsheets ; i++, sh++)
+		if (sh->model == model && fabs (sh->plane.dist - dist) < 0.06f && sh->surf.texturemins[0] == cs * MARK_EXTENT
+			&& sh->surf.texturemins[1] == ct * MARK_EXTENT && DotProduct (sh->plane.normal, n) > 0.99999f)
+			return sh;
+	if (abs (cs) > 60 || abs (ct) > 60)	// a face's texturemins are shorts
+		return NULL;
+	slot = numsheets;
+	if (slot == MAX_SHEETS)
+	{	// Reuse a sheet whose marks have faded, unless this mark is about to paint it.
+		for (slot=0 ; slot<numsheets ; slot++)
+		{
+			if (surftable[worldsurfs + slot] >= 0)
+				continue;
+			for (j=0 ; j<numcands && cands[j].s != &sheets[slot].surf ; j++)
+				;
+			if (j == numcands)
+				break;
+		}
+		if (slot == numsheets)
+			return NULL;
+	}
+	sh = &built;
+	memset (sh, 0, sizeof(*sh));
+	VectorSet (sh->mins, 1e30f, 1e30f, 1e30f);
+	VectorSet (sh->maxs, -1e30f, -1e30f, -1e30f);
+	for (i=0, f=scene->surfaces+scene->models[model][0] ; i<scene->models[model][1] ; i++, f++)
+	{
+		if (!Markable (scene, f - scene->surfaces))
+			continue;
+		for (k=0 ; k<3 ; k++)
+			on[k] = n[k] > 0 ? f->maxs[k] : f->mins[k];
+		if (DotProduct (on, n) < dist - 0.1f)
+			continue;
+		for (k=0 ; k<3 ; k++)
+			on[k] = n[k] > 0 ? f->mins[k] : f->maxs[k];
+		if (DotProduct (on, n) > dist + 0.1f)
+			continue;
+		for (j=0 ; j+2<f->numindexes ; j+=3)
+		{
+			for (k=0 ; k<3 ; k++)
+				v[k] = f->firstvert + scene->indexes[f->firstindex + j + k];
+			for (k=0 ; k<3 && fabs (DotProduct (scene->verts[v[k]].xyz, n) - dist) < 0.1f ; k++)
+				;
+			if (k < 3 || !TrianglePlane (scene, v, on, &d) || DotProduct (on, n) < 0.9999f || !InCell (scene, v, s, t, cs, ct))
+				continue;
+			if (sh->numtris == room)
+			{
+				more = realloc (sh->tris, (room = room ? room * 2 : 4) * sizeof(*more));
+				if (!more)
+				{
+					free (sh->tris);
+					return NULL;
+				}
+				sh->tris = more;
+			}
+			for (k=0 ; k<3 ; k++)
+			{
+				sh->tris[sh->numtris][k] = v[k];
+				sh->mins[0] = fminf (sh->mins[0], scene->verts[v[k]].xyz[0]);
+				sh->mins[1] = fminf (sh->mins[1], scene->verts[v[k]].xyz[1]);
+				sh->mins[2] = fminf (sh->mins[2], scene->verts[v[k]].xyz[2]);
+				sh->maxs[0] = fmaxf (sh->maxs[0], scene->verts[v[k]].xyz[0]);
+				sh->maxs[1] = fmaxf (sh->maxs[1], scene->verts[v[k]].xyz[1]);
+				sh->maxs[2] = fmaxf (sh->maxs[2], scene->verts[v[k]].xyz[2]);
+			}
+			sh->numtris++;
+		}
+	}
+	if (!sh->numtris)
+		return NULL;
+	sh = &sheets[slot];
+	if (slot < numsheets)
+		free (sh->tris);
+	else
+		numsheets++;
+	*sh = built;
+	sh->model = model;
+	VectorCopy (n, sh->plane.normal);
+	sh->plane.dist = dist;
+	VectorScale (s, SHEET_SCALE, sh->tex.vecs[0]);
+	VectorScale (t, SHEET_SCALE, sh->tex.vecs[1]);
+	sh->surf.plane = &sh->plane;
+	sh->surf.texinfo = &sh->tex;
+	sh->surf.texturemins[0] = cs * MARK_EXTENT;
+	sh->surf.texturemins[1] = ct * MARK_EXTENT;
+	sh->surf.extents[0] = sh->surf.extents[1] = MARK_EXTENT;
+	sh->surf.light.grey = &sheetgrey;
+	return sh;
+}
+
+// the nearest point of a triangle to one on its plane; how far
+static float NearestOnTriangle (const float *const v[3], const vec3_t n, const vec3_t q, vec3_t out)
+{
+	vec3_t	ab, x, e;
+	float	t, d, best = 1e30f;
+	int		i, k, inside = 0;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		VectorSubtract (v[(i + 1) % 3], v[i], ab);
+		VectorSubtract (q, v[i], x);
+		CrossProduct (ab, x, e);
+		inside |= DotProduct (e, n) >= 0 ? 1 : 2;
+		t = DotProduct (x, ab) / (DotProduct (ab, ab) + 1e-6f);
+		t = t < 0 ? 0 : t > 1 ? 1 : t;
+		for (k=0 ; k<3 ; k++)
+			e[k] = v[i][k] + t * ab[k];
+		VectorSubtract (e, q, x);
+		d = DotProduct (x, x);
+		if (d < best)
+		{
+			best = d;
+			VectorCopy (e, out);
+		}
+	}
+	if (inside != 3)
+	{
+		VectorCopy (q, out);
+		return 0;
+	}
+	return sqrtf (best);
+}
+
 // a face as a mark sees it, false if it can't take one: sky, liquids,
 // those without a lightmap and any too wide for a table
 static qboolean Candidate (msurface_t *s, int target, candidate_t *c)
@@ -990,7 +1233,7 @@ static qboolean Candidate (msurface_t *s, int target, candidate_t *c)
 	c->pd = DotProduct (m->org, c->n) - c->dist;
 	if (c->pd < -1 || c->pd > (m->kind == MARK_WELD ? 1 : m->reach))
 		return false;
-	if ((m->hint[0] || m->hint[1] || m->hint[2]) && DotProduct (c->n, m->hint) < 0.9f)
+	if ((m->hint[0] || m->hint[1] || m->hint[2]) && DotProduct (c->n, m->hint) < (SheetOf (s) ? SHEET_HINT : 0.9f))
 		return false;
 
 	// a texel's place: solve for the point on the face with that s and t
@@ -1045,6 +1288,61 @@ static void GatherWorld (mnode_t *node, vec3_t p, float r)
 	}
 }
 
+// the sheets over what a mark of a Quake III map's model reaches, made as they're wanted
+static void GatherSheets (int model, int target)
+{
+	const q3scene_t		*scene = cl.worldmodel->quake3;
+	const q3surface_t	*f;
+	mark_t			*m = &targets[target].m;
+	const float		*corners[3];
+	sheet_t	*sh;
+	vec3_t	n, s, t, q, on;
+	float	r = m->reach + 1, dist, pd, ds, dt;
+	int		i, j, k, v[3], cs, ct;
+
+	if (!sheets || model < 0 || model >= scene->nummodels)
+		return;
+	sheetasked++;
+	for (i=0, f=scene->surfaces+scene->models[model][0] ; i<scene->models[model][1] ; i++, f++)
+	{
+		for (k=0 ; k<3 ; k++)
+			if (m->org[k] < f->mins[k] - r || m->org[k] > f->maxs[k] + r)
+				break;
+		if (k < 3 || !Markable (scene, f - scene->surfaces))
+			continue;
+		for (j=0 ; j+2<f->numindexes ; j+=3)
+		{
+			for (k=0 ; k<3 ; k++)
+			{
+				v[k] = f->firstvert + scene->indexes[f->firstindex + j + k];
+				corners[k] = scene->verts[v[k]].xyz;
+			}
+			if (!TrianglePlane (scene, v, n, &dist))
+				continue;
+			pd = DotProduct (m->org, n) - dist;
+			if (pd < -1 || pd > r || ((m->hint[0] || m->hint[1] || m->hint[2]) && DotProduct (n, m->hint) < SHEET_HINT))
+				continue;
+			VectorMA (m->org, -pd, n, q);
+			if (NearestOnTriangle (corners, n, q, on) > r)
+				continue;
+			SheetAxes (n, s, t);
+			ds = DotProduct (q, s);
+			dt = DotProduct (q, t);
+			for (cs=floorf ((ds - r) / SHEET_UNITS) ; cs<=floorf ((ds + r) / SHEET_UNITS) ; cs++)
+				for (ct=floorf ((dt - r) / SHEET_UNITS) ; ct<=floorf ((dt + r) / SHEET_UNITS) ; ct++)
+				{
+					if (!InCell (scene, v, s, t, cs, ct))
+						continue;
+					sh = FindSheet (scene, model, n, dist, s, t, cs, ct);
+					if (!sh || sh->asked == sheetasked)
+						continue;
+					sh->asked = sheetasked;
+					AddCandidate (&sh->surf, target);
+				}
+		}
+	}
+}
+
 // the faces near a mark: the world's, and those of the brush entities whose
 // bounds it reaches
 static void Gather (mark_t *m)
@@ -1060,7 +1358,10 @@ static void Gather (mark_t *m)
 	numcands = 0;
 	targets[0].ent = NULL;
 	targets[0].m = *m;
-	GatherWorld (cl.worldmodel->nodes, m->org, m->reach + 1);
+	if (cl.worldmodel->quake3)
+		GatherSheets (0, 0);
+	else
+		GatherWorld (cl.worldmodel->nodes, m->org, m->reach + 1);
 
 	for (i=1, e=cl_entities+1 ; i<cl.num_entities && numtargets<MAX_TARGETS ; i++, e++)
 	{
@@ -1085,6 +1386,8 @@ static void Gather (mark_t *m)
 		s = mod->surfaces + mod->firstmodelsurface;
 		for (k=0 ; k<mod->nummodelsurfaces ; k++, s++)
 			AddCandidate (s, numtargets);
+		if (cl.worldmodel->quake3)
+			GatherSheets (atoi (mod->name + 1), numtargets);
 		numtargets++;
 	}
 }
@@ -1096,8 +1399,26 @@ static float NearestOnFace (candidate_t *c, vec3_t p, vec3_t out)
 	float		*a, *b, t, d, best;
 	vec3_t		q, e, x, ab;
 	int			i, inside;
+	sheet_t		*sh = SheetOf (c->s);
+	const float	*corners[3];
 
 	VectorMA (p, -c->pd, c->n, q);
+	if (sh)
+	{
+		best = 1e30f;
+		for (i=0 ; i<sh->numtris ; i++)
+		{
+			for (inside=0 ; inside<3 ; inside++)
+				corners[inside] = cl.worldmodel->quake3->verts[sh->tris[i][inside]].xyz;
+			d = NearestOnTriangle (corners, c->n, q, x);
+			if (d < best)
+			{
+				best = d;
+				VectorCopy (x, out);
+			}
+		}
+		return sqrt (best * best + c->pd * c->pd);
+	}
 	if (!poly || poly->numverts < 3)
 	{
 		VectorCopy (q, out);
@@ -1140,7 +1461,7 @@ static qboolean Clear (vec3_t a, vec3_t b)
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (b, trace.endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, &trace);
+	CL_TraceWorld (a, b, &trace);
 	return trace.fraction == 1 && !trace.allsolid && !trace.startsolid;
 }
 
@@ -1374,7 +1695,7 @@ static void ThinBlood (int surf, int i, int j, float amount)
 
 static void MarkTexel (candidate_t *c, mark_t *m, vec3_t q, vec3_t e1, vec3_t e2, int i, int j, vec3_t w)
 {
-	int		surf = c->s - cl.worldmodel->surfaces;
+	int		surf = SurfNumber (c->s);
 	vec3_t	off, d3;
 	float	u, v, d, f, edge, cover, h, facing, x, y, stretch;
 	int		index;
@@ -1430,7 +1751,7 @@ static void MarkTexel (candidate_t *c, mark_t *m, vec3_t q, vec3_t e1, vec3_t e2
 			ThinBlood (surf, i, j, cover * 0.8f);
 		if (m->kind == MARK_TAR)
 			index = 154 + (int)(h * 3);
-		else if (f > 0.55f)
+		else if (f > 0.55f || SheetOf (c->s))	// smoothed, a step in it would show
 			index = 0;
 		else
 			index = h > 0.8f ? 97 : 1 + (h > 0.4f);		// soot, burnt brown here and there
@@ -1614,8 +1935,8 @@ static qboolean PaintMark (mark_t *m, int find)
 		return false;
 	for (i=0, c=cands ; i<numcands ; i++, c++)
 	{
-		if (c->target != best->target || DotProduct (c->n, best->n) < 0.999f
-			|| fabs (c->dist - best->dist) > 0.25f)
+		if (c->target != best->target || (SheetOf (c->s) ? DotProduct (c->n, best->n) < 0.8f || fabs (c->pd - best->pd) > 2
+			: DotProduct (c->n, best->n) < 0.999f || fabs (c->dist - best->dist) > 0.25f))
 			continue;
 		t = &targets[c->target];
 		VectorMA (t->m.org, -c->pd, c->n, q);
@@ -1965,7 +2286,7 @@ static void BeamShower (vec3_t end, vec3_t along)
 	VectorMA (end, 8, along, b);
 	if (!R_TraceSolid (a, b, &trace) || trace.fraction >= 1 || trace.startsolid)
 		return;
-	if ((s = R_FaceOnLine (a, b)) && (s->flags & SURF_DRAWSKY))
+	if (((s = R_FaceOnLine (a, b)) && (s->flags & SURF_DRAWSKY)) || CL_WallKind (a, b) == WALL_SKY)
 		return;
 	VectorCopy (trace.plane.normal, n);
 	VectorMA (trace.endpos, 1.5f, n, at);
@@ -2140,7 +2461,7 @@ static qboolean Hit (vec3_t a, vec3_t b, vec3_t at, vec3_t n)
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (b, trace.endpos);
-	SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, a, b, &trace);
+	CL_TraceWorld (a, b, &trace);
 	if (trace.fraction >= 1 || trace.startsolid || trace.allsolid)
 		return false;
 	VectorCopy (trace.endpos, at);
@@ -3590,6 +3911,55 @@ void R_MarksFrame (void)
 
 /*
 ===============
+R_DrawSheets
+
+The marks and blood on a Quake III map, or one of its movers: over what's
+drawn of it, by as much as they darken or tint it, so its light and shadows
+are theirs too, and then what glows of them
+===============
+*/
+void R_DrawSheets (int model)
+{
+	const q3scene_t	*scene = cl.worldmodel->quake3;
+	const float		*p;
+	sheet_t	*sh;
+	float	at[4];
+	int		i, j, k, t, pass, drawn;
+
+	if (!tiles || !scene || !numsheets || !r_enhanced.value || (ENHANCED (r_marks) <= 0 && ENHANCED (r_blood) <= 0) || !GLSL_BeginSheets (marktex))
+		return;
+	for (pass=0 ; pass<2 ; pass++)
+	{
+		GLSL_SheetPass (pass);
+		for (i=drawn=0, sh=sheets ; i<numsheets ; i++, sh++)
+		{
+			t = surftable[worldsurfs + i];
+			if (sh->model != model || t < 0 || (!model && R_CullBox (sh->mins, sh->maxs)))
+				continue;
+			at[0] = (t >> 2) % MARK_TILES * MARK_TILE + (t & 1) * MARK_TABLE;
+			at[1] = (t >> 2) / MARK_TILES * MARK_TILE + ((t >> 1) & 1) * MARK_TABLE;
+			at[2] = sh->surf.texturemins[0];
+			at[3] = sh->surf.texturemins[1];
+			GLSL_Sheet (at);
+			drawn++;
+			glBegin (GL_TRIANGLES);
+			for (j=0 ; j<sh->numtris ; j++)
+				for (k=0 ; k<3 ; k++)
+				{
+					p = scene->verts[sh->tris[j][k]].xyz;
+					glTexCoord2f (DotProduct (p, sh->tex.vecs[0]) - at[2], DotProduct (p, sh->tex.vecs[1]) - at[3]);
+					glVertex3fv (p);
+				}
+			glEnd ();
+		}
+		if (!drawn)
+			break;
+	}
+	GLSL_EndSheets ();
+}
+
+/*
+===============
 R_MarkInfo_f
 ===============
 */
@@ -3625,7 +3995,15 @@ void R_MarksNewMap (void)
 
 	free (surftable);
 	free (surftiles);
-	numsurfs = cl.worldmodel ? cl.worldmodel->numsurfaces : 0;
+	FreeSheets ();
+	numsurfs = worldsurfs = cl.worldmodel ? cl.worldmodel->numsurfaces : 0;
+	if (cl.worldmodel && cl.worldmodel->quake3)
+	{
+		if (!sheets)
+			sheets = malloc (MAX_SHEETS * sizeof(*sheets));
+		if (sheets)
+			numsurfs += MAX_SHEETS;
+	}
 	surftable = malloc ((numsurfs + 1) * sizeof(int));
 	surftiles = calloc (numsurfs + 1, sizeof(short));
 	if (!surftable || !surftiles)

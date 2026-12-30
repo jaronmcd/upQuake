@@ -5,7 +5,7 @@ Modified 2026-12-16 and 2026-12-17 for water rendering and wet models.
 Modified 2026-12-18 for enhanced lighting.
 Modified 2026-12-20 for underwater visibility and water quality.
 Modified 2026-12-29 for Quake III fog, sun shafts and lamp shadows.
-Modified 2026-12-30 for Quake III caustics and liquid surfaces.
+Modified 2026-12-30 for Quake III caustics and liquid surfaces, and marks on its walls.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -5800,6 +5800,126 @@ void GLSL_SetLamps (float *viewinverse, float facesize, glshadowslot_t *slots, g
 	qglUseProgram (0);
 	current_program = 0;
 	lamps_on = count || sun->pos[3] > 0;
+}
+
+/*
+Weapons' marks and blood over a Quake III map (R_DrawSheets): smoothed, as its
+own pictures are, where Quake's keep to its texels.  First by how much they
+darken and tint what's there, half being none, then what they glow.
+*/
+static const char *sheet_vertex_source =
+	"varying vec2 st;\n"
+	"void main ()\n"
+	"{\n"
+	"	st = gl_MultiTexCoord0.xy;\n"
+	"	gl_Position = ftransform ();\n"
+	"}\n";
+
+static const char *sheet_fragment_source =
+	"varying vec2 st;\n"
+	"uniform sampler2D marks;\n"
+	"uniform vec2 table;\n"
+	"uniform float glowing;\n"
+	"void Add (vec2 m, float part, inout vec3 shade, inout vec3 light)\n"
+	"{\n"
+	"	vec2 cell = floor (m / 32.0);\n"
+	"	vec4 e = vec4 (0.0), k;\n"
+	"	if (cell.x >= 0.0 && cell.y >= 0.0 && cell.x < 16.0 && cell.y < 16.0)\n"
+	"		e = texture2D (marks, (table + cell + 0.5) / 2048.0);\n"
+	"	if (e.a < 0.5)\n"
+	"	{\n"
+	"		shade += part;\n"
+	"		return;\n"
+	"	}\n"
+	"	k = texture2D (marks, (floor (e.xy * 255.0 + 0.5) * 32.0 + m - cell * 32.0 + 0.5) / 2048.0);\n"
+	"	float a = k.a * (255.0 / 127.0), g = max ((a - 128.0 / 127.0) * " MARK_GLOW ", 0.0) * e.b;\n"
+	// what's marked is about a quarter as bright as white
+	"	shade += part * mix (vec3 (1.0), k.rgb * 4.0, min (a, 1.0) * e.b) * (1.0 - min (g, 1.0));\n"
+	"	light += part * k.rgb * g;\n"
+	"}\n"
+	"void main ()\n"
+	"{\n"
+	"	if (min (st.x, st.y) < 0.0 || max (st.x, st.y) >= 512.0)\n"
+	"		discard;\n"
+	"	vec2 m = floor (st - 0.5), f = st - 0.5 - m;\n"
+	"	vec3 shade = vec3 (0.0), light = vec3 (0.0);\n"
+	"	Add (m, (1.0 - f.x) * (1.0 - f.y), shade, light);\n"
+	"	Add (m + vec2 (1.0, 0.0), f.x * (1.0 - f.y), shade, light);\n"
+	"	Add (m + vec2 (0.0, 1.0), (1.0 - f.x) * f.y, shade, light);\n"
+	"	Add (m + vec2 (1.0, 1.0), f.x * f.y, shade, light);\n"
+	"	if (glowing > 0.5 ? light == vec3 (0.0) : shade == vec3 (1.0))\n"
+	"		discard;\n"
+	"	gl_FragColor = vec4 (glowing > 0.5 ? light : shade * 0.5, 1.0);\n"
+	"}\n";
+
+static GLuint	sheet_program;
+static GLint	sheet_table, sheet_glowing;
+
+qboolean GLSL_BeginSheets (GLuint marks)
+{
+	GLuint	vs, fs;
+	GLint	ok, active, depthfunc;
+	char	log[2048];
+
+	if (!lamp_program.program || !mark_unit)
+		return false;
+	if (!sheet_program)
+	{
+		vs = GLSL_CompileShader (GL_VERTEX_SHADER, sheet_vertex_source, "marks");
+		fs = GLSL_CompileShader (GL_FRAGMENT_SHADER, sheet_fragment_source, "marks");
+		sheet_program = qglCreateProgram ();
+		qglAttachShader (sheet_program, vs);
+		qglAttachShader (sheet_program, fs);
+		qglLinkProgram (sheet_program);
+		qglGetProgramiv (sheet_program, GL_LINK_STATUS, &ok);
+		if (!ok)
+		{
+			qglGetProgramInfoLog (sheet_program, sizeof(log), NULL, log);
+			Sys_Error ("Couldn't link the marks shader:\n%s", log);
+		}
+		qglDeleteShader (vs);
+		qglDeleteShader (fs);
+		qglUseProgram (sheet_program);
+		qglUniform1i (qglGetUniformLocation (sheet_program, "marks"), MARK_UNIT);
+		sheet_table = qglGetUniformLocation (sheet_program, "table");
+		sheet_glowing = qglGetUniformLocation (sheet_program, "glowing");
+	}
+	GL_DisableMultitexture ();
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT | GL_CURRENT_BIT);
+	glGetIntegerv (GL_ACTIVE_TEXTURE, &active);
+	qglActiveTexture (GL_TEXTURE0 + MARK_UNIT);
+	glBindTexture (GL_TEXTURE_2D, marks);
+	qglActiveTexture (active);
+	glGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
+	glEnable (GL_BLEND);
+	glDisable (GL_ALPHA_TEST);
+	glDisable (GL_CULL_FACE);
+	glDepthMask (GL_FALSE);
+	glEnable (GL_POLYGON_OFFSET_FILL);
+	glPolygonOffset (depthfunc == GL_GEQUAL ? 1 : -1, depthfunc == GL_GEQUAL ? 2 : -2);
+	qglUseProgram (sheet_program);
+	current_program = sheet_program;
+	return true;
+}
+
+void GLSL_SheetPass (int glowing)
+{
+	if (glowing)
+		glBlendFunc (GL_ONE, GL_ONE);
+	else
+		glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);
+	qglUniform1f (sheet_glowing, glowing);
+}
+
+void GLSL_Sheet (const float *at)
+{
+	qglUniform2f (sheet_table, at[0], at[1]);
+}
+
+void GLSL_EndSheets (void)
+{
+	GLSL_Disable ();
+	glPopAttrib ();
 }
 
 static float	lamp_scale;

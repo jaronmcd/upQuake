@@ -979,7 +979,7 @@ static void FindFlashSamples (wlflash_t *fl, dlight_t *dl, qboolean throughwater
 					{
 						trace_t trace = {0};
 						trace.fraction = 1;
-						SV_RecursiveHullCheck (cl.worldmodel->hulls, 0, 0, 1, dl->origin, wl_pos[c], &trace);
+						CL_TraceWorld (dl->origin, wl_pos[c], &trace);
 						if (trace.inopen || trace.fraction < 1)
 							continue;
 					}

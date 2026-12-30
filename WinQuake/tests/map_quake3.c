@@ -60,6 +60,7 @@ static float Float (const unsigned char *p) { float v; memcpy (&v, p, 4); return
 
 #define	START	"{\n\"classname\" \"worldspawn\"\n\"message\" \"A room\"\n}\n{ \"classname\" \"info_player_deathmatch\" \"origin\" \"400 128 64\" \"angle\" \"90\" }\n"
 static const char	*entities = START;
+static int			pool = 32;			// what the liquid is: water, or 8 for lava
 
 static const char	script[] =
 	"textures/test/wall\n{\n\t{\n\t\tmap $lightmap\n\t}\n\t{\n\t\tmap textures/test/wall.tga\n\t\tblendFunc filter\n\t}\n}\n"
@@ -147,7 +148,7 @@ static unsigned char *Build (size_t *size)
 	Shader ("textures/test/mirror", 0, 0);				// 4
 	Shader ("textures/test/plain", 0, SOLID);			// 5
 	Shader ("textures/test/fog", 0, 64);				// 6
-	Shader ("textures/test/water", 0, 32);				// 7
+	Shader (pool == 8 ? "textures/test/lava" : "textures/test/water", 0, pool);		// 7
 
 	for (i=0 ; i<7 ; i++)			// each wall parts what's behind it from the rest, then the middle
 	{
@@ -194,6 +195,8 @@ static unsigned char *Build (size_t *size)
 	Quad (1, 1, -1, 256, -1);					// 2: the sky
 	Quad (2, 3, -1, 100, 1);					// 3: one that glows, a model's
 	Surface (2, 4, 0, 0, -1, 0, 0);				// 4: a flare
+	for (i=0 ; i<12 ; i++)						// where, its color, what isn't a number as in some of id's, and the way it faces
+		((float *)(r.data[SURFACES] + r.size[SURFACES] - 56))[i] = i < 3 ? 10 + i : i < 6 ? 1.0f / (i - 1) : i < 9 ? NAN : i == 11;
 	Quad (4, 1, -1, 50, 1);						// 5: a mirror
 	Quad (5, 1, 0, 30, 1);						// 6: one with no script
 	Quad (7, 1, -1, 20, 1);						// 7: water's top
@@ -477,7 +480,7 @@ static void CheckFaces (const q3scene_t *s)
 	assert (BspFloat (B_PLANES, plane + 8) == 1 && BspFloat (B_PLANES, plane + 12) == 20 && BspInt (B_PLANES, plane + 16) == 2);
 	assert (BspInt (B_FACES, 4) == 0 && BspInt (B_FACES, 12) == 4 && BspInt (B_FACES, 24) == -1);
 	memcpy (&start, bsp + 4 + B_TEXTURES*8, 4);
-	assert (BspInt (B_TEXTURES, 0) == 1 && !strcmp ((const char *)bsp + start + BspInt (B_TEXTURES, 4), "*water7"));
+	assert (BspInt (B_TEXTURES, 0) == 1 && !strcmp ((const char *)bsp + start + BspInt (B_TEXTURES, 4), pool == 8 ? "*lava7" : "*water7"));
 	assert (fabsf (BspFloat (B_TEXINFO, 0) - 1) < 0.001f && fabsf (BspFloat (B_TEXINFO, 20) - 1) < 0.001f);	// 64 units a picture
 	for (i=0 ; i<4 ; i++)
 	{
@@ -509,6 +512,8 @@ static void CheckRoom (void)
 	assert (s->fogs[0].opaque == 300 && s->fogs[0].color[0] == 0.5f && s->fogs[0].color[1] == 0.25f && s->fogs[0].color[2] == 1);
 	assert (s->fogs[0].numplanes == 6 && s->fogs[0].surface == 5 && s->fogs[0].planes[5][2] == 1 && s->fogs[0].planes[5][3] == 40);
 	assert (s->fogs[0].mins[2] == 0 && s->fogs[0].maxs[0] == 512 && s->fogs[0].maxs[2] == 40);
+	assert (s->numflares == 1 && s->flares[0].origin[0] == 10 && s->flares[0].origin[2] == 12);
+	assert (s->flares[0].color[0] == 0.5f && s->flares[0].color[2] == 0.25f && !s->flares[0].dir[0] && s->flares[0].dir[2] == 1);
 	CheckFaces (s);
 	assert (s->numliquids == 1 && s->liquids[0].contents == -3 && s->liquids[0].shader == 7 && s->liquids[0].numplanes == 7);
 	assert (s->liquids[0].maxs[2] == 20 && s->liquids[0].planes[6][3] == 19.5f);
@@ -535,6 +540,16 @@ static void CheckRoom (void)
 	Quake3_Light (s, (float[3]){256, 128, 128}, all, one, dir);
 	assert (fabsf (all[0] - 16) < 1 && fabsf (one[0] - 80) < 1 && dir[2] > 0.99f);
 	CheckGrid ();
+}
+
+// lava's top is a face too, of its own name
+static void CheckLava (void)
+{
+	pool = 8;
+	Convert ("");
+	assert (made.scene->numliquids == 1 && made.scene->liquids[0].contents == -5);
+	CheckFaces (made.scene);
+	pool = 32;
 }
 
 // what lit it: its light entities, what glows, and its sky's sun
@@ -769,6 +784,7 @@ int main (int argc, char **argv)
 		return bad;
 	}
 	CheckRoom ();
+	CheckLava ();
 	CheckLamps ();
 	CheckEntities ();
 	Quake3_Free (&made);

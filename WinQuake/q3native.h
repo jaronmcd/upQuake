@@ -28,6 +28,10 @@ q3native.h -- Quake III Arena by itself, played by its own rules in glquake
 // Returns only where it can't begin, with why; nothing's been opened then.
 const char *Q3N_Run (const char *root);
 
+// gl_q3relight.c, for its q3host_t
+void Q3N_Relight (const void *bsp, int length, float mix);
+const struct q3relit_s *Q3N_Relit (void);
+
 // Quake III's numbers for SDL's keys, 0 for one it hasn't (q3keys.c)
 int Q3N_Key (int scancode, int sym);
 int Q3N_MouseButton (int button);

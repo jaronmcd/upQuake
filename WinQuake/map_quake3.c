@@ -71,7 +71,7 @@ typedef struct
 	int			*leafcluster;	// by its new number, from 1
 	int			numleafs;
 	int			numfaces;
-	buf_t		verts, indexes, leafsurfaces, lamps;
+	buf_t		verts, indexes, leafsurfaces, lamps, flares;
 	buf_t		lumps[NUM_OUTPUT];
 	char		*error;
 	size_t		errorsize;
@@ -560,6 +560,7 @@ static int PutSurface (convert_t *c, int i)
 	const q3shader_t	*shader;
 	const q3vert_t	*v;
 	q3vert_t		vert;
+	q3flare_t		flare;
 	int				type = Int (in + 8), first = Int (in + 12), num = Int (in + 16);
 	int				firstindex = Int (in + 20), numindexes = Int (in + 24), j, k, width, height;
 
@@ -576,6 +577,16 @@ static int PutSurface (convert_t *c, int i)
 	if (type == MST_FLARE)
 	{
 		report->flares++;
+		if (!Finite (in + 48, 6) || !Finite (in + 84, 3))
+			return 1;
+		memset (&flare, 0, sizeof(flare));
+		for (j=0 ; j<3 ; j++)
+		{
+			flare.origin[j] = Float (in + 48 + j*4);
+			flare.color[j] = Float (in + 60 + j*4);
+			flare.dir[j] = Float (in + 84 + j*4);
+		}
+		Put (&c->flares, &flare, sizeof(flare));
 		return 1;
 	}
 	if (type != MST_PLANAR && type != MST_PATCH && type != MST_MESH)
@@ -750,18 +761,20 @@ The tops of the world's water and slime as faces of Quake's, all it has:
 what's worked out from a liquid's faces (its bodies, their waves, what's seen
 through it) then goes for these.  Each shader's is a texture of no more than a
 name, that tells the kind and which shader it is.  The sides of what has a top
-are too.  A mover's, a curve, or one that isn't one flat convex piece isn't.
+are too.  A mover's, a curve, one that isn't one flat convex piece, or one in
+fog, which only its own shader draws, isn't.
 */
 #define	FACE_CORNERS	60			// no more than gl_liquid.c takes
 #define	FACE_LEVEL		0.99f
 #define	TEXTURE_SIDE	16
 #define	FACE_TILE		64			// how many units of Quake's texture go across the picture once
 
+// id made a pool of water that burns by calling it lava: that isn't to look like it
 static int LiquidContents (const convert_t *c, int shader)
 {
 	int		contents = Int (Record (c, L_SHADERS, shader) + 68);
 
-	return contents & C_LAVA ? 0 : contents & C_SLIME ? Q1_SLIME : contents & C_WATER ? Q1_WATER : 0;
+	return contents & C_LAVA ? (strstr (c->scene->shaders[shader].name, "lava") ? Q1_LAVA : 0) : contents & C_SLIME ? Q1_SLIME : contents & C_WATER ? Q1_WATER : 0;
 }
 
 // Twice the area of a flat piece's corners a, b and d, as they go round n
@@ -880,7 +893,7 @@ static int PutFaces (convert_t *c)
 	for (i=first ; i<first+num ; i++)
 	{
 		s = &c->scene->surfaces[i];
-		if (LiquidContents (c, s->shader) && c->scene->shaders[s->shader].numstages && Polygon (c, i, n) && fabsf (n[2]) > FACE_LEVEL
+		if (s->fog < 0 && LiquidContents (c, s->shader) && c->scene->shaders[s->shader].numstages && Polygon (c, i, n) && fabsf (n[2]) > FACE_LEVEL
 			&& !picture[s->shader])
 			picture[s->shader] = ++numtextures;
 	}
@@ -897,7 +910,7 @@ static int PutFaces (convert_t *c)
 		for (i=0 ; picture[i] != j ; i++)
 			;
 		memset (name, 0, sizeof(name));
-		snprintf (name, sizeof(name), "*%s%i", LiquidContents (c, i) == Q1_SLIME ? "slime" : "water", i);
+		snprintf (name, sizeof(name), "*%s%i", LiquidContents (c, i) == Q1_LAVA ? "lava" : LiquidContents (c, i) == Q1_SLIME ? "slime" : "water", i);
 		Put (textures, name, 16);
 		PutInt (textures, TEXTURE_SIDE);
 		PutInt (textures, TEXTURE_SIDE);
@@ -910,7 +923,7 @@ static int PutFaces (convert_t *c)
 	for (i=first ; i<first+num ; i++)
 	{
 		s = &c->scene->surfaces[i];
-		if (!picture[s->shader] || !(way = Polygon (c, i, n)))
+		if (!picture[s->shader] || s->fog >= 0 || !(way = Polygon (c, i, n)))
 			continue;
 		v = (q3vert_t *)c->verts.data + s->firstvert;
 		// Quake's planes face up their axis, and a face down it is on their back
@@ -1917,7 +1930,9 @@ static int Finish (convert_t *c)
 	scene->numleafsurfaces = (int)(c->leafsurfaces.size / sizeof(int));
 	scene->lamps = (maplamp_t *)c->lamps.data;
 	scene->numlamps = (int)(c->lamps.size / sizeof(maplamp_t));
-	c->verts.data = c->indexes.data = c->leafsurfaces.data = c->lamps.data = NULL;
+	scene->flares = (q3flare_t *)c->flares.data;
+	scene->numflares = c->flares.data ? (int)(c->flares.size / sizeof(q3flare_t)) : 0;
+	c->verts.data = c->indexes.data = c->leafsurfaces.data = c->lamps.data = c->flares.data = NULL;
 	if (c->leafsurfaces.failed || !PutFile (c->lumps, &c->out->bsp, &c->out->bsplen))
 		return Fail (c, "not enough memory");
 	return 1;
@@ -1964,6 +1979,7 @@ int Quake3_Convert (const void *data, size_t size, const q3files_t *files, q3map
 	free (c.indexes.data);
 	free (c.leafsurfaces.data);
 	free (c.lamps.data);
+	free (c.flares.data);
 	free (c.newleaf);
 	free (c.leafcluster);
 	return ok;
@@ -1989,6 +2005,7 @@ void Quake3_FreeScene (q3scene_t *scene)
 	free (scene->grid);
 	free (scene->lamps);
 	free (scene->fogs);
+	free (scene->flares);
 	if (scene->liquids)
 		free (scene->liquids[0].planes);
 	free (scene->liquids);

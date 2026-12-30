@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -51,6 +52,7 @@ GAME OPTIONS MENU
 #define ID_DRAWTEAMOVERLAY		136
 #define ID_ALLOWDOWNLOAD			137
 #define ID_BACK					138
+#define ID_ENHANCEDLIGHTING		139
 
 #define	NUM_CROSSHAIRS			10
 
@@ -66,6 +68,7 @@ typedef struct {
 	menuradiobutton_s	simpleitems;
 	menuradiobutton_s	brass;
 	menuradiobutton_s	wallmarks;
+	menuradiobutton_s	enhancedlighting;
 	menuradiobutton_s	dynamiclights;
 	menuradiobutton_s	identifytarget;
 	menuradiobutton_s	highqualitysky;
@@ -95,6 +98,7 @@ static void Preferences_SetMenuItems( void ) {
 	s_preferences.brass.curvalue			= trap_Cvar_VariableValue( "cg_brassTime" ) != 0;
 	s_preferences.wallmarks.curvalue		= trap_Cvar_VariableValue( "cg_marks" ) != 0;
 	s_preferences.identifytarget.curvalue	= trap_Cvar_VariableValue( "cg_drawCrosshairNames" ) != 0;
+	s_preferences.enhancedlighting.curvalue	= trap_Cvar_VariableValue( "r_enhancedlighting" ) != 0;
 	s_preferences.dynamiclights.curvalue	= trap_Cvar_VariableValue( "r_dynamiclight" ) != 0;
 	s_preferences.highqualitysky.curvalue	= trap_Cvar_VariableValue ( "r_fastsky" ) == 0;
 	s_preferences.synceveryframe.curvalue	= trap_Cvar_VariableValue( "r_finish" ) != 0;
@@ -135,6 +139,10 @@ static void Preferences_Event( void* ptr, int notification ) {
 
 	case ID_WALLMARKS:
 		trap_Cvar_SetValue( "cg_marks", s_preferences.wallmarks.curvalue );
+		break;
+
+	case ID_ENHANCEDLIGHTING:
+		trap_Cvar_SetValue( "r_enhancedlighting", s_preferences.enhancedlighting.curvalue );
 		break;
 
 	case ID_DYNAMICLIGHTS:
@@ -293,6 +301,15 @@ static void Preferences_MenuInit( void ) {
 	s_preferences.brass.generic.y	              = y;
 
 	y += BIGCHAR_HEIGHT+2;
+	s_preferences.enhancedlighting.generic.type      = MTYPE_RADIOBUTTON;
+	s_preferences.enhancedlighting.generic.name	  = "Enhanced Lighting:";
+	s_preferences.enhancedlighting.generic.flags     = QMF_PULSEIFFOCUS|QMF_SMALLFONT;
+	s_preferences.enhancedlighting.generic.callback  = Preferences_Event;
+	s_preferences.enhancedlighting.generic.id        = ID_ENHANCEDLIGHTING;
+	s_preferences.enhancedlighting.generic.x	      = PREFERENCES_X_POS;
+	s_preferences.enhancedlighting.generic.y	      = y;
+
+	y += BIGCHAR_HEIGHT+2;
 	s_preferences.dynamiclights.generic.type      = MTYPE_RADIOBUTTON;
 	s_preferences.dynamiclights.generic.name	  = "Dynamic Lights:";
 	s_preferences.dynamiclights.generic.flags     = QMF_PULSEIFFOCUS|QMF_SMALLFONT;
@@ -376,6 +393,7 @@ static void Preferences_MenuInit( void ) {
 	Menu_AddItem( &s_preferences.menu, &s_preferences.simpleitems );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.wallmarks );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.brass );
+	Menu_AddItem( &s_preferences.menu, &s_preferences.enhancedlighting );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.dynamiclights );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.identifytarget );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.highqualitysky );

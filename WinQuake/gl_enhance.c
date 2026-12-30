@@ -1215,6 +1215,8 @@ static void FindLampColour (vec3_t origin, vec3_t color)
 	VectorScale (color, weight, color);
 }
 
+#define	FIRE_FLARE		600		// the area of a fire's glow (gl_flare.c)
+
 static void AddLightEntity (entity_info_t *e)
 {
 	elight_t	*l;
@@ -1301,6 +1303,8 @@ static void AddLightEntity (entity_info_t *e)
 		VectorCopy (color, l->firecolor);
 	}
 	l->style = bound (0, (int)FloatForKey (e, "style"), 63);
+	if (fire)
+		R_AddFlare (origin, vec3_origin, color, FIRE_FLARE, l->style);
 
 	// spotlights aim at their target, or along mangle
 	v = ValueForKey (e, "target");
@@ -1536,6 +1540,7 @@ static void AddGlowLights (void)
 				continue;
 		}
 
+		R_AddFlare (pos, normal, fbcolor, fbarea, key[4] == STYLE_GLOW ? 0 : key[4]);
 		dom = 0;
 		for (j=1 ; j<3 ; j++)
 			if (fabs (normal[j]) > fabs (normal[dom]))
@@ -1645,6 +1650,7 @@ static void AddQuakeIILamps (void)
 			continue;
 		if (lamp->area > 0)
 		{
+			R_AddFlare ((float *)lamp->origin, (float *)lamp->dir, (float *)lamp->color, lamp->area, 0);
 			for (k=0 ; k<3 ; k++)
 			{
 				key[k] = (int)floorf (lamp->origin[k] / 160);
@@ -5144,6 +5150,7 @@ SETUP
 
 static void E_Prepare (void)
 {
+	R_FlaresClear ();
 	num_elights = num_maplights = num_glowlights = num_poollights = 0;
 	num_lava_groups = 0;
 	memset (lava_s, 0, sizeof(lava_s));

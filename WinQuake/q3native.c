@@ -705,6 +705,8 @@ const char *Q3N_Run (const char *root)
 	host.CloseSound = CloseSound;
 	host.DecodeImage = Q3Image_Decode;
 	host.FreeImage = FreeImage;
+	host.Relight = Q3N_Relight;
+	host.Relit = Q3N_Relit;
 
 	game = entry ? entry (&host) : NULL;
 	if (!game || game->version != Q3GAME_VERSION || game->size != (int)sizeof(*game))

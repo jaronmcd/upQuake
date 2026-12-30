@@ -502,7 +502,7 @@ static int LookThread (void *data)
 
 	(void)data;
 	SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
-	while ((i = SDL_AtomicAdd (&made.next, 1)) < made.numfaces && !SDL_AtomicGet (&made.cancel))
+	while ((i = SDL_AtomicAdd (&made.next, 1)) < made.numfaces && !SDL_AtomicGet (&made.cancel) && !R_RelightStopping ())
 	{
 		f = &made.faces[i];
 		if (!f->width)
@@ -773,6 +773,8 @@ bounceface_t *R_BounceMap (int *num, qboolean finish)
 		made.ready = true;
 		Con_DPrintf ("bounced light: %i faces, %i triangles, %.0f ms in the background\n", made.numfaces, made.numtris, made.took * 1000);
 	}
+	if (R_RelightStopping ())
+		return NULL;		// only some faces may have their samples
 	*num = made.numfaces;
 	return made.faces;
 }

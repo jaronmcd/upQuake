@@ -143,6 +143,7 @@ static void *LoadOwn (void *context, const char *name, int *length)
 	return Quake3_LoadFile (name, length);
 }
 
+static qboolean	undrawn;		// there's nothing to draw on: only what pictures look like is wanted (R_Quake3Undrawn)
 static pictures_t	mapspics = {NULL, 0, 0, LoadFile}, ownpics = {NULL, 0, 0, LoadOwn};
 
 static GLuint Upload (const byte *rgba, int width, int height, int clamp, int nomipmaps)
@@ -236,7 +237,7 @@ static GLuint FindPicture (pictures_t *from, const char *name, int clamp, int no
 	p->vary = 0;
 	if (rgba)
 	{
-		p->texture = Upload (rgba, width, height, clamp, nomipmaps);
+		p->texture = undrawn ? (GLuint)from->num : Upload (rgba, width, height, clamp, nomipmaps);
 		PictureMean (p, rgba, width * height);
 	}
 	else
@@ -740,7 +741,8 @@ static int LiquidShader (const texture_t *t)
 {
 	int		shader;
 
-	if (!scene || (sscanf (t->name, "*water%i", &shader) != 1 && sscanf (t->name, "*slime%i", &shader) != 1))
+	if (!scene || (sscanf (t->name, "*water%i", &shader) != 1 && sscanf (t->name, "*slime%i", &shader) != 1
+		&& sscanf (t->name, "*lava%i", &shader) != 1))
 		return -1;
 	return shader >= 0 && shader < scene->numshaders && shaders[shader].ready ? shader : -1;
 }
@@ -960,6 +962,39 @@ void R_Quake3NewMap (void)
 	qglBufferData (GL_ELEMENT_ARRAY_BUFFER, scene->numindexes * sizeof(*indexes), indexes, GL_STATIC_DRAW);
 	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
 	free (indexes);
+}
+
+/*
+================
+R_Quake3Undrawn
+
+A map that's not to be drawn here, only lit (gl_q3relight.c): what its
+surfaces look like to light, without a picture sent anywhere.  For a program
+that draws no other.  NULL once it's done with
+================
+*/
+void R_Quake3Undrawn (model_t *m)
+{
+	const q3surface_t	*s;
+	int		i;
+
+	undrawn = true;
+	free (shaders);
+	shaders = NULL;
+	free (mapspics.list);
+	mapspics.list = NULL;
+	mapspics.num = mapspics.max = 0;
+	numpulses = 0;
+	world = m;
+	scene = m ? m->quake3 : NULL;
+	if (!m)
+		return;
+	shaders = calloc (scene->numshaders + 1, sizeof(*shaders));
+	if (!shaders)
+		Sys_Error ("R_Quake3Undrawn: out of memory");
+	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
+		if (s->numindexes && !shaders[s->shader].ready)
+			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
 }
 
 // The light to draw the map with: gl_quake3bake.c's, or some of the way to it from the map's own
@@ -2259,7 +2294,7 @@ qboolean R_Quake3World (void)
 	return scene && cl.worldmodel == world;
 }
 
-// Water and slime that gl_liquid.c draws instead, after all else, as Quake's own
+// Liquids that gl_liquid.c draws instead, after all else, as Quake's own
 static qboolean Enhanced (int surface)
 {
 	extern cvar_t	r_liquids;
@@ -2286,6 +2321,7 @@ void R_Quake3DrawWorld (void)
 		else if (seen[i] == frame && !scene->shaders[scene->surfaces[i].shader].sky && !Later (i))
 			drawn[numdrawn++] = i;
 	DrawSurfaces (NULL, true);
+	R_DrawSheets (0);
 }
 
 // Which of the map's own models an entity is, 0 for none
@@ -2313,6 +2349,8 @@ static void DrawMover (entity_t *e, qboolean later)
 	R_RotateForEntity (e);
 	e->angles[0] = -e->angles[0];
 	DrawSurfaces (e, !later);
+	if (!later)
+		R_DrawSheets (n);
 	glPopMatrix ();
 }
 
