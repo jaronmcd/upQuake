@@ -11,6 +11,7 @@ The first playable milestone is **a complete Quake 1 bot match on The Edge
 | --- | --- | --- |
 | Quake 1 | Original or 2021 Quake data | Preserve campaigns, mission packs, mods, demos, saves and bot matches |
 | Q1 rules on other maps | Q1 plus the source map and its dependencies | Q1 movement, weapons and upQuake bots on supported Q2 and Q3 arenas |
+| Mixed deathmatch (proposed) | Q1, Q2 and Q3 data for the full mix | One local match across all three games' arenas, with shared weapons and independent player physics |
 | Quake II | Original `baseq2` alone | Base campaign with Q2 movement, weapons, enemies, objectives, unit transitions and saves |
 | Quake III Arena | Original `baseq3` alone | Arena matches with Q3 movement, weapons, items, bots, scoring and tier progression |
 
@@ -23,6 +24,11 @@ The later goal is **any level with any gameplay**: in single player, the player
 picks Quake, Quake II or Quake III movement, weapons and HUD for whichever
 level they choose. In multiplayer the server decides. [Step 8](#8-let-the-player-choose-the-gameplay)
 covers it. Steps 5 and 7 leave room for it.
+
+[Mixed deathmatch](#12-mixed-deathmatch-with-bots) goes one step further.
+Players with different movement physics can fight in the same arena and
+use any of the three games' weapons. Prove that locally with upQuake bots
+before moving the mode to Quake III networking.
 
 ## Engine boundaries
 
@@ -791,11 +797,70 @@ medium and produces one light. Test overlapping blasts and confirm that
 switching back to **Follow gameplay** restores each game's own effects
 after clearing overrides.
 
-## 12. All-weapons deathmatch on existing maps
+<a id="12-all-weapons-deathmatch-on-existing-maps"></a>
 
-**Proposed.** Let players carry and fire Q1, Q2 and Q3 weapons in the same
-match. A player who knows where the rocket launcher is on a map can still
-go there for rockets. Which launcher they get depends on the match setting.
+## 12. Mixed deathmatch with bots
+
+**Proposed for local Bot Match in `glquake`.** Start on Q1's `dm4` with
+Q1 movement, race a Q2 bot to a rocket crate and fire the Q3 launcher at
+a Q3 bot. Take the same opponents and score to The Edge, then to
+`q3:q3dm17`. Any of you can use any weapon on any of those maps.
+
+Keep this mode opt-in. Ordinary Bot Match and **Authentic** keep the
+single gameplay choice described in section 8. Use upQuake's existing
+bots throughout, including when a bot moves like a Q3 player.
+
+### One match across three games' levels
+
+In **Bot Match**, let the host build an ordered or shuffled playlist
+from the installed deathmatch arenas. Show each map's game and keep its
+qualified name. Start with `dm4` → `q2:q2dm1` → `q3:q3dm17` → `dm4`.
+Load one unedited map at a time. Check the required game data, starts
+and routes for the chosen roster before play. Identify any unsupported
+pairing so the host can change the map or roster.
+
+Give each arena a play time. At the change, show the standings and next
+map. Keep one scoreboard, the match clock, roster, movement choices and
+weapon preferences. Pause the clock during loading. Respawn everyone
+with their starting gear and clear projectiles, dropped items, powerups,
+pickup timers and routes from the previous level. The match ends at the
+overall frag or time limit, with sudden death on a tie. A one-map match
+stays on that map until it ends.
+
+### Each player has their own physics
+
+Choose **Quake**, **Quake II** or **Quake III** for the local player and
+for each bot slot. Offer a **Mixed** roster that spreads bots across the
+three games automatically. Show each choice in the roster and scoreboard.
+Keep it through deaths and map changes. A weapon pickup never changes it.
+
+| Who decides | What follows that choice |
+| --- | --- |
+| Player or bot | Movement, acceleration, friction, air control, jumping, crouching, swimming, collision hull, starting gear and HUD |
+| Equipped weapon | Ammo cost, firing cadence, spread, projectile speed, damage, splash radius and knockback impulse |
+| Current level | Geometry, collision surfaces, hazards, movers, teleport destinations, jump-pad targets and pickup locations |
+| Match server | Simulation clock, pickup ownership, health and armor rules, respawns, scoring and level changes |
+
+Run each participant's movement code on the same server clock. Preserve
+each game's movement timing and trace its own hull against the same world
+and the other players. A jump pad supplies the launch needed to reach its
+target under that player's gravity. Test the landing with each movement
+style. A hit applies the weapon's impulse once, then the target's physics
+govern the flight and landing. The same rule covers rocket jumps.
+
+Today [Gameplay_Choose](../WinQuake/gameplay.c) sets `sv_gameplay` for
+the map. In mixed matches, store the movement choice per participant and
+dispatch movement by player in [sv_user.c](../WinQuake/sv_user.c),
+[sv_quake2.c](../WinQuake/sv_quake2.c) and
+[sv_quake3.c](../WinQuake/sv_quake3.c). Give each weapon a stable identity
+using its source game and weapon ID. Keep that identity and the shooter's
+identity on a projectile until impact, even if the shooter switches guns
+or dies. Resolve damage, armor, death and frag credit once for all pairings.
+
+### Shared weapons and pickups
+
+A player who knows where the rocket launcher is can still go there for
+rockets. Which launcher they get depends on the match setting.
 
 At map load, use the pickup tables from section 8 to group weapons by
 family and assign them to the map's existing weapon spots. Offer two ways
@@ -814,9 +879,10 @@ enabled weapon can still appear. Keep the map's pickup positions and
 respawn times. Give compatible variants a shared ammo pool so one crate
 doesn't triple the ammo supply.
 
-Each weapon keeps its own firing behavior. Apply the visual choices from
-section 11 independently. The server chooses the pickups so players and
-bots see the same weapon, including when someone joins mid-match.
+Apply the visual choices from section 11 independently. **Follow gameplay**
+uses the weapon's source game for its effects. The server chooses the
+pickups so everyone sees the same weapon and only one player can win a
+race to it. Show the selected weapon and its ammo on every HUD.
 
 ### Weapon selection and remembered variants
 
@@ -843,16 +909,63 @@ use another usable variant in that family without changing the preference.
 Pickups never overwrite it or force a switch back. Restore the preferred
 variant the next time the player selects the family and it is usable.
 
-**Pass when** both settings work on unedited Q1, Q2 and Q3 maps. Verify
-that every enabled weapon can be collected, selected, fired and resupplied,
-even on a map with no matching spawn for it. Switching back to regular
-deathmatch restores the usual pickups.
+### Perfect the local match first
+
+1. **Mix movement on one map.** Start on `dm4` with one bot of each
+   game and a common weapon. Replace the roster-wide movement setting in
+   [BotBridge.cpp](../WinQuake/bots/BotBridge.cpp) and
+   [QuakeCUserMove.cpp](../WinQuake/bots/QuakeCUserMove.cpp) with the
+   acting bot's choice. Compare movement against the same inputs under
+   each game's ordinary rules. Verify that changing one slot leaves the
+   others' movement unchanged.
+2. **Mix weapons in the same fight.** Extend
+   [QuakeBotArms.cpp](../WinQuake/bots/QuakeBotArms.cpp) to evaluate all
+   owned variants by range, ammo, trajectory and splash risk. Bots use
+   the same pickup and firing rules as humans. Test all nine combinations
+   of movement game and weapon game against each target type. Include a
+   delayed kill, a suicide, a contested crate and an empty ammo pool.
+3. **Play through the playlist.** Extend the
+   [rotation tests](../WinQuake/tests/quake3_smoke.py) to finish mixed
+   matches with both pickup settings, playing and spectating. Key routes
+   by map and movement, and check the required weapon and ammo before a
+   bot takes a rocket-jump route. Verify lifts, pads, water exits, void
+   deaths, respawns and the return to `dm4`. Check that scores survive
+   each transition and that the match declares one winner.
+4. **Tune with bots.** Repeat matches with the same lineup, skill and
+   pickup seed, swapping movement choices between bots. Compare frags,
+   self-kills, pickup access, weapon use and time stuck by map and movement.
+   Watch close contests and investigate unreachable pickups or persistent
+   advantages before changing weapon balance.
+
+**Pass when** every movement style can collect, select, fire and resupply
+every enabled weapon on unedited Q1, Q2 and Q3 arenas, even where a family
+has no matching spawn. Switching back to regular deathmatch restores the
+usual movement, pickups, scoring and map rotation.
 
 Test both wheel directions with a full arsenal. Each family should appear
 once per pass. Select Q1 rockets, respawn with only Q2 rockets, then pick
 up Q1 rockets. Confirm Q2 stays equipped until the player switches away
 and returns to rockets. Repeat after a restart and check that another
 family's preference is unchanged.
+
+## 13. Networked deathmatch over Quake III
+
+**Later, once the local matches pass.** Use Quake III's networking as
+the backbone for listen and dedicated servers. Keep the same mixed match
+simulation and let remote players replace bot slots. The server approves
+each player's movement choice and owns the playlist, pickups, damage and
+scores. Keep the current local mode playable throughout.
+
+Use Q3 user commands and snapshots to carry inputs and authoritative state.
+Version the mixed-mode protocol so clients can identify each player's
+physics, weapon variants, ammo, active projectiles and match standings.
+Predict movement with the local player's rules and reconcile with server
+updates. Check protocol support and required game data before joining.
+
+**Pass when** two remote players with different physics and a third style
+of bot can finish the same playlist. Test latency, packet loss, joining
+mid-match, reconnecting and changing maps. Everyone must agree on who
+took a pickup, where a shot landed, the score and the winner.
 
 ## Release checks
 
