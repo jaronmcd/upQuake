@@ -32,7 +32,8 @@ say what this player has in Quake's terms, for it and for the bots, and what
 they do to anyone goes through its T_Damage.  It's kept from their buttons,
 and from its own swimming and falling.
 
-Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29.
+Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29,
+2026-12-30.
 */
 
 #include "quakedef.h"
@@ -1100,7 +1101,8 @@ static void FireBolt (edict_t *ent, const float offset[3], int damage, mod_t mod
 	ProjectSource (ent, 24 + offset[0], 8 + offset[1], offset[2], forward, right, start);
 	Kick (PlayerOf (ent), -1);
 	m = Launch (ent, start, forward, 1000, "q2:models/objects/laser/tris.md2", mod, MOD_NONE, damage, 0, 0, 2);
-	m->v.effects = EF_DIMLIGHT;
+	if (mod != MOD_HYPERBLASTER)
+		m->v.effects = EF_DIMLIGHT;		// which has it trail sparks (cl_q2native.c); its light is the bolt's own
 	trace = SV_Move (ent->v.origin, vec3_origin, vec3_origin, start, MOVE_NORMAL, ent);
 	if (trace.fraction < 1 && trace.ent)
 	{	// it's begun on the far side of something

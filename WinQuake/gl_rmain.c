@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <SDL.h>
 #include "quakedef.h"
+#include "upfx.h"
 #include "q2native.h"
 #include "gameplay.h"
 #include "gl_q3model.h"
@@ -2061,6 +2062,7 @@ void R_RenderScene (void)
 	R_MarksFrame ();		// weapons' marks and blood painted since, before the world shows them
 	R_WoundsFrame ();		// and bodies' wounds
 	R_LitterFrame ();		// shells thrown out, and what's in the air moved
+	R_UpFrame ();			// before any view places a flash at a gun's muzzle
 
 	R_PortalFrame ();		// what the mirrors and portals in view show
 
@@ -2094,7 +2096,8 @@ void R_RenderScene (void)
 	CL_Q2DrawBeams ();
 	CL_Q2NDrawBeams ();
 	R_Q3DrawLater ();
-	CL_Q3DrawEffects ();
+	CL_Q3DrawEffects (UP_BEYOND);
+	R_DrawUpEffects (UP_BEYOND);
 
 #ifdef GLTEST
 	Test_Draw ();
@@ -2285,6 +2288,11 @@ void R_RenderView (void)
 	}
 	GpuStamp (GPU_LIQUIDS);
 	R_DrawMist ();				// over the pools, and what's in it
+	if (ENHANCED (r_liquids))
+	{	// this side of the liquids
+		CL_Q3DrawEffects (UP_HERE);
+		R_DrawUpEffects (UP_HERE);
+	}
 	R_DrawFlares ();			// round lamps
 	R_DrawAtmosphere ();		// sunlight in the air, before the gun too
 	GpuStamp (GPU_ATMOSPHERE);
@@ -2297,6 +2305,8 @@ void R_RenderView (void)
 		R_DrawGlass ();
 		R_DrawTranslucentEntities ();
 		R_DrawShells ();
+		CL_Q3DrawEffects (UP_HERE);
+		R_DrawUpEffects (UP_HERE);
 	}
 
 //  More fog right here :)

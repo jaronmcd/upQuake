@@ -229,6 +229,7 @@ void R_Init (void)
 	Cvar_RegisterVariable (&gl_polyblend);
 	Cvar_RegisterVariable (&gl_flashblend);
 	Cvar_RegisterVariable (&r_poweruphue);
+	Cvar_RegisterVariable (&r_weaponfx);
 	Cvar_RegisterVariable (&r_beamlight);
 	Cvar_RegisterVariable (&r_beamreach);
 	Cvar_RegisterVariable (&r_beampulse);

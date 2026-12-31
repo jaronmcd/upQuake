@@ -236,7 +236,9 @@ python3 WinQuake/tests/environment_smoke.py --data "/path/to/Quake" --quake2 "/p
 
 `weapon_effects_smoke.py` fires weapons from all three games at walls and
 into water, and counts the shells they leave. It checks that railguns leave larger marks and splashes than
-machineguns and that Quad Damage enlarges marks in each game.
+machineguns and that Quad Damage enlarges marks in each game. It also checks that
+switching back to the original effects restores the appearance of each shot.
+Use `--only shots` to run just the visual comparisons.
 
 ```sh
 python3 WinQuake/tests/weapon_effects_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --quake3 "/path/to/Quake III Arena"

@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified 2026-12-30 for upQuake's muzzle flashes in place of Quake's.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -678,6 +679,168 @@ byte *R_HeldFlashOff (model_t *m, int pose0, int pose1)
 
 /*
 ================
+ViewFlash
+
+The flash of one of Quake's own guns in view: a small piece no triangle joins
+to the rest, kept inside the gun and out at the end of its barrel in a frame
+it fires in.  NULL for a gun without one
+================
+*/
+typedef struct
+{
+	char	name[MAX_QPATH];
+	int		numverts;
+	byte	*hide;				// per strip, NULL for none
+	vec3_t	at;					// where it comes out, in the gun's own space
+} viewflash_t;
+
+static viewflash_t *ViewFlash (model_t *m)
+{
+	static viewflash_t	known[16];
+	static int	next;
+	viewflash_t	*vf;
+	aliashdr_t	*hdr;
+	mtriangle_t	*tris;
+	trivertx_t	*src;
+	int			*order, *vorder, *parent, i, j, v, n, f, count, root = -1, strips, at;
+	float		x, rest, far, best = 18, least;
+	vec3_t		p;
+
+	if (!m || m->type != mod_alias)
+		return NULL;
+	hdr = (aliashdr_t *)Mod_Extradata (m);
+	n = hdr->numverts;
+	for (i=0, vf=known ; i<16 ; i++, vf++)
+		if (vf->numverts == n && !strcmp (vf->name, m->name))
+			return vf->hide ? vf : NULL;
+	vf = &known[next++ % 16];
+	free (vf->hide);
+	memset (vf, 0, sizeof(*vf));
+	snprintf (vf->name, sizeof(vf->name), "%s", m->name);
+	vf->numverts = n;
+	if (!hdr->order || !hdr->numposes || !hdr->srcverts)
+		return NULL;
+	tris = (mtriangle_t *)((byte *)hdr + hdr->srctris);
+	src = (trivertx_t *)((byte *)hdr + hdr->srcverts);
+	if (strncmp (m->name, "progs/v_", 8))
+		return NULL;			// Quake II's have none: Barrel
+	order = (int *)((byte *)hdr + hdr->commands);
+	vorder = (int *)((byte *)hdr + hdr->order);
+
+	parent = malloc (n * sizeof(int));
+	for (v=0 ; v<n ; v++)
+		parent[v] = v;
+	for (i=0 ; i<hdr->numtris ; i++)
+	{
+		j = Root (parent, tris[i].vertindex[0]);
+		parent[Root (parent, tris[i].vertindex[1])] = j;
+		parent[Root (parent, tris[i].vertindex[2])] = j;
+	}
+	for (i=0 ; i<n ; i++)
+	{
+		if (Root (parent, i) != i)
+			continue;
+		rest = 0;
+		for (f=0 ; f<hdr->numposes ; f++)
+		{
+			far = 0;
+			least = 1e9;
+			for (v=0, count=0 ; v<n ; v++)
+				if (Root (parent, v) == i)
+				{
+					RealVert (hdr, &src[f * n + v], p);
+					far += p[0];
+					least = fminf (least, p[0]);
+					count++;
+				}
+			if (count > 16)
+				break;
+			x = far / count;
+			if (!f)
+				rest = x;
+			if (rest > 17 || x - rest <= best)
+				continue;
+			best = x - rest;
+			root = i;
+			VectorCopy (vec3_origin, vf->at);
+			for (v=0 ; v<n ; v++)
+				if (Root (parent, v) == i)
+				{
+					RealVert (hdr, &src[f * n + v], p);
+					VectorAdd (vf->at, p, vf->at);
+				}
+			VectorScale (vf->at, 1.0f / count, vf->at);
+			vf->at[0] = least;
+		}
+	}
+	if (root >= 0)
+	{
+		for (i=0, strips=0 ; order[i] ; i += 1 + 2 * abs (order[i]))
+			strips++;
+		vf->hide = malloc (strips);
+		for (i=0, j=0, at=0 ; order[i] ; i += 1 + 2 * abs (order[i]), j++)
+		{
+			vf->hide[j] = Root (parent, vorder[at]) == root;
+			at += abs (order[i]);
+		}
+	}
+	free (parent);
+	return vf->hide ? vf : NULL;
+}
+
+// The end of the barrel of one of Quake II's, as it's held now: what's furthest forward
+static qboolean Barrel (entity_t *e, vec3_t at)
+{
+	aliashdr_t	*hdr;
+	trivertx_t	*src;
+	vec3_t		p;
+	float		far = -1e9;
+	int			v, count = 0;
+
+	if (!e->model || e->model->type != mod_alias)
+		return false;
+	hdr = (aliashdr_t *)Mod_Extradata (e->model);
+	if (!hdr->srcverts || e->frame < 0 || e->frame >= hdr->numframes)
+		return false;
+	src = (trivertx_t *)((byte *)hdr + hdr->srcverts) + hdr->frames[e->frame].firstpose * hdr->numverts;
+	for (v=0 ; v<hdr->numverts ; v++)
+	{
+		RealVert (hdr, &src[v], p);
+		far = fmaxf (far, p[0]);
+	}
+	VectorCopy (vec3_origin, at);
+	for (v=0 ; v<hdr->numverts ; v++)
+	{
+		RealVert (hdr, &src[v], p);
+		if (p[0] < far - 2)
+			continue;
+		VectorAdd (at, p, at);
+		count++;
+	}
+	VectorScale (at, 1.0f / count, at);
+	at[0] = far;
+	return true;
+}
+
+// Where the flash of the gun in view comes out, in the world: false if it hasn't one
+qboolean R_ViewFlashAt (vec3_t out)
+{
+	viewflash_t	*vf = ViewFlash (cl.viewent.model);
+	vec3_t		fwd, right, up, at;
+
+	if (vf)
+		VectorCopy (vf->at, at);
+	if (!vf && !Barrel (&cl.viewent, at))
+		return false;
+	AngleVectors (r_refdef.viewangles, fwd, right, up);
+	VectorMA (cl.viewent.origin, at[0], fwd, out);
+	VectorMA (out, -at[1], right, out);
+	VectorMA (out, at[2], up, out);
+	return true;
+}
+
+/*
+================
 R_HeldBegin
 
 Whether an entity shown in these poses holds a weapon of its own: if so,
@@ -688,17 +851,25 @@ call pair can hide just the flash as it goes out.
 */
 qboolean R_HeldBegin (entity_t *e, aliashdr_t *hdr, int pose0, int pose1, float blend)
 {
+	if (e == &cl.viewent && R_UpWeapons ())
+	{	// upQuake's flash is in its place
+		viewflash_t	*vf = ViewFlash (e->model);
+
+		cur.shape = NULL;
+		gl_aliasskip = vf ? vf->hide : NULL;
+		return vf != NULL;
+	}
 	if (e == &cl.viewent || !(cur.hm = HeldModel (e->model)))
 		return false;
 	cur.shape = ShapeFor (R_HeldWeapon (e));
 	if (!cur.shape)
 	{
-		gl_aliasskip = R_HeldFlashOff (e->model, pose0, pose1);
+		gl_aliasskip = R_UpWeapons () ? cur.hm->hideflash : R_HeldFlashOff (e->model, pose0, pose1);
 		return gl_aliasskip != NULL;
 	}
 	if (!GunMotion (cur.hm, pose0, pose1, blend, cur.m, cur.t))
 		return false;
-	cur.flash = cur.hm->poses[pose1].flash;
+	cur.flash = cur.hm->poses[pose1].flash && !R_UpWeapons ();
 	cur.pose0 = pose0;
 	cur.pose1 = pose1;
 	cur.blend = blend;

@@ -2,7 +2,8 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-17 and 2026-12-19 for particle lighting.
-Modified 2026-12-29 for particle colors in fog, and 2026-12-30 for lightning on other games' maps.
+Modified 2026-12-29 for particle colors in fog, and 2026-12-30 for lightning on other games' maps
+and for r_weaponfx.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -517,7 +518,7 @@ qboolean R_PartPuff (vec3_t org, int color, int count)
 	int			i, k, chips, dust, row;
 	qboolean	sky = false;
 
-	if (!R_PartEnhanced () || !cl.worldmodel || (color & ~7) != 0 || count >= 1024)
+	if (!R_PartEnhanced () || !R_UpWeapons () || !cl.worldmodel || (color & ~7) != 0 || count >= 1024)
 		return false;
 	k = Contents (org);
 	if (k == CONTENTS_SKY)

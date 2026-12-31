@@ -32,6 +32,7 @@ thing and not for a file: gameplay.h has the names.
 
 #include "quakedef.h"
 #include "gameplay.h"
+#include "upfx.h"
 #include "gl_q3model.h"
 #include "gl_ragdoll.h"
 
@@ -822,6 +823,12 @@ static void DrawGun (int weapon, q3place_t place, q3paint_t *paint, actor_t *a, 
 	if (!(firing && (weapon == Q3W_LIGHTNING || weapon == Q3W_GAUNTLET))
 		&& (!actors[entnum].flash || actors[entnum].weapon != weapon || since < 0 || since > max (Q3_FLASHTIME, host_frametime)))
 		return;
+	if (R_UpWeapons () && weapon != Q3W_GAUNTLET)
+	{
+		UpFx_Flash (weapon == Q3W_RAILGUN || weapon == Q3W_PLASMAGUN ? UP_PLASMA : weapon == Q3W_LIGHTNING ? UP_BOLT : weapon == Q3W_BFG ? UP_GREEN : UP_FIRE,
+			entnum, at.origin, at.axis[0], weapon == Q3W_LIGHTNING ? 0.5f : weapon == Q3W_SHOTGUN ? 1.2f : 0.9f);
+		return;
+	}
 	flash = *paint;
 	flash.entity[0] = weapon == Q3W_RAILGUN ? 0 : 255;
 	flash.entity[1] = weapon == Q3W_RAILGUN ? 0 : 255;

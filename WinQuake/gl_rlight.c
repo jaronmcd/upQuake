@@ -759,6 +759,7 @@ the end of the gun they're seen holding, as they're drawn that frame.
 =============================================================================
 */
 
+cvar_t	r_weaponfx = {"r_weaponfx", "0", true};		// weapons' effects.  0: as id made each game's; 1: upQuake's, for all of them
 cvar_t	r_beamlight = {"r_beamlight", "1", true};		// how bright; 0: none
 cvar_t	r_beamreach = {"r_beamreach", "350", true};		// how far each light reaches
 cvar_t	r_beampulse = {"r_beampulse", "0.5", true};		// how much it pulses, 0 to 1
@@ -784,6 +785,12 @@ static void NewPulse (beampulse_t *p)
 {
 	p->speed = 1 + 1.5 * (rand () & 1023) / 1023.0;
 	p->peak = 0.5 + (rand () & 1023) / 1023.0;
+}
+
+// whether upQuake's effects stand in for each game's own
+qboolean R_UpWeapons (void)
+{
+	return ENHANCED (r_weaponfx) != 0;
 }
 
 /*
@@ -853,7 +860,7 @@ void R_BeamLights (beam_t *b, int n)
 	double		passed;
 	int			count, i, k;
 
-	if (n < 0 || n >= ALL_BEAMS || ENHANCED (r_beamlight) <= 0 || (!E_Active () && !R_ForeignLit ()))
+	if (n < 0 || n >= ALL_BEAMS || ENHANCED (r_beamlight) <= 0 || !R_UpWeapons () || (!E_Active () && !R_ForeignLit ()))
 		return;
 	VectorSubtract (b->end, b->start, dir);
 	len = VectorNormalize (dir);

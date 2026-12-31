@@ -109,7 +109,7 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   reflected onto nearby walls and low ceilings. They're fainter on Quake III
   maps, whose water has light painted into it already. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.
-  With `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
+  With `r_weaponfx 1`, and `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
   a brief blue pulse through nearby water. With `r_splashes` enabled,
   the lightning gun throws a spray of Quake particles where the beam
   crosses water or slime. The spray catches the light at the surface.
@@ -140,9 +140,9 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   Larger bodies leave wider wakes. Underwater blasts stir sediment.
   A rocket or grenade pressure wave pushes bubbles outward as it passes,
   then they resume rising. Shallow blasts lift a broader patch of water
-  before it settles into ripples. Underwater rocket and grenade blasts use Quake
-  particles for silver and blue bubbles that rise and dark grit that sinks.
-  Set `r_splashes 0` to restore the usual fireball underwater.
+  before it settles into ripples. With `r_weaponfx 1`, underwater rocket and
+  grenade blasts are a bubble of fire, with silver and blue bubbles that rise
+  and dark grit that sinks. With `r_weaponfx 0` they're the game's usual fireball.
   Hard entries throw a curved sheet of water.
   Underwater rockets leave a short blue-white glow among the bubbles.
   The impact flash expands and fades while the bubbles drift with the
@@ -346,13 +346,14 @@ below the waterline, with less red at depth. It uses the pool's color and
 | --- | --- | --- |
 | Particles | `r_particles` | `0` classic, `1` enhanced |
 | Particle size | `r_particlescale` | `0.25` to `2`, default `1` |
-| Weapon marks | `r_marks` | `0` to `2`. The more damage a weapon does, the larger its mark. On every game's maps. |
+| Weapon effects | `r_weaponfx` | `0` for id's own, the default. Every weapon looks as it did in its own game. `1` for upQuake's, one look for all three games' weapons. Damage and sounds stay the same. |
+| Weapon marks | `r_marks` | `0` to `2`. The more damage a weapon does, the larger its mark. On every game's maps. With id's own weapon effects, only Quake III's weapons leave marks, as in their own game. |
 | Pellet mark size | `r_impactmarkscale` | `0.25` to `2`, default `1`. Applies to new marks. |
 | Blood amount | `r_blood` | `0` to `2` |
 | Blood stays | `r_bloodtime` | `60`, `120`, `300`, or `600` seconds. Use `0` for always. |
 | Wounds | `r_wounds` | Toggle |
-| Nails left | `r_nails` | Toggle |
-| Spent shells | `r_shells` | Toggle the shells and bullet casings that guns of all three games throw out, and Quake II's soldiers' and machinegunners'. |
+| Nails left | `r_nails` | Toggle. Needs upQuake's weapon effects. |
+| Spent shells | `r_shells` | Toggle the shells and bullet casings that guns of all three games throw out, and Quake II's soldiers' and machinegunners'. With id's own weapon effects, only Quake III's guns throw them. |
 | Blast moves litter | `r_litterblast` | Rocket and grenade blasts scatter nearby loose shells and nails on dry ground and along submerged floors. A second blast can redirect up to two airborne pieces without adding lift. Embedded nails stay put. Default on. |
 | Rocket wake | `r_litterrockets` | Passing rockets nudge loose litter within 20 units. Default on. |
 | Bodies move litter | `r_litterland` | A hard ragdoll landing nudges up to two loose pieces within 24 units on dry ground. Default on. |

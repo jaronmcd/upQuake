@@ -8710,6 +8710,11 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 			flash = r->balance.fire.showflash;
 			hideflash = !flash;
 		}
+		if (vp && R_UpWeapons ())
+		{	// upQuake's is in its place
+			flash = false;
+			hideflash = true;
+		}
 
 		VectorSet (pose->mins, 1e9, 1e9, 1e9);
 		VectorSet (pose->maxs, -1e9, -1e9, -1e9);

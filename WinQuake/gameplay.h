@@ -273,7 +273,7 @@ void	CL_Q3View (entity_t *gun);
 qboolean	CL_Q3TempEntity (int type);
 void	CL_Q3Trail (entity_t *ent, int key, vec3_t from);	// what one of its missiles leaves behind it
 void	CL_Q3BeamLights (void);
-void	CL_Q3DrawEffects (void);
+void	CL_Q3DrawEffects (int side);			// an upside_t (upfx.h)
 void	CL_Q3DrawGun (entity_t *gun);
 #else
 #define	CL_Q3Active()	false
@@ -304,6 +304,13 @@ void	CL_Q2BfgHit (vec3_t org);
 void	CL_Q2BfgBlast (vec3_t org);
 void	CL_Q2BfgLaser (vec3_t start, vec3_t end);
 void	CL_Q2BfgSparks (vec3_t org);
+qboolean	CL_Q2Blast (vec3_t org, qboolean grenade);	// id's rocket or grenade going off, but for its sound: false without its files
+void	CL_Q2BlasterBurst (vec3_t at, vec3_t dir);
+void	CL_Q2Bullet (vec3_t org, vec3_t dir, qboolean pellet);
+qboolean	CL_Q2ShotTrail (entity_t *ent, int key, vec3_t from);
+void	CL_Q2ShowBlasts (void);
+void	CL_Q2ClearBlasts (void);
+void	CL_Q2PrecacheBlasts (void);
 #endif
 int		CL_Q2KeyImpulse (int key, const char *binding);
 

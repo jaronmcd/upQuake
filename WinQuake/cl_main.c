@@ -1,7 +1,8 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17, 2026-12-19, 2026-12-28.
+Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17, 2026-12-19, 2026-12-28,
+2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -659,6 +660,10 @@ void CL_RelinkEntities (void)
 			dl->radius = 200 + (rand()&31);
 			dl->minlight = 32;
 			dl->die = cl.time + 0.1;
+#ifdef GLQUAKE
+			if (R_UpWeapons ())
+				R_UpGun (i, ent);
+#endif
 		}
 		if (ent->effects & EF_BRIGHTLIGHT)
 		{			
@@ -693,6 +698,11 @@ void CL_RelinkEntities (void)
 		}
 #endif
 
+#ifdef GLQUAKE
+		if (CL_Q2ShotTrail (ent, i, oldorg))
+			;
+		else
+#endif
 		if (ent->model->flags & EF_GIB)
 			R_RocketTrail (oldorg, ent->origin, 2);
 		else if (ent->model->flags & EF_ZOMGIB)
@@ -751,6 +761,10 @@ void CL_RelinkEntities (void)
 #endif
 		if (bubble)
 			continue;
+#ifdef GLQUAKE
+		if (!strcmp (ent->model->name, "progs/s_explod.spr") && R_UpWeapons ())
+			continue;		// upQuake's fireball is in its place
+#endif
 		if (cl_numvisedicts < MAX_VISEDICTS)
 		{
 			cl_visedicts[cl_numvisedicts] = ent;

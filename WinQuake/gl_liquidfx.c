@@ -451,7 +451,7 @@ qboolean R_WaterRocketTrail (vec3_t start, vec3_t end)
 	int i, j, count;
 	fx_t *f;
 
-	if (!cl.worldmodel || !ENHANCED (r_liquids) || !ENHANCED (r_splashes))
+	if (!R_UpWeapons () || !cl.worldmodel || !ENHANCED (r_liquids) || !ENHANCED (r_splashes))
 		return false;
 	wetstart = Contents (start) == CONTENTS_WATER;
 	wetend = Contents (end) == CONTENTS_WATER;

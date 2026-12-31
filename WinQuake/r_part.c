@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-17, 2026-12-29.
+2026-12-09, 2026-12-13, 2026-12-17, 2026-12-29, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -553,7 +553,7 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 				p->die += 0.1f;
 				R_PartLight (p, row);
 			}
-			else if (enhanced && color >= 224)
+			else if (enhanced && color >= 224 && R_UpWeapons ())
 			{	// sparks, thrown out and falling (the lightning's, a hell knight's spike)
 				p->style = ps_spark;
 				p->die += 0.2f;
@@ -683,6 +683,11 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 			return;
 		start = a;
 		end = b;
+	}
+	if ((type == 0 || type == 1) && R_UpWeapons ())
+	{
+		R_UpTrail (0, start, end, type ? 0.6f : 1);
+		return;
 	}
 	// Keep the dry trail; submerged pieces leak at their own rate.
 	if ((type & 127) == 2 || (type & 127) == 4)

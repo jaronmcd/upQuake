@@ -1133,7 +1133,7 @@ void R_WaterBolt (vec3_t p)
 	wlflash_t *fl;
 	int slot;
 
-	if (!wl_numcells || !Lighting () || ENHANCED (r_waterlight) <= 0 || ENHANCED (r_beamlight) <= 0)
+	if (!wl_numcells || !Lighting () || ENHANCED (r_waterlight) <= 0 || ENHANCED (r_beamlight) <= 0 || !R_UpWeapons ())
 		return;
 	slot = nextbolt++ % WATER_BOLTS;
 	fl = &bolts[slot];
@@ -1230,7 +1230,7 @@ qboolean R_WaterLightFrame (void)
 			continue;
 		if (age < 0 && age > -0.1f)
 			age = 0;		// the clock's drawn back a little to the server's
-		if (age < 0 || age >= 0.24f || ENHANCED (r_beamlight) <= 0)
+		if (age < 0 || age >= 0.24f || ENHANCED (r_beamlight) <= 0 || !R_UpWeapons ())
 		{
 			fl->count = 0;
 			continue;

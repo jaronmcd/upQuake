@@ -583,6 +583,21 @@ float R_BlastEnergy (vec3_t org);				// against a rocket's of Quake's
 
 // lightning lighting the room, your own beam on your aim, and others'
 // from their guns (gl_rlight.c)
+extern cvar_t	r_weaponfx;
+qboolean R_UpWeapons (void);
+// gl_upfx.c: upQuake's, by uplook_t (upfx.h)
+void R_UpBlast (int look, vec3_t at, float size);
+void R_UpImpact (int look, vec3_t at, float *away, float size);	// away NULL: whatever wall's near
+void R_UpTrail (int look, vec3_t from, vec3_t to, float size);
+void R_UpBeam (int look, int key, vec3_t from, vec3_t to);
+void R_UpRail (int look, vec3_t from, vec3_t to);
+void R_UpFlash (int look, int ent, const float *at, const float *way, float size);
+void R_UpGun (int num, entity_t *ent);		// one of the players has fired: Quake's, and Quake II's by its rules
+void R_UpAway (vec3_t at, vec3_t out);		// which way is off what's about it
+void R_UpNewMap (void);
+void R_UpFrame (void);
+void R_DrawUpEffects (int side);				// an upside_t (upfx.h)
+qboolean R_UpSide (int side, vec3_t at);		// whether what's there is for that pass
 extern cvar_t	r_beamlight, r_beamreach, r_beampulse, cl_beamfollow;
 void R_BeamFollow (beam_t *b);
 void R_BeamFrom (beam_t *b);
@@ -599,6 +614,7 @@ void R_HeldTrack (int num, entity_t *e);
 int R_HeldWeapon (entity_t *e);
 qboolean R_HeldBegin (entity_t *e, aliashdr_t *hdr, int pose0, int pose1, float blend);
 void R_HeldDraw (aliashdr_t *hdr, qboolean caster);
+qboolean R_ViewFlashAt (vec3_t out);
 qboolean R_HeldMuzzle (entity_t *e, vec3_t out);
 #define	HP_BODY		0		// what each vertex of a model holding weapons is
 #define	HP_GUN		1

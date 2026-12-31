@@ -1959,6 +1959,7 @@ static enhancedrow_t	enhancedrows[] =
 	{"Particles", "r_particles"},
 	{"Particle size", "r_particlescale", 5, {0.25f, 0.5f, 1, 1.5f, 2}, .suffix = "x"},
 	{"Slowed in liquids", "sv_liquiddrag"},
+	{"Weapon effects", "r_weaponfx", 2, {0, 1}, {"id's own", "upQuake"}},
 	{"Weapon marks", "r_marks", 5, {0, 0.5f, 1, 1.5f, 2}},
 	{"Pellet mark size", "r_impactmarkscale", 5, {0.25f, 0.5f, 1, 1.5f, 2}, .suffix = "x"},
 	{"Blood amount", "r_blood", 9, {0, 0.25f, 0.5f, 0.75f, 1, 1.25f, 1.5f, 1.75f, 2}},

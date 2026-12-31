@@ -27,6 +27,7 @@ revision dbe4ddb10315479fc00086f08e25d968b4b43c49.
 
 #include "quakedef.h"
 #include "q2native.h"
+#include "upfx.h"
 #include "gameplay.h"
 #include "gl_q3model.h"
 
@@ -569,7 +570,7 @@ static float Reaches (int weapon, qboolean quad, vec3_t at)
 		energy = blasts[weapon] / DAMAGE_BLAST * (quad ? QUADFACTOR : 1);
 		submerged = R_WaterBlastAt (at, blast);
 		R_LiquidExplosion (at, energy, submerged);
-		if (submerged)
+		if (submerged && R_UpWeapons ())
 			R_WaterBlastParticles (blast, energy);
 		return weapon == Q3W_PLASMAGUN ? does[weapon] / DAMAGE_SPIKE * (quad ? QUADFACTOR : 1) : energy;
 	}
@@ -653,14 +654,25 @@ static void Impact (int weapon, int what, vec3_t at, vec3_t dir)
 	}
 	if (mark >= 0 && what != 1)
 		R_MarkShot (push, mark, power);
+	if (weapon == Q3W_LIGHTNING && R_UpWeapons ())
+		R_UpImpact (UP_BOLT, push, dir, 2);
 	if (!skin)
 		return;
+	if (R_UpWeapons ())
+	{
+		if (sprite)
+			R_UpBlast (weapon == Q3W_BFG ? UP_GREEN : UP_FIRE, push, cbrtf (power));
+		else
+			R_UpImpact (weapon == Q3W_PLASMAGUN || weapon == Q3W_RAILGUN ? UP_PLASMA : UP_METAL, push, dir, weapon == Q3W_MACHINEGUN ? 2 : weapon == Q3W_SHOTGUN ? 2.5f : 4);
+		if (!light)
+			return;
+	}
 	f = NewFx (sprite ? FX_SPRITE : FX_MODEL, at, lasts);
-	f->skin = R_Quake3Skin (skin, false);
+	f->skin = R_UpWeapons () ? NULL : R_Quake3Skin (skin, false);
 	f->turn = rand () % 360;
 	f->light = light;
 	f->color[0] = 1;
-	f->color[1] = 0.75;
+	f->color[1] = weapon == Q3W_ROCKETLAUNCHER ? 0.75 : 1;
 	f->start -= (rand () & 63) / 1000.0;		// not all of them in step
 	if (sprite)
 		VectorMA (at, 16, dir, f->place.origin);
@@ -709,6 +721,13 @@ qboolean CL_Q3TempEntity (int type)
 		Read3 (end);
 		R_LiquidShot (at, end, does[Q3W_RAILGUN], fired.times);
 		at[2] -= 4;
+		if (R_UpWeapons ())
+		{
+			R_UpRail (UP_PLASMA, at, end);
+			return true;
+		}
+		at[2] -= 8;							// id's cg_oldRail, which is how it comes
+		end[2] -= 8;
 		f = NewFx (FX_RAIL, at, 0.4);
 		f->skin = R_Quake3Skin ("railCore", false);
 		VectorCopy (end, f->place.axis[0]);
@@ -752,6 +771,11 @@ void CL_Q3Trail (entity_t *ent, int key, vec3_t from)
 		dl->die = cl.time + 0.01;
 		dl->color[0] = 1;
 		dl->color[1] = 0.75;
+	}
+	if (R_UpWeapons () && !ent->forcelink)
+	{
+		R_UpTrail (weapon == Q3W_PLASMAGUN ? UP_PLASMA : weapon == Q3W_BFG ? UP_GREEN : UP_FIRE, from, ent->origin, weapon == Q3W_GRENADELAUNCHER ? 0.6f : 1);
+		return;
 	}
 	if ((weapon != Q3W_ROCKETLAUNCHER && weapon != Q3W_GRENADELAUNCHER) || ent->forcelink || cl.time <= then)
 		return;
@@ -839,6 +863,11 @@ static void Bolt (int ent)
 		skin = R_Quake3Skin (R_Quake3HasShader (names[0]) ? names[0] : names[1], false);
 	if (!BoltFrom (ent, start))
 		return;
+	if (R_UpWeapons ())
+	{
+		R_UpBeam (UP_BOLT, ent, start, beams[ent].end);
+		return;
+	}
 	VectorSubtract (beams[ent].end, start, along);
 	length = VectorNormalize (along);
 	VectorSubtract (start, r_origin, off);
@@ -867,7 +896,7 @@ static void Bolt (int ent)
 	}
 }
 
-void CL_Q3DrawEffects (void)
+void CL_Q3DrawEffects (int side)
 {
 	fx_t		*f;
 	float		gone, light;
@@ -877,7 +906,7 @@ void CL_Q3DrawEffects (void)
 	vec3_t		at;
 	int			i;
 
-	for (i=1 ; i<=MAX_SCOREBOARD ; i++)
+	for (i=1 ; i<=MAX_SCOREBOARD && side != UP_HERE ; i++)
 		if (BoltFired (i))
 			Bolt (i);
 	for (i=0, f=fx ; i<MAX_FX ; i++, f++)
@@ -886,9 +915,12 @@ void CL_Q3DrawEffects (void)
 			continue;
 		gone = (cl.time - f->start) / (f->die - f->start);
 		memset (color, 255, sizeof(color));
+		if (f->kind == FX_RAIL ? side != UP_HERE : R_UpSide (side, f->place.origin))
 		switch (f->kind)
 		{
 		case FX_SPRITE:
+			if (!f->skin)
+				break;			// only its light: upQuake's stands in for it
 			color[0] = color[1] = color[2] = 255 * (1 - gone);
 			color[3] = 84 * (1 - gone);
 			R_Q3Sprite (f->skin, f->place.origin, 30 + 42 * gone, f->turn, color, f->start);
@@ -918,7 +950,7 @@ void CL_Q3DrawEffects (void)
 		default:
 			break;
 		}
-		if (f->light && cl.time > cl.oldtime)
+		if (f->light && cl.time > cl.oldtime && side != UP_HERE)
 		{
 			light = gone < 0.5 ? 1 : 1 - (gone - 0.5) * 2;
 			dl = CL_AllocDlight (-(i + 1));

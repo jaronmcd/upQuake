@@ -91,7 +91,7 @@ def commands (name, at, settings, args):
 	text = START + f"gameplay quake\nmap {name}\n" + wait (100) + "god\nnotarget\nnoclip\n" + ("sv_setpos " + " ".join (f"{v:g}" for v in at) + "\n" if at else "") + wait (40) + "pause\n"
 	if "attack" in settings[-1]:
 		weapon = "8" if "r_beamlight" in settings[0] else "7"
-		text += settings[0] + "\nr_lightinfo 0\nr_waterlightinfo wait\nr_splashes 0\npause\nimpulse 9\n" + wait (10)
+		text += settings[0] + "\nr_weaponfx 1\nr_lightinfo 0\nr_waterlightinfo wait\nr_splashes 0\npause\nimpulse 9\n" + wait (10)
 		text += f"impulse {weapon}\n" + wait (70) + "screenshot\n" + settings[1] + "\n" + wait (2) + "screenshot\npause\n"
 	else:
 		for setting in settings:

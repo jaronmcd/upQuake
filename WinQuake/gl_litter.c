@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified 2026-12-20 for underwater blast pressure, 2026-12-27 for Quake II's guns,
-2026-12-30 for the shells and casings of every game's.
+2026-12-30 for the shells and casings of every game's, and for r_weaponfx.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1274,7 +1274,7 @@ void R_LitterNail (vec3_t pos, qboolean super)
 	int			i, wall, kind = super ? LIT_SUPERNAIL : LIT_NAIL;
 	char		*name;
 
-	if (ENHANCED (r_nails) <= 0 || !cl.worldmodel || !Ready ())
+	if (ENHANCED (r_nails) <= 0 || !R_UpWeapons () || !cl.worldmodel || !Ready ())
 		return;
 	for (i=1, ent=cl_entities+1 ; i<cl.num_entities ; i++, ent++)
 	{
@@ -1478,6 +1478,8 @@ static void Flashes (void)
 	entity_t	*ent;
 	int			i, n, kind;
 
+	if (!R_UpWeapons ())
+		return;			// Quake's own guns throw nothing out
 	for (i=1, ent=cl_entities+1 ; i<cl.num_entities && i<MAX_EDICTS ; i++, ent++)
 	{
 		if (!ent->model || !(ent->effects & EF_MUZZLEFLASH) || ent->msgtime != cl.mtime[0] || lastflash[i] == cl.mtime[0])

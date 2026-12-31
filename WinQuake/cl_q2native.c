@@ -28,6 +28,7 @@ From id's cl_ents.c, cl_fx.c, cl_tent.c, cl_scrn.c and cl_inv.c.
 */
 
 #include "quakedef.h"
+#include "upfx.h"
 #include "gameplay.h"
 #include "q2native.h"
 
@@ -257,6 +258,9 @@ typedef struct
 	float		light, color[3], alpha;
 } blast_t;
 
+static const char	*const blastmodels[] = {"models/objects/smoke/tris.md2", "models/objects/flash/tris.md2",
+	"models/objects/explode/tris.md2", "models/objects/r_explode/tris.md2"};
+
 #define	MAX_BLASTS	64
 static blast_t	blasts[MAX_BLASTS];			// frames 0 is a free one
 
@@ -407,28 +411,100 @@ static blast_t *Blast (blastkind_t kind, const vec3_t org, const char *model, in
 	return x;
 }
 
+/*
+The same for its weapons on a level upQuake runs itself (cl_quake2.c)
+*/
+qboolean CL_Q2Blast (vec3_t org, qboolean grenade)
+{
+	blast_t	*x;
+
+	if (!FileModel ("models/objects/r_explode/tris.md2"))
+		return false;			// its files aren't here
+	x = Blast (BLAST_FIRE, org, "models/objects/r_explode/tris.md2", grenade ? 30 : frand () < 0.5 ? 15 : 0, grenade ? 19 : 15, 350, 1, 0.5, 0.5);
+	x->ent.angles[1] = rand () % 360;
+	Burst (org, 0xe0, 7, 128, 16, 192, 0.8);
+	return true;
+}
+
+void CL_Q2BlasterBurst (vec3_t at, vec3_t dir)
+{
+	blast_t	*x = Blast (BLAST_MISC, at, "models/objects/explode/tris.md2", 0, 4, 0, 0, 0, 0);
+
+	x->ent.angles[0] = -acos (bound (-1, dir[2], 1)) / M_PI * 180;
+	x->ent.angles[1] = dir[0] || dir[1] ? atan2 (dir[1], dir[0]) / M_PI * 180 : 0;
+}
+
 static void SmokeAndFlash (const vec3_t org)
 {
 	Blast (BLAST_MISC, org, "models/objects/smoke/tris.md2", 0, 4, 0, 0, 0, 0)->ent.q2draw &= ~Q2DRAW_FULLBRIGHT;
 	Blast (BLAST_FLASH, org, "models/objects/flash/tris.md2", 0, 2, 0, 0, 0, 0);
 }
 
+void CL_Q2Bullet (vec3_t org, vec3_t dir, qboolean pellet)
+{
+	Sparks (org, dir, 0, 7, 31, pellet ? 20 : 40);
+	SmokeAndFlash (org);
+}
+
+// False for something that isn't one of its shots
+qboolean CL_Q2ShotTrail (entity_t *ent, int key, vec3_t from)
+{
+	const char	*name = ent->model->name;
+	int			look, kind;
+
+	if (!strcmp (name, "q2:models/objects/rocket/tris.md2"))
+		kind = EF_Q2ROCKET;
+	else if (!strncmp (name, "q2:models/objects/grenade", 25))
+		kind = EF_Q2GRENADE;
+	else if (!strcmp (name, "q2:models/objects/laser/tris.md2"))
+		kind = EF_Q2BLASTER;
+	else
+		return false;
+	if (kind == EF_Q2ROCKET)
+		R_LitterRocket (from, ent->origin);
+	if (kind != EF_Q2GRENADE)
+		Light (ent->origin, key, 200, 0.01, 0, 1, 1, 0.2);
+	if (ent->forcelink)
+		return true;
+	if (R_UpWeapons ())
+	{
+		look = kind == EF_Q2BLASTER ? UP_BLASTER : UP_FIRE;
+		R_UpTrail (look, from, ent->origin, kind == EF_Q2GRENADE ? 0.6f : 1);
+	}
+	else if (kind == EF_Q2ROCKET)
+	{
+		Trail (from, ent->origin, 3, 4, 7, 1, 5, 20, 1);
+		Trail (from, ent->origin, 8, 0xdc, 3, 5, 20, -1, 1);
+	}
+	else if (kind == EF_Q2GRENADE)
+		Trail (from, ent->origin, 4, 4, 7, 1, 5, 20, 1);
+	else if (ent->effects & EF_DIMLIGHT)		// the HyperBlaster's have none
+		Trail (from, ent->origin, 5, 0xe0, 0, 1, 5, 0, 0.45);
+	return true;
+}
+
 static void Explosion (const vec3_t org, int base, int frames, const char *sound)
 {
 	blast_t	*x = Blast (BLAST_FIRE, org, "models/objects/r_explode/tris.md2", base, frames, 350, 1, 0.5, 0.5);
 	vec3_t	at, blast;
-	qboolean	submerged;
+	qboolean	submerged, up = R_UpWeapons ();
 
 	x->ent.angles[1] = rand () % 360;
-	Burst (org, 0xe0, 7, 128, 16, 192, 0.8);
+	if (up)
+		x->ent.model = NULL;		// its light, and upQuake's fire
+	else
+		Burst (org, 0xe0, 7, 128, 16, 192, 0.8);
 	PlayName (-1, org, 0, sound, 1, 1, 0);
 	VectorCopy (org, at);
 	submerged = R_WaterBlastAt (at, blast);
 	R_LiquidExplosion (at, 1, submerged);
-	if (submerged)
+	if (submerged && R_UpWeapons ())
 		R_WaterBlastParticles (blast, 1);
-	R_MarkBlast (at, MARK_SCORCH, 1);
+	if (R_UpWeapons ())
+		R_MarkBlast (at, MARK_SCORCH, 1);
 	R_LitterBlast (submerged ? blast : at, false);
+	if (up)
+		R_UpBlast (UP_FIRE, submerged ? blast : at, 1);
 }
 
 static void Cable (int ent, const vec3_t start, const vec3_t end)
@@ -456,7 +532,8 @@ static void Hole (const vec3_t org, float damage)
 	vec3_t	at;
 
 	VectorCopy (org, at);
-	R_MarkShot (at, MARK_HOLE, damage / DAMAGE_PELLET);
+	if (R_UpWeapons ())
+		R_MarkShot (at, MARK_HOLE, damage / DAMAGE_PELLET);
 }
 
 /*
@@ -491,21 +568,29 @@ void CL_Q2NEffect (const q2geffect_t *e)
 	case Q2TE_GUNSHOT:
 	case Q2TE_SPARKS:
 	case Q2TE_BULLET_SPARKS:
-		if (e->type == Q2TE_GUNSHOT)
+		if (e->type != Q2TE_SPARKS && R_UpWeapons ())
+			R_UpImpact (UP_METAL, at, dir, BULLET_DAMAGE / DAMAGE_PELLET);
+		else if (e->type == Q2TE_GUNSHOT)
 			Sparks (at, dir, 0, 7, 31, 40);
 		else
 			Sparks (at, dir, 0xe0, 7, 31, 6);
 		if (e->type == Q2TE_SPARKS)
 			break;
-		SmokeAndFlash (at);
+		if (!R_UpWeapons ())
+			SmokeAndFlash (at);
 		Hole (at, bullet.damage = BULLET_DAMAGE);
 		i = rand () & 15;
 		if (i < 3)
 			PlayName (-1, at, 0, ricochets[i], 1, 1, 0);
 		break;
 	case Q2TE_SHOTGUN:
-		Sparks (at, dir, 0, 7, 31, 20);
-		SmokeAndFlash (at);
+		if (R_UpWeapons ())
+			R_UpImpact (UP_METAL, at, dir, 1);
+		else
+		{
+			Sparks (at, dir, 0, 7, 31, 20);
+			SmokeAndFlash (at);
+		}
 		Hole (at, bullet.damage = DAMAGE_PELLET);
 		break;
 
@@ -538,14 +623,9 @@ void CL_Q2NEffect (const q2geffect_t *e)
 	case Q2TE_BLUEHYPERBLASTER:
 	case Q2TE_BLASTER:
 	{
-		blast_t	*x;
-
 		if (e->type == Q2TE_BLUEHYPERBLASTER)
 			VectorCopy (end, dir);
 		CL_Q2BlasterHit (at, dir);
-		x = Blast (BLAST_MISC, at, "models/objects/explode/tris.md2", 0, 4, 0, 0, 0, 0);
-		x->ent.angles[0] = -acos (bound (-1, dir[2], 1)) / M_PI * 180;
-		x->ent.angles[1] = dir[0] || dir[1] ? atan2 (dir[1], dir[0]) / M_PI * 180 : 0;
 		break;
 	}
 	case Q2TE_RAILTRAIL:
@@ -683,11 +763,19 @@ void CL_Q2NFlash (int ent, int kind, int monster, const float origin[3], const f
 		default:
 			return;
 		}
-		if (kind == 2 || kind == 13)
+		if (!R_UpWeapons ())
+			;			// id's throws nothing out
+		else if (kind == 2 || kind == 13)
 			R_LitterShells (ent, ent == PLAYER ? NULL : origin, angles, false, kind == 13 ? 2 : 1);
 		else if (kind == 1 || (kind >= 3 && kind <= 5))
 			R_LitterShells (ent, ent == PLAYER ? NULL : origin, angles, true, kind == 1 ? 1 : kind - 2);
 		Light (at, ent, radius, 0.1, 0, colors[color][0], colors[color][1], colors[color][2]);
+		if (R_UpWeapons () && (kind < 9 || kind > 11))
+		{
+			at[2] += 22;		// up from the middle of them to the gun
+			R_UpFlash (color == 3 ? UP_GREEN : color == 2 ? UP_PLASMA : kind == 0 || kind == 14 ? UP_BLASTER : UP_FIRE,
+				ent, at, forward, kind == 13 ? 1.3f : 1);
+		}
 		PlayName (ent, origin, CHAN_WEAPON, sound, volume, 1, 0);
 		for (i=1 ; i<=more ; i++)
 			PlayName (ent, origin, 0, bullets[rand () % 5], volume, 1, i * 0.1 / (more + 1));
@@ -707,14 +795,18 @@ void CL_Q2NFlash (int ent, int kind, int monster, const float origin[3], const f
 		return;
 	color = guns[i].light;
 	Light (at, ent, radius, 0.1, 0, colors[color][0], colors[color][1], colors[color][2]);
-	if (guns[i].smoke > 1)
+	if (R_UpWeapons ())
+		R_UpFlash (color == 3 ? UP_GREEN : color == 2 ? UP_PLASMA : guns[i].smoke || color == 1 ? UP_FIRE : UP_BLASTER, ent, at, forward, 1);
+	else if (guns[i].smoke > 1)
 		Sparks (at, vec3_origin, 0, 7, 31, 40);
 	if (guns[i].smoke)
 	{	// a shotgun, 1, or a machinegun: what it throws out comes from behind where it's lit
-		SmokeAndFlash (at);
+		if (!R_UpWeapons ())
+			SmokeAndFlash (at);
 		VectorMA (at, -26, forward, at);
 		at[2] -= 12;			// Eject's own height over a place
-		R_LitterShells (ent, at, angles, guns[i].smoke > 1, 1);
+		if (R_UpWeapons ())
+			R_LitterShells (ent, at, angles, guns[i].smoke > 1, 1);
 	}
 	if (guns[i].sound)
 		PlayName (ent, origin, CHAN_WEAPON, va ((char *)guns[i].sound, 'a' + rand () % 5), 1, kind >= 73 && kind <= 77 ? 0 : 1, 0);
@@ -796,15 +888,12 @@ model_t *CL_Q2NModel (int index)
 // All it's named, read now and not in the middle of a fight
 void CL_Q2NPrecache (void)
 {
-	static const char	*const more[] = {"models/objects/smoke/tris.md2", "models/objects/flash/tris.md2",
-		"models/objects/explode/tris.md2", "models/objects/r_explode/tris.md2"};
 	const char	*name;
 	int			i;
 
 	for (i=1 ; i<255 ; i++)
 		IndexModel (i);
-	for (i=0 ; i<(int)(sizeof(more)/sizeof(more[0])) ; i++)
-		FileModel (more[i]);
+	CL_Q2PrecacheBlasts ();
 	for (i=1 ; i<MAX_NAMES ; i++)
 	{
 		name = Q2N_Game ()->ConfigString (Q2G_CS_SOUNDS + i);
@@ -926,19 +1015,29 @@ static void Trails (const q2gentity_t *e, const vec3_t org, const model_t *m)
 		QuakeTrail (m, e->number, from, org);
 	else if (e->effects & EF_Q2ROCKET)
 	{
-		Trail (from, org, 3, 4, 7, 1, 5, 20, 1);
-		Trail (from, org, 8, 0xdc, 3, 5, 20, -1, 1);
+		if (R_UpWeapons ())
+			R_UpTrail (UP_FIRE, from, (float *)org, 1);
+		else
+		{
+			Trail (from, org, 3, 4, 7, 1, 5, 20, 1);
+			Trail (from, org, 8, 0xdc, 3, 5, 20, -1, 1);
+		}
 		Light (org, e->number, 200, 0.01, 0, 1, 1, 0.2);
 	}
 	else if (e->effects & EF_Q2BLASTER)
 	{
-		Trail (from, org, 5, 0xe0, 0, 1, 5, 0, 0.45);
+		if (R_UpWeapons ())
+			R_UpTrail (UP_BLASTER, from, (float *)org, 1);
+		else
+			Trail (from, org, 5, 0xe0, 0, 1, 5, 0, 0.45);
 		Light (org, e->number, 200, 0.01, 0, 1, 1, 0.2);
 	}
 	else if (e->effects & EF_Q2HYPERBLASTER)
 		Light (org, e->number, 200, 0.01, 0, 1, 1, 0.2);
 	else if (e->effects & EF_Q2GIB)
 		Trail (from, org, 4, 0xe8, 7, 1, 5, -1, 1.2);
+	else if (e->effects & EF_Q2GRENADE && R_UpWeapons ())
+		R_UpTrail (UP_FIRE, from, (float *)org, 0.6f);
 	else if (e->effects & EF_Q2GRENADE)
 		Trail (from, org, 4, 4, 7, 1, 5, 20, 1);
 	else if (e->effects & EF_Q2FLIES)
@@ -1223,6 +1322,25 @@ static void ShowBlasts (void)
 		x->ent.alpha = x->kind == BLAST_MISC || (x->kind == BLAST_FIRE && f >= 10) ? Alpha (x->alpha) : 0;
 		Show (&x->ent);
 	}
+}
+
+void CL_Q2ShowBlasts (void)
+{
+	if (!q2n_active)
+		ShowBlasts ();
+}
+
+void CL_Q2ClearBlasts (void)
+{
+	memset (blasts, 0, sizeof(blasts));
+}
+
+void CL_Q2PrecacheBlasts (void)
+{
+	int		i;
+
+	for (i=0 ; i<(int)(sizeof(blastmodels)/sizeof(blastmodels[0])) ; i++)
+		FileModel (blastmodels[i]);
 }
 
 // The parasite's tongue and the medic's cable, link by link

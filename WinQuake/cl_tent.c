@@ -24,6 +24,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gameplay.h"
+#ifdef GLQUAKE
+#include "upfx.h"
+#endif
 
 int			num_temp_entities;
 entity_t	cl_temp_entities[MAX_TEMP_ENTITIES];
@@ -106,7 +109,8 @@ void CL_ParseBeam (model_t *m)
 
 #ifdef GLQUAKE
 	R_LiquidBeam (ent, start, end, !strcmp (m->name, "progs/bolt2.mdl"), DAMAGE_BOLT, R_HasQuad (ent) ? 4 : 1);		// into a liquid, it boils up
-	R_MarkBeam (ent, start, end, m);	// on a wall, it welds
+	if (R_UpWeapons ())
+		R_MarkBeam (ent, start, end, m);	// on a wall, it welds
 #endif
 
 // override any beam with the same entity
@@ -175,7 +179,7 @@ void CL_ParseTEnt (void)
 	int		rnd;
 	int		colorStart, colorLength;
 #ifdef GLQUAKE
-	qboolean	quad, submerged;
+	qboolean	quad, submerged, up, own;
 	float		energy;
 	vec3_t		blast;
 #endif
@@ -193,7 +197,8 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_RunParticleEffect (pos, vec3_origin, 20, 30);
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_ACID, 1);
+		if (R_UpWeapons ())
+			R_MarkShot (pos, MARK_ACID, 1);
 #endif
 		S_StartSound (-1, 0, cl_sfx_wizhit, pos, 1, 1);
 		break;
@@ -204,7 +209,8 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_RunParticleEffect (pos, vec3_origin, 226, 20);
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_BURN, 1);
+		if (R_UpWeapons ())
+			R_MarkShot (pos, MARK_BURN, 1);
 #endif
 		S_StartSound (-1, 0, cl_sfx_knighthit, pos, 1, 1);
 		break;
@@ -219,8 +225,11 @@ void CL_ParseTEnt (void)
 		R_RunParticleEffect (pos, vec3_origin, 0, 10);
 #endif
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_PIT, 1);
+		if (R_UpWeapons ())
+			R_MarkShot (pos, MARK_PIT, 1);
 		R_LitterNail (pos, false);
+		if (R_UpWeapons ())
+			R_UpImpact (UP_METAL, pos, NULL, 1.5f);
 #endif
 		if ( rand() % 5 )
 			S_StartSound (-1, 0, cl_sfx_tink1, pos, 1, 1);
@@ -241,8 +250,11 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		R_RunParticleEffect (pos, vec3_origin, 0, 20);
 #ifdef GLQUAKE
-		R_MarkShot (pos, MARK_BIGPIT, 1);
+		if (R_UpWeapons ())
+			R_MarkShot (pos, MARK_BIGPIT, 1);
 		R_LitterNail (pos, true);
+		if (R_UpWeapons ())
+			R_UpImpact (UP_METAL, pos, NULL, 2.5f);
 #endif
 
 		if ( rand() % 5 )
@@ -265,10 +277,21 @@ void CL_ParseTEnt (void)
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		rnd = type == TE_Q2SHOT ? MSG_ReadByte () : 4;		// what it does; Quake's own do 4
-		R_RunParticleEffect (pos, vec3_origin, 0, 20);
+#ifdef GLQUAKE
+		if (type == TE_Q2SHOT && !R_UpWeapons ())
+		{
+			R_UpAway (pos, blast);
+			CL_Q2Bullet (pos, blast, rnd <= DAMAGE_PELLET);
+		}
+		else
+#endif
+			R_RunParticleEffect (pos, vec3_origin, 0, 20);
 #ifdef GLQUAKE
 		R_LiquidShotHit (pos, rnd);		// a pellet's way into a liquid splashes
-		R_MarkShot (pos, MARK_HOLE, rnd / DAMAGE_PELLET);
+		if (R_UpWeapons ())
+			R_UpImpact (UP_METAL, pos, NULL, rnd / DAMAGE_PELLET);
+		if (R_UpWeapons ())
+			R_MarkShot (pos, MARK_HOLE, rnd / DAMAGE_PELLET);
 #endif
 		break;
 		
@@ -280,7 +303,9 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 #ifdef GLQUAKE
 		submerged = R_WaterBlastAt (pos, blast);
-		if (!submerged)
+		up = R_UpWeapons ();
+		own = !up && type != TE_EXPLOSION && CL_Q2Blast (pos, type == TE_Q2GRENADE);
+		if (!up && !own)
 #endif
 			R_ParticleExplosion (pos);
 #ifdef GLQUAKE
@@ -288,20 +313,28 @@ void CL_ParseTEnt (void)
 		quad = energy > 2;
 		R_LiquidExplosion (pos, energy, submerged);
 		R_LitterBlast (submerged ? blast : pos, quad);
-		if (submerged)
+		if (up)
+			R_UpBlast (UP_FIRE, submerged ? blast : pos, cbrtf (energy));
+		if (submerged && up)
 			R_WaterBlastParticles (blast, energy);
-		else if (quad && R_PartEnhanced ())
+		else if (quad && up && R_PartEnhanced ())
 			QuadSparks (pos);
 		R_BloodBlastAt (pos, quad);		// bodies near it bleed, in a game only watched
-		R_MarkBlast (pos, MARK_SCORCH, energy);
+		if (R_UpWeapons ())
+			R_MarkBlast (pos, MARK_SCORCH, energy);
 #endif
-		dl = CL_AllocDlight (0);
-		VectorCopy (pos, dl->origin);
-		dl->radius = 350;
-		dl->die = cl.time + 0.5;
-		dl->decay = 300;
 #ifdef GLQUAKE
-		if (submerged)
+		if (!own)			// that has a light with it
+#endif
+		{
+			dl = CL_AllocDlight (0);
+			VectorCopy (pos, dl->origin);
+			dl->radius = 350;
+			dl->die = cl.time + 0.5;
+			dl->decay = 300;
+		}
+#ifdef GLQUAKE
+		if (submerged && up)
 		{
 			VectorCopy (blast, dl->origin);
 			dl->color[0] = 0.72f;
@@ -323,7 +356,8 @@ void CL_ParseTEnt (void)
 		R_BlobExplosion (pos);
 #ifdef GLQUAKE
 		R_LiquidExplosion (pos, 1, false);
-		R_MarkBlast (pos, MARK_TAR, 1);
+		if (R_UpWeapons ())
+			R_MarkBlast (pos, MARK_TAR, 1);
 #endif
 
 		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
@@ -369,7 +403,8 @@ void CL_ParseTEnt (void)
 		colorLength = MSG_ReadByte ();
 		R_ParticleExplosion2 (pos, colorStart, colorLength);
 #ifdef GLQUAKE
-		R_MarkBlast (pos, MARK_SCORCH, 1);
+		if (R_UpWeapons ())
+			R_MarkBlast (pos, MARK_SCORCH, 1);
 #endif
 		dl = CL_AllocDlight (0);
 		VectorCopy (pos, dl->origin);
@@ -474,6 +509,11 @@ void CL_UpdateTEnts (void)
 #ifdef GLQUAKE
 		R_BeamFrom (b);				// out of the gun of whoever's seen firing it
 		R_BeamLights (b, i);		// lighting the room along it
+		if (R_UpWeapons () && strstr (b->model->name, "bolt"))
+		{
+			R_UpBeam (UP_BOLT, b->entity, b->start, b->end);
+			continue;
+		}
 #endif
 
 	// calculate pitch and yaw

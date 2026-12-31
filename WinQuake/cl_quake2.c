@@ -30,6 +30,7 @@ Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29, 2026-1
 
 #include "quakedef.h"
 #include "q2native.h"
+#include "upfx.h"
 #include "gameplay.h"
 
 qboolean CL_Q2Active (void)
@@ -194,6 +195,10 @@ void CL_Q2NewMap (void)
 {
 	int		i, kept = 0;
 
+	CL_Q2ClearBlasts ();
+	if (sv.active && sv_gameplay == GAMEPLAY_QUAKE2)
+		CL_Q2PrecacheBlasts ();
+
 	// Retry missing pictures without losing the textures cached after them.
 	for (i=0 ; i<numpics ; i++)
 		if (pics[i].texture)
@@ -325,7 +330,11 @@ void CL_Q2BlasterHit (vec3_t org, vec3_t dir)
 	dlight_t	*dl;
 	int			i, j, d;
 
-	for (i=0 ; i<40 && (p = R_PartNew ()) != NULL ; i++)
+	if (R_UpWeapons ())
+		R_UpImpact (UP_BLASTER, org, dir, 4);
+	else
+		CL_Q2BlasterBurst (org, dir);
+	for (i=0 ; !R_UpWeapons () && i<40 && (p = R_PartNew ()) != NULL ; i++)
 	{
 		p->color = CL_Q2Nearest (0xe0 + (rand () & 7));
 		p->type = pt_grav;
@@ -342,7 +351,8 @@ void CL_Q2BlasterHit (vec3_t org, vec3_t dir)
 	dl->radius = 150;
 	dl->die = cl.time + 0.3;
 	dl->decay = 400;
-	R_MarkShot (org, MARK_BURN, 15 / DAMAGE_SPIKE);
+	if (R_UpWeapons ())
+		R_MarkShot (org, MARK_BURN, 15 / DAMAGE_SPIKE);
 	S_StartSound (-1, 0, S_PrecacheSound ("q2:weapons/lashit.wav"), org, 1, 1);
 }
 
@@ -365,7 +375,9 @@ void CL_Q2RailTrail (vec3_t start, vec3_t end)
 
 	// id's has a spark for each unit; far shots are thinned so there are some left for the rest
 	step = length > 700 ? length / 700 : 1;
-	for (at=0 ; at<length && (p = R_PartNew ()) != NULL ; at+=step)
+	if (R_UpWeapons ())
+		R_UpRail (UP_PLASMA, start, end);
+	for (at=0 ; !R_UpWeapons () && at<length && (p = R_PartNew ()) != NULL ; at+=step)
 	{
 		float	c = cos (at * 0.1), s = sin (at * 0.1);
 
@@ -379,7 +391,7 @@ void CL_Q2RailTrail (vec3_t start, vec3_t end)
 			p->vel[j] = dir[j]*6;
 		}
 	}
-	for (i=0, at=0 ; at<length && (p = R_PartNew ()) != NULL ; at+=step, i++)
+	for (i=0, at=0 ; !R_UpWeapons () && at<length && (p = R_PartNew ()) != NULL ; at+=step, i++)
 	{
 		p->color = CL_Q2Nearest (rand () & 15);
 		p->type = pt_static;
@@ -395,7 +407,10 @@ void CL_Q2RailTrail (vec3_t start, vec3_t end)
 	R_LiquidShot (start, end, damage, times);
 	R_MarkTrace (start, end, times);
 	VectorMA (end, -4, along, dir);
-	R_MarkShot (dir, MARK_HOLE, damage / DAMAGE_PELLET);
+	if (R_UpWeapons ())
+		R_UpImpact (UP_PLASMA, dir, NULL, 4);
+	if (R_UpWeapons ())
+		R_MarkShot (dir, MARK_HOLE, damage / DAMAGE_PELLET);
 }
 
 static void GreenLight (vec3_t org, int key, float radius, double lasts, float decay)
@@ -418,7 +433,9 @@ void CL_Q2BfgBlast (vec3_t org)
 	qboolean	submerged;
 	int			i, j;
 
-	for (i=0 ; i<256 && (p = R_PartNew ()) != NULL ; i++)
+	if (R_UpWeapons ())
+		R_UpBlast (UP_GREEN, org, 1.3f);
+	for (i=0 ; !R_UpWeapons () && i<256 && (p = R_PartNew ()) != NULL ; i++)
 	{
 		p->color = CL_Q2Nearest (0xd0 + (rand () & 7));
 		p->type = pt_grav;
@@ -432,9 +449,10 @@ void CL_Q2BfgBlast (vec3_t org)
 	GreenLight (org, 0, 350, 0.5, 500);
 	submerged = R_WaterBlastAt (org, blast);
 	R_LiquidExplosion (org, 200 / DAMAGE_BLAST, submerged);
-	if (submerged)
+	if (submerged && R_UpWeapons ())
 		R_WaterBlastParticles (blast, 200 / DAMAGE_BLAST);
-	R_MarkBlast (org, MARK_SCORCH, 200 / DAMAGE_BLAST);
+	if (R_UpWeapons ())
+		R_MarkBlast (org, MARK_SCORCH, 200 / DAMAGE_BLAST);
 	R_LitterBlast (submerged ? blast : org, false);
 }
 
@@ -530,6 +548,7 @@ void CL_Q2UpdateTEnts (entity_t *(*add) (void))
 	entity_t	*ent;
 	int			i, frame;
 
+	CL_Q2ShowBlasts ();
 	for (i=0 ; i<(int)(sizeof(hits)/sizeof(hits[0])) ; i++)
 	{
 		frame = (int)((cl.time - hits[i].start) * 10);

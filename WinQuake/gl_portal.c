@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <SDL.h>
 #include "quakedef.h"
+#include "upfx.h"
 #include "gameplay.h"
 #include "gl_q3model.h"
 #include "q2native.h"
@@ -380,7 +381,8 @@ static void Picture (q3portal_t *p, pictured_t *to)
 	CL_Q2DrawBeams ();
 	CL_Q2NDrawBeams ();
 	R_Q3DrawLater ();
-	CL_Q3DrawEffects ();
+	CL_Q3DrawEffects (UP_BOTH);
+	R_DrawUpEffects (UP_BOTH);
 	R_DrawTranslucentEntities ();
 	R_DrawShells ();
 
