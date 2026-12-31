@@ -164,6 +164,8 @@ typedef struct botarms_s
 	int			shots[16];		// left in each; -1 needs nothing
 	unsigned	held;			// what's carried until it's used, a bit for each
 	int			power, cells;	// Quake II's power armor is on, and what it runs on
+	int			spinning, charging;	// Quake II chaingun firing, BFG between flash and release
+	int			refire;			// milliseconds until one can fire again after a Quake III shot
 } botarms_t;
 
 typedef enum {BOTITEM_NONE, BOTITEM_WEAPON, BOTITEM_AMMO, BOTITEM_HEALTH, BOTITEM_ARMOR, BOTITEM_POWERUP, BOTITEM_HELD} botitemkind_t;

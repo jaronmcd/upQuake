@@ -662,7 +662,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     }
     if (!UpdateMechanismDestination(*Server,Time,Error)) return false;
     // Whose weapons it has. Quake's are told by QuakeC's fields, as ever.
-    const FQuakeBotArms Arms=FQuakeBotArms::Of(Entity);
+    FQuakeBotArms Arms=FQuakeBotArms::Of(Entity);
     if (AirWater<3.f)
     {
         SubmergedSince=-1.f;
@@ -908,11 +908,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 if (History.Generation && History.Generation==Host.GetEntityGeneration(Sound.Entity) &&
                     History.MatchesSound(Sound.Origin,Sound.Time) && Hears()) Source=&History;
             }
-            if (Source && (Sound.Sample==TEXT("weapons/lhit.wav") || Sound.Sample==TEXT("weapons/sgun1.wav")))
-            {
-                Source->Shot(Sound.Sample==TEXT("weapons/lhit.wav"),Sound.Time);
-                ++RecognizedShots;
-            }
+            if (Source && Source->Hear(Sound.Sample,Sound.Time)) ++RecognizedShots;
             if (bPickup && (Sound.Entity==Entity || Hears()) &&
                 ItemMemory.ObserveHeardPickup(Sound.Sample,Sound.Origin,Sound.Time,Source ? Sound.Entity : INDEX_NONE,
                     Source ? Source->Generation : 0,Source ? Source->Anchor-Source->Position : FVector::ZeroVector,Sound.Entity)) ++HeardPickups;
@@ -1176,6 +1172,14 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         !TacticalNumber(TEXT("ammo_rockets"),TacticalContext.Inventory.Rockets) || !TacticalNumber(TEXT("ammo_cells"),TacticalContext.Inventory.Cells) ||
         !TacticalNumber(TEXT("items"),TacticalItems) || TacticalItems<0 || TacticalItems>=16777216.f) return false;
     const float Gravity=FQuakeCvars::Get().GetFloat(TEXT("sv_gravity"),800.f);
+    if (Enemy!=INDEX_NONE && !Arms.IsQuakes())
+    {
+        if (Enemy==ContactEnemy && Host.GetEntityGeneration(Enemy)==ContactGeneration && EnemyContactSince>=0.f)
+            Arms.ContactSeconds=FMath::Max(0.f,Time-EnemyContactSince);
+        Arms.Weave=TurnRate;
+        Arms.bSoundsWounded=Rival && Rival->SoundsWounded(Time);
+        Arms.bHeardRail=Rival && Rival->JustRailed(Time);
+    }
     TacticalContext.Inventory.Items=static_cast<uint32>(TacticalItems); TacticalContext.Inventory.WaterLevel=AirWater;
     TacticalContext.Inventory.Gravity=Gravity; TacticalContext.Inventory.Arms=Arms;
     TacticalContext.bVisibleEnemy=Enemy!=INDEX_NONE;
@@ -1382,8 +1386,9 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         // unbroken contact still wins: a glimpse costs the tour nothing, while
         // an opponent that stays in view is answered by walking a real route to
         // it rather than creeping straight at it across the geometry.
+        const float FightScale=Style.RangeScale()*Arms.Spacing();
         const FQuakeBotCombatMovement::FRange Reach=FQuakeBotCombatMovement::GetRange(CurrentWeapon,
-            Style.Pursues(),Style.RangeScale());
+            Style.Pursues(),FightScale);
         const float Patience=TacticalDecision.bChase ? .3f : .9f;
         const bool bDistantFight=Best>FMath::Square(static_cast<double>(Reach.Far));
         const bool bCanTravel=!bHold && !TacticalDecision.bRetreat && !bAirborne && Inventory.WaterLevel==0.f && bDistantFight;
@@ -1472,10 +1477,22 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         const FVector Desired=CurrentWeapon==16u && bThrow ? FVector(Lob.Pitch,Lob.Yaw,0) :
             FVector(-FMath::RadiansToDegrees(FMath::Atan2(Direction.Z,FVector2D(Direction.X,Direction.Y).Size())),
             FMath::RadiansToDegrees(FMath::Atan2(Direction.Y,Direction.X)),0);
-        if (!Aim.Update(Enemy,CurrentAngles,Desired,Time,Delta,SkillValue,Command.ViewAngles,Command.bAttack,Error,CurrentWeapon,
-            // One slug in a second and a half: it waits till they're under the crosshair.
-            CurrentWeapon==FQuakeBotArms::Rail ? FMath::Max(1.0,FMath::RadiansToDegrees(FMath::Atan(18.0/FMath::Max(1.0,FMath::Sqrt(Best))))) : 0.0)) return false;
-        if (!Arms.IsQuakes() && (CurrentWeapon==0u || Choice.Gun==0)) Command.bAttack=false;
+        // One slug in a second and a half: wait for the crosshair. A running
+        // chaingun can tolerate a small error without losing its spin.
+        const double Window=CurrentWeapon==FQuakeBotArms::Rail ?
+            FMath::Max(1.0,FMath::RadiansToDegrees(FMath::Atan(18.0/FMath::Max(1.0,FMath::Sqrt(Best))))) : Arms.Has.spinning ? 8.0 : 0.0;
+        double TrackYaw=0.;
+        if (Arms.TrackingBeam() && Arms.ContactSeconds>=.1f)
+        {
+            FQuakeCDefinition VelocityField; FVector Velocity;
+            if (!Program.FindField(TEXT("velocity"),VelocityField) || !Vector(Entity,VelocityField,Velocity))
+            { if (Error.IsEmpty()) Error=TEXT("Invalid bot velocity"); return false; }
+            TrackYaw=FQuakeBotAim::BeamYaw(Direction,ObservedEnemyVelocity-Velocity,SkillValue,Arms.Weave);
+        }
+        if (!Aim.Update(Enemy,CurrentAngles,Desired,Time,Delta,SkillValue,Command.ViewAngles,Command.bAttack,Error,
+            CurrentWeapon,Window,TrackYaw)) return false;
+        if (!Arms.IsQuakes() && (!Arms.CanFire(Arms.Has.weapon) || Choice.Gun!=Arms.Has.weapon ||
+            Arms.CoolingRail() || Arms.Has.charging)) Command.bAttack=false;
         if ((Arms.IsQuakes() ? static_cast<uint32>(Weapon)!=Choice.Weapon : Choice.Gun!=0 && Choice.Gun!=Arms.Has.weapon) && Time>=NextWeaponTime)
         { Command.Impulse=Choice.Impulse; NextWeaponTime=Time+.5f; }
         // QuakeC makes a switch before it reads the attack button, and an impulse waits on the
@@ -1606,7 +1623,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             // Against a closing opponent, briefly give ground then cut
             // back in. Change the requested range, never bypass the floor
             // and hazard probes. A wound or a target switch ends the feint.
-            float Spacing=Style.RangeScale();
+            float Spacing=FightScale;
             if (Rival && CurrentWeapon==32u && Best<640.*640.)
                 Spacing*=1.f+.18f*FMath::Max(0.f,WeaponBias)+.12f*Rival->Rush;
             const bool bDuel=SkillValue>=2 && !TacticalDecision.bRetreat && Health>=80.f &&
@@ -2861,17 +2878,28 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         {
             FQuakeCDefinition WeaponField; float Weapon=0.f; FVector Move;
             if (!Program.FindField(TEXT("weapon"),WeaponField) || !Number(Entity,WeaponField,Weapon)) return false;
-            if (!CombatMovement.Update(*Server,*Trace,Entity,Origin,ObservedEnemyOrigin,uint32(Weapon),
+            const uint32 Held=Arms.IsQuakes() ? uint32(Weapon) : Arms.InHand().Like;
+            if (!CombatMovement.Update(*Server,*Trace,Entity,Origin,ObservedEnemyOrigin,Held,
                 Style.Pursues(),Time,SkillValue,Move,Error,Style.RangeScale())) return false;
             FQuakeBotCombatMovement::ApplyWorldMove(Move,Command);
         }
         const FVector Direction=LastVisibleEnemyEye-(Origin+View);
         const FVector Desired(-FMath::RadiansToDegrees(FMath::Atan2(Direction.Z,Direction.Size2D())),
             FMath::RadiansToDegrees(FMath::Atan2(Direction.Y,Direction.X)),0);
-        FVector Look; bool IgnoredReady=false;
-        if (!Aim.Update(CachedEnemy,CurrentAngles,Desired,Time,Delta,SkillValue,Look,IgnoredReady,Error)) return false;
+        FVector Look; bool bReady=false;
+        if (!Aim.Update(CachedEnemy,CurrentAngles,Desired,Time,Delta,SkillValue,Look,bReady,Error)) return false;
         FQuakeBotViewMotor::Reorient(Command,Look,NativeRoll); ViewSource=TEXT("contact-grace");
         Command.bAttack=false; Command.Impulse=0;
+        // At most the .18 s contact grace, aimed only at the last visible
+        // point. Keep the plasma splash clear of nearby walls as we turn.
+        if (bReady && SkillValue>=2.f && !bRecoveryControls && Arms.ContinuePlasma(bLastAttack,Direction.Size()))
+        {
+            const double Pitch=FMath::DegreesToRadians(Look.X),Yaw=FMath::DegreesToRadians(Look.Y);
+            const FVector Shot(FMath::Cos(Pitch)*FMath::Cos(Yaw),FMath::Cos(Pitch)*FMath::Sin(Yaw),-FMath::Sin(Pitch));
+            FQuakeCTraceResult Near;
+            if (!Trace->TraceLine(Origin+View,Origin+View+Shot*64.,0,Entity,Near,Error)) return false;
+            Command.bAttack=!Near.bStartSolid && !Near.bAllSolid && Near.Fraction>=1.f;
+        }
         ViewMotor.Reset();
     }
     else if (bBlindFire)

@@ -167,7 +167,11 @@ At skill 2 and above, bots use sightings to learn where individual
 opponents tend to go. When a player disappears along a familiar route,
 a bot can try to cut them off or adjust a corner shot. Recent rushing,
 weaving and recognizable rocket or lightning sounds affect combat decisions.
-A bot associates a weapon sound with a player only near a recent sighting.
+A bot associates a sound with a player only near a recent sighting.
+Quake II and III bots can take a low-health pain sound as a reason to
+switch to the railgun for up to 1.5 seconds. Hearing a health or armor
+pickup can end that guess early. Hearing a rail shot gives them a brief
+chance to move closer with a spinning chaingun or a lightning gun.
 These observations age out during play and stay out of saved careers.
 
 When the same player repeatedly takes an item near its respawn time,

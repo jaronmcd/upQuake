@@ -120,13 +120,21 @@ FVector FQuakeBotAim::LobPosition(const FVector& Origin,double Pitch,double Yaw,
     return Origin+Out*Time-FVector(0,0,.5*Gravity*Time*Time);
 }
 
+double FQuakeBotAim::BeamYaw(const FVector& Direction,const FVector& RelativeVelocity,float Skill,float Weave)
+{
+    const double RangeSquared=Direction.SizeSquared2D();
+    if (RangeSquared<=64.*64.) return 0.;
+    const double Rate=FMath::RadiansToDegrees((Direction.X*RelativeVelocity.Y-Direction.Y*RelativeVelocity.X)/RangeSquared);
+    return FMath::Clamp(Rate,-150.,150.)*(.4+.15*Skill)*(1.-.5*Weave);
+}
+
 bool FQuakeBotAim::Update(int32 Target,const FVector& CurrentView,const FVector& Desired,float Time,float Delta,float Skill,
-    FVector& OutView,bool& bReady,FString& Error,uint32 Weapon,double Window)
+    FVector& OutView,bool& bReady,FString& Error,uint32 Weapon,double Window,double TrackYaw)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotAim);
     Error.Reset(); bReady=false;
     if (Target<=0 || CurrentView.ContainsNaN() || Desired.ContainsNaN() || CurrentView.GetAbsMax()>MAX_flt ||
-        Desired.GetAbsMax()>MAX_flt || !FMath::IsFinite(Time) || !FMath::IsFinite(Delta) || Delta<0 || !FMath::IsFinite(Skill) || Skill<0 || Skill>3)
+        Desired.GetAbsMax()>MAX_flt || !FMath::IsFinite(TrackYaw) || !FMath::IsFinite(Time) || !FMath::IsFinite(Delta) || Delta<0 || !FMath::IsFinite(Skill) || Skill<0 || Skill>3)
     { Error=TEXT("Invalid bot aim state"); return false; }
     const FQuakeBotSkill Profile=FQuakeBotSkill::FromValue(Skill);
     if (TargetEntity!=Target || Time<Acquired)
@@ -162,7 +170,10 @@ bool FQuakeBotAim::Update(int32 Target,const FVector& CurrentView,const FVector&
         {
             const double Difference=FMath::FindDeltaAngleDegrees(View[Axis],Desired[Axis]+Bias[Axis]);
             const double Gain=Target==MAX_int32 ? 6. : FMath::Abs(Difference)<20. ? 4.8 : 6.;
-            const double DesiredSpeed=FMath::Clamp(Difference*Gain,-static_cast<double>(Profile.MaxTurnSpeed),static_cast<double>(Profile.MaxTurnSpeed));
+            // Follow a crossing target without aiming ahead of a hitscan beam.
+            // Keep the same reaction, acceleration, turn cap and firing window.
+            const double Follow=Axis==1 && Difference*TrackYaw>0. ? TrackYaw : 0.;
+            const double DesiredSpeed=FMath::Clamp(Difference*Gain+Follow,-static_cast<double>(Profile.MaxTurnSpeed),static_cast<double>(Profile.MaxTurnSpeed));
             const double Change=Profile.TurnAcceleration*Step;
             Speed[Axis]=FMath::Clamp(DesiredSpeed,Speed[Axis]-Change,Speed[Axis]+Change);
             double Rotation=Speed[Axis]*Step;

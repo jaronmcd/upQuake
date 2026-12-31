@@ -28,6 +28,8 @@ class FQuakeBotAim
 public:
     void Seed(int32 Entity) { Hand.Initialize(211*Entity+17); }
     void LoseTarget();
+    // Horizontal angular velocity in degrees/s from visible relative motion.
+    static double BeamYaw(const FVector& Direction,const FVector& RelativeVelocity,float Skill,float Weave);
     // Predict a constant-velocity intercept, limited to one second. Invalid or
     // unreachable intercepts fall back to the target's current position.
     static FVector PredictTarget(const FVector& Origin,const FVector& Target,const FVector& Velocity,double ProjectileSpeed);
@@ -62,8 +64,9 @@ public:
     // Skill 0..3, finite times and angles. Returns an aim direction and
     // whether reaction time has elapsed and the target is within tolerance:
     // Window degrees, where one shot has to count, or the Weapon's own.
+    // Tracking a beam can match a visible target's angular speed in degrees/s.
     bool Update(int32 Target,const FVector& CurrentView,const FVector& Desired,float Time,float Delta,float Skill,
-        FVector& OutView,bool& bReady,FString& Error,uint32 Weapon=0,double Window=0.0);
+        FVector& OutView,bool& bReady,FString& Error,uint32 Weapon=0,double Window=0.0,double TrackYaw=0.0);
 private:
     int32 TargetEntity=INDEX_NONE;
     FRandomStream Hand;

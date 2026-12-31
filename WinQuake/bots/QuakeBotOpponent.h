@@ -27,6 +27,7 @@ struct FQuakeBotOpponent
 {
     uint64 Generation=0;
     float Seen=-1000.f,RunStart=-1000.f,LastShot=-1000.f;
+    float LastWound=-1000.f,LastRail=-1000.f;
     FVector Position=FVector::ZeroVector,Anchor=FVector::ZeroVector;
     float Rush=0.f,Weave=0.f,Lightning=0.f,Rockets=0.f;
     struct FLeg
@@ -78,6 +79,37 @@ struct FQuakeBotOpponent
     {
         return FMath::Abs(Seen-Time)<=.35f && FVector::Dist(Position,Source)<=128.;
     }
+
+    // Only after hearing and matching the source to a recent sighting.
+    // Quake II and III replace the pain sound according to health. An
+    // ordinary Quake grunt says nothing about how much health is left.
+    bool Hear(const FString& Sample,float Time)
+    {
+        if (Sample.StartsWith(TEXT("player/male/pain")) || Sample.StartsWith(TEXT("player/sarge/pain")))
+        {
+            LastWound=Sample.Contains(TEXT("/pain25_")) || Sample.Contains(TEXT("/pain50_")) ? Time : -1000.f;
+        }
+        else if (Sample==TEXT("items/health1.wav") || Sample==TEXT("items/r_item2.wav") || Sample==TEXT("items/armor1.wav"))
+            LastWound=-1000.f;
+        else if (Sample==TEXT("weapons/railgf1a.wav") || Sample==TEXT("weapons/railgun/railgf1a.wav"))
+        {
+            LastRail=Time;
+            return true;
+        }
+        else
+        {
+            const bool bBeam=Sample==TEXT("weapons/lhit.wav") || Sample==TEXT("weapons/lightning/lg_fire.wav");
+            if (!bBeam && Sample!=TEXT("weapons/sgun1.wav") && Sample!=TEXT("weapons/rocklf1a.wav") &&
+                Sample!=TEXT("weapons/rocket/rocklf1a.wav")) return false;
+            Shot(bBeam,Time);
+            return true;
+        }
+        return false;
+    }
+
+    bool SoundsWounded(float Time) const { return Time>=LastWound && Time-LastWound<1.5f; }
+    // A short opportunity even against Haste. No access to their weapon timer.
+    bool JustRailed(float Time) const { return Time>=LastRail && Time-LastRail<.85f; }
 
     void Shot(bool bLightning,float Time)
     {

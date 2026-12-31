@@ -279,6 +279,9 @@ check: | $(BUILDDIR)/tests
 	$(BUILDDIR)/tests/map_quake3$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_pmove$(EXE) tests/q2_pmove.c q2_pmove.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/q2_pmove$(EXE)
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_combat$(EXE) \
+		tests/bot_combat.cpp bots/QuakeBotArms.cpp bots/QuakeBotAim.cpp bots/QuakeBotWeapons.cpp
+	$(BUILDDIR)/tests/bot_combat$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_art$(EXE) tests/q2_art.c q2_art.c -lm
 	$(BUILDDIR)/tests/q2_art$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_film$(EXE) tests/q2_film.c q2_film.c

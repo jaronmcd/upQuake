@@ -101,12 +101,25 @@ double FQuakeBotArms::Utility(int32 Which,double Distance,double Height,float Gr
     case 2: Worth=Falling(64,Range,0,.05,12); break;
     case 3: Worth=Falling(100+Preference*10.0,Range,0,.085,8); break;
     case 4: Worth=Falling(74,Range,500,.025,28); break;
-    case 5: Worth=Falling(102,Range,450,.045,26); break;
+    case 5:
+        // At first it fires one round a tick, then two, then three.
+        // A glimpse or an almost empty belt seldom pays for the spin-up.
+        Worth=Falling(102,Range,450,.045,26);
+        if (Has.spinning) Worth*=1.15;
+        else if (ContactSeconds<.35f || Has.shots[Which]<16) Worth*=.78;
+        break;
     // At 650 a second a rocket is easily stepped away from.
     case 7: Worth=Distance<180.0 || Distance>=1400.0 ? 0 : (94.0-FMath::Abs(Range-400.0)*.035+Preference*12.0)*(Height>128.0 ? .72 : 1.0); break;
     case 8: Worth=Falling(98,Range,400,.045,24); break;
     case 9: Worth=80.0+FMath::Min(Range,900.0)*.028; break;
-    case 10: Worth=Distance<250.0 || Distance>=1400.0 ? 0 : 104.0; break;
+    case 10:
+        // The flash commits a slow ball eight weapon frames later. Wait
+        // for a sustained sighting. A shield can spend the cells between
+        // the flash and release, so leave it a reserve when choosing.
+        if (Distance<250.0 || Distance>=1400.0 ||
+            (!Has.charging && (ContactSeconds<.45f || Weave>.55f || (Has.power && Has.cells<60)))) return 0;
+        Worth=104.0;
+        break;
     }
     else switch (Which)
     {
@@ -123,7 +136,28 @@ double FQuakeBotArms::Utility(int32 Which,double Distance,double Height,float Gr
         Worth*=.75+.25*FMath::Clamp(double(Has.shots[Which])/Held.Enough,0.0,1.0);
     if (FMath::IsFinite(RocketScale) && RocketScale>0.f)
         Worth*=Which==Launcher() ? RocketScale : Held.Like==Lightning || Held.Like==Rail ? 1.0/RocketScale : 1.0;
+    if (Has.game==2 && Has.power && Which==8 && Has.cells<=10) Worth*=.55;
+    // A recent low-health cry makes a single slug attractive even with
+    // few left. Don't abandon a running chaingun to draw it up close.
+    if (Held.Like==Rail && bSoundsWounded && Distance>=280.0 && !Has.spinning)
+        Worth=FMath::Max(Worth,132.0);
     return Worth;
+}
+
+float FQuakeBotArms::Spacing() const
+{
+    // The railgun won't fire or switch during recovery. Give ground until
+    // nearly ready. Press a heard rail shot with a close-range weapon.
+    if (CoolingRail() && Has.refire>250) return 1.3f;
+    if (bHeardRail && (TrackingBeam() || Has.spinning)) return .8f;
+    return 1.f;
+}
+
+bool FQuakeBotArms::ContinuePlasma(bool bAttacking,double Distance) const
+{
+    // Only finish a burst already under way during the short sight grace.
+    return Has.game==3 && Has.weapon==8 && Has.refire>0 && bAttacking && Has.shots[8]>5 &&
+        Distance>=128.0 && Distance<=800.0;
 }
 
 int32 FQuakeBotArms::Choose(double Distance,double Height,float Gravity,float Aggression,float RocketScale,bool bThrow,bool bHolding,double& OutUtility) const
@@ -132,6 +166,11 @@ int32 FQuakeBotArms::Choose(double Distance,double Height,float Gravity,float Ag
     const auto Judge=[&](int32 Which) {
         return Gun(Which).Like==Grenades && !bThrow ? 0.0 : Utility(Which,Distance,Height,Gravity,Aggression,RocketScale);
     };
+    if (bHolding && (Has.charging || CoolingRail()))
+    {
+        OutUtility=Judge(Has.weapon);
+        return Has.weapon;
+    }
     for (int32 Which=1; Which<16; ++Which)
     {
         const double Worth=Judge(Which);

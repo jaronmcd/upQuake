@@ -1082,6 +1082,8 @@ void SV_Q3Arms (edict_t *ent, botarms_t *out)
 		return;
 	out->weapon = p->s.weapon;
 	out->have = p->s.weapons;
+	if (p->s.weaponstate == Q3S_FIRING && p->s.weapontime > 0)
+		out->refire = p->s.weapontime;
 	for (w=1 ; w<NUM_Q3WEAPONS ; w++)
 		out->shots[w] = p->s.ammo[w];
 	if (p->s.holdable && Quake3_Item (p->s.holdable))

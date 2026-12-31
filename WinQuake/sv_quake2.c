@@ -2024,6 +2024,13 @@ void SV_Q2Arms (edict_t *ent, botarms_t *out)
 			out->held |= 1u<<w;
 	out->power = p->c.power;
 	out->cells = p->c.ammo[Q2A_CELLS];
+	if (p->state == W_FIRING)
+	{
+		// gunframe is the next frame. FireChaingun loops through 21,
+		// FireBfg flashes on 9 and commits the cells on 17.
+		out->spinning = p->c.weapon == Q2W_CHAINGUN && p->gunframe <= 21;
+		out->charging = p->c.weapon == Q2W_BFG && p->gunframe > 9 && p->gunframe <= 17;
+	}
 }
 
 static unsigned Feeds (const carried_t *c, q2ammo_t ammo, int count, int *gain)

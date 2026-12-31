@@ -45,6 +45,9 @@ struct FQuakeBotArms
     struct FSituation { float Health=100.f,WaterLevel=0.f; bool bEnemy=false,bBurning=false,bLowAir=false; };
 
     botarms_t Has{};
+    // Evidence about the current visible opponent, supplied by the brain.
+    float ContactSeconds=0.f,Weave=0.f;
+    bool bSoundsWounded=false,bHeardRail=false;
 
     static FQuakeBotArms Of(int32 Entity) { FQuakeBotArms Arms; BotSV_Arms(Entity,&Arms.Has); return Arms; }
     bool IsQuakes() const { return Has.game==0; }
@@ -57,6 +60,10 @@ struct FQuakeBotArms
     // The one to have in hand, 0 for none. bHolding keeps the one there unless another is clearly better.
     int32 Choose(double Distance,double EnemyHeight,float Gravity,float Aggression,float RocketScale,bool bThrow,bool bHolding,double& OutUtility) const;
     int32 Launcher() const { return Has.game==2 ? 7 : 5; }
+    bool TrackingBeam() const { return Has.game==3 && Has.weapon==6; }
+    bool CoolingRail() const { return Has.game==3 && Has.weapon==7 && Has.refire>0; }
+    float Spacing() const;
+    bool ContinuePlasma(bool bAttacking,double Distance) const;
     FThrow Throw() const;
     // What it's worth to go and get, as FQuakeBotGoals::ItemWeight has it
     double ItemWeight(const botitem_t& Item,float Health,float Preference,bool bContested,float WaterLevel) const;

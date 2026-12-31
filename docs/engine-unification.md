@@ -938,6 +938,22 @@ A pickup gives each player their own game's equivalent for now.
    | Opponents | Weapon sounds, power armor, reloads | Weapon sounds, powerups, exposure in the air |
    | Map control | Holding entrances, intercepting resources | Timed rounds, catching landings, pressure near the void |
 
+   **First combat pass.** Quake II bots favor a spinning chaingun and wait
+   for a steady target before charging the BFG. With power armor on they
+   budget ten extra cells for a BFG shot and favor other guns when the
+   hyperblaster would spend the last ten. Quake III bots track a crossing
+   target with the lightning gun and give ground as the railgun recovers.
+   At skill 2 and up they can finish a plasma burst at the last visible
+   point for up to 0.18 seconds after losing sight.
+
+   At those skills, bots of either game can favor a rail shot after hearing
+   a low-health cry, or close in with lightning or a spinning chaingun
+   after hearing a rail shot. They must have seen the player near the
+   sound. Only their own weapon timers are available to them.
+   [Combat tests](../WinQuake/tests/bot_combat.cpp) in `make check` cover
+   these choices and compare tracking on the same moving target. The
+   resource, movement, opponent and map control rows still have work left.
+
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.
 3. **Improve fighting.** Learn accuracy by weapon, distance and height.
