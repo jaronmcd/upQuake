@@ -282,7 +282,7 @@ FString FQuakeBotMapNavigation::MovementHash() const
         if (!Map || !Map->GetCvar(Name,Value,Error) || !FMath::IsFinite(Value)) return FString();
         Text+=FString::Printf(TEXT("%s=%.9g;"),Name,Value);
     }
-    if (Player) Text+=FString::Printf(TEXT("player=%d;"),Player);
+    if (Player) Text+=FString::Printf(TEXT("player=%d;water-exit=3;"),Player);
     TArray<uint8> Program;
     if (!FQuakePak::ReadEntry(FQuakePak::GetDataDirectory(),TEXT("progs.dat"),Program)) return FString();
     Text+=FQuakeBotNavMemory::HashBytes(Program);

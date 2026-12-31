@@ -508,7 +508,7 @@ Not there yet:
 
 - A choice of player. Others see Quake II's male grunt with the weapon in hand,
   or Quake's player in team games, where its colors tell the teams apart.
-- Bots' rocket jumps and hand grenades. They rocket jump only with Quake's gameplay.
+- Bots' hand grenades.
 - Quake II's gameplay in the software renderer.
 - A playthrough of Quake's mission packs. In tests every level loads, saves and
   gives up its new pickups, every way out works, and both endings play. Nobody
@@ -576,7 +576,6 @@ Not there yet:
 - A playthrough of either campaign. In tests every level plays, saves and loads,
   and every way out leads where it should, but for the one to Quake's last level,
   which hasn't been tried with all four runes. Nobody has played them through.
-- Bots' rocket jumps. They make those only with Quake's gameplay.
 - A choice of player. Others see Sarge, or Quake's player in team games.
 - Quake III's gameplay in the software renderer, or in Quake's mission packs.
 

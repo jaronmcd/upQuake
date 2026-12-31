@@ -33,7 +33,7 @@ they do to anyone goes through its T_Damage.  It's kept from their buttons,
 and from its own swimming and falling.
 
 Modified by the upQuake developers on 2026-12-27, 2026-12-28, 2026-12-29,
-2026-12-30.
+2026-12-30, 2026-12-31.
 */
 
 #include "quakedef.h"
@@ -2027,6 +2027,7 @@ void SV_Q2Arms (edict_t *ent, botarms_t *out)
 	out->suit = fmax (0, SVP_FieldTime (ent, "radsuit_finished") - sv.time);
 	out->breather = fmax (0, p->breather - sv.time);
 	out->silenced = p->silenced;
+	out->ready = p->state == W_READY && !p->newweapon && !p->attack && !p->thunk;
 	if (p->state == W_FIRING)
 	{
 		// gunframe is the next frame. FireChaingun loops through 21,

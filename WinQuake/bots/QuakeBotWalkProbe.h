@@ -78,9 +78,10 @@ public:
     static bool SimulateJump(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& Takeoff,const FVector& End,bool& bArrived,FString& Error,FBox* OutBounds,bool* OutLiquid,float FrameTime);
     // How a swimmer on its way to Target (a standing centre) moves, as the
     // predictor and every swim follower steer it: Forward along the way to
-    // it, Up toward its height. Toward a dry floor above it holds 20 under
-    // that floor, waist under the lip and the water, eyes over the lip,
-    // where QuakeC's water jump lifts a swimmer out; and near the floor it
+    // it, Up toward its height. Toward a dry floor above it holds a little
+    // under that floor, waist under the lip and the water, eyes over the
+    // lip, where its game's water jump lifts a swimmer out (how far is
+    // FQuakeBotWaterJump's Hold); and near the floor it
     // rises before going on at it. Up at the surface of a pool filled to its
     // brim the waist clears the lip while the feet are still too far down to
     // step onto it, and a swimmer coming at a walkway from deep under it
@@ -102,8 +103,6 @@ public:
     // Target (ClimbReach).
     static bool FindClimbOpening(FHullSweep Sweep,const FVector& Origin,const FVector& Target,bool& bRoofed,bool& bOpening,FVector& Opening,bool& bRiseFirst,FString& Error);
     static constexpr double ClimbReach=160.0;
-    // How far under Target's height a swimmer climbing out to it holds.
-    static constexpr double ClimbHold=44.0;
     static bool SimulateSwim(const FQuakeCHullTrace& Trace,const FVector& Start,const FVector& End,bool& bArrived,bool& bSawWater,FBox& OutBounds,FString& Error,int32 Entity,FVector* OutLast=nullptr,int32 MaxFrames=288,TArray<FVector>* OutPath=nullptr,TArray<TPair<FVector,FVector>>* OutSweeps=nullptr);
     static bool SimulateSwim(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& End,bool& bArrived,bool& bSawWater,FBox& OutBounds,FString& Error,FVector* OutLast=nullptr);
     // Produces a trusted path only for a successful simulated swim in this

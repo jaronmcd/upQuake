@@ -2196,6 +2196,8 @@ extern "C" int Bot_GetDebugSnapshot(int Entity, int Details, botdebug_t* Out)
     return 1;
 }
 
+extern "C" int Bot_TryRocketJump(int entity) { return GRoster && GRoster->TryRocketJump(entity); }
+
 extern "C" void Bot_TriggerTouched(int entity, int trigger, const float before[3], const float after[3])
 {
     if (!GRoster) return;

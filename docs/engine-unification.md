@@ -971,8 +971,14 @@ A pickup gives each player their own game's equivalent for now.
    Hits briefly increase steering response and damping according to each
    character's composure and recovery. Check reversals alongside progress
    and confinement in mixed matches.
-   Next are game-specific jumps and water exits, the remaining opponent
-   cues and map control.
+
+   **First movement pass.** Bots leave the water by their own game's rules
+   and rocket jump with its launcher
+   ([how](bot-habits.md#rocket-jumps-and-leaving-the-water)). Tests run
+   the climbs through id's movement code and check that rocket jumps on
+   The Edge land where they were meant to.
+   Next are Quake II's double jumps, Quake III's strafe jumps, the
+   remaining opponent cues and map control.
 
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.

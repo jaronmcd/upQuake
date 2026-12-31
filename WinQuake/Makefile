@@ -262,7 +262,7 @@ CHECK_FLAGS ?=
 CHECK_CC = $(CC) -std=gnu99 -Wall -Wextra -Wno-missing-field-initializers -g $(CHECK_FLAGS)
 PYTHON ?= python3
 
-check: | $(BUILDDIR)/tests
+check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 	$(CHECK_CC) -o $(BUILDDIR)/tests/mapinspect$(EXE) tests/mapinspect.c mapinspect.c
 	$(BUILDDIR)/tests/mapinspect$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/archive$(EXE) tests/archive.c archive.c
@@ -282,6 +282,10 @@ check: | $(BUILDDIR)/tests
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_combat$(EXE) \
 		tests/bot_combat.cpp bots/QuakeBotArms.cpp bots/QuakeBotAim.cpp bots/QuakeBotWeapons.cpp bots/QuakeBotTactics.cpp
 	$(BUILDDIR)/tests/bot_combat$(EXE)
+	$(CHECK_CC) -c -o $(BUILDDIR)/tests/bot_swim_q2.o q2_pmove.c
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_swim$(EXE) \
+		tests/bot_swim.cpp bots/QuakeCUserMove.cpp $(BUILDDIR)/tests/bot_swim_q2.o $(Q3_PLAYER_OBJS)
+	$(BUILDDIR)/tests/bot_swim$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_art$(EXE) tests/q2_art.c q2_art.c -lm
 	$(BUILDDIR)/tests/q2_art$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_film$(EXE) tests/q2_film.c q2_film.c

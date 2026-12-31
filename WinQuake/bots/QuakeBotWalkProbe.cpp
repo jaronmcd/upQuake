@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #include "QuakeBotWalkProbe.h"
 #include "QuakeBotPickups.h"
+#include "QuakeBotWaterJump.h"
 #include "QuakeCPlayerWalk.h"
 #include "QuakeBotWallSlide.h"
 #include "QuakeCUserMove.h"
@@ -94,6 +95,7 @@ namespace
     FVector RecoveryProgress=Start;
     FStaticWorld World(MoveTrace,Ground,OutSweeps);
     FVector WaterJumpDirection=FVector::ZeroVector; int32 WaterJumpUntil=0;
+    const FQuakeBotWaterJump Out=FQuakeBotWaterJump::Get();
     FVector SlideWall=FVector::ZeroVector;
     for (int32 Frame=0; Frame<MaxFrames; ++Frame)
     {
@@ -115,7 +117,7 @@ namespace
         {
             int32 Feet=0,Middle=0;
             if (!(*SwimContents)(State.Origin+FVector(0,0,-23),Feet,Error) ||
-                !(*SwimContents)(State.Origin+FVector(0,0,4),Middle,Error)) return false;
+                !(*SwimContents)(State.Origin+FVector(0,0,Out.Waist),Middle,Error)) return false;
             if (Feet<-3 || Middle<-3) return true; // Do not predict through slime, lava or sky.
             if (Feet==-3) WaterLevel=Middle==-3 ? 2 : 1;
             if (OutLiquid) *OutLiquid |= WaterLevel>0;
@@ -200,23 +202,20 @@ namespace
                 }
                 else if (bRiseFirst) Input.ForwardMove=0;
             }
-            // Approximate the stock QuakeC waist/eye traces that trigger a water exit,
-            // along the way the swimmer faces.
+            // Approximate the game's own check that triggers a water exit
+            // (QuakeBotWaterJump.h), along the way the swimmer faces.
             // The survey still checks candidate links with actual clients and QuakeC.
-            if ((State.Flags&WaterJump) && (WaterLevel==0 || Frame>=WaterJumpUntil)) State.Flags &= ~WaterJump;
+            // Quake's lasts until it's out of the water; the others' is a
+            // throw, without control until it starts to fall.
+            if ((State.Flags&WaterJump) && (Out.bPoints ? State.Velocity.Z<0.0 : WaterLevel==0 || Frame>=WaterJumpUntil)) State.Flags &= ~WaterJump;
             if (!(State.Flags&WaterJump) && WaterLevel==2)
             {
                 const double Facing=FMath::DegreesToRadians(Input.ViewAngles.Y);
                 const FVector Forward(FMath::Cos(Facing),FMath::Sin(Facing),0);
-                const FVector Waist=State.Origin+FVector(0,0,8), Eye=State.Origin+FVector(0,0,32);
-                FQuakeCTraceResult Low,High;
-                if (!MoveTrace(Waist,Waist+Forward*24,FVector::ZeroVector,FVector::ZeroVector,1,Low,Error)) return false;
-                if (Low.Fraction<1.f)
-                {
-                    if (!MoveTrace(Eye,Eye+Forward*24,FVector::ZeroVector,FVector::ZeroVector,1,High,Error)) return false;
-                    if (High.Fraction==1.f && !High.bStartSolid && !High.bAllSolid)
-                    { State.Flags |= WaterJump; WaterJumpDirection=Low.PlaneNormal*-50; State.Velocity.Z=225; WaterJumpUntil=Frame+144; }
-                }
+                bool bJumps=false; FVector Launch;
+                const auto Line=[&](const FVector& A,const FVector& B,FQuakeCTraceResult& Hit,FString& E) { return MoveTrace(A,B,FVector::ZeroVector,FVector::ZeroVector,1,Hit,E); };
+                if (!Out.Check(State.Origin,Forward,Line,*SwimContents,bJumps,Launch,Error)) return false;
+                if (bJumps) { State.Flags|=WaterJump; WaterJumpDirection=Launch; State.Velocity.Z=Out.Up; WaterJumpUntil=Frame+144; }
             }
         }
         const double Speed=FVector2D(State.Velocity.X,State.Velocity.Y).Size();
@@ -232,13 +231,15 @@ namespace
         { State.Velocity.X=WaterJumpDirection.X; State.Velocity.Y=WaterJumpDirection.Y; }
         else
         { if (!FQuakeCUserMove::Accelerate(Input,Config,Velocity,Error)) return false; State.Velocity=Velocity; }
-        if ((!SwimContents || WaterLevel<2) && !(State.Flags&WaterJump)) State.Velocity.Z-=800.0*Delta;
+        if (State.Flags&WaterJump) State.Velocity.Z-=Out.Before*Delta;
+        else if (!SwimContents || WaterLevel<2) State.Velocity.Z-=800.0*Delta;
         // Wall friction goes by where the walker faces: where it steers, except
         // that a bot pressed against a wall looks along it (FQuakeBotWallSlide).
         State.ViewAngles=Input.ViewAngles;
         if (!SlideWall.IsZero() && !SwimContents)
             State.ViewAngles.Y=FQuakeBotWallSlide::Clear(Input.ViewAngles.Y,SlideWall,Direction);
         if (!FQuakeCPlayerWalk::WalkMove(State,Delta,false,World,Error,&SlideWall)) return false;
+        if (State.Flags&WaterJump) State.Velocity.Z-=Out.After*Delta;
         Path+=State.Origin;
         if (OutPath) OutPath->Add(State.Origin);
     }
@@ -247,21 +248,7 @@ namespace
 }
 
 void FQuakeBotWalkProbe::SwimMove(const FVector& Origin,const FVector& Target,int32 WaterLevel,bool bDryTarget,float& Forward,float& Up)
-{
-    Forward=320.f; Up=0.f;
-    if (WaterLevel<2) return;
-    const double Height=Target.Z-Origin.Z;
-    if (bDryTarget && Height>0.0)
-    {
-        // Held without the dead band below: coming up into one from beneath
-        // would stop the waist anywhere up to the lip, where the jump misses.
-        const double Rise=Height-ClimbHold;
-        Up=static_cast<float>(FMath::Clamp(Rise*6.0,-200.0,200.0));
-        if (Rise>24.0 && FVector::Dist2D(Origin,Target)<=96.0) Forward=0.f;
-        return;
-    }
-    if (FMath::Abs(Height)>12.0) Up=static_cast<float>(FMath::Clamp(Height*6.0,-200.0,200.0));
-}
+{ FQuakeBotWaterJump::Get().Steer(Origin,Target,WaterLevel,bDryTarget,Forward,Up); }
 
 bool FQuakeBotWalkProbe::FindClimbOpening(FHullSweep Sweep,const FVector& Origin,const FVector& Target,bool& bRoofed,bool& bOpening,FVector& Opening,bool& bRiseFirst,FString& Error)
 {
@@ -285,7 +272,7 @@ bool FQuakeBotWalkProbe::FindClimbOpening(FHullSweep Sweep,const FVector& Origin
         // only part of the rise (a 39 degree corner, about 0.4): on dm3, by
         // the walkway's edge at (1830, -112, -219), bots rose 4 units in 2.5
         // seconds before the jump out took them.
-        if (Origin.Z>=Target.Z-ClimbHold-2.0) return true;
+        if (Origin.Z>=Target.Z-FQuakeBotWaterJump::Get().Hold-2.0) return true;
         FQuakeCTraceResult Front;
         if (!Sweep(Origin,Origin+Toward*4.0,Front,Error)) return false;
         if (Front.bStartSolid || Front.bAllSolid || Front.Fraction>=1.f) return true;

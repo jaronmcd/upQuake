@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotBrain.h"
+#include "QuakeBotWaterJump.h"
 #include "QuakeBotTrial.h"
 #include "QuakeCGameWorld.h"
 #include "QuakeCMapWorld.h"
@@ -106,19 +107,15 @@ namespace
             1,Entity,Ceiling,Error)) return false;
         if (Ceiling.Fraction>=1.f || Ceiling.PlaneNormal.Z>=-.5f) return true;
 
-        // QuakeC checks two point traces to arm the jump. An open eye trace
-        // beside a wall can still leave the player's head trapped under it.
+        // The game looks for a wall at the waist and none over it. Open air
+        // there can still leave the player's head trapped under a ceiling.
+        const FQuakeBotWaterJump Out=FQuakeBotWaterJump::Get();
+        const auto Line=[&](const FVector& A,const FVector& B,FQuakeCTraceResult& Hit,FString& E) { return Trace.TraceLine(A,B,1,Entity,Hit,E); };
+        const auto Contents=[&](const FVector& At,int32& Value,FString& E) { return Trace.PointContents(At,Value,E); };
         const auto ArmsJump=[&](double Yaw,bool& bArms) {
-            bArms=false;
             const double Angle=FMath::DegreesToRadians(Yaw);
-            const FVector Ahead(24.0*FMath::Cos(Angle),24.0*FMath::Sin(Angle),0);
-            const FVector Waist=Origin+FVector(0,0,8),Head=Origin+FVector(0,0,32);
-            FQuakeCTraceResult Low,High;
-            if (!Trace.TraceLine(Waist,Waist+Ahead,1,Entity,Low,Error)) return false;
-            if (Low.Fraction>=1.f) return true;
-            if (!Trace.TraceLine(Head,Head+Ahead,1,Entity,High,Error)) return false;
-            bArms=High.Fraction>=1.f && !High.bStartSolid && !High.bAllSolid;
-            return true;
+            FVector Launch;
+            return Out.Check(Origin,FVector(FMath::Cos(Angle),FMath::Sin(Angle),0),Line,Contents,bArms,Launch,Error);
         };
         bool bArms=false;
         if (!ArmsJump(Command.ViewAngles.Y,bArms)) return false;
@@ -1003,6 +1000,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         if (bFinished)
         {
             LastRouteEnd=RocketJump.Succeeded() ? TEXT("rocket jump landed") : TEXT("rocket jump stopped");
+            if (*RocketJump.GetEnding()) UE_LOG(LogTemp,Display,TEXT("Bot %d rocket jump %s: %s, at %s for %s"),Entity-1,!RocketJump.HasLaunched() ? TEXT("dropped") :
+                RocketJump.Succeeded() ? TEXT("landed") : TEXT("missed"),RocketJump.GetEnding(),*Origin.ToString(),*RocketJump.GetLanding().ToString());
 #if WITH_DEV_AUTOMATION_TESTS
             if (RocketJump.Succeeded()) ++RocketJumpsSucceeded;
 #endif
@@ -1012,6 +1011,19 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         bIdleScanning=false; LastEnemy=Enemy; LastItem=CurrentItem; bLastRoute=false;
         return StageCommand(Command,false,Error);
     };
+    if (bRocketTrial && !bAirborne && !RocketJump.IsActive())
+    {
+        bRocketTrial=false; TArray<FVector> Floors; bool bFound=false;
+        for (const auto& Node : Graph.GetNodes())
+            if (FVector::Dist2D(Node.Origin,Origin)<=320.0 && Node.Origin.Z>Origin.Z+32.0) Floors.Add(Node.Origin);
+        Floors.Sort([&](const FVector& A,const FVector& B) { return FVector::DistSquared(A,Origin)<FVector::DistSquared(B,Origin); });
+        for (const FVector& Floor : Floors)
+        {
+            if (!RocketJump.Plan(*Server,*Trace,Entity,Origin,Floor,Time,bFound,Error)) return false;
+            if (bFound) { CurrentItem=INDEX_NONE; break; }
+        }
+        UE_LOG(LogTemp,Display,TEXT("Bot %d rocket jump %s among %d floors, from %s"),Entity-1,bFound ? TEXT("planned") : TEXT("not found"),Floors.Num(),*Origin.ToString());
+    }
     if (RocketJump.IsActive())
     {
         if (bAirControl || (Enemy!=INDEX_NONE && !RocketJump.HasLaunched()))
@@ -2215,9 +2227,10 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             {
                 for (const FCandidate& Candidate : Candidates)
                     if (!Candidate.bWorthwhile) SparePickups.Add(Candidate);
-                // Reckoned frame by frame as Quake's player and rocket go
-                const bool bCanTryRocket=Arms.IsQuakes() && SkillValue>=2.f && Time>=NextRocketJumpTime && AirWater==0.f &&
-                    (Inventory.Items&32u)!=0 && Inventory.Rockets>=3.f;
+                // Reckoned frame by frame as the bot's own game moves it and its rocket
+                const bool bCanTryRocket=SkillValue>=2.f && Time>=NextRocketJumpTime && AirWater==0.f &&
+                    (Arms.IsQuakes() ? (Inventory.Items&32u)!=0 && Inventory.Rockets>=3.f :
+                        Arms.CanFire(Arms.Launcher()) && Arms.Has.shots[Arms.Launcher()]>=3);
                 bool bTriedRocket=false;
                 // One failed top-ranked item must not suppress the other
                 // candidates in this bounded planning batch.

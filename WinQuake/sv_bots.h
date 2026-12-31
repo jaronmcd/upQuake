@@ -166,6 +166,7 @@ typedef struct botarms_s
 	unsigned	held;			// what's carried until it's used, a bit for each
 	int			power, cells;	// Quake II's power armor is on, and what it runs on
 	int			spinning, charging;	// Quake II chaingun firing, BFG between flash and release
+	int			ready;			// Quake II or III: the gun in hand would fire at once
 	int			refire;			// milliseconds until one can fire again after a Quake III shot
 	float		suit, breather, haste, regen;	// seconds left on one's own protection and boosts
 	int			silenced;		// Quake II shots left
@@ -227,6 +228,7 @@ int			Bot_ReservesSlot (int entity);
 int			Bot_MatchActive (void);			// a botmatch is being played
 int			Bot_MatchWanted (void);			// or its map is only now being loaded
 int			Bot_GetDebugSnapshot (int entity, int details, botdebug_t *out);
+int			Bot_TryRocketJump (int entity);		// developer test: from where it stands, to any floor it can; 0 for no such bot
 const char	*Bot_LevelChange (const char *map);	// the level QuakeC's changelevel goes to: in bot training, training's
 int			Bot_TrainingActive (void);		// bot training (bottrain) is running
 void		Bot_TrainingStop (void);		// as bottrain stop, quietly

@@ -12,7 +12,8 @@ game, whatever this computer's player plays; that each of them gets somewhere
 and fights; that they stay who they are from map to map; what a hit by a
 player of one game does to a player of another, including a rocket whose
 owner dies or switches weapons before impact; that a wounded bot gets off
-a shelf on The Edge; that they take what only their game has; and that a
+a shelf on The Edge; that Quake II's and III's rocket jump onto what they
+meant to; that they take what only their game has; and that a
 match without sv_botgameplay is as it was.
 Needs all three games' installations."""
 
@@ -290,6 +291,29 @@ def check_rocket (output, game, dies):
 	return None
 
 
+# On The Edge, beside something each could rocket jump to
+LEDGES = {
+	2: ((840, 1424, 792), (542, 1270, 792), (896, 1403, 792), (370, 936, 387), (422, 310, 482), (1900, 835, 420)),
+	3: ((1209, 203, 664), (1193, 912, 472), (1362, 733, 472), (562, 458, 792), (420, 311, 482), (880, 1284, 792)),
+}
+
+def rocket_jumps (game):
+	text = (f"developer 1\nskill 3\ngameplay quake\nsv_botgameplay quake{game}\nfraglimit 0\ntimelimit 0\nbotmatch 1 q2:q2dm1 spectate\n"
+		+ wait (900) + "host_maxfps 0\nhost_framerate 0.0139\nr_norefresh 1\n")
+	for x, y, z in LEDGES[game]:
+		text += f"echo LEDGE\nsv_botplace 2 {x} {y} {z + 2} 0\nsv_botrocket 2\n" + wait (450)
+	return text
+
+
+def check_rocket_jumps (output):
+	tried = output.split ("LEDGE\n")[1:]
+	if "FINISHED" not in output or len (tried) != 6:
+		return "didn't try every ledge"
+	landed, missed = (sum (f"rocket jump {how}:" in one for one in tried) for how in ("landed", "missed"))
+	# it may think better of one, but not come down elsewhere
+	return None if landed >= 3 and missed <= 1 else f"landed {landed} and missed {missed} of 6"
+
+
 OWN = (
 	("q3:q3dm11", "quake3", TITLES[2], "sets out for", ("item_haste", "holdable_medkit")),
 	("q2:q2dm5", "quake2", TITLES[1], "times", ("item_pack", "item_health_small", "item_armor_shard")),		# worth too little to set out for
@@ -356,6 +380,7 @@ def main ():
 			lambda output, level=level, title=title, does=does, kinds=kinds: check_own (output, level, title, (title,), does, kinds))
 		for level, mine, title, does, kinds in OWN]
 	games += [("Quake III retreat on the q2dm1 shelf", shelf (), check_shelf)]
+	games += [(f"Q{game} rocket jumps on q2dm1", rocket_jumps (game), check_rocket_jumps) for game in LEDGES]
 	games += [(f"Q{game} rocket after {'death' if dies else 'switch'}", rocket (game, dies),
 			lambda output, game=game, dies=dies: check_rocket (output, game, dies))
 		for game in (1, 2, 3) for dies in (False, True)]

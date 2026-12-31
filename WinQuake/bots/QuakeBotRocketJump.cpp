@@ -18,6 +18,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotRocketJump.h"
+#include "QuakeBotArms.h"
+#include "QuakeBotGeneratedNav.h"
 #include "QuakeBotWalkProbe.h"
 #include "QuakeCPlayerInput.h"
 #include "QuakeCPlayerWalk.h"
@@ -31,6 +33,36 @@ namespace
 {
     constexpr int32 OnGround=512,JumpReleased=4096;
     const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    // Each game's launcher and what its blast does to whoever fired it.
+    struct FLauncher
+    {
+        double Speed,Nudge;					// Nudge: seconds it's along already when it's fired
+        double Ahead,Side,Raised;			// where it leaves, from the origin
+        double Highest,Furthest;			// worth planning for
+        float Hurts;						// the most it costs, before armor
+    };
+    FLauncher Launcher()
+    {
+        const int32 Game=FQuakeCUserMove::GetGame();
+        if (Game==2) return {650.0,0.0,8.0,8.0,14.0,220.0,256.0,60.f};
+        if (Game==3) return {900.0,.05,14.0,0.0,26.0,280.0,320.0,50.f};
+        return {1000.0,0.0,8.0,0.0,16.0,200.0,192.0,60.f};
+    }
+    // The speed the blast adds. Quake's and Quake II's RadiusDamage come to the
+    // same but for a fraction; Quake III's goes by the player's box and throws them up more.
+    FVector Push(const FVector& Blast,const FVector& Origin)
+    {
+        if (FQuakeCUserMove::GetGame()==3)
+        {
+            const FVector Lower=Origin+Mins-FVector(1),Upper=Origin+Maxs+FVector(1);
+            const FVector Nearest=Blast.ComponentMax(Lower).ComponentMin(Upper);
+            const double Points=FMath::FloorToDouble(100.0*(1.0-FVector::Dist(Blast,Nearest)/120.0));
+            return Points>0.0 ? (Origin-Blast+FVector(0,0,24)).GetSafeNormal()*(Points*5.0) : FVector::ZeroVector;
+        }
+        double Points=(120.0-.5*FVector::Dist(Blast,Origin+FVector(0,0,4)))*.5;
+        if (FQuakeCUserMove::GetGame()==2) Points=FMath::FloorToDouble(Points);	// it pushes by whole points
+        return (Origin-Blast).GetSafeNormal()*(FMath::Max(0.0,Points)*8.0);
+    }
     bool Read(FQuakeCServer& Server,int32 Entity,const TCHAR* Name,float* Out,int32 Count,FString& Error)
     {
         FQuakeCDefinition Field; uint32 Words[3]={};
@@ -54,12 +86,18 @@ namespace
             !Read(Server,Entity,TEXT("pausetime"),&Pause,1,Error) || !Read(Server,Entity,TEXT("fixangle"),&Fix,1,Error) ||
             !Vector(Server,Entity,TEXT("punchangle"),Punch,Error)) return false;
         if (Items<0 || Items>=16777216.f || Items!=FMath::FloorToFloat(Items) || Armor<0 || ArmorType<0 || ArmorType>1) return true;
-        // Maximum unamplified self splash is 60, plus five for a hard landing.
+        // Maximum unamplified self splash is 60 (50 in Quake III), plus five for
+        // a hard landing.
         // Leave at least 25 health. Armor reduces health cost, never the boost.
-        const float Save=FMath::Min(Armor,FMath::CeilToFloat(ArmorType*60.f));
-        if (Health<45.f || Health-FMath::CeilToFloat(60.f-Save)-5.f<25.f ||
+        const float Hurts=Launcher().Hurts;
+        const float Save=FMath::Min(Armor,FMath::CeilToFloat(ArmorType*Hurts));
+        if (Health<45.f || Health-FMath::CeilToFloat(Hurts-Save)-5.f<25.f ||
             !(static_cast<uint32>(Items)&32u) || Ammo<1 || Water!=0 || Quad>Time || Move!=3 || Dead!=0 ||
-            Teleport>Time || Pause>Time || Fix!=0 || !Punch.IsNearlyZero(.001)) return true;
+            Teleport>Time || Pause>Time || Fix!=0 ||
+            // Quake's shots go with the recoil; the others' only shake the view.
+            (!FQuakeCUserMove::GetGame() && !Punch.IsNearlyZero(.001))) return true;
+        // The prediction runs at the ordinary speed.
+        if (FQuakeCUserMove::GetGame()==3 && FQuakeBotArms::Of(Entity).Has.haste>0.f) return true;
         const auto& Cvars=FQuakeCvars::Get();
         if (Cvars.GetFloat(TEXT("sv_gravity"))!=800.f || Cvars.GetFloat(TEXT("sv_maxspeed"))!=320.f ||
             Cvars.GetFloat(TEXT("sv_accelerate"))!=10.f || Cvars.GetFloat(TEXT("sv_friction"))!=4.f ||
@@ -79,6 +117,17 @@ namespace
         const FVector Desired=(FVector(Delta.X,Delta.Y,0)*4.0-FVector(Velocity.X,Velocity.Y,0)*.8).GetClampedToMaxSize(320.0);
         Out.ForwardMove=static_cast<float>(Desired.X*FMath::Cos(Yaw)+Desired.Y*FMath::Sin(Yaw));
         Out.SideMove=static_cast<float>(Desired.X*FMath::Sin(Yaw)-Desired.Y*FMath::Cos(Yaw));
+        return Out;
+    }
+    // In the air. The other games' push there is slow to take hold but has no
+    // cap, so it goes on what the fall will miss by, as after a jump pad.
+    FQuakeCPlayerCommand SteerFlight(const FVector& Origin,const FVector& Velocity,const FVector& Goal)
+    {
+        if (!FQuakeCUserMove::GetGame()) return Steer(Origin,Velocity,Goal);
+        FQuakeCPlayerCommand Out; const FVector Wish=FQuakeBotGeneratedNav::SteerFall(Origin,Velocity,Goal,800.0,true);
+        const FVector Facing=Wish.IsNearlyZero() ? Goal-Origin : Wish;
+        Out.ViewAngles=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Facing.Y,Facing.X)),0);
+        Out.ForwardMove=static_cast<float>(Wish.Size2D());
         return Out;
     }
     bool Floor(const FQuakeCHullTrace& Trace,int32 Entity,const FVector& Point,FVector& Out,bool& bFound,FString& Error)
@@ -143,10 +192,12 @@ namespace
         // Fire a little behind the takeoff point: the lift also carries the bot toward the landing.
         const FVector RocketDirection=-Direction*FMath::Cos(FMath::DegreesToRadians(80.0))+FVector(0,0,-FMath::Sin(FMath::DegreesToRadians(80.0)));
         FVector Rocket=FVector::ZeroVector; bool bExploded=false;
+        const FLauncher Gun=Launcher(); const int32 Game=FQuakeCUserMove::GetGame();
+        const FVector RocketStart=RocketDirection*Gun.Ahead+FVector(-Direction.Y,Direction.X,0)*Gun.Side+FVector(0,0,Gun.Raised);
         Path.Add(Start);
         for (int32 Frame=0; Frame<FMath::CeilToInt(2.5f/Delta); ++Frame)
         {
-            FQuakeCPlayerCommand Command=Steer(State.Origin,State.Velocity,End);
+            FQuakeCPlayerCommand Command=SteerFlight(State.Origin,State.Velocity,End);
             if (Frame==0) { Command.ViewAngles=FVector(80,Yaw+180,0); Command.ForwardMove=-320.f; Command.SideMove=0; }
             FQuakeCUserMoveInput Input; Input.Velocity=State.Velocity; Input.ViewAngles=Command.ViewAngles;
             // W_FireRocket applies -2 pitch recoil after launch; ClientThink
@@ -154,19 +205,23 @@ namespace
             const double Punch=Frame>0 ? FMath::Min(0.0,-2.0+Frame*Delta*10.0) : 0.0;
             Input.BodyAngles=FVector(-(Command.ViewAngles.X+Punch)/3.0,Command.ViewAngles.Y,0);
             Input.ForwardMove=Command.ForwardMove; Input.SideMove=Command.SideMove; Input.bOnGround=(State.Flags&OnGround)!=0;
+            // The others have left the ground before they accelerate.
+            if (Frame==0 && Game) { Input.bOnGround=false; Input.Velocity.Z+=270; State.Flags&=~OnGround; }
             FQuakeCUserMoveConfig Config; Config.FrameTime=Delta;
             if (!FQuakeCUserMove::Accelerate(Input,Config,State.Velocity,Error)) return false;
-            if (Frame==0) { State.Velocity.Z+=270; State.Flags&=~OnGround; }
-            State.Velocity.Z-=800.0*Delta;
+            if (Frame==0 && !Game) { State.Velocity.Z+=270; State.Flags&=~OnGround; }
+            // Quake III moves at the frame's average speed.
+            State.Velocity.Z-=(Game==3 ? 400.0 : 800.0)*Delta;
             State.ViewAngles=Input.ViewAngles;
             if (!FQuakeCPlayerWalk::WalkMove(State,Delta,false,World,Error)) return false;
+            if (Game==3 && !(State.Flags&OnGround)) State.Velocity.Z-=400.0*Delta;
             if (World.bUnsafe) return true;
             Path.Add(State.Origin);
-            if (Frame==0) Rocket=State.Origin+RocketDirection*8+FVector(0,0,16);
+            if (Frame==0) Rocket=State.Origin+RocketStart;
             if (!bExploded)
             {
                 FQuakeCTraceResult Hit;
-                if (!Trace.TraceEntityHull(Rocket,Rocket+RocketDirection*(1000.0*Delta),FVector::ZeroVector,FVector::ZeroVector,2,Entity,Hit,Error)) return false;
+                if (!Trace.TraceEntityHull(Rocket,Rocket+RocketDirection*(Gun.Speed*(Frame==0 && Gun.Nudge>0.0 ? Gun.Nudge : Delta)),FVector::ZeroVector,FVector::ZeroVector,2,Entity,Hit,Error)) return false;
                 if (Hit.bStartSolid || Hit.bAllSolid || Hit.bInWater) return true;
                 Rocket=Hit.EndPosition;
                 if (Hit.Fraction<1)
@@ -190,8 +245,7 @@ namespace
                             !Vector(Server,Other,TEXT("maxs"),Upper,Error)) return false;
                         if (FVector::DistSquared(Rocket,Position+(Lower+Upper)*.5)<=160.0*160.0) return true;
                     }
-                    const double Damage=(120.0-.5*FVector::Dist(Rocket,State.Origin+FVector(0,0,4)))*.5;
-                    State.Velocity+=(State.Origin-Rocket).GetSafeNormal()*(Damage*8.0);
+                    State.Velocity+=Push(Rocket,State.Origin);
                     bExploded=true;
                     Triggers.SetNum(UnsafeCount);
                 }
@@ -199,7 +253,7 @@ namespace
             }
             if (Frame>2 && (State.Flags&OnGround))
             {
-                bArrived=bExploded && FVector::Dist2D(State.Origin,End)<=16 && FMath::Abs(State.Origin.Z-End.Z)<=4;
+                bArrived=bExploded && FVector::Dist2D(State.Origin,End)<=(Game ? 32 : 16) && FMath::Abs(State.Origin.Z-End.Z)<=4;
                 return true;
             }
             if (State.Origin.Z<Start.Z-32) return true;
@@ -235,8 +289,8 @@ bool FQuakeBotRocketJump::Plan(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
         !(static_cast<int32>(Flags)&OnGround) || (static_cast<int32>(Flags)&2048)) return true;
     bool bStart=false,bEnd=false;
     if (!Floor(Trace,Entity,Origin,Start,bStart,Error) || !Floor(Trace,Entity,InTarget+FVector(0,0,24),Landing,bEnd,Error)) return false;
-    if (!bStart || !bEnd || FVector::Dist(Start,Origin)>4 || Landing.Z-Start.Z<56 || Landing.Z-Start.Z>200 ||
-        FVector::Dist2D(Start,Landing)<24 || FVector::Dist2D(Start,Landing)>192) return true;
+    if (!bStart || !bEnd || FVector::Dist(Start,Origin)>4 || Landing.Z-Start.Z<56 || Landing.Z-Start.Z>Launcher().Highest ||
+        FVector::Dist2D(Start,Landing)<24 || FVector::Dist2D(Start,Landing)>Launcher().Furthest) return true;
     bool bValid=false;
     if (!ValidateTrajectory(Server,Trace,Entity,Start,Landing,bValid,Path,Error)) return false;
     if (!bValid) return true;
@@ -249,44 +303,51 @@ bool FQuakeBotRocketJump::Advance(FQuakeCServer& Server,const FQuakeCHullTrace& 
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotRocketAdvance);
     Error.Reset(); Command={}; bFinished=!bActive;
-    auto Finish=[&](bool bSuccess) { bActive=false; bSucceeded=bSuccess; bFinished=true; return true; };
+    auto Finish=[&](bool bSuccess,const TCHAR* Why) { Ending=Why; bActive=false; bSucceeded=bSuccess; bFinished=true; return true; };
     if (!bActive) return true;
     if (Owner!=&Server || World!=&Trace || Client!=Entity || Generation!=Server.GetHost().GetEntityGeneration(Entity) ||
         Revision!=Trace.GetWorldRevision() || !Server.GetHost().IsAlive(Entity) || !FMath::IsFinite(Time) ||
-        Time<LastTime || Time-Started>5 || Origin.ContainsNaN()) return Finish(false);
+        Time<LastTime || Time-Started>5 || Origin.ContainsNaN()) return Finish(false,TEXT("took too long"));
     const float Delta=Time-LastTime; LastTime=Time;
     float Health,Flags,Water; FVector Velocity;
     if (!Read(Server,Entity,TEXT("health"),&Health,1,Error) || !Read(Server,Entity,TEXT("flags"),&Flags,1,Error) ||
         !Read(Server,Entity,TEXT("waterlevel"),&Water,1,Error) || !Vector(Server,Entity,TEXT("velocity"),Velocity,Error)) return false;
-    if (Health<=0 || Water!=0 || Flags<0 || Flags>=16777216.f || Flags!=FMath::FloorToFloat(Flags)) return Finish(false);
+    if (Health<=0 || Water!=0 || Flags<0 || Flags>=16777216.f || Flags!=FMath::FloorToFloat(Flags)) return Finish(false,TEXT("dead or wet"));
     if (bLaunched)
     {
-        Command=Steer(Origin,Velocity,Landing);
+        Command=SteerFlight(Origin,Velocity,Landing);
         if (Time-Launched>.1f && (static_cast<int32>(Flags)&OnGround))
-            return Finish(FVector::Dist2D(Origin,Landing)<=24 && FMath::Abs(Origin.Z-Landing.Z)<=8);
-        if (Time-Launched>2.5f || Origin.Z<Start.Z-48) return Finish(false);
+            return Finish(FVector::Dist2D(Origin,Landing)<=(FQuakeCUserMove::GetGame() ? 48 : 24) && FMath::Abs(Origin.Z-Landing.Z)<=8,TEXT("came down"));
+        if (Time-Launched>2.5f || Origin.Z<Start.Z-48) return Finish(false,TEXT("fell"));
         return true;
     }
-    if (Delta>1.f/30.f+.001f) return Finish(false);
+    if (Delta>1.f/30.f+.001f) return Finish(false,TEXT("slow frame"));
     bool bSafe=false; if (!Ready(Server,Entity,Time,bSafe,Error)) return false;
-    if (!bSafe || (static_cast<int32>(Flags)&2048) || FVector::Dist(Origin,Start)>32) return Finish(false);
+    if (!bSafe || (static_cast<int32>(Flags)&2048) || FVector::Dist(Origin,Start)>32) return Finish(false,!bSafe ? TEXT("not safe") : TEXT("moved off"));
     if (!(static_cast<int32>(Flags)&OnGround))
     {
         // Imported floor nodes can be half a unit above the actual hull floor.
         // Let that tiny settling fall finish, but never launch in the air.
         bReleased=true;
-        if (FMath::Abs(Origin.Z-Start.Z)>4 || Time-Started>.25f) return Finish(false);
+        if (FMath::Abs(Origin.Z-Start.Z)>4 || Time-Started>.25f) return Finish(false,TEXT("left the ground"));
         return true;
     }
     Command=Steer(Origin,Velocity,Start);
+    // Quake II counts in eighths, and a gentle push the last few units back
+    // is less than one a frame: it never comes to rest. The jump is reckoned
+    // again from where the bot stands, so stopping near is enough.
+    if (FQuakeCUserMove::GetGame()==2 && FVector::Dist2D(Origin,Start)<=16.0) Command.ForwardMove=Command.SideMove=0.f;
     float Weapon,AttackFinished;
     if (!Read(Server,Entity,TEXT("weapon"),&Weapon,1,Error) || !Read(Server,Entity,TEXT("attack_finished"),&AttackFinished,1,Error)) return false;
-    if (Weapon!=32) Command.Impulse=7;
+    const FQuakeBotArms Arms=FQuakeBotArms::Of(Entity);
+    const bool bOut=Arms.IsQuakes() ? Weapon==32 : Arms.Has.weapon==Arms.Launcher();
+    const bool bReady=Arms.IsQuakes() ? AttackFinished<=Time : Arms.Has.ready!=0;
+    if (!bOut) Command.Impulse=Arms.IsQuakes() ? 7 : Arms.Gun(Arms.Launcher()).Impulse;
     const bool bWasReleased=bReleased; bReleased=true;
-    if (!bWasReleased || !(static_cast<int32>(Flags)&JumpReleased) || Weapon!=32 || AttackFinished>Time || Velocity.Size2D()>2 || FMath::Abs(Velocity.Z)>2) return true;
+    if (!bWasReleased || !(static_cast<int32>(Flags)&JumpReleased) || !bOut || !bReady || Velocity.Size2D()>2 || FMath::Abs(Velocity.Z)>2) return true;
     bool bValid=false;
     if (!ValidateTrajectory(Server,Trace,Entity,Origin,Landing,bValid,Path,Error)) return false;
-    if (!bValid) return Finish(false);
+    if (!bValid) return Finish(false,TEXT("no longer lands"));
     Start=Origin;
     const FVector Direction=(Landing-Origin).GetSafeNormal2D();
     Command={}; Command.ViewAngles=FVector(80,FMath::RadiansToDegrees(FMath::Atan2(Direction.Y,Direction.X))+180,0);

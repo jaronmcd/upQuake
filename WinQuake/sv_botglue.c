@@ -1330,6 +1330,42 @@ static void SV_BotPlace_f (void)
 	SV_LinkEdict (e, true);
 }
 
+/*
+==================
+SV_BotRocket_f
+
+Developer test: "sv_botrocket <entity>" has a bot, with full health and a
+launcher, look for a floor it could rocket jump to from where it stands and
+jump there.  The bots say in a developer's console whether it found one, and
+whether it came down there.
+==================
+*/
+static void SV_BotRocket_f (void)
+{
+	edict_t	*e;
+	int		n = Cmd_Argc () > 1 ? Q_atoi (Cmd_Argv (1)) : 0;
+
+	if (!sv.active || n < 2 || n > svs.maxclients || !BotSV_ClientIsBot (n))
+	{
+		Con_Printf ("sv_botrocket <entity>, for a bot in a local game\n");
+		return;
+	}
+	e = EDICT_NUM (n);
+	if (e->v.health <= 0)
+		return;
+	if (!Bot_TryRocketJump (n))			// it tries when it next thinks, with what it's given here
+	{
+		Con_Printf ("sv_botrocket: entity %i isn't a bot in play\n", n);
+		return;
+	}
+	if (!SV_Q2Give (e, "all", 0) && !SV_Q3Give (e, "all", 0))
+	{
+		e->v.items = (int)e->v.items | IT_ROCKET_LAUNCHER;
+		e->v.ammo_rockets = 20;
+	}
+	e->v.health = 100;
+}
+
 static void ClearTime (edict_t *ent, char *field, float to)
 {
 	eval_t	*val = GetEdictFieldValue (ent, field);
@@ -1477,5 +1513,6 @@ void SV_BotInit (void)
 		Cmd_AddCommand ((char *)commands[i], SV_BotCommand_f);
 	Cmd_AddCommand ("sv_botplace", SV_BotPlace_f);
 	Cmd_AddCommand ("sv_bothit", SV_BotHit_f);
+	Cmd_AddCommand ("sv_botrocket", SV_BotRocket_f);
 	Bot_Init (com_argc, (const char **)com_argv);
 }

@@ -68,6 +68,22 @@ rocket shot is a proxy for rocket jumping. Frequent launches lower the
 detour needed to justify trying a rocket jump. Both moves still require
 the usual safety checks.
 
+## Rocket jumps and leaving the water
+
+From skill 2, bots of all three games rocket jump. Each reckons the jump
+with its own game's rocket, blast and air control, at four frame rates,
+and tries it only if it comes down on the chosen floor every time. It
+needs at least three rockets, enough health for the blast and nobody in
+sight. In a local game, `sv_botrocket <entity>` has a bot look for one
+from where it stands. With `developer 1` it says how that went.
+
+To leave the water, each game wants a wall at the swimmer's waist and open
+air above it, at different heights. A bot swims up to where its own
+game's check passes. Quake lets a player onto a bank up to about 28 units
+above the water, Quake II 21 and Quake III 19. Bots don't try for higher
+ones. `make check` tests climbs from many depths and distances through
+id's own movement code for Quake II and III.
+
 These are estimates. Waiting can happen for reasons besides ambushing, and
 armor of the same color can come from different locations. The generator
 adds neutral observations and caps the adjustments. Missing comparisons

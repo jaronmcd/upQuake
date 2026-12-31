@@ -172,6 +172,13 @@ bool FQuakeBotRoster::GetDebugLines(int32 Entity,TArray<FString>& Out) const
     Out=MoveTemp(Snapshot.Lines);
     return true;
 }
+bool FQuakeBotRoster::TryRocketJump(int32 Entity)
+{
+    const int32 Index=Entity-2;
+    if (!Clients.IsValidIndex(Index) || !Clients[Index]) return false;
+    Clients[Index]->TryRocketJump(); return true;
+}
+
 bool FQuakeBotRoster::GetDebugSnapshot(int32 Entity,FQuakeBotDebugSnapshot& Out,bool bDetails) const
 {
     Out = FQuakeBotDebugSnapshot();

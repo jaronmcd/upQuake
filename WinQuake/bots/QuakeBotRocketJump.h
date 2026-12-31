@@ -25,8 +25,9 @@ class FQuakeCServer;
 class FQuakeCHullTrace;
 struct FQuakeCPlayerCommand;
 
-/** A deliberately bounded, stock-Quake rocket jump to a nearby raised floor.
- * Only issues player input; QuakeC owns the rocket, damage and momentum. */
+/** A deliberately bounded rocket jump to a nearby raised floor, with the
+ * rocket, blast and air control of whichever game the bot plays. Only issues
+ * player input; the game owns the rocket, damage and momentum. */
 class FQuakeBotRocketJump
 {
 public:
@@ -38,10 +39,12 @@ public:
     bool IsActive() const { return bActive; }
     bool Succeeded() const { return bSucceeded; }
     bool HasLaunched() const { return bLaunched; }
+    const TCHAR* GetEnding() const { return Ending; }	// why it stopped, for the log
     const FVector& GetLanding() const { return Landing; }
     const FVector& GetTarget() const { return Target; }
     const TArray<FVector>& GetPath() const { return Path; }
 private:
+    const TCHAR* Ending=TEXT("");
     const FQuakeCServer* Owner=nullptr;
     const FQuakeCHullTrace* World=nullptr;
     int32 Client=0;

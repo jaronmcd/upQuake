@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #include "QuakeBotSwimOut.h"
 #include "QuakeBotWalkProbe.h"
+#include "QuakeBotWaterJump.h"
 #include "QuakeCPlayerInput.h"
 #include "QuakeCServer.h"
 #include "QuakeCHullTrace.h"
@@ -40,7 +41,8 @@ bool FQuakeBotSwimOut::Pick(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
     // solid (a walkway in the water), so it's never taken lower than the
     // surface; with none, nothing is left out. QuakeC's water jump lifts a
     // player whose waist meets a wall and whose eyes clear it onto floor up
-    // to about 30 above the surface. Floor higher than that isn't got onto
+    // to about 30 above the surface, and the other games' about 20
+    // (FQuakeBotWaterJump). Floor higher than that isn't got onto
     // from this water, and, nearer as the crow flies, it took every
     // prediction: in dm3's pool, the floors 250 above it, while the lip a
     // bot could climb out at was never tried.
@@ -51,6 +53,7 @@ bool FQuakeBotSwimOut::Pick(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
         if (!Trace.PointContents(FVector(Origin.X,Origin.Y,Z),Contents,Error)) return false;
         if (Contents==-1) { Surface=Z; break; }
     }
+    const double Highest=Surface+FQuakeBotWaterJump::Get().Highest()+12.0;
     struct FCandidate { int32 Node; double Rank; };
     TArray<FCandidate> Candidates;
     for (int32 Node=0; Node<Nodes.Num(); ++Node)
@@ -64,7 +67,7 @@ bool FQuakeBotSwimOut::Pick(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
         int32 Feet=0,Middle=0;
         if (!Trace.PointContents(Stand-FVector(0,0,23),Feet,Error) || !Trace.PointContents(Stand+FVector(0,0,4),Middle,Error)) return false;
         if (Feet!=-1 || Middle!=-1) continue;
-        if (Surface<TNumericLimits<double>::Max() && Nodes[Node].Origin.Z>Surface+40.0) continue;
+        if (Surface<TNumericLimits<double>::Max() && Nodes[Node].Origin.Z>Highest) continue;
         const double Off=Away ? FMath::Clamp(FVector::Dist(Stand,*Away)-FVector::Dist(Origin,*Away),-256.0,256.0) : 0.0;
         Candidates.Add({Node,Distance-Off*.5});
     }

@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1999-2005 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29, 2026-12-30.
+Modified by the upQuake developers on 2026-12-29, 2026-12-30, 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1088,6 +1088,7 @@ void SV_Q3Arms (edict_t *ent, botarms_t *out)
 		out->haste = (p->s.powerups[Q3P_HASTE] - Now ()) * 0.001f;
 	if (Has (p, Q3P_REGEN))
 		out->regen = (p->s.powerups[Q3P_REGEN] - Now ()) * 0.001f;
+	out->ready = p->s.weaponstate == Q3S_READY && p->s.weapontime <= 0 && p->want == p->s.weapon;
 	if (p->s.weaponstate == Q3S_FIRING && p->s.weapontime > 0)
 		out->refire = p->s.weapontime;
 	for (w=1 ; w<NUM_Q3WEAPONS ; w++)
