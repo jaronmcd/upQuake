@@ -368,7 +368,9 @@ bool FQuakeBotNavigation::RefreshReachability(FQuakeCServer& Server,FWorldFit& R
             if (Result.SecretDoors[Edge].Entity>0) return true;
             if (!Result.WalkLinkClear[Edge] && !Result.TolerantWalkCandidate[Edge]) return false;
             return !bReturn || !ClosedDoorWalks[Edge];
-        case 1: case 5: case 8: return Result.JumpLinkCandidate[Edge]!=0;
+        case 1: case 5: case 8:
+            // Not every bot can double jump, and none is sure to.
+            return Result.JumpLinkCandidate[Edge]!=0 && !(bReturn && Result.SimulatedJumps.IsValidIndex(Edge) && Result.SimulatedJumps[Edge].bDouble);
         case 2: return DeviceLinks[Edge]!=0;
         case 3: return Result.DropLinkCandidate[Edge]!=0;
         case 6: return DeviceLinks[Edge]!=0;

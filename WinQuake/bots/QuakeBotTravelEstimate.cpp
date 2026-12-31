@@ -97,7 +97,8 @@ bool FQuakeBotNavigator::EstimateTravelSeconds(const FVector& Origin,const FQuak
             {
                 const double Disc=270.0*270.0-2.0*Gravity*(To.Z-From.Z);
                 const double Flight=Gravity>0.0 && Disc>=0.0 ? (270.0+FMath::Sqrt(Disc))/Gravity : 0.0;
-                Seconds+=.2+FMath::Max(Distance/Speed,Flight);
+                const bool bDouble=Fit.SimulatedJumps.IsValidIndex(Edge) && Fit.SimulatedJumps[Edge].bDouble;
+                Seconds+=.2+FMath::Max(Distance/Speed,bDouble ? 1.2 : Flight);	// both of its flights
             }
             else
             {

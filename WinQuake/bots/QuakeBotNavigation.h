@@ -58,6 +58,7 @@ public:
     struct FSimulatedJump
     {
         FVector Runup=FVector::ZeroVector, Takeoff=FVector::ZeroVector;
+        bool bDouble=false; FVector Step=FVector::ZeroVector;	// jumped again off Step, as Quake II's players can
     };
     // A stationary solid brush with no touch effect, which an entity-aware
     // simulation already moved against. Only that same, unmoved brush may be

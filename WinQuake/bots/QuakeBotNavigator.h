@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma once
 
 #include "CoreMinimal.h"
+#include "QuakeBotDoubleJump.h"
 #include "QuakeBotNavigation.h"
 #include "QuakeBotWalkProbe.h"
 #include "QuakeBotRouteFailures.h"
@@ -43,6 +44,7 @@ public:
         : Graph(InGraph),Fit(InFit),ClientEntity(InClientEntity),Teleports(InTeleports),Platforms(InPlatforms) {}
     // Selected special links require current entity-hull checks when planning.
     void SetAllowDropCandidates(bool bEnabled) { if (bAllowDrops!=bEnabled) ResetOrdinaryBatch(); bAllowDrops=bEnabled; }
+    void SetAllowDoubleJumps(bool bEnabled) { if (bAllowDoubleJumps!=bEnabled) ResetOrdinaryBatch(); bAllowDoubleJumps=bEnabled; }
     void SetAllowJumpCandidates(bool bEnabled) { if (bAllowJumps!=bEnabled) ResetOrdinaryBatch(); bAllowJumps=bEnabled; }
     void SetAllowTolerantWalks(bool bEnabled) { if (bAllowTolerantWalks!=bEnabled) ResetOrdinaryBatch(); bAllowTolerantWalks=bEnabled; }
     void SetStartRecoveryServer(FQuakeCServer* Server) { if (StartRecoveryServer==Server) return; StartRecoveryServer=Server; ClearRouteIntentMemory(); CachedGeneratedTrace=nullptr; LiveTriggerTrace=nullptr; BatchSolidTrace=nullptr; BatchSwimChecks.Reset(); SwimPlanTrace=nullptr; ResetOrdinaryBatch(); bAlternateStartsCached=false; }
@@ -119,6 +121,11 @@ public:
     void GetWalkAhead(TArray<FVector>& Out) const;
     // Down from a jump along such a walk: goes on from what it has flown past.
     bool LandOnRoute(const FVector& Origin,FString& Error);
+    // The graph's double jumps by number, for testing them, and a route of one.
+    // Reckoned at the usual gravity, and beyond a beginner.
+    bool MayDoubleJump() const;
+    bool FindDoubleJump(int32 Which,FVector& OutStart,int32& OutLink) const;
+    bool RouteDoubleJump(int32 Which,const FQuakeCHullTrace& Trace,FString& Error);
     // Remaining player-center waypoints from the existing plan only. Never
     // probes, replans or advances; excludes blocked and exhausted routes.
     void GetDebugRoute(TArray<FVector>& Out) const;
@@ -151,6 +158,8 @@ public:
     { return PrepareSpecialLinks(Trace,Error) && IsExitApproachOpen(Node,Link,Trace,bOpen,Error); }
 #endif
 private:
+    // A decision of a double jump begun or in the air (QuakeBotDoubleJump.h). True always.
+    bool FollowDoubleJump(const FVector& Origin,const FVector& Velocity,bool bGrounded,FQuakeCPlayerCommand& Command);
     bool IsIntentionalPlatformStep(int32 Edge,int32 Step,const FVector& Origin) const;
     int32 IntentionalPlatform=INDEX_NONE,IntentionalApproach=INDEX_NONE,IntentionalPlatformFrom=INDEX_NONE;
     bool FindStart(const FVector& Origin,const FQuakeCHullTrace& Trace,int32& Out,FString& Error) const;
@@ -273,7 +282,8 @@ private:
     bool bRouteBlocked=false,bRouteLost=false;
     FVector FinalPoint=FVector::ZeroVector;
     bool bAllowDrops=false;
-    bool bAllowJumps=false;
+    bool bAllowJumps=false,bAllowDoubleJumps=false;
+    FQuakeBotDoubleJump DoubleJump;
     bool bAllowTolerantWalks=false;
     int32 LaunchedDrop=INDEX_NONE;
     int32 JumpRunup=INDEX_NONE,LaunchedJump=INDEX_NONE;

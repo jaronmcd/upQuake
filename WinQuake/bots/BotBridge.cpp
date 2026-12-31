@@ -2213,6 +2213,14 @@ extern "C" int Bot_GetDebugSnapshot(int Entity, int Details, botdebug_t* Out)
     return 1;
 }
 
+extern "C" int Bot_FindDoubleJump(int entity, int which, float start[3])
+{
+    FVector Start;
+    if (!GRoster || !GRoster->FindDoubleJump(entity, which, Start)) return 0;
+    start[0] = float(Start.X); start[1] = float(Start.Y); start[2] = float(Start.Z);
+    return 1;
+}
+extern "C" void Bot_TryDoubleJump(int entity, int which) { if (GRoster) GRoster->TryDoubleJump(entity, which); }
 extern "C" int Bot_TryRocketJump(int entity) { return GRoster && GRoster->TryRocketJump(entity); }
 
 extern "C" void Bot_TriggerTouched(int entity, int trigger, const float before[3], const float after[3])

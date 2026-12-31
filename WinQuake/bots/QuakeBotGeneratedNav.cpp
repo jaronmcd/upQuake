@@ -18,6 +18,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotGeneratedNav.h"
+#include "QuakeBotDoubleJump.h"
+#include "QuakeBotSteerFall.h"
 #include "QuakeBotPickups.h"
 #include "QuakeBotPlatforms.h"
 #include "QuakeBotWalkProbe.h"
@@ -30,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #endif
+#include <queue>
 
 namespace
 {
@@ -777,6 +780,129 @@ namespace
         }
         UE_LOG(LogTemp,Display,TEXT("Generated jumps: %d, leaving %d parts, %d runs of %d pairs in %.1f seconds"),Added,Parts,Runs,Pairs.Num(),FPlatformTime::Seconds()-Began);
     }
+    // Quake II's players double jump to ledges no other jump reaches. Off any
+    // step beside a node, to floors over it that there's no walking to, or only
+    // a long way round.
+    void ConnectDoubleJumps(FResult& Result,const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FBox>& Exclusions,
+        const FQuakeBotGeneratedNav::FCancelRef& Cancel)
+    {
+        constexpr int32 MaxRuns=20000,MaxTries=24,MaxTo=2; const double Began=FPlatformTime::Seconds();
+        constexpr double Far=1200.0;
+        const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+        struct FPair { int32 From,To; FVector Edge,Way; double Rise,Distance; bool bOnly; };
+        int32 Runs=0,Added=0;
+        FQuakeBotDoubleJump::FWorld World;
+        World.Sweep=[&](const FVector& A,const FVector& B,const FVector& Lower,const FVector& Upper,FQuakeBotDoubleJump::FHit& Out) {
+            FQuakeCTraceResult Hit;
+            if (!Trace.TraceWorldHull(A,B,Lower,Upper,Hit,Result.Error)) return false;
+            Out.Fraction=Hit.Fraction; Out.bStartSolid=Hit.bStartSolid; Out.bAllSolid=Hit.bAllSolid; Out.End=Hit.EndPosition; Out.Normal=Hit.PlaneNormal;
+            return true;
+        };
+        World.Open=[&](const FVector& Point,bool& bEmpty) {
+            int32 Contents=0; if (!Trace.PointContents(Point,Contents,Result.Error)) return false;
+            bEmpty=Contents==-1; return true;
+        };
+        // Walked straight there, over floor all the way.
+        auto Stands=[&](const FVector& Node,const FVector& Behind,FVector& Out) {
+            FQuakeCTraceResult Hit;
+            if (!Trace.TraceWorldHull(Node,Behind,Mins,Maxs,Hit,Result.Error) || Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction<1.f) return false;
+            const int32 Steps=FMath::Max(1,FMath::CeilToInt(FVector::Dist2D(Node,Behind)/16.0));
+            for (int32 I=0; I<=Steps; ++I)
+            {
+                const FVector P=Node+(Behind-Node)*(double(I)/Steps);
+                if (!Trace.TraceWorldHull(P,P-FVector(0,0,4),Mins,Maxs,Hit,Result.Error) || Hit.bStartSolid || Hit.Fraction>=1.f || Hit.PlaneNormal.Z<.7) return false;
+            }
+            Out=Hit.EndPosition; return true;
+        };
+        // How far each node is from one as the graph stands, up to Far.
+        TArray<double> Away; Away.Init(Far,Result.Nodes.Num()); TArray<int32> Reached;
+        auto Measure=[&](int32 From) {
+            using FStep=std::pair<double,int32>;
+            std::priority_queue<FStep,std::vector<FStep>,std::greater<FStep>> Open;
+            for (int32 Node : Reached) Away[Node]=Far;
+            Reached.Reset(); Away[From]=0; Reached.Add(From); Open.push({0.0,From});
+            while (!Open.empty())
+            {
+                const auto [Cost,At]=Open.top(); Open.pop();
+                if (Cost>Away[At]) continue;
+                const auto& Node=Result.Nodes[At];
+                auto Go=[&](int32 To,double More) {
+                    if (Cost+More>=Away[To]) return;
+                    if (Away[To]==Far) Reached.Add(To);
+                    Away[To]=Cost+More; Open.push({Cost+More,To});
+                };
+                for (int32 To : Node.Links) Go(To,FVector::Dist(Node.Origin,Result.Nodes[To].Origin));
+                for (int32 To : Node.TeleportLinks) Go(To,100.0);
+                for (const auto& Lift : Node.PlatformLinks) Go(Lift.Target,FVector::Dist(Node.Origin,Result.Nodes[Lift.Target].Origin)+300.0);
+                for (const auto& Jump : Node.Jumps) Go(Jump.Target,FVector::Dist(Node.Origin,Result.Nodes[Jump.Target].Origin)+100.0);
+            }
+        };
+        TArray<FPair> Pairs;
+        for (int32 From=0; From<Result.Nodes.Num(); ++From)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            const FVector At=Result.Nodes[From].Origin; bool bMeasured=false;
+            if (Result.Nodes[From].Links.IsEmpty()) continue;
+            for (int32 Turn=0; Turn<16; ++Turn)
+            {
+                const double Angle=Turn*UE_PI/8.0; const FVector Way(FMath::Cos(Angle),FMath::Sin(Angle),0);
+                FVector Edge=FVector::ZeroVector; double Rise=0.0;
+                for (double Along=40.0; Along<=168.0; Along+=8.0)
+                {
+                    const FVector P=At+Way*Along; FQuakeCTraceResult Hit;
+                    if (!Trace.TraceWorldHull(P+FVector(0,0,64),P-FVector(0,0,4),Mins,Maxs,Hit,Result.Error)) return;
+                    if (Hit.bStartSolid || Hit.bAllSolid) break;
+                    if (Hit.Fraction>=1.f) continue;	// a gap
+                    if (Hit.EndPosition.Z-At.Z<20.0) continue;
+                    if (Hit.PlaneNormal.Z>=.7) { Edge=FVector(P.X,P.Y,Hit.EndPosition.Z); Rise=Hit.EndPosition.Z-At.Z; }
+                    break;
+                }
+                if (Rise<=0.0) continue;
+                for (int32 To=0; To<Result.Nodes.Num(); ++To)
+                {
+                    const FVector Up=Result.Nodes[To].Origin-Edge,Delta=Result.Nodes[To].Origin-At;
+                    if (Delta.Z<=44.0 || Up.Z>144.0 || Up.SizeSquared2D()>224.0*224.0 || Up.X*Way.X+Up.Y*Way.Y<.6*Up.Size2D()-24.0 ||
+                        Result.Nodes[To].Links.IsEmpty()) continue;
+                    if (!bMeasured) { Measure(From); bMeasured=true; }
+                    if (Away[To]<FVector::Dist(At,Result.Nodes[To].Origin)*2.0+384.0) continue;
+                    Pairs.Add({From,To,Edge,Way,Rise,Delta.SizeSquared(),Away[To]>=Far});
+                }
+            }
+        }
+        Pairs.Sort([](const FPair& A,const FPair& B) {
+            return A.bOnly!=B.bOnly ? A.bOnly : A.Distance!=B.Distance ? A.Distance<B.Distance : A.From!=B.From ? A.From<B.From : A.To<B.To; });
+        TMap<int32,int32> Tried,Found;
+        for (const FPair& Pair : Pairs)
+        {
+            if (Cancel->IsCanceled()) { Result.bCanceled=true; return; }
+            if (Runs>=MaxRuns) break;
+            auto& Node=Result.Nodes[Pair.From];
+            if (Tried.FindOrAdd(Pair.To)>=MaxTries || Found.FindOrAdd(Pair.To)>=MaxTo || Node.Links.Contains(Pair.To) || Node.TeleportLinks.Contains(Pair.To) ||
+                Node.PlatformLinks.ContainsByPredicate([&](const auto& Link) { return Link.Target==Pair.To; }) ||
+                Node.Jumps.ContainsByPredicate([&](const auto& Link) { return Link.Target==Pair.To; })) continue;
+            ++Tried[Pair.To]; bool bFound=false;
+            for (const double Back : {0.0,40.0,80.0})
+            {
+                FQuakeBotDoubleJump::FPlan Plan;
+                if (bFound || !Stands(Node.Origin,Node.Origin-Pair.Way*Back,Plan.Runup)) break;
+                const double Reach=FVector::Dist2D(Plan.Runup,Pair.Edge);
+                Plan.Step=Pair.Edge+Pair.Way*16.0; Plan.End=Result.Nodes[Pair.To].Origin;
+                for (double Early=20.0; Early<=100.0 && Reach-Early>=48.0 && !bFound; Early+=10.0)
+                {
+                    FBox Bounds(ForceInit); Plan.Takeoff=Plan.Runup+Pair.Way*(Reach-Early);
+                    if (!FQuakeBotDoubleJump::Check(World,Plan,bFound,Bounds,Runs)) return;
+                    if (!bFound) continue;
+                    for (const FVector& Point : {Plan.Runup,Node.Origin,Plan.End}) { Bounds+=Point+Mins; Bounds+=Point+Maxs; }
+                    for (const FBox& Box : Exclusions) if (Bounds.Intersect(Box)) { bFound=false; break; }
+                    if (!bFound) continue;
+                    FQuakeBotGeneratedNav::FJump Jump; Jump.Target=Pair.To; Jump.Runup=Plan.Runup; Jump.Takeoff=Plan.Takeoff;
+                    Jump.Bounds=Bounds; Jump.bDouble=true; Jump.Step=Plan.Step;
+                    Node.Jumps.Add(Jump); ++Found[Pair.To]; ++Added;
+                }
+            }
+        }
+        UE_LOG(LogTemp,Display,TEXT("Generated double jumps: %d, %d runs of %d pairs in %.1f seconds"),Added,Runs,Pairs.Num(),FPlatformTime::Seconds()-Began);
+    }
     FResult Build(const FQuakeCHullTrace::FStaticSnapshot& Trace,const TArray<FVector>& Seeds,const TArray<FBox>& Exclusions,
         int32 MaxNodes,const FQuakeBotGeneratedNav::FCancelRef& Cancel,
         const TArray<FQuakeBotGeneratedNav::FTeleportTrigger>& Triggers,const TArray<FQuakeBotGeneratedNav::FTeleportDestination>& Destinations,
@@ -933,6 +1059,7 @@ namespace
         if (!Result.bCanceled && Result.Error.IsEmpty()) ConnectPlatforms(Result,Trace,Exclusions,Platforms,Cancel);
         if (!Result.bCanceled && Result.Error.IsEmpty() && !Supports.IsEmpty()) ConnectSupports(Result,Trace,Seeds,Exclusions,Supports,MaxNodes,Cancel);
         if (!Result.bCanceled && Result.Error.IsEmpty() && Trace.IsAnotherGames()) ConnectJumps(Result,Trace,Exclusions,Cancel);
+        if (!Result.bCanceled && Result.Error.IsEmpty() && FQuakeCUserMove::GetGame()==2) ConnectDoubleJumps(Result,Trace,Exclusions,Cancel);
         return Result;
     }
 }
@@ -1080,18 +1207,7 @@ bool FQuakeBotGeneratedNav::ReadPad(FQuakeCServer& Server,int32 Entity,FPad& Out
 }
 
 FVector FQuakeBotGeneratedNav::SteerFall(const FVector& Origin,const FVector& Velocity,const FVector& Landing,double Gravity,bool bFlight)
-{
-    const FVector Flat(Landing.X-Origin.X,Landing.Y-Origin.Y,0);
-    const double Under=Velocity.Z*Velocity.Z+2.0*Gravity*(Origin.Z-Landing.Z);
-    if (Gravity<=0.0 || Under<0.0) return Flat.GetSafeNormal2D()*320.0;	// it won't get up there: as near as it can
-    // Air control goes on the difference between the velocity that gets there and
-    // the one it has. Pushing straight at the landing at speed would do nothing.
-    const double Seconds=(Velocity.Z+FMath::Sqrt(Under))/Gravity;
-    const FVector Miss=Flat/FMath::Max(Seconds,.05)-FVector(Velocity.X,Velocity.Y,0);
-    if (Miss.SizeSquared2D()<=8.0*8.0) return FVector::ZeroVector;
-    // Quake's takes hold so fast that a full push would go past it in a frame.
-    return Miss.GetSafeNormal2D()*(bFlight ? 320.0 : FMath::Min(320.0,Miss.Size2D()*3.0));
-}
+{ return QuakeBotSteerFall(Origin,Velocity,Landing,Gravity,bFlight); }
 
 bool FQuakeBotGeneratedNav::CaptureSupports(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
     TArray<FQuakeCHullTrace::FCapturedMapBrush>& Out,FString& Error)

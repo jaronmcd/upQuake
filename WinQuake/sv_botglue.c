@@ -1332,6 +1332,48 @@ static void SV_BotPlace_f (void)
 
 /*
 ==================
+SV_BotDouble_f
+
+Developer test: "sv_botdouble <entity> <n>" puts a bot that plays as Quake
+II's player at the start of the map's nth double jump, from 0, and has it make
+that.  The bots say in a developer's console how it went.
+==================
+*/
+static void SV_BotDouble_f (void)
+{
+	edict_t	*e;
+	vec3_t	old, start;
+	int		n = Cmd_Argc () > 2 ? Q_atoi (Cmd_Argv (1)) : 0;
+
+	if (!sv.active || n < 2 || n > svs.maxclients || !BotSV_ClientIsBot (n))
+	{
+		Con_Printf ("sv_botdouble <entity> <n>, for a bot in a local game\n");
+		return;
+	}
+	e = EDICT_NUM (n);
+	if (e->v.health <= 0)
+		return;
+	if (!Bot_FindDoubleJump (n, Q_atoi (Cmd_Argv (2)), start))
+	{
+		Con_Printf ("sv_botdouble: entity %i has no double jump %s here\n", n, Cmd_Argv (2));
+		return;
+	}
+	VectorCopy (e->v.origin, old);
+	VectorCopy (start, e->v.origin);
+	if (SV_TestEntityPosition (e))
+	{
+		VectorCopy (old, e->v.origin);
+		Con_Printf ("sv_botdouble: entity %i doesn't fit there\n", n);
+		return;
+	}
+	VectorCopy (vec3_origin, e->v.velocity);
+	e->v.flags = (int)e->v.flags & ~FL_ONGROUND;
+	SV_LinkEdict (e, true);
+	Bot_TryDoubleJump (n, Q_atoi (Cmd_Argv (2)));
+}
+
+/*
+==================
 SV_BotRocket_f
 
 Developer test: "sv_botrocket <entity>" has a bot, with full health and a
@@ -1513,6 +1555,7 @@ void SV_BotInit (void)
 		Cmd_AddCommand ((char *)commands[i], SV_BotCommand_f);
 	Cmd_AddCommand ("sv_botplace", SV_BotPlace_f);
 	Cmd_AddCommand ("sv_bothit", SV_BotHit_f);
+	Cmd_AddCommand ("sv_botdouble", SV_BotDouble_f);
 	Cmd_AddCommand ("sv_botrocket", SV_BotRocket_f);
 	Bot_Init (com_argc, (const char **)com_argv);
 }

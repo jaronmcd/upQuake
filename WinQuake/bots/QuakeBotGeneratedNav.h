@@ -55,6 +55,8 @@ public:
         int32 Target=INDEX_NONE;
         FVector Runup=FVector::ZeroVector,Takeoff=FVector::ZeroVector;
         FBox Bounds=FBox(ForceInit);
+        // Quake II's double jump (QuakeBotDoubleJump.h), off the step at Step.
+        bool bDouble=false; FVector Step=FVector::ZeroVector;
     };
     // A trigger_push, thrown by which a player flies: Quake III's jump pads and
     // Quake II's jumps. Aim is where that flight first comes down, on a floor or

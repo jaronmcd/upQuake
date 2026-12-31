@@ -84,6 +84,8 @@ public:
     const FQuakeBotStyle& GetStyle() const { return Style; }
     // A read-only description for the local spectator; it never plans or advances a route.
     TArray<FString> GetDebugLines() const;
+    bool FindDoubleJump(int32 Which,FVector& OutStart) const;	// developer test: sv_botdouble
+    void TryDoubleJump(int32 Which) { DoubleTrial=Which; }
     void TryRocketJump() { bRocketTrial=true; }	// developer test: sv_botrocket
     bool GetDebugSnapshot(FQuakeBotDebugSnapshot& Out, bool bDetails = true) const;
 #if WITH_DEV_AUTOMATION_TESTS
@@ -188,7 +190,7 @@ private:
     FQuakeBotRocketJump RocketJump;
     FQuakeBotStrafeJump StrafeJump;
     uint32 StrafeFrame=0;	// the last it was thought about in the air
-    bool bRocketTrial=false;
+    bool bRocketTrial=false; int32 DoubleTrial=INDEX_NONE;
     FQuakeBotRecovery Recovery;
     FQuakeBotCombatMovement CombatMovement;
     FQuakeBotDodge Dodge;

@@ -519,7 +519,7 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
         for (const auto& Jump : Source.Jumps)
         {
             if (!Generated.Nodes.IsValidIndex(Jump.Target) || Jump.Target==Index || Seen.Contains(Jump.Target) || Candidate.Traversals.Num()>=65535 ||
-                Jump.Runup.ContainsNaN() || Jump.Takeoff.ContainsNaN() || !ValidBox(Jump.Bounds) || !Jump.Bounds.IsInsideOrOn(Source.Origin) ||
+                Jump.Runup.ContainsNaN() || Jump.Takeoff.ContainsNaN() || Jump.Step.ContainsNaN() || !ValidBox(Jump.Bounds) || !Jump.Bounds.IsInsideOrOn(Source.Origin) ||
                 !Jump.Bounds.IsInsideOrOn(Jump.Runup) || !Jump.Bounds.IsInsideOrOn(Generated.Nodes[Jump.Target].Origin))
             { Error=TEXT("Invalid generated jump link"); return false; }
             FTraversal Traversal; Traversal.Points[0]=Jump.Runup-FVector(0,0,24);
@@ -545,7 +545,7 @@ bool FQuakeBotNavigation::LoadGenerated(const FQuakeBotGeneratedNav::FResult& Ge
         Fit.SimulatedJumps.SetNum(LinkCount); Fit.SimulatedBrushes.SetNum(LinkCount); Fit.SecretDoors.SetNum(LinkCount); Fit.HarmfulLiquid.Init(0,LinkCount);
         Fit.ClosedDoorWalks.Init(0,LinkCount); Fit.TrapLinks.Init(0,LinkCount);
         for (const auto& Jump : Jumps)
-        { Fit.JumpLinkCandidate[Jump.Key]=2; Fit.SimulatedJumps[Jump.Key]={Jump.Value->Runup,Jump.Value->Takeoff}; }
+        { Fit.JumpLinkCandidate[Jump.Key]=2; Fit.SimulatedJumps[Jump.Key]={Jump.Value->Runup,Jump.Value->Takeoff,Jump.Value->bDouble,Jump.Value->Step}; }
     }
     *this=MoveTemp(Candidate); if (OutFit) *OutFit=MoveTemp(Fit); return true;
 }

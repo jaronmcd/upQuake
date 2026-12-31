@@ -70,7 +70,7 @@ rocket shot is a proxy for rocket jumping. Frequent launches lower the
 detour needed to justify trying a rocket jump. Both moves still require
 the usual safety checks.
 
-## Rocket jumps, strafe jumps and leaving the water
+## Rocket jumps, strafe jumps, double jumps and leaving the water
 
 From skill 2, bots of all three games rocket jump. Each reckons the jump
 with its own game's rocket, blast and air control, at four frame rates,
@@ -88,6 +88,19 @@ is 320. Most routes bend too soon for a third. Characters who like to jump
 do it more. They don't start one with an opponent in sight. Quake II holds
 off the next jump after a landing, so its bots don't try.
 `make check` compares the prediction with id's own movement code.
+
+Bots playing as Quake II's players double jump from skill 2. In Quake II
+a jump made while still rising onto a box or step adds to the speed left
+from the first, so a player reaches ledges up to about 150 units high,
+where a jump from the floor gets 63. The other two games' movement isn't
+used for this, so their bots don't try. People playing as Quake II's
+players can do it too. The jumps are found while a map's routes are made,
+each flown through id's own movement code from 36 starts and frame rates
+before it's kept. Only ledges with no other way up, or a long one, get
+them. Maps with a ready-made navigation file, such as dm4 and dm6, have
+none, and bots don't use them unless `sv_gravity` is 800. In a local game,
+`sv_botdouble <entity> <n>` puts a bot at the start of the map's nth one,
+from 0, and with `developer 1` it says how that went.
 
 To leave the water, each game wants a wall at the swimmer's waist and open
 air above it, at different heights. A bot swims up to where its own

@@ -257,7 +257,8 @@ def rocket (game, dies):
 	look = "gameplay_info\nedict 1\nstatus\nbotstatus\n"
 	text = (f"developer 1\nname Pilot\ngameplay {mine}\nsv_botgameplay {bot}\nfraglimit 0\ntimelimit 0\nbotmatch 1 q3:q3dm17\n"
 		+ wait (30) + "sv_botplace 1 288 672 368 0\nwait\n" + f"impulse {5 if game == 3 else 7}\n"
-		+ (shooter + "wait\n") * 150 + "host_maxfps 0\nhost_framerate 0.03\nr_norefresh 1\n"
+		# Out there while the bot joins, which waits for its map: Quake II's take a second longer.
+		+ (shooter + target + "wait\n") * 600 + "host_maxfps 0\nhost_framerate 0.03\nr_norefresh 1\n"
 		# Strip any armor the bot picked up, then cancel the push.
 		+ "echo AIM\nsv_bothit 1 2 1020\n" + (shooter + target + "wait\n") * 10 + look
 		+ "+attack\n" + (shooter + target + "wait\n") * 5 + "-attack\necho FIRED\ngameplay_info\nedict 1\n")
@@ -270,7 +271,7 @@ def check_rocket (output, game, dies):
 	aim, _, rest = output.partition ("AIM\n")[2].partition ("FIRED\n")
 	fired, _, rest = rest.partition ("FLIGHT\n")
 	flight, _, landed = rest.partition ("LANDED\n")
-	if "FINISHED" not in landed or "sv_botplace:" in output:
+	if "FINISHED" not in landed or "sv_botplace:" in output.partition ("AIM\n")[2]:
 		return "couldn't set up the shot"
 	bot = 2 if game == 1 else 1
 	alive = rf"^ +2 (\S+) +Q{bot} .* 80 health "
@@ -345,6 +346,57 @@ def check_strafe_jumps (output, game):
 	return None if len (found) >= 3 and fast >= 0.8 * len (found) and off <= 0.1 * len (found) else f"{len (found)} jumps, {fast} fast, {off} off their landing"
 
 
+def double_jumps (game, skill, level, frame):
+	"""One bot, put at the start of one double jump after another"""
+	return (f"developer 1\nskill {skill}\ngameplay quake\nsv_botgameplay quake{game if game > 1 else ''}\nfraglimit 0\ntimelimit 0\nbotmatch 1 {level} spectate\n"
+		+ wait (JOINED) + f"host_maxfps 0\nhost_framerate {frame}\nr_norefresh 1\nalias w20 \"" + "wait;" * 20 + "\"\n"
+		+ "".join (f"echo DOUBLE\nsv_botdouble 2 {n}\n" + "w20\n" * int (5 / frame / 20) for n in range (12)))
+
+
+def check_double_jumps (output, game, skill):
+	tried = output.split ("DOUBLE\n")[1:]
+	if "FINISHED" not in output or len (tried) != 12:
+		return "didn't try every jump"
+	landed, missed, refused, none = (sum (how in one for one in tried) for how in
+		("double jump landed:", "double jump missed:", "double jump refused:", "has no double jump"))
+	if game != 2:
+		return None if none == 12 else f"{12 - none} for a player of another game"
+	if skill < 2:
+		return None if refused >= 9 and not landed + missed else f"a beginner landed {landed}, missed {missed} and refused {refused}"
+	# now and then it's hurt or dead when its turn comes
+	return None if landed >= 9 and missed <= 1 else f"landed {landed} and missed {missed} of 12"
+
+
+def heavy_double_jumps ():
+	"""Gravity goes up as each run-up starts, and back for the next"""
+	return (double_jumps (2, 3, "q2:q2dm1", .0139).partition ("echo DOUBLE")[0]
+		+ "".join (f"echo DOUBLE\nsv_botdouble 2 {n}\n" + wait (8) + "sv_gravity 1200\n" + "w20\n" * 10 + "sv_gravity 800\n" + wait (2) for n in range (12))
+		+ "botstatus\n")
+
+
+def check_heavy_double_jumps (output):
+	tried = output.split ("DOUBLE\n")[1:]
+	if "FINISHED" not in output or len (tried) != 12 or "sv_botdouble" in output:
+		return "didn't try every jump"
+	if not re.search (r"^ *2 .+? +Q2 ", tried[-1], re.M):
+		return "no Quake II bot in play"
+	jumped = sum ("double jump landed:" in one or "double jump missed:" in one for one in tried)
+	return f"{jumped} of 12 made at a gravity they weren't reckoned for" if jumped else None
+
+
+def taken_double_jump ():
+	"""Two beginners sent to one place. They refuse the jump, and say so if asked to make it."""
+	return (double_jumps (2, 1, "q2:q2dm1", .0139).partition ("echo DOUBLE")[0].replace ("botmatch 1", "botmatch 2")
+		+ "echo DOUBLE\nsv_botdouble 3 0\nsv_botdouble 2 0\n" + "w20\n" * 10)
+
+
+def check_taken_double_jump (output):
+	tried = output.partition ("DOUBLE\n")[2]
+	if "FINISHED" not in tried or "entity 2 doesn't fit there" not in tried or "Bot 2 double jump refused:" not in tried:
+		return "didn't find the place taken"
+	return "the bot that didn't fit was sent off all the same" if "Bot 1 double jump" in tried else None
+
+
 OWN = (
 	("q3:q3dm11", "quake3", TITLES[2], "sets out for", ("item_haste", "holdable_medkit")),
 	("q2:q2dm5", "quake2", TITLES[1], "times", ("item_pack", "item_health_small", "item_armor_shard")),		# worth too little to set out for
@@ -417,6 +469,12 @@ def main ():
 	games += [(f"Q{game} strafe jumps on {level.split (':')[-1]} at {1 / frame:.0f} frames a second", strafe_jumps (game, level, frame),
 			lambda output, game=game: check_strafe_jumps (output, game))
 		for game, level, frame in ((3, "q3:q3dm6", .0139), (3, "dm3", .0333), (3, "q2:q2dm1", .008), (2, "q2:q2dm1", .0139))]
+	games += [(f"Q{game} skill {skill} double jumps on {level.split (':')[-1]} at {1 / frame:.0f} frames a second", double_jumps (game, skill, level, frame),
+			lambda output, game=game, skill=skill: check_double_jumps (output, game, skill))
+		for game, skill, level, frame in ((2, 3, "q2:q2dm1", .0139), (2, 3, "q2:q2dm6", .0333), (2, 2, "q2:q2dm1", .008),
+			(2, 1, "q2:q2dm1", .0139), (1, 3, "q2:q2dm1", .0139), (3, 3, "q2:q2dm1", .0139))]
+	games += [("double jumps as gravity changes", heavy_double_jumps (), check_heavy_double_jumps),
+		("double jump from a place that's taken", taken_double_jump (), check_taken_double_jump)]
 	games += [(f"Q{game} rocket after {'death' if dies else 'switch'}", rocket (game, dies),
 			lambda output, game=game, dies=dies: check_rocket (output, game, dies))
 		for game in (1, 2, 3) for dies in (False, True)]

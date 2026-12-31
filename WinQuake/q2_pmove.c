@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-27.
+Modified by the upQuake developers on 2026-12-27 and 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -101,8 +101,8 @@ typedef struct
 	qboolean	ladder;
 } pml_t;
 
-static pmove_t	*pm;
-static pml_t	pml;
+static __thread pmove_t	*pm;		// the bots' threads run it too, working out where to jump
+static __thread pml_t	pml;
 
 
 // movement parameters

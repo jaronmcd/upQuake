@@ -179,6 +179,12 @@ float FQuakeBotBrain::GetAggression() const
     return FMath::Clamp(Role+float((Entity*37)%11)*.01f-.05f,0.f,1.f);
 }
 
+bool FQuakeBotBrain::FindDoubleJump(int32 Which,FVector& OutStart) const
+{
+    int32 Link=INDEX_NONE;
+    return Navigator.FindDoubleJump(Which,OutStart,Link);
+}
+
 bool FQuakeBotBrain::HasPreciseRouteInput() const
 {
     if (!bHasRoute) return false;
@@ -710,6 +716,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     if (SkillValue<0.f && !Map->GetCvar(TEXT("skill"),SkillValue,Error)) return false;
     if (!FMath::IsFinite(SkillValue)) { Error=TEXT("Invalid bot skill"); return false; }
     SkillValue=FMath::Clamp(SkillValue,0.f,3.f);
+    Navigator.SetAllowDoubleJumps(SkillValue>=2.f);
     const FQuakeBotSkill Profile=FQuakeBotSkill::FromValue(SkillValue);
     int32 Enemy=INDEX_NONE,BestLight=255; double Best=TNumericLimits<double>::Max(),BestTargetScore=Best;
     FVector EnemyEye=FVector::ZeroVector,EnemyOrigin=FVector::ZeroVector;
@@ -1011,6 +1018,15 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         bIdleScanning=false; LastEnemy=Enemy; LastItem=CurrentItem; bLastRoute=false;
         return StageCommand(Command,false,Error);
     };
+    if (DoubleTrial!=INDEX_NONE && !bAirborne)
+    {
+        FString Why; bHasRoute=Navigator.RouteDoubleJump(DoubleTrial,*Trace,Why);
+        if (!bHasRoute) UE_LOG(LogTemp,Display,TEXT("Bot %d double jump refused: %s"),Entity-1,*Why);
+        // The bot was picked up and put here: what it was getting out of is behind it.
+        DoubleTrial=INDEX_NONE; CurrentItem=INDEX_NONE; bPursuitRoute=false; GoalSource=TEXT("double jump"); NextPlanTime=Time+6.f;
+        Recovery.Reset(FQuakeBotRecovery::EInterruptReason::ContextChanged); ProgressOrigin=Origin; ProgressTime=Time;
+        Buttons.Reset(); TriggerAction.Reset(); PendingDoor=0; PendingItem=INDEX_NONE;
+    }
     if (bRocketTrial && !bAirborne && !RocketJump.IsActive())
     {
         bRocketTrial=false; TArray<FVector> Floors; bool bFound=false;

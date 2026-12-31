@@ -172,6 +172,18 @@ bool FQuakeBotRoster::GetDebugLines(int32 Entity,TArray<FString>& Out) const
     Out=MoveTemp(Snapshot.Lines);
     return true;
 }
+bool FQuakeBotRoster::FindDoubleJump(int32 Entity,int32 Which,FVector& OutStart) const
+{
+    const int32 Index=Entity-2;
+    return Clients.IsValidIndex(Index) && Clients[Index] && Clients[Index]->FindDoubleJump(Which,OutStart);
+}
+
+void FQuakeBotRoster::TryDoubleJump(int32 Entity,int32 Which)
+{
+    const int32 Index=Entity-2;
+    if (Clients.IsValidIndex(Index) && Clients[Index]) Clients[Index]->TryDoubleJump(Which);
+}
+
 bool FQuakeBotRoster::TryRocketJump(int32 Entity)
 {
     const int32 Index=Entity-2;

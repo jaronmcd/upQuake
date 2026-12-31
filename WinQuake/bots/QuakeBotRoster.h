@@ -62,6 +62,8 @@ public:
     bool IsGenerating() const { return bGenerating; }
     // No result for an absent or no-longer-owned bot slot.
     bool GetDebugLines(int32 Entity,TArray<FString>& Out) const;
+    bool FindDoubleJump(int32 Entity,int32 Which,FVector& OutStart) const;	// developer test: sv_botdouble
+    void TryDoubleJump(int32 Entity,int32 Which);
     bool TryRocketJump(int32 Entity);		// developer test: sv_botrocket
     bool GetDebugSnapshot(int32 Entity,FQuakeBotDebugSnapshot& Out,bool bDetails = true) const;
     /** How many of the roster's bots hold a live client. The rest are waiting for a

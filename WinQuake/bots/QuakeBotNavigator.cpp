@@ -1110,7 +1110,8 @@ bool FQuakeBotNavigator::CheckLink(int32 From,int32 LinkIndex,const FQuakeCHullT
         return true;
     }
     const bool bTolerant=bAllowTolerantWalks && Link.Type==0 && Fit.TolerantWalkCandidate[LinkIndex] && Fit.NodeClear[From];
-    const bool bJump=bAllowJumps && FQuakeBotNavigation::IsJumpLink(Link.Type) && Fit.JumpLinkCandidate[LinkIndex] && Graph.GetTraversals().IsValidIndex(Link.Traversal);
+    const bool bJump=bAllowJumps && FQuakeBotNavigation::IsJumpLink(Link.Type) && Fit.JumpLinkCandidate[LinkIndex] && Graph.GetTraversals().IsValidIndex(Link.Traversal) &&
+        (!Fit.SimulatedJumps.IsValidIndex(LinkIndex) || !Fit.SimulatedJumps[LinkIndex].bDouble || MayDoubleJump());
     const bool bDrop=bAllowDrops && Link.Type==3 && Fit.DropLinkCandidate[LinkIndex];
     if (!bTolerant && !bJump && !bDrop) return true;
     uint8& State=SpecialLinkState[LinkIndex];
@@ -2007,6 +2008,60 @@ void FQuakeBotNavigator::GetWalkAhead(TArray<FVector>& Out) const
     }
 }
 
+bool FQuakeBotNavigator::FollowDoubleJump(const FVector& Origin,const FVector& Velocity,bool bGrounded,FQuakeCPlayerCommand& Command)
+{
+    using EStage=FQuakeBotDoubleJump::EStage;
+    const EStage Before=DoubleJump.GetStage(); const FQuakeBotDoubleJump::FKeys Keys=DoubleJump.Press(Origin,Velocity,bGrounded);
+    const EStage Now=DoubleJump.GetStage();
+    if (Now!=EStage::Running) LaunchedJump=NextNode;
+    if (!Keys.Wish.IsNearlyZero()) Command.ViewAngles=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Keys.Wish.Y,Keys.Wish.X)),0);
+    Command.ForwardMove=static_cast<float>(Keys.Wish.Size2D()); Command.SideMove=Command.UpMove=0.f; Command.bJump=Keys.bJump;
+    if (Now==Before || (Now!=EStage::Landed && Now!=EStage::Missed)) return true;
+    // On the ledge, near enough to walk to the point (a little farther than
+    // it was reckoned to be): else it isn't tried again for a while.
+    const FVector& End=DoubleJump.GetPlan().End;
+    const bool bUp=Now==EStage::Landed && FMath::Abs(Origin.Z-End.Z)<=8.0 && FVector::Dist2D(Origin,End)<=80.0;
+    if (Before!=EStage::Running)
+        UE_LOG(LogTemp,Display,TEXT("Bot %d double jump %s: up %.0f, %.0f from %s"),ClientEntity-1,bUp ? TEXT("landed") : TEXT("missed"),
+            Origin.Z-DoubleJump.GetPlan().Runup.Z,FVector::Dist(Origin,End),*End.ToString());
+    if (bUp) return true;
+    if (StartRecoveryServer && Path.Links.IsValidIndex(NextNode-1)) LocalRouteFailures.Block(Path.Links[NextNode-1],StartRecoveryServer->GetTime());
+    bRouteBlocked=true;
+    return true;
+}
+
+bool FQuakeBotNavigator::MayDoubleJump() const
+{
+    return bAllowDoubleJumps && FQuakeCvars::Get().GetFloat(TEXT("sv_gravity"),800.f)==800.f;
+}
+
+bool FQuakeBotNavigator::FindDoubleJump(int32 Which,FVector& OutStart,int32& OutLink) const
+{
+    for (const auto& Node : Graph.GetNodes())
+        for (int32 I=0; I<Node.LinkCount; ++I)
+        {
+            const int32 Link=Node.FirstLink+I;
+            if (!Fit.SimulatedJumps.IsValidIndex(Link) || !Fit.SimulatedJumps[Link].bDouble || Which--!=0) continue;
+            OutStart=Node.Origin+FVector(0,0,24); OutLink=Link; return true;
+        }
+    return false;
+}
+
+bool FQuakeBotNavigator::RouteDoubleJump(int32 Which,const FQuakeCHullTrace& Trace,FString& Error)
+{
+    FVector Start; int32 Link=INDEX_NONE;
+    if (!FindDoubleJump(Which,Start,Link)) { Error=TEXT("No such double jump"); return false; }
+    int32 From=INDEX_NONE;
+    for (int32 Node=0; Node<Graph.GetNodes().Num(); ++Node)
+        if (Link>=Graph.GetNodes()[Node].FirstLink && Link<Graph.GetNodes()[Node].FirstLink+Graph.GetNodes()[Node].LinkCount) From=Node;
+    bool bAllowed=false;
+    if (!PrepareSpecialLinks(Trace,Error) || !CheckLink(From,Link,Trace,bAllowed,Error)) return false;
+    if (!bAllowed) { Error=TEXT("it can't be taken now"); return false; }
+    if (!SetRoute(From,Graph.GetLinks()[Link].Target,Trace,Error)) return false;
+    if (!Path.Links.Contains(Link)) { Error=TEXT("there's a shorter way"); return false; }
+    return true;
+}
+
 bool FQuakeBotNavigator::LandOnRoute(const FVector& Origin,FString& Error)
 {
     Error.Reset(); LastRouteOrigin=Origin;
@@ -2537,6 +2592,15 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
                     return true;
                 }
             }
+            if (LaunchedJump==NextNode && Fit.SimulatedJumps.IsValidIndex(Edge) && Fit.SimulatedJumps[Edge].bDouble &&
+                DoubleJump.GetStage()!=FQuakeBotDoubleJump::EStage::Landed)
+            {
+                if (!StartRecoveryServer) { Error=TEXT("Navigation jump client is unavailable"); return false; }
+                FVector Velocity; int32 Flags=0,Water=0;
+                if (!ReadSwimState(*StartRecoveryServer,ClientEntity,Velocity,Flags,Water,Error)) return false;
+                FollowDoubleJump(Origin,Velocity,(Flags&512)!=0,Command);
+                if (bRouteBlocked || DoubleJump.GetStage()!=FQuakeBotDoubleJump::EStage::Landed) return true;
+            }
             if (FQuakeBotNavigation::IsJumpLink(Link.Type) && LaunchedJump!=NextNode)
             {
                 if (!bAllowJumps || !Graph.GetTraversals().IsValidIndex(Link.Traversal))
@@ -2553,8 +2617,14 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
                     if (!RouteTrace) { bRouteBlocked=true; Command.ForwardMove=Command.SideMove=Command.UpMove=0.f; return true; }
                     // The world has moved on since planning; capture triggers afresh.
                     LiveTriggerTrace=nullptr; bool bClear=false,bExit=false;
+                    // Generated walks, the ways out among them, are only known to
+                    // be clear in the frame their triggers were captured in.
+                    if (Fit.bGenerated && !PrepareSpecialLinks(*RouteTrace,Error)) return false;
                     if (!IsSimulatedPathClear(Edge,*RouteTrace,bClear,Error) || (bClear && !HasUsableExit(Index,*RouteTrace,true,bExit,Error))) return false;
-                    if (!bClear || !bExit) { bRouteBlocked=true; Command.ForwardMove=Command.SideMove=Command.UpMove=0.f; return true; }
+                    const bool bDouble=Fit.SimulatedJumps[Edge].bDouble;
+                    // Gravity can change after planning too.
+                    if (!bClear || !bExit || (bDouble && !MayDoubleJump()))
+                    { bRouteBlocked=true; Command.ForwardMove=Command.SideMove=Command.UpMove=0.f; return true; }
                     const FVector Takeoff=Fit.SimulatedJumps[Edge].Takeoff,Runup=Fit.SimulatedJumps[Edge].Runup;
                     if (JumpRunup!=NextNode)
                     {
@@ -2568,7 +2638,9 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
                         if (!SettleJumpRunup(Runup-Origin,Velocity,Command)) return true;
                         if (!bGrounded) { Command.ForwardMove=Command.SideMove=Command.UpMove=0.f; return true; }
                         JumpRunup=NextNode;
+                        if (bDouble) DoubleJump.Begin({Runup,Takeoff,Fit.SimulatedJumps[Edge].Step,Destination});
                     }
+                    if (bDouble) return FollowDoubleJump(Origin,Velocity,bGrounded,Command);
                     if (FVector::DotProduct(Origin-Takeoff,Direction)<0.0)
                     {
                         const FVector Delta=Destination-Origin;
@@ -2577,7 +2649,8 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
                     }
                     // Do not commit to a predicted jump without ground
                     // contact, forward speed and alignment with the landing.
-                    if (!bGrounded || !IsJumpVelocityAligned(Velocity,Direction,300.0))
+                    // Quake II's players run at 300, and a hair less by its rounding.
+                    if (!bGrounded || !IsJumpVelocityAligned(Velocity,Direction,FQuakeCUserMove::RunSpeed()-20.0))
                     { bRouteBlocked=true; Command.ForwardMove=Command.SideMove=Command.UpMove=0.f; return true; }
                     LaunchedJump=NextNode; Command.bJump=true;
                 }
