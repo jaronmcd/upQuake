@@ -103,6 +103,7 @@ typedef struct {
 vmCvar_t	ui_ffa_fraglimit;
 vmCvar_t	ui_ffa_timelimit;
 vmCvar_t	ui_ragdolls;
+vmCvar_t	ui_weaponfx;
 
 vmCvar_t	ui_tourney_fraglimit;
 vmCvar_t	ui_tourney_timelimit;
@@ -162,6 +163,7 @@ static cvarTable_t		cvarTable[] = {
 	{ &ui_ffa_fraglimit, "ui_ffa_fraglimit", "20", CVAR_ARCHIVE },
 	{ &ui_ffa_timelimit, "ui_ffa_timelimit", "0", CVAR_ARCHIVE },
 	{ &ui_ragdolls, "cl_ragdolls", "1", CVAR_ARCHIVE },	// cg_bodies.c's
+	{ &ui_weaponfx, "r_weaponfx", "0", CVAR_ARCHIVE },		// cg_upfx.c's
 
 	{ &ui_tourney_fraglimit, "ui_tourney_fraglimit", "0", CVAR_ARCHIVE },
 	{ &ui_tourney_timelimit, "ui_tourney_timelimit", "15", CVAR_ARCHIVE },

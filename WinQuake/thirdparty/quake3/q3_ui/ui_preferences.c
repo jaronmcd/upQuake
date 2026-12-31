@@ -54,6 +54,7 @@ GAME OPTIONS MENU
 #define ID_BACK					138
 #define ID_ENHANCEDLIGHTING		139
 #define ID_RAGDOLLS				140
+#define ID_WEAPONFX				141
 
 #define	NUM_CROSSHAIRS			10
 
@@ -71,6 +72,7 @@ typedef struct {
 	menuradiobutton_s	wallmarks;
 	menuradiobutton_s	enhancedlighting;
 	menuradiobutton_s	ragdolls;
+	menuradiobutton_s	weaponfx;
 	menuradiobutton_s	dynamiclights;
 	menuradiobutton_s	identifytarget;
 	menuradiobutton_s	highqualitysky;
@@ -102,6 +104,7 @@ static void Preferences_SetMenuItems( void ) {
 	s_preferences.identifytarget.curvalue	= trap_Cvar_VariableValue( "cg_drawCrosshairNames" ) != 0;
 	s_preferences.enhancedlighting.curvalue	= trap_Cvar_VariableValue( "r_enhancedlighting" ) != 0;
 	s_preferences.ragdolls.curvalue			= trap_Cvar_VariableValue( "cl_ragdolls" ) != 0;
+	s_preferences.weaponfx.curvalue			= trap_Cvar_VariableValue( "r_weaponfx" ) != 0;
 	s_preferences.dynamiclights.curvalue	= trap_Cvar_VariableValue( "r_dynamiclight" ) != 0;
 	s_preferences.highqualitysky.curvalue	= trap_Cvar_VariableValue ( "r_fastsky" ) == 0;
 	s_preferences.synceveryframe.curvalue	= trap_Cvar_VariableValue( "r_finish" ) != 0;
@@ -150,6 +153,10 @@ static void Preferences_Event( void* ptr, int notification ) {
 
 	case ID_RAGDOLLS:
 		trap_Cvar_SetValue( "cl_ragdolls", s_preferences.ragdolls.curvalue );
+		break;
+
+	case ID_WEAPONFX:
+		trap_Cvar_SetValue( "r_weaponfx", s_preferences.weaponfx.curvalue );
 		break;
 
 	case ID_DYNAMICLIGHTS:
@@ -326,6 +333,15 @@ static void Preferences_MenuInit( void ) {
 	s_preferences.ragdolls.generic.y	          = y;
 
 	y += BIGCHAR_HEIGHT+2;
+	s_preferences.weaponfx.generic.type           = MTYPE_RADIOBUTTON;
+	s_preferences.weaponfx.generic.name	          = "upQuake Weapon Effects:";
+	s_preferences.weaponfx.generic.flags          = QMF_PULSEIFFOCUS|QMF_SMALLFONT;
+	s_preferences.weaponfx.generic.callback       = Preferences_Event;
+	s_preferences.weaponfx.generic.id             = ID_WEAPONFX;
+	s_preferences.weaponfx.generic.x	          = PREFERENCES_X_POS;
+	s_preferences.weaponfx.generic.y	          = y;
+
+	y += BIGCHAR_HEIGHT+2;
 	s_preferences.dynamiclights.generic.type      = MTYPE_RADIOBUTTON;
 	s_preferences.dynamiclights.generic.name	  = "Dynamic Lights:";
 	s_preferences.dynamiclights.generic.flags     = QMF_PULSEIFFOCUS|QMF_SMALLFONT;
@@ -411,6 +427,7 @@ static void Preferences_MenuInit( void ) {
 	Menu_AddItem( &s_preferences.menu, &s_preferences.brass );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.enhancedlighting );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.ragdolls );
+	Menu_AddItem( &s_preferences.menu, &s_preferences.weaponfx );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.dynamiclights );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.identifytarget );
 	Menu_AddItem( &s_preferences.menu, &s_preferences.highqualitysky );

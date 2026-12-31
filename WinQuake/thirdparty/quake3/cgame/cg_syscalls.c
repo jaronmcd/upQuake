@@ -452,6 +452,10 @@ void trap_R_Bodies( const q3bodiesin_t *in, q3bodiesout_t *out ) {
 	syscall( CG_R_BODIES, (intptr_t)in, (intptr_t)out );
 }
 
+const upfxcalls_t *trap_R_UpFx( void ) {
+	return (const upfxcalls_t *)syscall( CG_R_UPFX );
+}
+
 qboolean trap_R_inPVS( const vec3_t p1, const vec3_t p2 ) {
 	return syscall( CG_R_INPVS, (intptr_t)p1, (intptr_t)p2 );
 }

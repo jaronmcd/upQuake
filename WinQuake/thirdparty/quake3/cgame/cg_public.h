@@ -168,6 +168,7 @@ typedef enum {
 	// upQuake
 	CG_R_BODYSHAPE,
 	CG_R_BODIES,
+	CG_R_UPFX,
 
 /*
 	CG_LOADCAMERA,

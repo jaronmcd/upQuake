@@ -703,6 +703,8 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return re.GetEntityToken( VMA(1), args[2] );
 	case CG_R_BODYSHAPE:
 		return re.BodyShape( VMA(1), VMA(2), VMA(3), args[4] );
+	case CG_R_UPFX:
+		return (intptr_t)Sys_UpFx();
 	case CG_R_BODIES:
 		Sys_Bodies( VMA(1), VMA(2) );
 		return 0;

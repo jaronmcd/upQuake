@@ -68,6 +68,7 @@ typedef enum {
 	RT_RAIL_RINGS,
 	RT_LIGHTNING,
 	RT_PORTALSURFACE,		// doesn't draw anything, just info for portals
+	RT_TRIANGLES,			// upQuake: tris, in the world
 
 	RT_MAX_REF_ENTITY_TYPE
 } refEntityType_t;
@@ -105,6 +106,10 @@ typedef struct {
 	// extra sprite information
 	float		radius;
 	float		rotation;
+
+	// upQuake: RT_TRIANGLES' corners, three for each, which last till they're drawn (upfx.h)
+	const struct upvert_s	*tris;
+	int			numTriVerts;
 
 	// upQuake: drawn as a body of the program's has it (q3bodies.h)
 	int			body;				// its number and one more, 0 for as its frames are

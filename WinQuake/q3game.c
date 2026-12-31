@@ -120,6 +120,10 @@ void Sys_Bodies( const void *in, void *out ) {
 	q3host->Bodies( in, out );
 }
 
+const void *Sys_UpFx( void ) {
+	return q3host->UpFx;
+}
+
 // back to upQuake's list of games, as Quake and Quake II go
 static void Sys_Launcher_f( void ) {
 	Com_ShutdownAll( "Server quit\n" );

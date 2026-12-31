@@ -956,6 +956,7 @@ int		Sys_Milliseconds (void);
 void	Sys_SnapVector( float *v );
 void	Sys_BodyEvent( const void *event );			// q3bodies.h
 void	Sys_Bodies( const void *in, void *out );
+const void	*Sys_UpFx( void );						// upfx.h
 
 // the system console is shown when a dedicated server is running
 void	Sys_DisplaySystemConsole( qboolean show );

@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28, 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -2298,6 +2298,14 @@ static char *FindShaderInShaderText( const char *shadername ) {
 	char *token, *p;
 
 	int i, hash;
+
+	// upQuake's weapon effects, which no file has: laid over what's behind, and added to it
+	if ( !Q_stricmp( shadername, "upquake/laid" ) ) {
+		return "{\ncull none\n{\nmap $whiteimage\nblendFunc blend\nrgbGen vertex\nalphaGen vertex\n}\n}\n";
+	}
+	if ( !Q_stricmp( shadername, "upquake/added" ) ) {
+		return "{\ncull none\n{\nmap $whiteimage\nblendFunc add\nrgbGen vertex\n}\n}\n";
+	}
 
 	hash = generateHashValue(shadername, MAX_SHADERTEXT_HASH);
 

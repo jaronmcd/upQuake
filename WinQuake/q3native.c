@@ -30,6 +30,7 @@ it's done.  Leaving it ends the process, or starts it again in the launcher.
 #include "gamedata.h"
 #include "q3_image.h"
 #include "q3game.h"
+#include "upfx.h"
 #include "q3native.h"
 
 void Host_Launcher_f (void);
@@ -713,6 +714,7 @@ const char *Q3N_Run (const char *root)
 	host.BodyEvent = Q3N_BodyEvent;
 	host.Bodies = Q3N_Bodies;
 	host.BodyMesh = Q3N_BodyMesh;
+	host.UpFx = &upfx_calls;
 	Q3N_BodiesInit ();
 
 	game = entry ? entry (&host) : NULL;

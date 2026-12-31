@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -225,6 +226,9 @@ void CG_RailTrail (clientInfo_t *ci, vec3_t start, vec3_t end) {
 #define SPACING  5
  
 	start[2] -= 4;
+	if ( CG_UpRail( start, end ) ) {
+		return;
+	}
 	VectorCopy (start, move);
 	VectorSubtract (end, start, vec);
 	len = VectorNormalize (vec);
@@ -1034,6 +1038,9 @@ static void CG_LightningBolt( centity_t *cent, vec3_t origin ) {
 	// different than the muzzle origin
 	VectorCopy( origin, beam.origin );
 
+	if ( CG_UpBolt( cent->currentState.number, beam.origin, beam.oldorigin ) ) {
+		return;
+	}
 	beam.reType = RT_LIGHTNING;
 	beam.customShader = cgs.media.lightningShader;
 	trap_R_AddRefEntityToScene( &beam );
@@ -1096,6 +1103,9 @@ static void CG_LightningBolt( centity_t *cent, vec3_t origin ) {
 	// different than the muzzle origin
 	VectorCopy( origin, beam.origin );
 
+	if ( CG_UpBolt( cent->currentState.number, beam.origin, beam.oldorigin ) ) {
+		return;
+	}
 	beam.reType = RT_LIGHTNING;
 	beam.customShader = cgs.media.lightningShader;
 	trap_R_AddRefEntityToScene( &beam );
@@ -1344,7 +1354,9 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 	}
 
 	CG_PositionRotatedEntityOnTag( &flash, &gun, weapon->weaponModel, "tag_flash");
-	trap_R_AddRefEntityToScene( &flash );
+	if ( !CG_UpFlash( weaponNum, cent->currentState.number, &flash ) ) {
+		trap_R_AddRefEntityToScene( &flash );
+	}
 
 	if ( ps || cg.renderingThirdPerson ||
 		cent->currentState.number != cg.predictedPlayerState.clientNum ) {
@@ -1839,7 +1851,7 @@ void CG_MissileHitWall( int weapon, int clientNum, vec3_t origin, vec3_t dir, im
 		lightColor[0] = 1;
 		lightColor[1] = 0.75;
 		lightColor[2] = 0.0;
-		if (cg_oldRocket.integer == 0) {
+		if (cg_oldRocket.integer == 0 && !cg_weaponfx.integer) {
 			// explosion sprite animation
 			VectorMA( origin, 24, dir, sprOrg );
 			VectorScale( dir, 64, sprVel );
@@ -1927,7 +1939,13 @@ void CG_MissileHitWall( int weapon, int clientNum, vec3_t origin, vec3_t dir, im
 	//
 	// create the explosion
 	//
-	if ( mod ) {
+	if ( CG_UpHit( weapon, origin, dir ) ) {
+		if ( light ) {
+			le = CG_MakeExplosion( origin, dir, 0, 0, duration, qfalse );		// only its light
+			le->light = light;
+			VectorCopy( lightColor, le->lightColor );
+		}
+	} else if ( mod ) {
 		le = CG_MakeExplosion( origin, dir, 
 							   mod,	shader,
 							   duration, isSprite );

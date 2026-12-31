@@ -39,7 +39,7 @@ One game to a process, from one thread, which has the GL context.
 
 #include "q3bodies.h"
 
-#define	Q3GAME_VERSION		4		// goes up with any change below
+#define	Q3GAME_VERSION		5		// goes up with any change below
 #define	Q3GAME_ENTRY		"Q3Game_Open"
 
 typedef enum
@@ -151,6 +151,8 @@ typedef struct
 	void		(*BodyEvent) (const q3bodyevent_t *event);
 	void		(*Bodies) (const q3bodiesin_t *in, q3bodiesout_t *out);
 	const q3bodymesh_t	*(*BodyMesh) (int body);	// good till the next Bodies; NULL for none
+
+	const struct upfxcalls_s	*UpFx;			// upQuake's weapon effects (upfx.h)
 } q3host_t;
 
 // what the game does for the program

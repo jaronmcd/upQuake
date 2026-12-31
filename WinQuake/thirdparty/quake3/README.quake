@@ -77,6 +77,12 @@ Fitted to upQuake
   cg_localents.c and cg_main.c). The renderer draws it (tr_body.c, new, with
   tr_mesh.c, tr_surface.c and three fields in tr_types.h). The calls between them
   are G_BODYEVENT, CG_R_BODYSHAPE and CG_R_BODIES. Ragdolls is in Game Options.
+- Weapon effects: with r_weaponfx 1 (cg_main.c), upQuake's own (upfx.c, in the
+  program) are seen in place of id's. cg_upfx.c, new, stands between, called from
+  cg_weapons.c, cg_localents.c, cg_ents.c and cg_view.c. They come through
+  CG_R_UPFX, and are drawn as loose triangles: RT_TRIANGLES (tr_types.h, tr_main.c,
+  tr_surface.c) with two shaders made in tr_shader.c. upQuake Weapon Effects is in
+  Game Options. Sounds, lights, marks, brass and damage stay id's.
 - Bots aren't offered, nor added, where a map's .aas file is missing, damaged or made
   for another map or version: Q3_BotsKnowMap, sv_bot.c, g_bot.c, ui_confirm.c.
 - Menus: Skirmish in place of Multiplayer, Other Games in place of Mods.

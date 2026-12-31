@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 // tr_surf.c
 #include "tr_local.h"
+#include "../../../upfx.h"
 
 /*
 
@@ -1096,6 +1097,26 @@ void RB_SurfaceAxis( void ) {
 
 //===========================================================================
 
+// upQuake's weapon effects (upfx.h)
+static void RB_SurfaceTriangleList( void ) {
+	const upvert_t	*v = backEnd.currentEntity->e.tris;
+	int				left = backEnd.currentEntity->e.numTriVerts, i, n;
+
+	for ( ; left > 0 ; left -= n, v += n ) {
+		n = left < 300 ? left : 300;
+		RB_CHECKOVERFLOW( n, n );
+		for ( i = 0 ; i < n ; i++ ) {
+			int		at = tess.numVertexes++;
+
+			VectorCopy( v[i].at, tess.xyz[at] );
+			VectorSet( tess.normal[at], 0, 0, 1 );
+			tess.texCoords[at][0][0] = tess.texCoords[at][0][1] = 0;
+			*(int *)&tess.vertexColors[at] = *(const int *)v[i].color;
+			tess.indexes[tess.numIndexes++] = at;
+		}
+	}
+}
+
 /*
 ====================
 RB_SurfaceEntity
@@ -1119,6 +1140,9 @@ void RB_SurfaceEntity( surfaceType_t *surfType ) {
 		break;
 	case RT_LIGHTNING:
 		RB_SurfaceLightningBolt();
+		break;
+	case RT_TRIANGLES:
+		RB_SurfaceTriangleList();
 		break;
 	default:
 		RB_SurfaceAxis();

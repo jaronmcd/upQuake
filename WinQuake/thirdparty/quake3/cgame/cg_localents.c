@@ -478,7 +478,9 @@ static void CG_AddExplosion( localEntity_t *ex ) {
 	ent = &ex->refEntity;
 
 	// add the entity
-	trap_R_AddRefEntityToScene(ent);
+	if ( ent->hModel ) {
+		trap_R_AddRefEntityToScene(ent);
+	}
 
 	// add the dlight
 	if ( ex->light ) {

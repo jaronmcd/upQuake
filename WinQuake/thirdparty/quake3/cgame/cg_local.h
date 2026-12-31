@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../game/bg_public.h"
 #include "cg_public.h"
 #include "../../../q3bodies.h"
+#include "../../../upfx.h"
 
 
 // The entire cgame module is unloaded and reloaded on each level change,
@@ -1325,6 +1326,17 @@ void CG_AddBentPart( const refEntity_t *part, centity_t *cent, int team, int bod
 void CG_BodyHand( refEntity_t *torso, qhandle_t model, int body );
 int trap_R_BodyShape( const qhandle_t models[3], const int *first, const int *num, int count );
 void trap_R_Bodies( const q3bodiesin_t *in, q3bodiesout_t *out );
+
+// cg_upfx.c: upQuake's weapon effects in place of id's
+extern	vmCvar_t		cg_weaponfx;
+const upfxcalls_t *trap_R_UpFx( void );
+void CG_UpInit( void );
+qboolean CG_UpHit( int weapon, const vec3_t origin, const vec3_t dir );		// false if id's is to show it
+qboolean CG_UpTrail( centity_t *cent );
+qboolean CG_UpRail( const vec3_t start, const vec3_t end );
+qboolean CG_UpBolt( int entity, const vec3_t start, const vec3_t end );
+qboolean CG_UpFlash( int weapon, int entity, const refEntity_t *flash );
+void CG_AddUpEffects( void );
 
 void CG_ResetPlayerEntity( centity_t *cent );
 void CG_AddRefEntityWithPowerups( refEntity_t *ent, entityState_t *state, int team );

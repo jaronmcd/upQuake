@@ -398,7 +398,44 @@ def bodies (exe, root, user, timeout):
 			raise SystemExit (f"With cl_ragdolls {ragdolls}:\n{said[-2000:]}")
 
 
-MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing, bodies)
+def effects (exe, root, user, timeout):
+	"""A rail shot looks as id's until r_weaponfx is 1, then as upQuake's, which are gone with the setting; it's kept"""
+	def across ():
+		"""The stone the shot passes, clear of the sky and of what turns"""
+		data = picture (game, user)
+		return b"".join (data[(y * 640 + 380) * 3:(y * 640 + 480) * 3] for y in range (140, 250))		# (its lowest row's first)
+
+	with Game (exe, root, user, "+set", "developer", "1", "+set", "r_enhancedlighting", "0", "+set", "cg_marks", "0", "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "god", "give all", "cg_railTrailTime 1")
+		time.sleep (1)
+		for _ in range (3):
+			game.say ("weapon 7")
+			time.sleep (0.6)
+		apiece = []
+		for on in (0, 1):
+			game.say (f"r_weaponfx {on}", "timescale 1")
+			time.sleep (3)
+			game.say ("timescale 0.02", "+attack")
+			time.sleep (2)
+			game.say ("-attack")
+			time.sleep (0.5)
+			seen = across ()
+			game.say (f"r_weaponfx {1 - on}")
+			time.sleep (0.3)
+			game.say (f"r_weaponfx {on}")
+			time.sleep (0.3)
+			apiece.append (sum (abs (x - y) > 40 for x, y in zip (seen, across ())))
+		game.say ("vid_restart")
+		game.wait (r"CL_InitCGame.*CL_InitCGame", timeout)
+		game.quit ()
+	if apiece[1] < 300 or apiece[0]:
+		raise SystemExit (f"Turning the setting to and fro changed {apiece[0]} samples of a shot with id's own, {apiece[1]} with upQuake's")
+	if not re.search (r'^seta r_weaponfx "1"', config (user), re.M):
+		raise SystemExit ("The setting isn't kept")
+
+
+MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing, bodies, effects)
 
 
 def main ():

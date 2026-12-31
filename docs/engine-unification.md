@@ -822,40 +822,46 @@ frame time with several bodies active and list native Q3 coverage separately.
 
 ## 11. Choose weapon effects independently of gameplay
 
-**Planned.** Let players use Q1 explosions while playing Q2 or Q3, or give
-Q1 weapons Q3 effects throughout. The map never decides which effects to use.
+**Done.** Every weapon keeps the damage and the effects id gave it, on
+any map and in any match. When players from different Quakes meet in a bot
+match, each one's weapons look and hit as they do in their own game.
+**upQuake** is the one override: a single look for all three games' weapons.
 
-In the menu and console, offer three ways to choose weapon visuals.
+In the menu and console (`r_weaponfx`), there are two choices.
 
-- **Follow gameplay** uses the firing game's effects by default.
-- **Quake classics** lets players pick **Q1**, **Q2** or **Q3**.
-- **upQuake** uses original particle and 3D effects across all three games.
+- **id's own**, the default, uses each firing game's stock effects.
+- **upQuake** replaces them all with effects that blend the best of the
+  three games.
 
-Let players override that choice
-separately for muzzle flashes, projectile trails, beams, impacts, explosions
-and scorch marks. Allow a more specific choice for one weapon, such as Q1
-rocket explosions with Q3 grenade explosions. Resetting an override restores
-the broader choice. Save these settings between sessions.
+One game's effects are never put on another game's weapons. Native Q3 has the
+same choice under **Setup**, **Game Options**.
+
+Under **id's own**, what upQuake adds goes too: wall marks, spent shells and
+left nails from Q1's and Q2's weapons, and light along Q1's lightning. Q3's
+weapons keep marks and brass, which id gave them. Splashes and moving litter
+have their own settings, as they're how the world reacts and not how a weapon looks.
 
 ### upQuake effects
 
-Build on Q1's enhanced particles, including sparks that catch nearby light
-and underwater bursts of bubbles and sinking grit. Start with rocket and
-grenade explosions. Give each blast depth with a short-lived expanding
-shell, sparks and tumbling debris that spread from the detonation point.
-Let walls hide parts of the burst as the player moves around it.
+Start from the enhanced effects already built for Q1's weapons. Move them
+under **upQuake**, and return Q1's weapons to stock under **id's own**. Then
+extend them to Q2's and Q3's weapons, taking the best of each game.
 
-Replace flat, camera-facing images wherever they define a weapon effect.
-Use shaped flashes at the muzzle, trails that follow the projectile's path,
-3D beams, impact fragments that scatter away from the hit surface and
-scorch marks that conform to it. Keep the weapon recognizable by its color,
-shape and timing. Use engine-generated visuals so upQuake effects work
-without installing another game.
+Start with rocket and grenade explosions. Give each blast depth with a
+short-lived expanding shell, sparks and tumbling debris that spread from the
+detonation point. Let walls hide parts of the burst as the player moves
+around it. Then add shaped muzzle flashes, trails that follow the
+projectile's path, 3D beams, impact fragments that scatter from the surface
+and scorch marks that conform to it.
 
-Allow a player to use upQuake explosions with Q2 trails and Q3 beams, or
-select upQuake throughout and keep just the Q1 lightning gun's beam.
-Under load, reduce particle counts and geometry detail first so the main
-effect stays visible during a firefight.
+Keep each weapon recognizable by its color, shape and timing. Use
+engine-generated visuals so the effects work with only one game installed.
+Under load, reduce particle counts and geometry detail first.
+
+The effects are in [upfx.c](../WinQuake/upfx.c), which knows nothing of any
+renderer. [gl_upfx.c](../WinQuake/gl_upfx.c) draws them in upQuake, and
+[cg_upfx.c](../WinQuake/thirdparty/quake3/cgame/cg_upfx.c) in native Q3. There
+the marks, brass and lights stay id's.
 
 ### Effects by damage
 
@@ -867,7 +873,8 @@ width scale with the cube root. Quad Damage increases both splashes and
 marks. Q2 and Q3 weapons now disturb the water
 ([checks](../WinQuake/tests/weapon_effects_smoke.py)).
 
-Native Q2 effects use estimated damage where the event omits the weapon
+These marks belong to **upQuake** effects, except Q3's weapons', which are there
+with both. Native Q2 effects use estimated damage where the event omits the weapon
 or shooter. They omit the Quad multiplier. The blaster and hyperblaster
 share an impact event and leave the same mark under both Q2 implementations.
 
@@ -875,22 +882,15 @@ share an impact event and leave the same mark under both Q2 implementations.
 
 Use the firing game's muzzle, trajectory, hit point and timing. Replace the
 visual effect once, including its light, so a single blast never produces
-two flashes. Keep weapon sounds, damage, blast radius, knockback and bot
-behavior unchanged. If the selected style has no matching effect, its data
-is missing or the renderer lacks support, use the firing game's effect for
-that event and explain the fallback in the menu.
+two flashes. The choice never changes sounds, damage, blast radius, knockback
+or bots.
 
-**Pass when** Q2 and Q3 rockets can each produce a Q1 explosion while
-keeping their own trails, and Q1 can use Q3 visuals with a single weapon
-override. Verify the same shots across map changes and restarts, with and
-without the selected game's data. Check native Q3 separately.
-
-Verify upQuake explosions in each game with only that game installed.
-Watch the same blast from the front, side and above, near a corner and
-underwater. Check that it has depth, respects walls, changes with the
-medium and produces one light. Test overlapping blasts and confirm that
-switching back to **Follow gameplay** restores each game's own effects
-after clearing overrides.
+**Pass when** each weapon's damage matches id's source in every mode, and each
+game's weapons show their stock effects under **id's own** and the shared look
+under **upQuake**. Verify the same shots across map changes and restarts, with
+only one game installed, and in native Q3 separately. Watch a blast from the
+front, side and above, near a corner and underwater. Test overlapping blasts,
+and confirm that switching back restores every stock effect.
 
 <a id="12-all-weapons-deathmatch-on-existing-maps"></a>
 
@@ -979,8 +979,8 @@ enabled weapon can still appear. Keep the map's pickup positions and
 respawn times. Give compatible variants a shared ammo pool so one crate
 doesn't triple the ammo supply.
 
-Apply the visual choices from section 11 independently. **Follow gameplay**
-uses the weapon's source game for its effects. The server chooses the
+Every weapon keeps the damage and effects of the game it came from, as section
+11 has it, unless the player turns on **upQuake** effects. The server chooses the
 pickups so everyone sees the same weapon and only one player can win a
 race to it. Show the selected weapon and its ammo on every HUD.
 

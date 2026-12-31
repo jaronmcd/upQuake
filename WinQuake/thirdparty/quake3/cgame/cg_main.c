@@ -283,6 +283,7 @@ static cvarTable_t cvarTable[] = { // bk001129
 	{ &cg_paused, "cl_paused", "0", CVAR_ROM },
 	{ &cg_blood, "com_blood", "1", CVAR_ARCHIVE },
 	{ &cg_ragdolls, "cl_ragdolls", "1", CVAR_ARCHIVE },
+	{ &cg_weaponfx, "r_weaponfx", "0", CVAR_ARCHIVE },
 	{ &cg_liverigs, "cl_liverigs", "8", CVAR_ARCHIVE },
 	{ &cg_hitreactions, "cl_hitreactions", "1", CVAR_ARCHIVE },
 	{ &cg_corpsedamage, "cl_corpsedamage", "1", CVAR_ARCHIVE },
@@ -1947,6 +1948,8 @@ void CG_Init( int serverMessageNum, int serverCommandSequence, int clientNum ) {
 	CG_InitLocalEntities();
 
 	CG_InitMarkPolys();
+
+	CG_UpInit();
 
 	// remove the last loading update
 	cg.infoScreenText[0] = 0;
