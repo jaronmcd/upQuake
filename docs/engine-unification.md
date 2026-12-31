@@ -379,8 +379,8 @@ change it only between levels.
 
 - Define one table per pairing for weapons, ammunition, armor, health and
   powerups. Extend the [pickup substitutions](console.md) from step 4.
-- Scale damage in one place per pairing. Q3 weapons were never tuned against
-  monsters, so test the balance in play.
+- Keep every weapon's damage as id made it, in every pairing. Q3 weapons were
+  never tuned against monsters, so test the balance in play.
 - Check each level's required jumps, ladders, crouch spaces and swims against
   the chosen movement. Provide a tested route or refuse the pairing.
 - Keep keys, objectives and messages visible in every HUD. Q3's has no place
@@ -420,9 +420,8 @@ gameplay, and refuses a client without the files.
 
 **Fifth part done:** Q3 gameplay in both campaigns. In Q1's, QuakeC keeps the
 level and the monsters. In Q2's, Q2's own game does, with Q3's player in
-[q2quake3.c](../WinQuake/q2quake3.c). Both use the pairing table the arenas do. Each has one
-place to scale damage against monsters, at 1: per second, Q3's weapons do about
-what the ones they replace did. Every level of both has been played a little, saved
+[q2quake3.c](../WinQuake/q2quake3.c). Both use the pairing table the arenas do
+and keep Q3's original weapon damage. Every level of both has been played a little, saved
 and loaded, and every exit taken but the one to Q1's `end`. Q3's player was
 compared with Q2's in crawl spaces, on ladders and in currents, and a test keeps
 one of each. An automatic player has finished `e1m1`; nobody has played either

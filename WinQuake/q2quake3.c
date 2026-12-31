@@ -40,15 +40,6 @@ extern gitem_armor_t	jacketarmor_info, combatarmor_info, bodyarmor_info;
 
 void		check_dodge (edict_t *self, vec3_t start, vec3_t dir, int speed);
 
-/*
-All that's between Quake III's weapons and Quake II's monsters is here.  In a
-second a machinegun does 70 to the 80 of Quake II's, a shotgun 110 to a super
-shotgun's 109, a plasma gun 200 to a hyperblaster's 200, a lightning gun 160 to
-a chaingun's 160 and more, and a rocket's the same.  A railgun's shot does 100
-to 150.  So nothing needs more than its own.
-*/
-#define	AGAINST_MONSTERS	1.0f
-
 #define	QUADFACTOR		3
 #define	PROTECTION		0.66f		// what armor takes
 #define	MOST_AMMO		200
@@ -160,8 +151,6 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 
 	if (!targ->inuse || !targ->takedamage)
 		return;
-	if (!targ->client)
-		damage *= AGAINST_MONSTERS;
 	damage = floor (damage);
 	knockback = damage > MOST_KNOCKBACK ? MOST_KNOCKBACK : (int)damage;
 	VectorCopy (dir, way);

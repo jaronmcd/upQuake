@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1999-2005 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29.
+Modified by the upQuake developers on 2026-12-29, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -45,15 +45,6 @@ terms, and what they do to anyone goes through its T_Damage.
 #define	PROTECTION		0.66f		// what armor takes
 #define	MOST_AMMO		200
 #define	MOST_KNOCKBACK	200
-
-/*
-What a shot of theirs does to one of Quake's, against what it does in its own
-game.  Everyone has a hundred health in both, and Quake's rocket launcher does
-as much as Quake III's, so it's the same.  So it is against its monsters: in a
-second a machinegun does 70 to the nailgun's 90, a shotgun 110 to 80, a plasma
-gun 200 to 180 and a lightning gun 160 to 300.
-*/
-#define	AGAINST_QUAKES	1.0f
 
 typedef enum {MOD_NONE, MOD_GAUNTLET, MOD_MACHINEGUN, MOD_SHOTGUN, MOD_GRENADE, MOD_GRENADE_SPLASH, MOD_ROCKET,
 	MOD_ROCKET_SPLASH, MOD_PLASMA, MOD_PLASMA_SPLASH, MOD_RAILGUN, MOD_LIGHTNING, MOD_BFG, MOD_BFG_SPLASH,
@@ -295,8 +286,6 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, const 
 
 	if (targ->free || !targ->v.takedamage || !f_damage)
 		return;
-	if (!theirs)
-		damage *= AGAINST_QUAKES;
 	damage = floorf (damage);
 	knockback = damage > MOST_KNOCKBACK ? MOST_KNOCKBACK : (int)damage;
 	if (dir)
