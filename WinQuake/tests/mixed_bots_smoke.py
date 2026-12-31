@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 the upQuake developers
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the Free
+# Software Foundation; either version 2 of the License, or (at your option)
+# any later version.  It is distributed WITHOUT ANY WARRANTY; see LICENSE.
+
+"""Check in glquake that bots of all three games play one match together: that
+each moves, arms and finds its way as its own game has it, on maps of each
+game, whatever this computer's player plays; that each of them gets somewhere
+and fights; that they stay who they are from map to map; what a hit by a
+player of one game does to a player of another; that they take what only
+their game has; and that a match without sv_botgameplay is as it was.
+Needs all three games' installations."""
+
+import argparse
+import concurrent.futures
+from pathlib import Path
+import re
+
+import quake3_player_smoke as player
+from quake3_player_smoke import wait
+import smoke
+
+TITLES = ("Quake's", "Quake II's", "Quake III's")
+GUNS = {
+	"Quake II's": {"Blaster", "Shotgun", "Super Shotgun", "Machinegun", "Chaingun", "Grenade Launcher", "Rocket Launcher",
+		"HyperBlaster", "Railgun", "BFG10K", "Grenades"},
+	"Quake III's": set (player.GUNS),
+}
+DEATH = r"^(\S+) (?:was|ate|almost dodged|chewed|rides|accepts|eats)\b(.*)$"
+LOOK = "gameplay_info\nbotstatus\n"
+
+
+def fight (level, mine, bots, minutes=3, drawn=False):
+	"""host_framerate makes a frame as long however fast they come, so they needn't wait for the clock once the bots are in"""
+	text = (f"developer 1\ngameplay {mine}\nsv_botgameplay \"{bots}\"\nfraglimit 0\ntimelimit 0\nbotmatch 6 {level}\n" + wait (1500)
+		+ f"r_norefresh {int (not drawn)}\nhost_maxfps 0\nhost_framerate 0.03\n+left\n+forward\n+attack\n")
+	for i in range (minutes * 5):
+		text += wait (400) + f"echo LOOK {i}\n" + LOOK
+	return text
+
+
+def looks (output):
+	"""Each time it was asked: the map, what this computer's player and each bot plays, what each holds, and how each has done"""
+	for part in re.split (r"^LOOK .*\n", output, flags=re.M)[1:]:
+		mine = re.search (r"^Playing (.*) gameplay$", part, re.M)
+		level = re.search (r"^(\S+): \d+ bots, \d+ in play", part, re.M)
+		plays = dict (re.findall (r"^(\S+) plays (.*)$", part, re.M))
+		holds = dict (re.findall (r"^(\S+): ([A-Z][\w ]*)$", part, re.M))
+		status = [(name, int (game), int (kills), int (deaths), int (arrived)) for name, game, kills, deaths, arrived in
+			re.findall (r"^ *\d+ (\S+) +Q(\d) .*? health +(\d+)/(\d+) +arrived (\d+),", part, re.M)]
+		yield level and level[1], mine and mine[1], plays, holds, status
+
+
+def problem_of (output, level, mine, order, need=True, far=True):
+	"""level is the map, or a list of one for each look"""
+	if "FINISHED" not in output:
+		return "the commands didn't all run"
+	for bad in ("Native bots failed", "Native bots stopped", "could not start", "Bot scout walked as"):
+		if bad in output:
+			return "the bots said: " + re.search (f".*{bad}.*", output)[0]
+	seen = list (looks (output))
+	if not seen:
+		return "nobody looked"
+	names, did = None, {}
+	for i, (where, whose, plays, holds, status) in enumerate (seen):
+		want = level if isinstance (level, str) else level[i]
+		if where != want:
+			return f"look {i} was at {where}, not {want}"
+		if whose != mine:
+			return f"this computer's player had {whose} gameplay"
+		if len (status) != 6:
+			return f"{len (status)} bots of 6 were in play"
+		if names and names != [bot[0] for bot in status]:
+			return f"{', '.join (names)} became {', '.join (bot[0] for bot in status)}"
+		names = [bot[0] for bot in status]
+		for slot, (name, game, kills, deaths, arrived) in enumerate (status):
+			want = order[slot % len (order)]
+			if game != TITLES.index (want) + 1 or plays.get (name, want if set (order) == {mine} else None) != want:
+				return f"{name} played {plays.get (name)}, not {want}"
+			if name in holds and holds[name] not in GUNS.get (want, ()):
+				return f"{name}, who plays {want}, held a {holds[name]}"
+			before = did.get (name, (0, 0, 0))
+			did[name] = tuple (max (pair) for pair in zip (before, (kills, deaths, arrived)))
+	if not need:
+		return None
+	took = set (re.findall (r"^(\S+) took weapon_", output, re.M))
+	# one can be kept from it, by whoever it's running from; not two, nor all who play one game
+	nowhere = [slot for slot, name in enumerate (names) if did[name][2] < 1]
+	if far and (len (nowhere) > 1 or any (all (slot in nowhere for slot in range (i, 6, len (order))) for i in range (len (order)))):
+		return f"{', '.join (names[slot] for slot in nowhere)} got nowhere"
+	for slot, name in enumerate (names):
+		kills, deaths, arrived = did[name]
+		if not kills and not deaths and not arrived:
+			return f"{name}, who plays {order[slot % len (order)]}, did nothing"
+	for want in set (order) & set (GUNS):
+		if not any (name in took for slot, name in enumerate (names) if order[slot % len (order)] == want):
+			return f"no bot of {want} picked up a weapon"
+	if not any (dead in names and any (re.search (rf"(?<!\S){re.escape (name)}(?!\w)", how) for name in names if name != dead)
+			for dead, how in re.findall (DEATH, output, re.M)):
+		return "no bot killed another"
+	return None
+
+
+TOUR = ("dm4", "q2:q2dm1", "q3:q3dm17", "dm4")
+
+def tour ():
+	"""From a map of one game to the next, in one match, and then one without"""
+	text = f"gameplay quake\nsv_botgameplay mixed\nfraglimit 0\ntimelimit 0\nbotmatch 6 {TOUR[0]}\n" + wait (1200) + f"echo LOOK {TOUR[0]}\n" + LOOK
+	for level in TOUR[1:]:
+		text += f"changelevel {level}\n" + wait (1300) + f"echo LOOK {level}\n" + LOOK
+	return text + "sv_botgameplay same\nbotmatch 6 dm4\n" + wait (900) + "echo SAME\n" + LOOK
+
+
+def check_tour (output):
+	mixed, _, same = output.partition ("SAME\n")
+	if len (list (looks (mixed))) != len (TOUR):
+		return "not every map was looked at"
+	problem = problem_of (mixed + "FINISHED", TOUR, "Quake's", TITLES, need=False)
+	if problem:
+		return problem
+	if re.search (r" plays Quake", same) or len (re.findall (r"^ *\d+ \S+ +Q1 ", same, re.M)) != 6:
+		return "with sv_botgameplay same they weren't"
+	return None
+
+
+# What a hit of 50 takes from 100 of each game's lightest armor: Quake's green, Quake II's jacket and Quake III's any
+ARMOR = {1: 16, 2: 16, 3: 33}
+PUSH = {1: 400, 2: 125, 3: 250}			# and how fast it sends them off, by whose weapon it is
+
+def hits ():
+	text = "gameplay quake\nsv_botgameplay mixed\nfraglimit 0\ntimelimit 0\nbotmatch 6 dm4\n" + wait (1500) + "host_maxfps 0\nhost_framerate 0.03\nr_norefresh 1\n"
+	for i in range (4):			# now and then one of them is dead
+		for how in ("", "energy", "quad", "guard"):
+			for attacker in (2, 3, 4):
+				for target in (attacker, 5, 6, 7):
+					text += f"sv_bothit {attacker} {target} 50 {how}\n"
+		# who's dead when it lands, as from a rocket they had in the air, still gets the credit
+		for attacker in (2, 3, 4):
+			for target in (attacker, 5, 6, 7):
+				text += f"sv_bothit {attacker} {target} 50 kill\n"
+			text += wait (300)		# they're all back by then
+	return text
+
+
+def check_hits (output):
+	seen = {}
+	for a, t, itself, how, *got in re.findall (
+			r"^HIT Q(\d) on Q(\d)( itself)? for 50 ?(\w*): (\S+) health, (\S+) armor, (\S+) pushed, (\S+) frags$", output, re.M):
+		a, t, got = int (a), int (t), [float (n) for n in got]
+		seen[a, t, itself, how] = got
+		health, armor, push, frags = got
+		amount = 25 if itself and a == 3 else 50
+		if how == "kill":
+			if frags != (-1 if itself else 1):
+				return f"Q{a} killing Q{t}{itself} was {frags} frags"
+			continue
+		if how == "quad" and a == 1:
+			amount *= 4				# the rest have it in the shot already
+		left = min (ARMOR[t] * amount / 50, 100)
+		if how == "energy" and a == 2 and t == 2:
+			left = 0				# as id has it; nobody else's armor knows of it
+		if how == "guard" and t == 2:
+			amount, left = 17, 6	# the shield has two thirds
+		elif how == "guard" and t == 3:
+			amount, left = amount / 2, left / 2
+		if abs (armor - left) > 3 or abs (health + armor - amount) > 1:
+			return f"Q{a} on Q{t}{itself} {how}: {health} health and {armor} armor, not {amount - left} and {left}"
+		if not itself and how in ("", "energy") and abs (push - PUSH[a]) > 1:
+			return f"Q{a} on Q{t}{itself} {how} pushed {push}, not {PUSH[a]}"
+	for how in ("", "energy", "quad", "guard", "kill"):
+		for a in (1, 2, 3):
+			for t, itself in ((1, ""), (2, ""), (3, ""), (a, " itself")):
+				if (a, t, itself, how) not in seen:
+					return f"Q{a} on Q{t}{itself} {how} was never tried"
+	return None
+
+
+OWN = (
+	("q3:q3dm11", "quake3", TITLES[2], "sets out for", ("item_haste", "holdable_medkit")),
+	("q2:q2dm5", "quake2", TITLES[1], "times", ("item_pack", "item_health_small", "item_armor_shard")),		# worth too little to set out for
+)
+
+def check_own (output, level, mine, order, does, kinds):
+	"""Things that only one game has, and only its players can take"""
+	problem = problem_of (output, level, mine, order, far=False)
+	# not whether they took them: they also walk over things by chance
+	known = set (re.findall (rf"^Bot \d+ {does} (\S+)$", output, re.M))
+	return problem or (None if known & set (kinds) else f"no bot {does} {' or '.join (kinds)}")
+
+
+def proof ():
+	"""The checks themselves, on matches that went wrong"""
+	def look (level, names, arrived=3, kills=1):
+		return (f"LOOK x\nPlaying Quake's gameplay\n" + "".join (f"{n} plays {TITLES[i % 3]}\n" for i, n in enumerate (names))
+			+ f"{level}: 6 bots, 6 in play\n" + "".join (f"  {i+2} {n} Q{i % 3 + 1}   1 frags 100 health  {kills}/1  "
+				f"arrived {arrived if i < 3 else 3}, stuck 0\n" for i, n in enumerate (names)))
+	six = [f"Bot{i}" for i in range (6)]
+	took = "".join (f"{n} took weapon_railgun, a weapon_nailgun\n" for n in six)
+	fine = took + "Bot1 was railed by Bot2\n" + look ("dm4", six) + "FINISHED"
+	same = "SAME\n" + "".join (f"  {i+2} Bot{i} Q1 \n" for i in range (6))
+	good = "".join (look (level, six) for level in TOUR) + same
+	assert problem_of (fine, "dm4", "Quake's", TITLES) is None and check_tour (good) is None
+	assert problem_of (fine.replace ("Bot1 was railed by Bot2", "Bot1 cratered"), "dm4", "Quake's", TITLES)
+	assert problem_of (took + "Bot1 was railed by Bot2\n" + look ("dm4", six, arrived=0) + "FINISHED", "dm4", "Quake's", TITLES)
+	assert problem_of ("Bot scout walked as game 0, not 3: discarded\n" + fine, "dm4", "Quake's", TITLES)
+	assert check_tour (look ("dm4", six) * 4 + same)
+	assert check_tour ("".join (look (level, six if i < 2 else six[::-1]) for i, level in enumerate (TOUR)) + same)
+
+
+def main ():
+	parser = argparse.ArgumentParser (description=__doc__)
+	parser.add_argument ("--data", type=Path, required=True, help="Quake installation, with id1/pak0.pak")
+	parser.add_argument ("--quake2", type=Path, required=True, help="Quake II installation, with baseq2/pak0.pak")
+	parser.add_argument ("--quake3", type=Path, required=True, help="Quake III Arena installation, with baseq3/pak0.pk3")
+	parser.add_argument ("--build-dir", type=Path, default=smoke.HERE / "build")
+	parser.add_argument ("--timeout", type=float, default=240)
+	parser.add_argument ("--jobs", type=int, default=4, help="how many to run at once")
+	parser.add_argument ("--only", default="", help="those whose name has this in it")
+	parser.add_argument ("--log", type=Path, help="a folder to keep each one's output in")
+	args = parser.parse_args ()
+	proof ()
+	packs = smoke.content (args.data.resolve ())
+	if not packs:
+		parser.error ("no id1/pak0.pak there")
+	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
+	games = [(f"{bots} bots on {level}, playing {mine}", fight (level, mine, bots, drawn=level in ("dm6", "q3:q3dm7")),
+			# in the open of q3dm17 bots of any one game fight far more than they arrive
+			lambda output, title=title, order=order, level=level: problem_of (output, level, title, order, far=level != "q3:q3dm17"))
+		for level, mine, title, bots, order in (
+			("dm4", "quake", TITLES[0], "mixed", TITLES),
+			("dm6", "quake3", TITLES[2], "mixed", TITLES),
+			("q2:q2dm1", "quake2", TITLES[1], "mixed", TITLES),
+			("q2:q2dm1", "quake", TITLES[0], "mixed", TITLES),
+			("q3:q3dm17", "quake", TITLES[0], "mixed", TITLES),
+			("q3:q3dm7", "quake3", TITLES[2], "mixed", TITLES),
+			("dm4", "quake2", TITLES[1], "quake3", TITLES[2:]),
+			("dm4", "quake", TITLES[0], "same quake3", (TITLES[0], TITLES[2])))]
+	games += [("maps of each game in one match", tour (), check_tour), ("hits between games", hits (), check_hits)]
+	games += [(f"what only {title} players have, on {level}", fight (level, mine, "same"),
+			lambda output, level=level, title=title, does=does, kinds=kinds: check_own (output, level, title, (title,), does, kinds))
+		for level, mine, title, does, kinds in OWN]
+	games = [game for game in games if args.only in game[0]]
+	failed = False
+	with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:
+		played = pool.map (lambda game: player.run (exe, args, packs["id1"], game[1], {}, ()), games)
+		for (name, _, check), (problem, output) in zip (games, played):
+			problem = problem or check (output)
+			if args.log:
+				(args.log / (re.sub (r"\W+", "_", name) + ".log")).write_text (output, encoding="latin-1", errors="replace")
+			print (f"{'FAIL' if problem else 'PASS'} {name}" + (f": {problem}" if problem else ""), flush=True)
+			if problem:
+				print (output[-2500:])
+				failed = True
+	raise SystemExit (failed)
+
+
+if __name__ == "__main__":
+	main ()
