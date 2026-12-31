@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-30.
+Modified by the upQuake developers on 2026-12-30 and 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -1851,7 +1851,7 @@ void CG_MissileHitWall( int weapon, int clientNum, vec3_t origin, vec3_t dir, im
 		lightColor[0] = 1;
 		lightColor[1] = 0.75;
 		lightColor[2] = 0.0;
-		if (cg_oldRocket.integer == 0 && !cg_weaponfx.integer) {
+		if (cg_oldRocket.integer == 0 && !CG_UpWanted()) {
 			// explosion sprite animation
 			VectorMA( origin, 24, dir, sprOrg );
 			VectorScale( dir, 64, sprVel );

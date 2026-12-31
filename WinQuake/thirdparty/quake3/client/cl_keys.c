@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -961,12 +962,31 @@ void Key_Bindlist_f( void ) {
 CL_InitKeyCommands
 ===================
 */
+// upQuake's own key, for whoever's settings are from before it.  Once offered
+// it's theirs to change or clear: q3config.cfg doesn't say what was unbound.
+static void Key_DefaultKeys_f( void ) {
+	cvar_t	*offered = Cvar_Get( "cl_enhancedkey", "0", CVAR_ARCHIVE );
+
+	if ( !offered->integer && ( !keys['y'].binding || !keys['y'].binding[0] ) ) {
+		Key_SetBinding( 'y', "toggleenhanced" );
+	}
+	Cvar_Set( "cl_enhancedkey", "1" );
+}
+
+// id's look and upQuake's, to compare
+static void CL_ToggleEnhanced_f( void ) {
+	Cvar_Get( "r_enhanced", "1", CVAR_ARCHIVE );
+	Cvar_SetValue( "r_enhanced", !Cvar_VariableValue( "r_enhanced" ) );
+}
+
 void CL_InitKeyCommands( void ) {
 	// register our functions
 	Cmd_AddCommand ("bind",Key_Bind_f);
 	Cmd_AddCommand ("unbind",Key_Unbind_f);
 	Cmd_AddCommand ("unbindall",Key_Unbindall_f);
 	Cmd_AddCommand ("bindlist",Key_Bindlist_f);
+	Cmd_AddCommand ("defaultkeys",Key_DefaultKeys_f);
+	Cmd_AddCommand ("toggleenhanced",CL_ToggleEnhanced_f);
 }
 
 /*
@@ -1076,7 +1096,8 @@ void CL_KeyEvent (int key, qboolean down, unsigned time) {
 
 
 	// keys can still be used for bound actions
-	if ( down && ( key < 128 || key == K_MOUSE1 ) && ( clc.demoplaying || cls.state == CA_CINEMATIC ) && !cls.keyCatchers) {
+	if ( down && ( key < 128 || key == K_MOUSE1 ) && ( clc.demoplaying || cls.state == CA_CINEMATIC ) && !cls.keyCatchers
+		&& !( clc.demoplaying && keys[key].binding && !Q_stricmp( keys[key].binding, "toggleenhanced" ) ) ) {
 
 		if (Cvar_VariableValue ("com_cameraMode") == 0) {
 			Cvar_Set ("nextdemo","");
@@ -1187,6 +1208,8 @@ void CL_KeyEvent (int key, qboolean down, unsigned time) {
 					break;
 				}
 			}
+		} else if ( keys[key].repeats > 1 && !Q_stricmp( kb, "toggleenhanced" ) ) {
+			// once a press: held down, the keyboard repeats it
 		} else {
 			// down-only command
 			Cbuf_AddText (kb);

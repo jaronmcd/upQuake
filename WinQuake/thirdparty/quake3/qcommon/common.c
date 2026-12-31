@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -2285,6 +2285,7 @@ void Com_Init( char *commandLine ) {
 		Cbuf_AddText ("exec q3config.cfg\n");
 	}
 
+	Cbuf_AddText ("defaultkeys\n");
 	Cbuf_AddText ("exec autoexec.cfg\n");
 
 	Cbuf_Execute ();

@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
+Modified by the upQuake developers on 2026-12-28, 2026-12-30 and 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -1310,6 +1310,7 @@ void CG_PosePlayer( centity_t *cent, refEntity_t *legs, refEntity_t *torso, refE
 //
 // cg_bodies.c
 //
+extern	vmCvar_t		cg_enhanced;
 extern	vmCvar_t		cg_ragdolls;
 extern	vmCvar_t		cg_liverigs;
 extern	vmCvar_t		cg_hitreactions;
@@ -1329,6 +1330,7 @@ void trap_R_Bodies( const q3bodiesin_t *in, q3bodiesout_t *out );
 
 // cg_upfx.c: upQuake's weapon effects in place of id's
 extern	vmCvar_t		cg_weaponfx;
+qboolean	CG_UpWanted( void );
 const upfxcalls_t *trap_R_UpFx( void );
 void CG_UpInit( void );
 qboolean CG_UpHit( int weapon, const vec3_t origin, const vec3_t dir );		// false if id's is to show it

@@ -166,9 +166,11 @@ water they drift gently. This effect leaves player movement unchanged.
 
 ## Enhanced video settings
 
-Press **H** during play or demos to switch between classic and enhanced video.
+Press **Y** during play or demos to switch between classic and enhanced video.
+It works in all three games, native Quake III included, and keeps your settings.
 Use **Options → Customize controls → enhanced video** to change the key, or
-type `bind h toggleenhanced` in the console to restore it.
+type `bind y toggleenhanced` in the console to restore it. In native Quake III
+it's under **Setup → Controls → Misc**.
 Set `r_enhanced 1` to enable enhancements or `r_enhanced 0` for classic mode.
 Choose **Classic**, **Balanced** or **Full** with the **Graphics preset** row in
 **Options → Enhanced video**. **Classic** is the same as `r_enhanced 0`. It keeps

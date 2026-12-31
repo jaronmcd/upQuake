@@ -22,9 +22,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // Once a frame, before any player's drawn, it's told how each stands, and says
 // which of them are drawn from it instead: the dead, whose game's own corpses
 // are hidden, and the living nearest, whose three models are bent as it has
-// them.  With cl_ragdolls 0 all's as id had it.
+// them.  With cl_ragdolls 0 or r_enhanced 0 all's as id had it.
 #include "cg_local.h"
 
+vmCvar_t	cg_enhanced;
 vmCvar_t	cg_ragdolls;
 vmCvar_t	cg_liverigs;
 vmCvar_t	cg_hitreactions;
@@ -231,7 +232,7 @@ void CG_StandBodies( void ) {
 	in.step = Com_Clamp( 0, 0.1f, cg.frametime * 0.001f );
 	in.gravity = cg.predictedPlayerState.gravity;
 	VectorCopy( cg.refdef.vieworg, in.view );
-	in.ragdolls = cg_ragdolls.integer != 0;
+	in.ragdolls = cg_enhanced.integer && cg_ragdolls.integer;
 	in.gibs = cg_gibs.integer && cg_blood.integer;
 	in.liverigs = cg_liverigs.integer;
 	in.reactions = cg_hitreactions.integer;
@@ -263,7 +264,7 @@ qboolean CG_BodyOf( const centity_t *cent, int *body ) {
 
 // Blown apart, it's in its own pieces
 qboolean CG_BodyBursts( const centity_t *cent ) {
-	return cg_ragdolls.integer && cg_gibs.integer && standing[cent->currentState.number]
+	return cg_enhanced.integer && cg_ragdolls.integer && cg_gibs.integer && standing[cent->currentState.number]
 		&& cg.time - standing[cent->currentState.number] < 500;
 }
 

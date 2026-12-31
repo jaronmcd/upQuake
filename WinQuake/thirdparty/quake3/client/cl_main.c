@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -2119,12 +2119,14 @@ void CL_SetModel_f( void ) {
 CL_Press_f
 
 press <key>...: as if each were pressed in turn, with x,y for the pointer's
-place in a menu, of 640 by 480. For developers' scripts, which have no other
+place in a menu, of 640 by 480. key*n holds it for n downs, as a keyboard
+that repeats does. For developers' scripts, which have no other
 way into one.
 ====================
 */
 static void CL_Press_f( void ) {
-	int		i, key, x, y, time = Sys_Milliseconds();
+	int		i, key, x, y, downs, time = Sys_Milliseconds();
+	char	name[32], *held;
 
 	for ( i = 1 ; i < Cmd_Argc() ; i++ ) {
 		if ( sscanf( Cmd_Argv( i ), "%d,%d", &x, &y ) == 2 ) {
@@ -2132,12 +2134,21 @@ static void CL_Press_f( void ) {
 			CL_MouseEvent( x, y, time );
 			continue;
 		}
-		key = Key_StringToKeynum( Cmd_Argv( i ) );
+		Q_strncpyz( name, Cmd_Argv( i ), sizeof( name ) );
+		downs = 1;
+		held = strchr( name + 1, '*' );
+		if ( name[0] && held ) {
+			*held = 0;
+			downs = Com_Clamp( 1, 100, atoi( held + 1 ) );
+		}
+		key = Key_StringToKeynum( name );
 		if ( key < 0 ) {
-			Com_Printf( "There's no key %s\n", Cmd_Argv( i ) );
+			Com_Printf( "There's no key %s\n", name );
 			continue;
 		}
-		CL_KeyEvent( key, qtrue, time );
+		while ( downs-- ) {
+			CL_KeyEvent( key, qtrue, time );
+		}
 		CL_KeyEvent( key, qfalse, time );
 	}
 }

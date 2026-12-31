@@ -694,6 +694,11 @@ Reuse existing controls and ranges. Names for new controls are proposals.
 The **Graphics preset** row has Classic, Balanced, Full and Custom. Classic
 only turns `r_enhanced` off, so the player's settings come back after it.
 
+**Y** (`toggleenhanced`) turns the master switch in every game, native Q3
+included, to compare the enhancements with id's look at any time. No
+game's own config uses Y. On seven maps from all three games, the look after a toggle matches one that was classic from the start
+([checks](../WinQuake/tests/classic_smoke.py)).
+
 **Control checks.** Toggle each effect separately through both interfaces.
 Verify that the menu and console agree, Custom survives a restart and cycling
 the master switch restores the same settings. Repeat on each supported

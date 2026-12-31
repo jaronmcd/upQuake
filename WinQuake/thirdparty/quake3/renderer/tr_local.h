@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
+Modified by the upQuake developers on 2026-12-28, 2026-12-30 and 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -1006,6 +1006,7 @@ extern cvar_t	*r_primitives;			// "0" = based on compiled vertex array existance
 extern cvar_t	*r_inGameVideo;				// controls whether in game video should be draw
 extern cvar_t	*r_fastsky;				// controls whether sky should be cleared or drawn
 extern cvar_t	*r_drawSun;				// controls drawing of sun quad
+extern cvar_t	*r_enhanced;			// 0: all as id had it, whatever the enhancements' own settings
 extern cvar_t	*r_enhancedlighting;	// light the map anew, softer and with bounces
 extern cvar_t	*r_lamppulse;			// how far the light of lamps that blink or flicker goes with them
 extern cvar_t	*r_bakedquake3;			// how much of its own light stays in that

@@ -28,9 +28,9 @@ SAVE = "smoke.sav"
 FINISHED = "smoke finished"
 RESET = "smoke reset defaults"
 CLEAR_ALL = "smoke clear all bindings"
-CLEARED_BINDINGS = ("z", "w", "h", "JOY1", "MWHEELUP", "MWHEELDOWN", "p")
+CLEARED_BINDINGS = ("z", "w", "y", "JOY1", "MWHEELUP", "MWHEELDOWN", "p")
 CUSTOM_BINDINGS = {"x": "impulse 7"}
-RESTORED_BINDINGS = {"w": "+forward", "h": "toggleenhanced", "JOY1": "+jump", "MWHEELUP": "impulse 10",
+RESTORED_BINDINGS = {"w": "+forward", "y": "toggleenhanced", "JOY1": "+jump", "MWHEELUP": "impulse 10",
 	"MWHEELDOWN": "impulse 12", "p": "botpaths"}
 # Settings controlled by graphics presets and independent overrides.
 GRAPHICS_SETTINGS = {"r_waterquality": "3", "r_shadowlights": "4", "r_livelights": "0", "r_particlescale": "0.6", "r_lamphue": "0.8"}
@@ -174,7 +174,7 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 			if f'"{key}" = ""' not in cleared.splitlines ():
 				return f"startup defaults restored {key} after unbindall", output
 
-		# A saved config from before the shortcut gets H without reviving older defaults.
+		# A saved config from before the shortcut gets Y without reviving older defaults.
 		if game == "id1" and driver == "dummy":
 			saves[0].with_name ("config.cfg").write_text ("// upQuake key bindings v1\nunbindall\n", encoding="ascii")
 			commands = f"defaultkeys\n{after_reset}echo {FINISHED}\ntoggleconsole\nquit\n"
@@ -182,7 +182,7 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 			if problem or FINISHED not in output:
 				return problem or "did not finish loading the older config", output
 			for key in RESTORED_BINDINGS:
-				value = "toggleenhanced" if key == "h" else ""
+				value = "toggleenhanced" if key == "y" else ""
 				if f'"{key}" = "{value}"' not in output.splitlines ():
 					return f"unexpected binding for {key} with the older config", output
 		return None, output

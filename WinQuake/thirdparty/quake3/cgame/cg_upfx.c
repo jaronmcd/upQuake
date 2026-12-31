@@ -62,8 +62,8 @@ static const upworld_t *World( void ) {
 	return &world;
 }
 
-static qboolean Wanted( void ) {
-	return up && cg_weaponfx.integer;
+qboolean CG_UpWanted( void ) {
+	return up && cg_enhanced.integer && cg_weaponfx.integer;
 }
 
 void CG_UpInit( void ) {
@@ -76,7 +76,7 @@ void CG_UpInit( void ) {
 }
 
 qboolean CG_UpHit( int weapon, const vec3_t origin, const vec3_t dir ) {
-	if ( !Wanted() ) {
+	if ( !CG_UpWanted() ) {
 		return qfalse;
 	}
 	switch ( weapon ) {
@@ -107,7 +107,7 @@ qboolean CG_UpTrail( centity_t *cent ) {
 	vec3_t		from, to;
 	uplook_t	look;
 
-	if ( !Wanted() ) {
+	if ( !CG_UpWanted() ) {
 		return qfalse;
 	}
 	switch ( es->weapon ) {
@@ -127,7 +127,7 @@ qboolean CG_UpTrail( centity_t *cent ) {
 }
 
 qboolean CG_UpRail( const vec3_t start, const vec3_t end ) {
-	if ( !Wanted() ) {
+	if ( !CG_UpWanted() ) {
 		return qfalse;
 	}
 	World();
@@ -136,7 +136,7 @@ qboolean CG_UpRail( const vec3_t start, const vec3_t end ) {
 }
 
 qboolean CG_UpBolt( int entity, const vec3_t start, const vec3_t end ) {
-	if ( !Wanted() ) {
+	if ( !CG_UpWanted() ) {
 		return qfalse;
 	}
 	World();
@@ -145,7 +145,7 @@ qboolean CG_UpBolt( int entity, const vec3_t start, const vec3_t end ) {
 }
 
 qboolean CG_UpFlash( int weapon, int entity, const refEntity_t *flash ) {
-	if ( !Wanted() || weapon == WP_GAUNTLET || weapon == WP_GRAPPLING_HOOK ) {
+	if ( !CG_UpWanted() || weapon == WP_GAUNTLET || weapon == WP_GRAPPLING_HOOK ) {
 		return qfalse;
 	}
 	World();
@@ -166,7 +166,7 @@ void CG_AddUpEffects( void ) {
 	refEntity_t		ent;
 	int				num, over;
 
-	if ( !Wanted() ) {
+	if ( !CG_UpWanted() ) {
 		if ( up ) {
 			up->Clear();
 		}

@@ -83,6 +83,8 @@ Fitted to upQuake
   CG_R_UPFX, and are drawn as loose triangles: RT_TRIANGLES (tr_types.h, tr_main.c,
   tr_surface.c) with two shaders made in tr_shader.c. upQuake Weapon Effects is in
   Game Options. Sounds, lights, marks, brass and damage stay id's.
+- r_enhanced 0 turns all three off at once, whatever their own settings, and Y
+  switches it (toggleenhanced, cl_keys.c, also in Controls, ui_controls2.c).
 - Bots aren't offered, nor added, where a map's .aas file is missing, damaged or made
   for another map or version: Q3_BotsKnowMap, sv_bot.c, g_bot.c, ui_confirm.c.
 - Menus: Skirmish in place of Multiplayer, Other Games in place of Mods.

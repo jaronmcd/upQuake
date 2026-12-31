@@ -156,7 +156,7 @@ static const struct
 	{'a', "+moveleft", "+lookup"},
 	{'s', "+back"},
 	{'d', "+moveright", "+moveup"},
-	{'h', "toggleenhanced"},
+	{'y', "toggleenhanced"},	// the one letter none of the games' own configs use
 	{K_JOY1, "+jump"},
 	{K_JOY2, "+movedown"},
 	{K_AUX5, "impulse 12"},
@@ -709,9 +709,9 @@ void Key_Unbindall_f (void)
 			if (!keybindings[key_defaults[i].key])
 				Key_SetBinding (key_defaults[i].key, "");
 
-	// Even upQuake v1 configs can predate H. A later bind or unbind still wins.
+	// Even upQuake v1 configs can predate Y. A later bind or unbind still wins.
 	if (legacy || key_saved_config_depth)
-		Key_SetBinding ('h', NULL);
+		Key_SetBinding ('y', NULL);
 }
 
 

@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
+Modified by the upQuake developers on 2026-12-28, 2026-12-30 and 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -1789,7 +1789,8 @@ ENHANCED LIGHT
 The program works out a map's light anew in the background while it's played by
 its own (gl_q3relight.c).  Once that's there it's faded in, in the places the
 map's has: the lightmaps, the corners of what's lit by those and the grid that
-models are lit from.  r_enhancedlighting 0 fades back to the map's own.
+models are lit from.  r_enhancedlighting 0 fades back to the map's own, and
+r_enhanced 0 goes back at once, for the two to be compared.
 
 Once it's all in, lamps that blink or flicker take their light with them, as
 r_lamppulse says: the program works out the surfaces in sight again as they do.
@@ -2076,9 +2077,13 @@ static void PatchGrid( int place, const byte *light ) {
 	to[7] = light[7];
 }
 
+static qboolean Relighting( void ) {
+	return r_enhanced->integer && r_enhancedlighting->integer;
+}
+
 // how far lamps that pulse are followed now
 static float Swing( void ) {
-	if ( !relight.kept || relight.step < RELIGHT_STEPS || !r_enhancedlighting->integer ) {
+	if ( !relight.kept || relight.step < RELIGHT_STEPS || !Relighting() ) {
 		return 0;
 	}
 	return Com_Clamp( 0, 1, r_lamppulse->value ) * Com_Clamp( 0, 1, ( Sys_Milliseconds() - relight.since ) / (float)RELIGHT_PULSE );
@@ -2101,7 +2106,7 @@ static void FollowLamps( void ) {
 
 // before a model's light is looked up there
 void R_RelightAt( const vec3_t at ) {
-	if ( relight.kept && relight.grid && relight.step == RELIGHT_STEPS && r_enhancedlighting->integer ) {
+	if ( relight.kept && relight.grid && relight.step == RELIGHT_STEPS && Relighting() ) {
 		R_FollowGrid( at, PatchGrid );
 	}
 }
@@ -2115,7 +2120,8 @@ Before a frame: brings the light a step nearer to what it should be
 */
 void R_RelightFrame( void ) {
 	const q3relit_t	*relit;
-	qboolean		want;
+	static int		enhanced;		// as last shown
+	qboolean		want, atonce;
 	float			mix;
 	void			*file;
 	int				length, now;
@@ -2123,7 +2129,7 @@ void R_RelightFrame( void ) {
 	if ( !relight.kept || !tr.world ) {
 		return;
 	}
-	want = relight.light && r_enhancedlighting->integer != 0;
+	want = relight.light && Relighting();
 	mix = Com_Clamp( 0, 1, r_bakedquake3->value );
 	if ( !want ) {
 		mix = -1;		// only what the players' bodies need of it
@@ -2146,16 +2152,20 @@ void R_RelightFrame( void ) {
 		return;
 	}
 	now = Sys_Milliseconds();		// not the game's, which timescale changes
+	atonce = relight.since && r_enhanced->integer != enhanced;
+	enhanced = r_enhanced->integer;
 	if ( relight.since && relight.step == ( want ? RELIGHT_STEPS : 0 ) ) {
 		if ( want ) {
 			FollowLamps();
 		}
 		return;
 	}
-	if ( relight.since && now - relight.since < RELIGHT_MSEC ) {
+	if ( relight.since && !atonce && now - relight.since < RELIGHT_MSEC ) {
 		return;
 	}
-	if ( relight.step != ( want ? RELIGHT_STEPS : 0 ) ) {
+	if ( atonce ) {
+		relight.step = want ? RELIGHT_STEPS : 0;
+	} else if ( relight.step != ( want ? RELIGHT_STEPS : 0 ) ) {
 		relight.step += want ? 1 : -1;
 	}
 	if ( !relight.since ) {

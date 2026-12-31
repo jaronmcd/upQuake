@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
+Modified by the upQuake developers on 2026-12-28, 2026-12-30 and 2026-12-31.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -57,6 +57,7 @@ cvar_t	*r_measureOverdraw;
 cvar_t	*r_inGameVideo;
 cvar_t	*r_fastsky;
 cvar_t	*r_drawSun;
+cvar_t	*r_enhanced;
 cvar_t	*r_enhancedlighting;
 cvar_t	*r_bakedquake3;
 cvar_t	*r_lamppulse;
@@ -856,6 +857,7 @@ void R_Register( void )
 	r_fastsky = ri.Cvar_Get( "r_fastsky", "0", CVAR_ARCHIVE );
 	r_inGameVideo = ri.Cvar_Get( "r_inGameVideo", "1", CVAR_ARCHIVE );
 	r_drawSun = ri.Cvar_Get( "r_drawSun", "0", CVAR_ARCHIVE );
+	r_enhanced = ri.Cvar_Get( "r_enhanced", "1", CVAR_ARCHIVE );
 	r_enhancedlighting = ri.Cvar_Get( "r_enhancedlighting", "1", CVAR_ARCHIVE );
 	r_bakedquake3 = ri.Cvar_Get( "r_bakedquake3", "0.4", CVAR_ARCHIVE );
 	r_lamppulse = ri.Cvar_Get( "r_lamppulse", "1", CVAR_ARCHIVE );

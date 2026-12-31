@@ -435,7 +435,49 @@ def effects (exe, root, user, timeout):
 		raise SystemExit ("The setting isn't kept")
 
 
-MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing, bodies, effects)
+def compare (exe, root, user, timeout):
+	"""Y, however long it's held, shows id's own look at once and then the enhanced one again, with each setting left as it was,
+	and is offered to settings from before it, but not to who has cleared it"""
+	still = ("cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "noclip", "setviewpos 216 1328 24 0")
+	pictures = {}
+	with Game (exe, root, user, "+set", "developer", "1", "+set", "r_weaponfx", "1", "+devmap", "q3dm1") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say (*still)
+		game.wait ("enhanced light is ready", timeout)
+		time.sleep (4)
+		game.say ("timescale 0.01")
+		time.sleep (1)
+		pictures["new"] = picture (game, user)
+		for look in ("off", "on"):
+			game.say ("press y*4")		# down four times before it's let go
+			time.sleep (0.3)			# too soon for a fade
+			pictures[look] = picture (game, user)
+			game.say ("r_enhanced", "r_enhancedlighting", "r_weaponfx", "cl_ragdolls")
+		game.wait (r'"r_enhanced" is:"0.*"r_enhancedlighting" is:"1.*"r_weaponfx" is:"1.*"cl_ragdolls" is:"1.*"r_enhanced" is:"1', timeout)
+		game.say ("r_enhancedlighting 0")
+		time.sleep (3)
+		pictures["own"] = picture (game, user)
+		game.say ("unbind y")
+		game.quit ()
+	most = apart (pictures["own"], pictures["new"])
+	if most < 5 or apart (pictures["own"], pictures["off"]) > 0.3 * most or apart (pictures["new"], pictures["on"]) > 0.3 * most:
+		raise SystemExit (f"The looks are {most:.1f} apart, and Y's {apart (pictures['own'], pictures['off']):.1f} and {apart (pictures['new'], pictures['on']):.1f} from them")
+	if re.search ("^bind y ", config (user), re.M):
+		raise SystemExit ("Y was still bound once it was cleared")
+	kept = config (user)
+	for before, bound in ((kept, None), (re.sub ("^seta cl_enhancedkey.*\n", "", kept, flags=re.M), "toggleenhanced"),
+			(re.sub ("^seta cl_enhancedkey.*\n", "", kept, flags=re.M) + "bind y \"say hello\"\n", "say hello")):
+		(user / "quake3" / "baseq3" / "q3config.cfg").write_text (before, "latin-1")
+		with Game (exe, root, user) as game:
+			game.wait ("Common Initialization Complete", timeout)
+			time.sleep (1)
+			game.quit ()
+		found = re.search ('^bind y "(.*)"', config (user), re.M)
+		if (found[1] if found else None) != bound:
+			raise SystemExit (f"Y is bound to {found and found[1]}, not {bound}")
+
+
+MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing, bodies, effects, compare)
 
 
 def main ():
