@@ -896,7 +896,62 @@ and confirm that switching back restores every stock effect.
 
 ## 12. Mixed deathmatch with bots
 
-**Proposed for local Bot Match in `glquake`.** Start on Q1's `dm4` with
+**First part done:** bots of all three games play one match, each with its own
+physics, weapons and looks. `sv_botgameplay` or **Bots play** in the Bot Match
+menu chooses them ([the console guide](console.md#mixed-bots)).
+`Gameplay_Of` in [gameplay.c](../WinQuake/gameplay.c) says what each player
+plays, and [QuakeBotMapNavigation.cpp](../WinQuake/bots/QuakeBotMapNavigation.cpp)
+keeps a navigation for each kind of movement.
+[Tests](../WinQuake/tests/mixed_bots_smoke.py) play mixed matches on maps of all
+three games and change maps between them. They check that each bot plays its
+own game, gets somewhere and keeps its name, that every pairing of attacker
+and target takes the right damage, armor and push, and that bots look for
+what only their game has. They don't check movement against id's for the
+same inputs.
+
+A pickup gives each player their own game's equivalent for now.
+
+### What's next, in order
+
+1. **Stabilize mixed play.** Done: scouts walk with their own game's
+   movement, Quake II's energy shots treat Quake's armor as Quake does, item
+   timers follow whoever took the item, and bots seek what only their own
+   game has. Still to test: projectiles fired by someone who then
+   dies or changes weapon, in flight rather than by a staged hit. Still to
+   fix: on `q2:q2dm1`, bots that retreat can stand still for a minute with
+   nowhere to go. Quake III's do it most, in single-game matches too.
+2. **Teach the shared brain each game.** Keep the personalities, careers and
+   learning. Add what each game's players know:
+
+   | Knowledge | Quake II | Quake III |
+   | --- | --- | --- |
+   | Combat | Chaingun spin-up, rail finishing, BFG charge | Lightning tracking, rail cooldown, plasma suppression |
+   | Resources | Power armor cells, held powerups, mega decay, rows of shards | Armor timing, Haste, Regeneration, Battle Suit |
+   | Movement | Double jumps, rocket jumps, water exits | Strafe jumping, rocket jumps, jump-pad flights |
+   | Opponents | Weapon sounds, power armor, reloads | Weapon sounds, powerups, exposure in the air |
+   | Map control | Holding entrances, intercepting resources | Timed rounds, catching landings, pressure near the void |
+
+   Brainworks, JABot and the Quake III to Quake II bot backport are design
+   references. Check each one's license before using any of its code.
+3. **Improve fighting.** Learn accuracy by weapon, distance and height.
+   Estimate the damage a firing chance offers, with switching time and
+   ammunition left. Weigh several incoming projectiles at once. Predict
+   where opponents are going from what was seen or heard. Keep human
+   reaction times and senses.
+4. **Share weapons between games,** as below. Keep movement, weapon and
+   defense separate, so a bot moving as in Quake II can use a Quake III
+   weapon on a Quake opponent.
+5. **Playlist and lasting roster,** as below, with a game chosen for each bot
+   in the menu.
+6. **Learn from people's demos** of Quake II and III, as is done for Quake's.
+   Measure on DM2, DM4 and DM6, Q2DM1, Q2DM2 and Q2DM8, and Q3DM6, Q3DM7 and
+   Q3DM17. For each game, measure accuracy, weapon variety, pickup timing,
+   movement, evasion, self-kills, confinement and combat results.
+
+Finish 1 to 3 before sharing weapons, or faults in damage, timing and
+tactics become much harder to tell apart.
+
+**The whole plan, for local Bot Match in `glquake`.** Start on Q1's `dm4` with
 Q1 movement, race a Q2 bot to a rocket crate and fire the Q3 launcher at
 a Q3 bot. Take the same opponents and score to The Edge, then to
 `q3:q3dm17`. Any of you can use any weapon on any of those maps.

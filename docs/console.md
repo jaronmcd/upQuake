@@ -19,6 +19,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `film ntro` | Show one of Quake II's films. `film` alone passes over the one that's on, as any key does. |
 | `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere, `quake2` plays Quake II everywhere and `quake3` plays Quake III everywhere. See [Quake II's gameplay](#quake-iis-gameplay) and [Quake III's](#quake-iiis-gameplay). On someone else's server, theirs counts. |
 | `gameplay_info` | Say which gameplay the current map is using and, for Quake II's and Quake III's, what you carry. |
+| `sv_botgameplay mixed` | Choose what a bot match's bots play, from the next map on. `same` (default) is what you play, `mixed` deals out Quake, Quake II and Quake III in turn, and `quake`, `quake2` or `quake3` gives them all that one. A list such as `"quake3 same"` goes round the bots in order. See [mixed bots](#mixed-bots). |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `launcher` | Restart into the launcher to choose another installation, game or map. |
 | `path` | List the folders and archives in use, and where settings and saves are written. |
@@ -428,6 +429,22 @@ to find the separate yaw and pitch sensitivity and dead-zone settings.
 | `-rules quake3` | Play [Quake III Arena by itself](#quake-iii-arena-by-itself), in `glquake`. |
 | `-quake2dir <folder>` / `-quake3dir <folder>` | The folders that hold `baseq2` and `baseq3`. Without these, upQuake uses the ones added in the launcher, then looks beside Quake. |
 | `-launcher` | Open the launcher even when Quake is found. |
+
+## Mixed bots
+
+With `sv_botgameplay mixed`, or **Bots play** in Multiplayer > Bot Match, bots of
+all three games play one match (`glquake` only). Each has its own game's movement,
+weapons, health and armor rules, and looks. `gameplay` still says what you play.
+
+- **Pickups** look like the game you play. Each player gets their own game's
+  equivalent, so one rocket launcher on the map is Quake's to one bot and Quake
+  III's to another. No one carries another game's weapons.
+- **Who's who:** the rankings show Q1, Q2 or Q3 beside each name, and so does
+  `botstatus`. Bots keep their game through deaths and map changes.
+- **Navigation** is made for each game's movement, and what bots learn of a map
+  is saved for each. On a map with none ready, that can take a few seconds more.
+- A game whose files are missing is left out of `mixed`.
+- `bottrain auto` measures the routes of the first bot's game only.
 
 ## Quake II's gameplay
 
