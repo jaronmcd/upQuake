@@ -10,8 +10,10 @@
 each moves, arms and finds its way as its own game has it, on maps of each
 game, whatever this computer's player plays; that each of them gets somewhere
 and fights; that they stay who they are from map to map; what a hit by a
-player of one game does to a player of another; that they take what only
-their game has; and that a match without sv_botgameplay is as it was.
+player of one game does to a player of another, including a rocket whose
+owner dies or switches weapons before impact; that a wounded bot gets off
+a shelf on The Edge; that they take what only their game has; and that a
+match without sv_botgameplay is as it was.
 Needs all three games' installations."""
 
 import argparse
@@ -178,6 +180,81 @@ def check_hits (output):
 	return None
 
 
+def shelf ():
+	"""Wounded on the shelf by the stairs, just over 15 units from the wall at x=448."""
+	return ("developer 1\ngameplay quake\nsv_botgameplay quake3\nbotmatch 1 q2:q2dm1\n" + wait (1200)
+		+ "host_maxfps 0\nhost_framerate 0.03\nr_norefresh 1\necho SHELF\nsv_botplace 1 1984 128 664.1 180\n"
+		+ "sv_bothit 1 2 1075\nsv_botplace 2 432.97 532.8 528.03 180\n" + (wait (12) + "botstatus\nedict 2\n") * 16)
+
+
+def check_shelf (output):
+	test = output.partition ("SHELF\n")[2]
+	if "FINISHED" not in test or "sv_botplace:" in test or "HIT Q1 on Q3 for 1075:" not in test:
+		return "couldn't put a wounded Quake III bot beside the wall"
+	if not re.search (r"^ +2 \S+ +Q3 .* 25 health .* (shaking off a threat|retreating)", test, re.M):
+		return "the bot didn't retreat"
+	for sample in test.split ("EDICT 2:\n")[1:]:
+		at = re.search (r"^origin +' *([-\d.]+) +([-\d.]+) +([-\d.]+)'", sample, re.M)
+		if not at or "deadflag " in sample:
+			return "lost the bot before it got away"
+		x, y, z = map (float, at.groups ())
+		flags = re.search (r"^flags +(\d+)", sample, re.M)
+		if flags and int (flags[1]) & 512 and z < 520 and (x - 433)**2 + (y - 533)**2 > 128**2:
+			return None
+	return "the bot never got clear of the shelf"
+
+
+def rocket (game, dies):
+	"""Fire across the open air above q3dm17. Hold the players in place, leaving the missile to fly."""
+	mine = ("quake", "quake2", "quake3")[game-1]
+	bot = "quake2" if game == 1 else "quake"
+	shooter = "sv_botplace 1 -850 0 940 0\n"
+	target = "sv_botplace 2 850 0 960 0\n"
+	look = "gameplay_info\nedict 1\nstatus\nbotstatus\n"
+	text = (f"developer 1\nname Pilot\ngameplay {mine}\nsv_botgameplay {bot}\nfraglimit 0\ntimelimit 0\nbotmatch 1 q3:q3dm17\n"
+		+ wait (30) + "sv_botplace 1 288 672 368 0\nwait\n" + f"impulse {5 if game == 3 else 7}\n"
+		+ (shooter + "wait\n") * 150 + "host_maxfps 0\nhost_framerate 0.03\nr_norefresh 1\n"
+		# Strip any armor the bot picked up, then cancel the push.
+		+ "echo AIM\nsv_bothit 1 2 1020\n" + (shooter + target + "wait\n") * 10 + look
+		+ "+attack\n" + (shooter + target + "wait\n") * 5 + "-attack\necho FIRED\ngameplay_info\nedict 1\n")
+	text += "sv_bothit 1 1 50 kill\n" if dies else f"impulse {2 if game == 3 else 1}\n"
+	hold = ("" if dies else shooter) + target + "wait\n"
+	return text + hold * 44 + "echo FLIGHT\n" + look + hold * 47 + "echo LANDED\n" + look + wait (4)
+
+
+def check_rocket (output, game, dies):
+	aim, _, rest = output.partition ("AIM\n")[2].partition ("FIRED\n")
+	fired, _, rest = rest.partition ("FLIGHT\n")
+	flight, _, landed = rest.partition ("LANDED\n")
+	if "FINISHED" not in landed or "sv_botplace:" in output:
+		return "couldn't set up the shot"
+	bot = 2 if game == 1 else 1
+	alive = rf"^ +2 (\S+) +Q{bot} .* 80 health "
+	target = re.search (alive, aim, re.M)
+	if not target or f"Playing {TITLES[game-1]} gameplay" not in aim:
+		return "wrong shooter or target"
+	if re.findall (alive, flight, re.M) != [target[1]]:
+		return "the target didn't stay alive and unhurt until the mid-flight check"
+	ammo = (r"^ammo_rockets +(\d+)\.0$", r" (\d+) Rockets", r"Rocket Launcher (\d+)")[game-1]
+	expected = [["10"], ["9"]] if game == 3 else [["5"], ["4"]]
+	if [re.findall (ammo, part, re.M) for part in (aim, fired)] != expected:
+		return "no rocket fired"
+	if dies:
+		if f"HIT Q{game} on Q{game} itself for 50 kill:" not in fired or not re.search (r"^deadflag +[1-9]", flight, re.M):
+			return "the shooter didn't die in flight"
+	else:
+		switched = (r"^weapon +4096\.0$", "^Weapon: Blaster$", "^Weapon: Machinegun$")[game-1]
+		if not all (re.search (switched, part, re.M) for part in (flight, landed)):
+			return "the shooter didn't keep the new weapon through impact"
+	kill = "rides" if game == 1 else "ate"
+	if f"{target[1]} {kill} Pilot's rocket\n" not in flight:
+		return "no direct rocket kill after the shooter died or switched"
+	scores = [int (score) for part in (aim, flight, landed) for score in re.findall (r"^#1 +Pilot +(-?\d+) ", part, re.M)]
+	if scores != [0, -int (dies), 1 - int (dies)]:
+		return f"wrong credit for the rocket, scores were {scores}"
+	return None
+
+
 OWN = (
 	("q3:q3dm11", "quake3", TITLES[2], "sets out for", ("item_haste", "holdable_medkit")),
 	("q2:q2dm5", "quake2", TITLES[1], "times", ("item_pack", "item_health_small", "item_armor_shard")),		# worth too little to set out for
@@ -242,6 +319,10 @@ def main ():
 	games += [(f"what only {title} players have, on {level}", fight (level, mine, "same"),
 			lambda output, level=level, title=title, does=does, kinds=kinds: check_own (output, level, title, (title,), does, kinds))
 		for level, mine, title, does, kinds in OWN]
+	games += [("Quake III retreat on the q2dm1 shelf", shelf (), check_shelf)]
+	games += [(f"Q{game} rocket after {'death' if dies else 'switch'}", rocket (game, dies),
+			lambda output, game=game, dies=dies: check_rocket (output, game, dies))
+		for game in (1, 2, 3) for dies in (False, True)]
 	games = [game for game in games if args.only in game[0]]
 	failed = False
 	with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:

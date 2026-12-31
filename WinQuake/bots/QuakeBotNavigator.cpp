@@ -93,7 +93,8 @@ bool FQuakeBotNavigator::FindStart(const FVector& Origin,const FQuakeCHullTrace&
     { Error=TEXT("Invalid navigation position or world fit"); return false; }
     // Connect only to a nearby node reachable by the current player hull.
     // Owned clients also check current entity collision, including movers.
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32),Height(0,0,24);
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    const FVector Height(0,0,24);
     int32 Start=INDEX_NONE,SwimConnections=0; double Best=TNumericLimits<double>::Max();
     for (int32 Index=0; Index<Nodes.Num(); ++Index)
     {
@@ -286,6 +287,7 @@ bool FQuakeBotNavigator::PrepareAlternateStarts(const FVector& Origin,int32 Prim
     Candidates.Sort([](const FCandidate& A,const FCandidate& B) { return A.Distance==B.Distance ? A.Node<B.Node : A.Distance<B.Distance; });
     // Only these three candidates can run a connector prediction. Calling
     // FindStart here would also run its recovery probes, duplicating the work.
+    const auto [Mins,Maxs]=Trace.StandingHull();
     for (int32 Attempt=0; Attempt<FMath::Min(3,Candidates.Num()); ++Attempt)
     {
         const int32 Node=Candidates[Attempt].Node;
@@ -297,7 +299,7 @@ bool FQuakeBotNavigator::PrepareAlternateStarts(const FVector& Origin,int32 Prim
         FStartConnector Connector; Connector.Node=Node;
         const FVector Target=Nodes[Node].Origin+FVector(0,0,24); int32 ToFeet=0; FQuakeCTraceResult Hull;
         if (!Trace.PointContents(Target-FVector(0,0,23),ToFeet,Error) ||
-            !Trace.TraceEntityHull(Origin,Target,FVector(-16,-16,-24),FVector(16,16,32),0,ClientEntity,Hull,Error)) return false;
+            !Trace.TraceEntityHull(Origin,Target,Mins,Maxs,0,ClientEntity,Hull,Error)) return false;
         if (Hull.bStartSolid || Hull.bAllSolid) continue;
         Connector.bDirect=Hull.Fraction>=1.f;
         if (Water>0 || FromFeet==-3 || ToFeet==-3)
@@ -695,7 +697,7 @@ bool FQuakeBotNavigator::IsSegmentOpen(const FVector& Start,const FVector& End,c
 {
     // A player hull's straight walk against what is there now: live entities
     // through the hull sweep, and unsafe triggers through its swept box.
-    bOpen=false; const FVector Mins(-16,-16,-24),Maxs(16,16,32); FQuakeCTraceResult Hit;
+    bOpen=false; const auto [Mins,Maxs]=Trace.StandingHull(); FQuakeCTraceResult Hit;
     if (!Trace.TraceEntityHull(Start,End,Mins,Maxs,0,ClientEntity,Hit,Error)) return false;
     if (Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction<1.f) return true;
     FBox Swept(ForceInit); Swept+=Start+Mins; Swept+=Start+Maxs; Swept+=End+Mins; Swept+=End+Maxs;
@@ -732,7 +734,7 @@ bool FQuakeBotNavigator::CheckDirectWalk(const FVector& From,const FVector& To,c
     bool& bClear,FString& Error,bool bAllowDoor,double PickupRadius,TConstArrayView<int32> OwnTriggers) const
 {
     bClear=false; FQuakeCTraceResult Hit;
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
     if (ClientEntity>0 ? !Trace.TraceEntityHull(From,To,Mins,Maxs,0,ClientEntity,Hit,Error) :
         !Trace.TraceWorldHull(From,To,Mins,Maxs,Hit,Error)) return false;
     if ((Hit.bStartSolid || Hit.bAllSolid) && !bAllowDoor) return true;
@@ -785,7 +787,8 @@ bool FQuakeBotNavigator::CheckOpenRun(const FVector& From,const FVector& To,cons
     if (!CheckDirectWalk(From,To,Trace,bClear,Error)) return false;
     if (!bClear) return true;
     bClear=false;
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32),Span=To-From;
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    const FVector Span=To-From;
     const int32 Strides=FMath::Max(1,FMath::CeilToInt32(Span.Size2D()/16.0));
     double Floor=From.Z;
     for (int32 Stride=0; Stride<=Strides; ++Stride)
@@ -840,8 +843,9 @@ bool FQuakeBotNavigator::CheckWalkingStep(const FVector& Origin,const FVector& T
     if (!CheckDirectWalk(Up,Across,Trace,bClear,Error,false,0.0,OwnTriggers)) return false;
     if (!bClear) return true;
     FQuakeCTraceResult Floor; const FVector Down(End.X,End.Y,Origin.Z-18);
-    if (ClientEntity>0 ? !Trace.TraceEntityHull(Across,Down,FVector(-16,-16,-24),FVector(16,16,32),0,ClientEntity,Floor,Error) :
-        !Trace.TraceWorldHull(Across,Down,FVector(-16,-16,-24),FVector(16,16,32),Floor,Error)) return false;
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    if (ClientEntity>0 ? !Trace.TraceEntityHull(Across,Down,Mins,Maxs,0,ClientEntity,Floor,Error) :
+        !Trace.TraceWorldHull(Across,Down,Mins,Maxs,Floor,Error)) return false;
     bClear=!Floor.bStartSolid && !Floor.bAllSolid && Floor.Fraction<1.f && Floor.PlaneNormal.Z>=.7 &&
         FMath::Abs(Floor.EndPosition.Z-Origin.Z)<=18.01;
     return true;
@@ -880,7 +884,8 @@ bool FQuakeBotNavigator::IsWaitingForDoor(const FVector& Origin,const FVector& T
     const FVector Delta=Target-Origin;
     const FVector Ahead=Origin+Delta.GetSafeNormal2D()*FMath::Min(Delta.Size2D(),24.0);
     FQuakeCTraceResult Hit;
-    if (!Trace.TraceEntityHull(Origin,Ahead+FVector(0,0,Delta.Z>0 ? FMath::Min(Delta.Z,18.0) : 0.0),FVector(-16,-16,-24),FVector(16,16,32),0,ClientEntity,Hit,Error)) return false;
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    if (!Trace.TraceEntityHull(Origin,Ahead+FVector(0,0,Delta.Z>0 ? FMath::Min(Delta.Z,18.0) : 0.0),Mins,Maxs,0,ClientEntity,Hit,Error)) return false;
     if (Hit.HitEntity<=Trace.GetServer().GetMaxClients()) { DoorWait=INDEX_NONE; return true; }
     FQuakeBotNavigation::FAutomaticDoor Door; bool bAutomatic=false;
     if (!FQuakeBotNavigation::InspectAutomaticDoor(Trace.GetServer(),Hit.HitEntity,Door,bAutomatic,Error)) return false;
@@ -1112,7 +1117,8 @@ bool FQuakeBotNavigator::CheckLink(int32 From,int32 LinkIndex,const FQuakeCHullT
 #if WITH_DEV_AUTOMATION_TESTS
     ++SpecialLinkProbeCount;
 #endif
-    const FVector Height(0,0,24),Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    const FVector Height(0,0,24);
     auto Clear=[](const FQuakeCTraceResult& Hit) { return !Hit.bStartSolid && !Hit.bAllSolid && Hit.Fraction>=1.f; };
     if (bTolerant)
     {
@@ -1474,7 +1480,8 @@ bool FQuakeBotNavigator::FindPlatformAction(const FVector& Origin,const FVector&
     if (!PrepareSpecialLinks(Trace,Error)) return false;
     TArray<int32> Reachable; if (!ReachableFrom(Start,Trace,Reachable,Error)) return false;
     const auto& Nodes=Graph.GetNodes(); const auto& Links=Graph.GetLinks();
-    const FVector Height(0,0,24),Mins(-16,-16,-24),Maxs(16,16,32),TargetPosition=Target+Height;
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    const FVector Height(0,0,24),TargetPosition=Target+Height;
     int32 Examined=0;
     for (int32 From : Reachable)
         for (int32 I=0; I<Nodes[From].LinkCount; ++I)
@@ -1530,7 +1537,8 @@ bool FQuakeBotNavigator::FindDoorAction(const FVector& Origin,const FVector& Tar
     if (!PrepareSpecialLinks(Trace,Error)) return false;
     auto& Server=*StartRecoveryServer; auto& Host=Server.GetHost();
     const auto& Nodes=Graph.GetNodes(); const auto& Links=Graph.GetLinks();
-    const FVector Height(0,0,24),Mins(-16,-16,-24),Maxs(16,16,32),GoalPosition=Target+Height;
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    const FVector Height(0,0,24),GoalPosition=Target+Height;
     TArray<int32> Goals;
     for (int32 Node=0; Node<Nodes.Num(); ++Node)
         if (Fit.NodeClear.IsValidIndex(Node) && Fit.NodeClear[Node] && FVector::DistSquared(Nodes[Node].Origin+Height,GoalPosition)<160.0*160.0)
@@ -1752,7 +1760,8 @@ void FQuakeBotNavigator::QuoteGoalsNear(TArrayView<FGoalQuote> Goals,const FQuak
 bool FQuakeBotNavigator::SetGoalNearFrom(int32 Start,const FVector& Target,const FQuakeCHullTrace& Trace,FString& Error,bool bPickupApproach)
 {
     TArray<int32> Reachable; if (!ReachableFrom(Start,Trace,Reachable,Error)) return false;
-    const auto& Nodes=Graph.GetNodes(); const FVector Height(0,0,24),Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    const auto& Nodes=Graph.GetNodes(); const FVector Height(0,0,24);
     int32 Goal=INDEX_NONE; double Best=160.0*160.0; bool bNearPickupHit=false;
     const FVector TargetPosition=Target+Height;
     for (int32 Node : Reachable)
@@ -1904,7 +1913,7 @@ bool FQuakeBotNavigator::CheckSwimBraking(const FVector& Origin,const FVector& T
     { Error=TEXT("Invalid swim preparation movement settings"); return false; }
     if (Config.MaxSpeed>900 || Config.Friction>100 || Config.Accelerate>100) return true;
     FVector Position=Origin,Velocity=InitialVelocity; FBox Bounds(ForceInit);
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=RouteTrace->StandingHull();
     Bounds+=Position+Mins; Bounds+=Position+Maxs;
     // A swimmer can carry substantial momentum past the source while braking.
     // Forecast the actual controller, not just the straight line to the node.
@@ -2034,7 +2043,7 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
             bool bBelow=false;
             if ((Flags&512)!=0 && Water==0 && Origin.Z<FMath::Min(From.Z,To.Z)-24.0)
             {
-                static const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+                const auto [Mins,Maxs]=RouteTrace ? RouteTrace->StandingHull() : FQuakeCHullTrace::FPlayerHull{};
                 FQuakeCTraceResult Floor;
                 if (RouteTrace && !RouteTrace->TraceEntityHull(Near,FVector(Near.X,Near.Y,Origin.Z),Mins,Maxs,0,ClientEntity,Floor,Error)) return false;
                 bBelow=!RouteTrace || Floor.bStartSolid || Floor.bAllSolid ? Origin.Z<FMath::Min(From.Z,To.Z)-72.0 : Floor.EndPosition.Z>Origin.Z+24.0;
@@ -2227,7 +2236,8 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
                     {
                         // Step toward the deck only onto floor: the world's, or the deck itself.
                         const FVector Ahead=Origin+(Top-Origin).GetSafeNormal2D()*24.0; FQuakeCTraceResult Ground;
-                        if (!RouteTrace->TraceEntityHull(Ahead,Ahead-FVector(0,0,32),FVector(-16,-16,-24),FVector(16,16,32),0,ClientEntity,Ground,Error)) return false;
+                        const auto [Mins,Maxs]=RouteTrace->StandingHull();
+                        if (!RouteTrace->TraceEntityHull(Ahead,Ahead-FVector(0,0,32),Mins,Maxs,0,ClientEntity,Ground,Error)) return false;
                         if (!Ground.bStartSolid && !Ground.bAllSolid && Ground.Fraction<1.f) { Steer(Top,320.0); return true; }
                     }
                     // Hold at the boarding node, facing the track, until the deck comes.
@@ -2620,7 +2630,8 @@ bool FQuakeBotNavigator::Advance(const FVector& Origin,FQuakeCPlayerCommand& Com
             if ((Flags&512) && Water==0)
             {
                 FQuakeCTraceResult Up;
-                if (!RouteTrace->TraceWorldHull(Origin,Origin+Delta,FVector(-16,-16,-24),FVector(16,16,32),Up,Error)) return false;
+                const auto [Mins,Maxs]=RouteTrace->StandingHull();
+                if (!RouteTrace->TraceWorldHull(Origin,Origin+Delta,Mins,Maxs,Up,Error)) return false;
                 if (Up.bStartSolid || Up.bAllSolid || Up.Fraction<1.f)
                 { bRouteBlocked=bRouteLost=true; Command.ForwardMove=Command.SideMove=Command.UpMove=0.f; return true; }
             }
@@ -2902,7 +2913,8 @@ bool FQuakeBotNavigator::FindDoorOnRoute(const FVector& Origin,const FQuakeCHull
         const FVector To=Nodes[Path.Nodes[I]].Origin+FVector(0,0,24);
         Distance+=FVector::Distance(From,To); if (Distance>1024.0) return true;
         FQuakeCTraceResult Hit;
-        if (!Trace.TraceEntityHull(From,To,FVector(-16,-16,-24),FVector(16,16,32),0,ClientEntity,Hit,Error)) return false;
+        const auto [Mins,Maxs]=Trace.StandingHull();
+        if (!Trace.TraceEntityHull(From,To,Mins,Maxs,0,ClientEntity,Hit,Error)) return false;
         if (!Hit.bStartSolid && !Hit.bAllSolid && Hit.Fraction<1.f && Hit.HitEntity>Server.GetMaxClients() && Host.IsAlive(Hit.HitEntity))
         {
             uint32 ClassWord=0,UseWord=0,StateWord=0,VelocityWords[3];
@@ -2975,8 +2987,9 @@ bool FQuakeBotNavigator::SteerSwimming(const FVector& Origin,int32 WaterLevel,FQ
     if (bClimbing && RouteTrace)
     {
         bool bRoofed=false,bRiseFirst=false; FVector Opening;
+        const auto [Mins,Maxs]=RouteTrace->StandingHull();
         const auto Sweep=[&](const FVector& A,const FVector& B,FQuakeCTraceResult& Hit,FString& E)
-        { return RouteTrace->TraceWorldHull(A,B,FVector(-16,-16,-24),FVector(16,16,32),Hit,E); };
+        { return RouteTrace->TraceWorldHull(A,B,Mins,Maxs,Hit,E); };
         if (!FQuakeBotWalkProbe::FindClimbOpening(Sweep,Origin,Target,bRoofed,bOpening,Opening,bRiseFirst,Error)) bOpening=false;
         else if (bOpening)
         {

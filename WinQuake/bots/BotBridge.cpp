@@ -731,6 +731,15 @@ bool FQuakeCHullTrace::Sweep(int32 MoveType, const FVector& Start, const FVector
     return true;
 }
 
+FQuakeCHullTrace::FPlayerHull FQuakeCHullTrace::StandingHull() const
+{
+    // Match Quake III's player box, including Quake's fixed-size BSP hulls. A bot
+    // beside a wall otherwise starts every route and escape probe in solid.
+    if (FQuakeCUserMove::GetGame()==3 && IsAnotherGames())
+        return {FVector(-15,-15,-24),FVector(15,15,32)};
+    return {};
+}
+
 bool FQuakeCHullTrace::TraceEntityHull(const FVector& Start, const FVector& End, const FVector& Mins, const FVector& Maxs,
     int32 MoveType, int32 IgnoredEntity, FQuakeCTraceResult& Out, FString& Error) const
 {

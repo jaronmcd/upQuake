@@ -662,8 +662,14 @@ bool FQuakeBotRecovery::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
             // the south no way in the fan was near enough along it to go 48
             // units without meeting a side. Bots stood there up to 8 seconds
             // at a time.
-            for (uint8 Way=0; Way<5 && Escape.IsNearlyZero(); ++Way)
+            // A short walk back and forth can keep a bot on a shelf forever
+            // (q2dm1, above the stairs). After two seconds without progress
+            // try a verified landing before taking another short walk.
+            const bool bTryDropFirst=!bWade && Diagnostics.NoProgressSeconds>=2.0;
+            static constexpr uint8 Usual[]={0,1,2,3,4},OffShelf[]={0,1,3,2,4};
+            for (uint8 Way : bTryDropFirst ? OffShelf : Usual)
             {
+                if (!Escape.IsNearlyZero()) break;
                 if (Way==3 && Time<NextDropSearch) continue;
                 for (int32 Pick=0; Escape.IsNearlyZero() && Pick<int32(UE_ARRAY_COUNT(Fan)); ++Pick)
                 {
@@ -673,7 +679,8 @@ bool FQuakeBotRecovery::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
                     if (Way==4)
                     {
                         const FVector From=Origin+FVector(0,0,2); FQuakeCTraceResult Wall;
-                        if (!Trace.TraceEntityHull(From,From+Direction*48.0,FVector(-16,-16,-24),FVector(16,16,32),0,Entity,Wall,Error)) return false;
+                        const auto [Mins,Maxs]=Trace.StandingHull();
+                        if (!Trace.TraceEntityHull(From,From+Direction*48.0,Mins,Maxs,0,Entity,Wall,Error)) return false;
                         if (Wall.bStartSolid || Wall.bAllSolid || Wall.Fraction>=1.f || FMath::Abs(Wall.PlaneNormal.Z)>=.7) continue;
                         Direction=(Direction-Wall.PlaneNormal*FVector::DotProduct(Direction,Wall.PlaneNormal)).GetSafeNormal2D();
                         if (Direction.IsNearlyZero()) continue;

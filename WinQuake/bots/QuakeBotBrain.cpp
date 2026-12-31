@@ -101,7 +101,8 @@ namespace
         FQuakeCPlayerCommand& Command,FString& Error)
     {
         FQuakeCTraceResult Ceiling;
-        if (!Trace.TraceEntityHull(Origin,Origin+FVector(0,0,12),FVector(-16,-16,-24),FVector(16,16,32),
+        const auto [Mins,Maxs]=Trace.StandingHull();
+        if (!Trace.TraceEntityHull(Origin,Origin+FVector(0,0,12),Mins,Maxs,
             1,Entity,Ceiling,Error)) return false;
         if (Ceiling.Fraction>=1.f || Ceiling.PlaneNormal.Z>=-.5f) return true;
 
@@ -248,7 +249,7 @@ bool FQuakeBotBrain::ReleaseBlockedFall(FQuakeCServer& Server,const FQuakeCHullT
     if (Time-SlowFallSince<.25f) return true;
     SlowFallSince=Time;
 
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
     FQuakeCTraceResult Wall,Floor;
     if (!Trace.TraceEntityHull(Origin,Origin+LastWishMove.GetSafeNormal2D()*4.0,Mins,Maxs,0,Entity,Wall,Error)) return false;
     if (Wall.bStartSolid || Wall.bAllSolid || Wall.Fraction>=1.f || FMath::Abs(Wall.PlaneNormal.Z)>=.7) return true;
@@ -1039,7 +1040,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         FVector Waypoint;
         if (!Navigator.GetWaypoint(Waypoint)) return true;
         FQuakeCTraceResult Hit;
-        if (!Trace->TraceEntityHull(Origin,Waypoint,FVector(-16,-16,-24),FVector(16,16,32),0,Entity,Hit,Error)) return false;
+        const auto [Mins,Maxs]=Trace->StandingHull();
+        if (!Trace->TraceEntityHull(Origin,Waypoint,Mins,Maxs,0,Entity,Hit,Error)) return false;
         if (Hit.HitEntity>Server->GetMaxClients() && Host.IsAlive(Hit.HitEntity))
         {
             // A route stopped at a door is the plainest sign it wants a
@@ -1897,13 +1899,13 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 {
                     FQuakeCDefinition Class;
                     if (!Program.FindField(TEXT("classname"),Class)) return false;
+                    const auto [Mins,Maxs]=Trace->StandingHull();
                     for (int32 Pick=0; Pick<8; ++Pick)
                     {
                         const double Angle=PI*.25*Pick;
                         const FVector Direction(FMath::Cos(Angle),FMath::Sin(Angle),0);
                         FQuakeCTraceResult Hit;
-                        if (!Trace->TraceEntityHull(Origin,Origin+Direction*384.,FVector(-16,-16,-24),
-                            FVector(16,16,32),1,Entity,Hit,Error)) return false;
+                        if (!Trace->TraceEntityHull(Origin,Origin+Direction*384.,Mins,Maxs,1,Entity,Hit,Error)) return false;
                         if (Hit.bStartSolid || Hit.bAllSolid || Hit.Fraction>=1.f || Hit.HitEntity<=Server->GetMaxClients()) continue;
                         uint32 Name=0;
                         if (!Host.ReadEntityField(Hit.HitEntity,Class.Offset,1,&Name,Error)) return false;

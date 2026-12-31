@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27, 2026-12-28.
+2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27, 2026-12-28, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gameplay.h"
+#include "sv_bots.h"
 
 
 /*
@@ -285,6 +286,25 @@ void PR_RunError (char *error, ...)
 	Con_Printf ("%s\n", string);
 	
 	Host_Error ("Program error");
+}
+
+// Stock ClientObituary reads the killer's current weapon. In a mixed
+// match a Quake rocket can arrive after its owner switched to the axe.
+// Answer only that read, leaving the player's actual weapon alone.
+static qboolean PR_RocketObituary (edict_t *ent)
+{
+	int		target, attacker, num;
+	edict_t		*missile;
+
+	if (!BotPR_ObituaryPair (&target, &attacker) || target > svs.maxclients || attacker > svs.maxclients
+		|| ent != EDICT_NUM (attacker) || Gameplay_Of (ent) != GAMEPLAY_QUAKE)
+		return false;
+	num = BotPR_EntityNumber (EDICT_NUM (target)->v.dmg_inflictor);
+	if (!num)
+		return false;
+	missile = EDICT_NUM (num);
+	return !missile->free && missile->v.owner == EDICT_TO_PROG (ent)
+		&& !strcmp (PR_GetString (missile->v.classname), "missile");
 }
 
 const char *PR_CallerName (void)
@@ -647,7 +667,10 @@ while (1)
 		NUM_FOR_EDICT(ed);		// make sure it's in range
 #endif
 		a = (eval_t *)((int *)&ed->v + b->_int);
-		c->_int = a->_int;
+		if (a == (eval_t *)&ed->v.weapon && sv_mixedgameplay && PR_RocketObituary (ed))
+			c->_float = IT_ROCKET_LAUNCHER;
+		else
+			c->_int = a->_int;
 		break;
 
 	case OP_LOAD_V:

@@ -59,7 +59,7 @@ namespace
         FGroundFunction Ground;
         TArray<TPair<FVector,FVector>>* Sweeps;
     };
-    bool SimulateWithTraces(FTraceFunction WorldTrace,FTraceFunction MoveTrace,FGroundFunction Ground,const FVector& Start,const FVector& End,bool& bArrived,FString& Error,FBox* OutBounds=nullptr,bool* OutLiquid=nullptr,const FContentsFunction* SwimContents=nullptr,FVector* OutLast=nullptr,int32 MaxFrames=288,TArray<FVector>* OutPath=nullptr,TArray<TPair<FVector,FVector>>* OutSweeps=nullptr,const FJumpPlan* Jump=nullptr,float ArrivalDistance=20.f,float ArrivalHeight=32.f,FQuakeBotWalkProbe::FArrivalMiss* OutMiss=nullptr,float EntrySpeed=0.f)
+    bool SimulateWithTraces(const FQuakeCHullTrace::FPlayerHull& Hull,FTraceFunction WorldTrace,FTraceFunction MoveTrace,FGroundFunction Ground,const FVector& Start,const FVector& End,bool& bArrived,FString& Error,FBox* OutBounds=nullptr,bool* OutLiquid=nullptr,const FContentsFunction* SwimContents=nullptr,FVector* OutLast=nullptr,int32 MaxFrames=288,TArray<FVector>* OutPath=nullptr,TArray<TPair<FVector,FVector>>* OutSweeps=nullptr,const FJumpPlan* Jump=nullptr,float ArrivalDistance=20.f,float ArrivalHeight=32.f,FQuakeBotWalkProbe::FArrivalMiss* OutMiss=nullptr,float EntrySpeed=0.f)
     {
         // Track the closest the run ever came, so a refusal can name the
         // clause that stopped it rather than only the distance left.
@@ -83,6 +83,7 @@ namespace
     // Walks use the 72 Hz host frame; a jump may be checked at a coarser one.
     const float Delta=Jump ? Jump->FrameTime : 1.f/72.f; constexpr int32 OnGround=512,WaterJump=2048;
     FQuakeCPlayerWalkState State; State.Origin=Start; State.Flags=OnGround; FBox Path(ForceInit); Path+=Start;
+    State.Mins=Hull.Mins; State.Maxs=Hull.Maxs;
     if (EntrySpeed>0.f)
     {
         const FVector Along=(End-Start).GetSafeNormal2D();
@@ -165,7 +166,7 @@ namespace
             if (!bReach)
             {
                 FQuakeCTraceResult Up;
-                if (!MoveTrace(State.Origin,End,FVector(-16,-16,-24),FVector(16,16,32),0,Up,Error)) return false;
+                if (!MoveTrace(State.Origin,End,State.Mins,State.Maxs,0,Up,Error)) return false;
                 bReach=!Up.bStartSolid && !Up.bAllSolid && Up.Fraction>=1.f;
             }
             if (bReach)
@@ -331,7 +332,7 @@ bool FQuakeBotWalkProbe::SimulateSwim(const FQuakeCHullTrace& Trace,const FVecto
         Out=Hit==0; return true;
     };
     FContentsFunction Contents=[&](const FVector& Position,int32& Value,FString& E) { return Trace.PointContents(Position,Value,E); };
-    return SimulateWithTraces(World,Move,Ground,Start,End,bArrived,Error,&OutBounds,&bSawWater,&Contents,OutLast,MaxFrames,OutPath,OutSweeps);
+    return SimulateWithTraces(Trace.StandingHull(),World,Move,Ground,Start,End,bArrived,Error,&OutBounds,&bSawWater,&Contents,OutLast,MaxFrames,OutPath,OutSweeps);
 }
 
 bool FQuakeBotWalkProbe::PredictSwim(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,
@@ -341,7 +342,8 @@ bool FQuakeBotWalkProbe::PredictSwim(FQuakeCServer& Server,const FQuakeCHullTrac
     if (!Trace.IsOwnedBy(Server) || !Trace.GetLevel() || Entity<=0 || !Server.GetHost().IsAlive(Entity))
     { Error=TEXT("Invalid swim prediction world or client"); return false; }
     FQuakeCTraceResult StartHull;
-    if (!Trace.TraceWorldHull(Start,Start,FVector(-16,-16,-24),FVector(16,16,32),StartHull,Error)) return false;
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    if (!Trace.TraceWorldHull(Start,Start,Mins,Maxs,StartHull,Error)) return false;
     if (StartHull.bStartSolid || StartHull.bAllSolid) return true;
     bool bArrived=false,bWater=false; FSwimPrediction Candidate;
     if (!SimulateSwim(Trace,Start,End,bArrived,bWater,Candidate.Bounds,Error,Entity,nullptr,MaxFrames,&Candidate.Path,&Candidate.Sweeps)) return false;
@@ -408,7 +410,7 @@ bool FQuakeBotWalkProbe::SimulateSwim(const FQuakeCHullTrace::FStaticSnapshot& T
     };
     auto Ground=[](int32 Hit,bool& Out,FString&) { Out=Hit==0; return true; };
     FContentsFunction Contents=[&](const FVector& Position,int32& Value,FString& E) { return Trace.PointContents(Position,Value,E); };
-    return SimulateWithTraces(World,World,Ground,Start,End,bArrived,Error,&OutBounds,&bSawWater,&Contents,OutLast);
+    return SimulateWithTraces({},World,World,Ground,Start,End,bArrived,Error,&OutBounds,&bSawWater,&Contents,OutLast);
 }
 
 bool FQuakeBotWalkProbe::Simulate(const FQuakeCHullTrace& Trace,const FVector& Start,const FVector& End,bool& bArrived,FString& Error,int32 Entity,FBox* OutBounds,bool* OutLiquid,int32 MaxFrames,TArray<FVector>* OutPath,float ArrivalDistance,float ArrivalHeight,FArrivalMiss* OutMiss,float EntrySpeed)
@@ -423,7 +425,7 @@ bool FQuakeBotWalkProbe::Simulate(const FQuakeCHullTrace& Trace,const FVector& S
         if (Entity>0) return Trace.IsBspEntity(Hit,Out,E);
         Out=Hit==0; return true;
     };
-    return SimulateWithTraces(World,Move,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,MaxFrames,OutPath,nullptr,nullptr,ArrivalDistance,ArrivalHeight,OutMiss,EntrySpeed);
+    return SimulateWithTraces(Trace.StandingHull(),World,Move,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,MaxFrames,OutPath,nullptr,nullptr,ArrivalDistance,ArrivalHeight,OutMiss,EntrySpeed);
 }
 
 bool FQuakeBotWalkProbe::SimulateJump(const FQuakeCHullTrace& Trace,const FVector& Start,const FVector& Takeoff,const FVector& End,bool& bArrived,FString& Error,int32 Entity,FBox* OutBounds,bool* OutLiquid,TArray<FVector>* OutPath,float FrameTime)
@@ -440,7 +442,7 @@ bool FQuakeBotWalkProbe::SimulateJump(const FQuakeCHullTrace& Trace,const FVecto
     };
     if (!(FrameTime>=1.f/240.f && FrameTime<=.1f)) { Error=TEXT("Invalid jump probe frame time"); return false; }
     const FJumpPlan Jump{Takeoff,FrameTime};
-    return SimulateWithTraces(World,Move,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,288,OutPath,nullptr,&Jump);
+    return SimulateWithTraces(Trace.StandingHull(),World,Move,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,288,OutPath,nullptr,&Jump);
 }
 
 bool FQuakeBotWalkProbe::SimulateJump(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& Takeoff,const FVector& End,bool& bArrived,FString& Error,FBox* OutBounds,bool* OutLiquid,float FrameTime)
@@ -452,7 +454,7 @@ bool FQuakeBotWalkProbe::SimulateJump(const FQuakeCHullTrace::FStaticSnapshot& T
     if (!(FrameTime>=1.f/240.f && FrameTime<=.1f)) { Error=TEXT("Invalid jump probe frame time"); return false; }
     const FJumpPlan Jump{Takeoff,FrameTime};
     // A second to run up and two to fall: one that hasn't landed there by then won't.
-    return SimulateWithTraces(World,World,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,FMath::CeilToInt(3.f/FrameTime),nullptr,nullptr,&Jump);
+    return SimulateWithTraces({},World,World,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,nullptr,FMath::CeilToInt(3.f/FrameTime),nullptr,nullptr,&Jump);
 }
 
 bool FQuakeBotWalkProbe::Simulate(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& End,bool& bArrived,FString& Error,bool* OutLiquid,FBox* OutBounds)
@@ -461,7 +463,7 @@ bool FQuakeBotWalkProbe::Simulate(const FQuakeCHullTrace::FStaticSnapshot& Trace
         return Trace.TraceWorldHull(A,B,Mins,Maxs,Hit,E);
     };
     auto Ground=[](int32 Hit,bool& Out,FString&) { Out=Hit==0; return true; };
-    return SimulateWithTraces(World,World,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid);
+    return SimulateWithTraces({},World,World,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid);
 }
 
 bool FQuakeBotWalkProbe::SimulateSettled(const FQuakeCHullTrace::FStaticSnapshot& Trace,const FVector& Start,const FVector& End,bool& bArrived,FString& Error,bool* OutLiquid,FBox* OutBounds)
@@ -506,7 +508,7 @@ bool FQuakeBotWalkProbe::SimulateOnBrush(const FQuakeCHullTrace::FStaticSnapshot
         return Trace.TraceWorldAndModelHull(ModelIndex,BrushOrigin,A,B,Mins,Maxs,Hit,E);
     };
     auto Ground=[](int32 Hit,bool& Out,FString&) { Out=Hit==0 || Hit==1; return true; };
-    return SimulateWithTraces(Combined,Combined,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,OutLast);
+    return SimulateWithTraces({},Combined,Combined,Ground,Start,End,bArrived,Error,OutBounds,OutLiquid,nullptr,OutLast);
 }
 
 bool FQuakeBotWalkProbe::CaptureUnsafeTriggerBounds(FQuakeCServer& Server,TArray<FBox>& Out,FString& Error,TArray<int32>* OutEntities,bool bLastingOnly,

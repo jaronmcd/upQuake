@@ -46,6 +46,10 @@ public:
     void Reset();
     bool TraceLine(const FVector& Start, const FVector& End, int32 MoveType, int32 IgnoredEntity,
         FQuakeCTraceResult& Out, FString& Error) const;
+    // Shared navigation fits the larger box. Live movement probes use the
+    // current player's standing box, even when the local player differs.
+    struct FPlayerHull { FVector Mins=FVector(-16,-16,-24),Maxs=FVector(16,16,32); };
+    FPlayerHull StandingHull() const;
     // Sweep a Quake hull through the BSP world and the server's entities.
     // MoveType follows SV_Move: 0 normal, 1 BSP only, 2 missile expansion.
     bool TraceEntityHull(const FVector& Start, const FVector& End, const FVector& Mins, const FVector& Maxs,

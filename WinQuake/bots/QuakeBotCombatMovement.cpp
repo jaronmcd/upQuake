@@ -82,16 +82,17 @@ bool FQuakeBotCombatMovement::CanWalk(FQuakeCServer& Server,const FQuakeCHullTra
     { Error=TEXT("Invalid combat movement probe"); return false; }
     const FVector Heading=Direction.GetSafeNormal2D();
     if (Heading.IsNearlyZero()) return true;
+    const auto [Mins,Maxs]=Trace.StandingHull();
     auto FloorClear=[&](const FVector& Point,bool& bClear) {
         FQuakeCTraceResult Floor; int32 Contents=0; bClear=false;
-        if (!Trace.TraceEntityHull(Point,Point-FVector(0,0,20),FVector(-16,-16,-24),FVector(16,16,32),0,Entity,Floor,Error) ||
+        if (!Trace.TraceEntityHull(Point,Point-FVector(0,0,20),Mins,Maxs,0,Entity,Floor,Error) ||
             !Trace.PointContents(Point-FVector(0,0,23),Contents,Error)) return false;
         bClear=!Floor.bStartSolid && !Floor.bAllSolid && Floor.Fraction<1.f && Floor.PlaneNormal.Z>=.7 && (Contents==-1 || (bWade && Contents==-3));
         return true;
     };
     const FVector Start=Origin+FVector(0,0,2),End=Start+Heading*Distance;
     FQuakeCTraceResult Sweep;
-    if (!Trace.TraceEntityHull(Start,End,FVector(-16,-16,-24),FVector(16,16,32),0,Entity,Sweep,Error)) return false;
+    if (!Trace.TraceEntityHull(Start,End,Mins,Maxs,0,Entity,Sweep,Error)) return false;
     if (Sweep.bStartSolid || Sweep.bAllSolid || Sweep.Fraction<1.f) return true;
     const int32 Samples=FMath::CeilToInt(Distance/16.f);
     for (int32 I=0; I<=Samples; ++I)
@@ -155,7 +156,7 @@ bool FQuakeBotCombatMovement::CanWalk(FQuakeCServer& Server,const FQuakeCHullTra
         if (Deviation>1.e-5) Last=First+1;
         FQuakeCTraceResult Turn;
         if (!Trace.TraceEntityHull(Path[First]+FVector(0,0,2),Path[Last]+FVector(0,0,2),
-            FVector(-16,-16,-24),FVector(16,16,32),0,Entity,Turn,Error)) return false;
+            Mins,Maxs,0,Entity,Turn,Error)) return false;
         if (Turn.bStartSolid || Turn.bAllSolid || Turn.Fraction<1.f) return true;
         bool bClear=false; if (!FloorClear(Path[Last]+FVector(0,0,2),bClear)) return false;
         if (!bClear) return true;
@@ -190,7 +191,7 @@ bool FQuakeBotCombatMovement::CanWalkStairs(FQuakeCServer& Server,const FQuakeCH
     { Error=TEXT("Invalid stair walk probe"); return false; }
     const FVector Heading=Direction.GetSafeNormal2D();
     if (Heading.IsNearlyZero()) return true;
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
     constexpr double Step=18.0;
     TArray<FVector,TInlineAllocator<16>> Path; Path.Add(Origin);
     FVector Position=Origin;
@@ -226,8 +227,9 @@ bool FQuakeBotCombatMovement::CanSwim(FQuakeCServer& Server,const FQuakeCHullTra
     const FVector Heading=Direction.GetSafeNormal2D();
     if (Heading.IsNearlyZero()) return true;
     const FVector End=Origin+Heading*static_cast<double>(Distance);
+    const auto [Mins,Maxs]=Trace.StandingHull();
     FQuakeCTraceResult Sweep;
-    if (!Trace.TraceEntityHull(Origin,End,FVector(-16,-16,-24),FVector(16,16,32),0,Entity,Sweep,Error)) return false;
+    if (!Trace.TraceEntityHull(Origin,End,Mins,Maxs,0,Entity,Sweep,Error)) return false;
     if (Sweep.bStartSolid || Sweep.bAllSolid || Sweep.Fraction<1.f) return true;
     const int32 Samples=FMath::CeilToInt(Distance/16.f);
     for (int32 I=1; I<=Samples; ++I)
@@ -253,7 +255,7 @@ bool FQuakeBotCombatMovement::CanDrop(FQuakeCServer& Server,const FQuakeCHullTra
     { Error=TEXT("Invalid drop probe"); return false; }
     const FVector Heading=Direction.GetSafeNormal2D();
     if (Heading.IsNearlyZero()) return true;
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
     constexpr double Step=18.0,MaxFall=240.0;
     // Look for the edge before predicting the run: most ways meet a wall or
     // keep their floor, and cost a few traces.
@@ -307,7 +309,7 @@ bool FQuakeBotCombatMovement::BurningRoom(FQuakeCServer& Server,const FQuakeCHul
     const FVector Reach(Most+32.0,Most+32.0,0.0);
     if (!Trace.IsBurningNear(FBox(Origin-Reach-FVector(0,0,1024),Origin+Reach+FVector(0,0,64)),bNear,Error)) return false;
     if (!bNear) return true;
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
     FVector Last=Origin+FVector(0,0,2);
     for (double Along=8.0; Along<=Most; Along+=8.0)
     {
@@ -467,7 +469,7 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     // the way up or across, a floor under every point of it within a step
     // or two of where it left, and down on one of those, dry, by a second.
     // Water is no harm, but a swimmer's fight is another's.
-    const FVector Mins(-16,-16,-24),Maxs(16,16,32);
+    const auto [Mins,Maxs]=Trace.StandingHull();
     TArray<FVector,TInlineAllocator<40>> Path; Path.Add(Origin);
     FVector Position=Origin,Landing=FVector::ZeroVector; bool bLanded=false;
     constexpr double Step=1.0/36.0;

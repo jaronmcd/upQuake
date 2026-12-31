@@ -906,20 +906,27 @@ keeps a navigation for each kind of movement.
 three games and change maps between them. They check that each bot plays its
 own game, gets somewhere and keeps its name, that every pairing of attacker
 and target takes the right damage, armor and push, and that bots look for
-what only their game has. They don't check movement against id's for the
-same inputs.
+what only their game has. A wounded Quake III bot must get off the shelf
+by the stairs on `q2:q2dm1`. On `q3:q3dm17`, a player of each game fires a
+rocket at a bot of another game, then dies or switches weapons before
+impact. The tests check the kill message and score. They don't compare
+movement against id's for the same inputs.
 
 A pickup gives each player their own game's equivalent for now.
 
 ### What's next, in order
 
-1. **Stabilize mixed play.** Done: scouts walk with their own game's
-   movement, Quake II's energy shots treat Quake's armor as Quake does, item
-   timers follow whoever took the item, and bots seek what only their own
-   game has. Still to test: projectiles fired by someone who then
-   dies or changes weapon, in flight rather than by a staged hit. Still to
-   fix: on `q2:q2dm1`, bots that retreat can stand still for a minute with
-   nowhere to go. Quake III's do it most, in single-game matches too.
+1. **Stabilize mixed play.** Scouts use their own game's movement. Quake II's
+   energy shots treat Quake's armor as Quake does. Item timers follow whoever
+   took the item, and bots seek what only their own game has. When checking
+   a way out beside a wall, Quake III bots allow 15 units on each side on
+   Quake II and III maps and 16 on Quake maps. After two seconds without
+   progress, a retreating bot on dry ground tries a safe drop before another
+   short walk. On Quake II maps, a player falling almost parallel to a
+   wall can now slide down it without getting stuck inside it. The
+   [collision tests](../WinQuake/tests/collide.c) cover that case.
+   In mixed matches Quake's kill message credits the rocket even if its
+   owner has since changed weapons.
 2. **Teach the shared brain each game.** Keep the personalities, careers and
    learning. Add what each game's players know:
 
