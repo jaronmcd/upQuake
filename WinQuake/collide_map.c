@@ -729,7 +729,11 @@ static void TraceBrush (ctracework_t *work, const cbrush_t *brush)
 			f = quake3 ? (d1-SURFACE_CLIP_EPSILON) / (d1-d2) : (d1-DIST_EPSILON) / (d1-d2);
 			if (quake3 && f < 0)
 				f = 0;
-			if (f > enterfrac)
+			// A fall grazing a Quake II wall can cross the face by so
+			// little that backing off DIST_EPSILON puts f below -1.
+			// Keep the plane even then. Otherwise the player can end
+			// inside the wall and repeat the same fall every frame.
+			if (!clipplane || f > enterfrac)
 			{
 				enterfrac = f;
 				clipplane = plane;
@@ -758,7 +762,9 @@ static void TraceBrush (ctracework_t *work, const cbrush_t *brush)
 		}
 		return;
 	}
-	if (enterfrac < leavefrac && enterfrac > -1 && enterfrac < trace->fraction)
+	// Keep Quake II's cutoff for near misses, but never discard an
+	// entry when the endpoint is inside every face of the brush.
+	if (clipplane && enterfrac < leavefrac && (enterfrac > -1 || !getout) && enterfrac < trace->fraction)
 	{
 		if (enterfrac < 0)
 			enterfrac = 0;

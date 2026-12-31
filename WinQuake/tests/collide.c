@@ -146,6 +146,18 @@ static void CheckMoves (const cworld_t *world)
 	assert (Collide_TraceWorld (world, &q, &t));
 	Check (!t.allsolid && !t.startsolid && t.fraction == 1, game, "standing on the floor");
 
+	if (format == COLLIDE_QUAKE2)
+	{
+		// A long fall moving less than half the stopping distance into a wall.
+		q = Query ((float[3]){64, 16.005f, 180}, (float[3]){64, 15.995f, 120}, 1, Collide_Mask (format, CLIP_PLAYER));
+		assert (Collide_TraceWorld (world, &q, &t));
+		Check (!t.startsolid && t.fraction == 0 && t.normal[1] == 1, game, "fall grazing a wall");
+		memcpy (q.start, t.endpos, sizeof(q.start));
+		q.end[1] = q.start[1];
+		assert (Collide_TraceWorld (world, &q, &t));
+		Check (!t.startsolid && t.fraction == 1, game, "room to keep falling along the wall");
+	}
+
 	if (format != COLLIDE_QUAKE3)
 		return;
 
