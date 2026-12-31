@@ -32,6 +32,39 @@ armor of the same color can come from different locations. The generator
 adds neutral observations and caps the adjustments. Missing comparisons
 leave that behavior unchanged. Movement safety checks still apply.
 
+## Character steering
+
+Each character has two hand-set values between 0 and 1 in
+[QuakeBotCharacters.cpp](../WinQuake/bots/QuakeBotCharacters.cpp).
+Higher `SteeringResponse` turns sooner. Higher `SteeringDamping` settles
+the turn more gradually. These stay with the character when its combat
+skill or career changes. The presets are experimental and independent of
+the demo measurements.
+
+To try a change for one launch, add this argument to the game command line.
+
+```sh
+-QuakeBotStyleOverride=Thresh.SteeringResponse=0.9,Thresh.SteeringDamping=0.6
+```
+
+Use the character's name from the roster. Quote the whole argument for
+names containing spaces. Omit the name and dot to set a value for all
+bots. Settings apply from left to right.
+
+During ordinary ground movement a proportional–derivative controller
+smooths changes in the requested velocity and corrects sideways drift.
+Each game's movement has its own response rate. The first step and stops
+take effect immediately. Dodges, jumping, swimming, wall rounding and
+recovery keep their own commands. Steering also gives way near waypoints,
+on the final approach to a pickup and when a bot is confined. The ledge
+check runs after steering.
+
+In `botstatus`, `steering` shows response/damping. The two `reversals`
+counts compare requests with controller outputs during the same walks.
+A reversal is a turn over 120 degrees within 100 ms between commands of
+at least 100 units per second. Check arrivals and confinement too. Fewer
+command reversals alone cannot tell you how smoothly a bot actually moved.
+
 ## Rebuilding the profiles
 
 From the repository root, substitute the directories containing the game

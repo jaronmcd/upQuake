@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotAim.h"
+#include "QuakeBotSteering.h"
 #include "QuakeBotOpponent.h"
 #include "QuakeBotTactics.h"
 #include "QuakeBotWeapons.h"
@@ -289,8 +290,60 @@ static int Crossing(double Follow)
     return ReadyFrames;
 }
 
+static void Steering()
+{
+    const FVector Run(320,0,0),Left(0,320,0),Stop(0,0,0);
+    FQuakeBotStyle Quick,Steady;
+    Quick.SteeringResponse=.85f;
+    Quick.SteeringDamping=.35f;
+    Steady.SteeringResponse=.35f;
+    Steady.SteeringDamping=.75f;
+    FQuakeBotStyle Damped=Quick;
+    Damped.SteeringDamping=Steady.SteeringDamping;
+    assert(!(Quick==Damped) && !(Steady==Damped));
+
+    for (int Game : {0,2,3})
+    for (double Dt : {1./72.,.03,.05})
+    {
+        FQuakeBotSteering A,B,C;
+        assert(A.Step(Run,Stop,Quick,Game,1,Dt)==Run);
+        B.Step(Run,Stop,Steady,Game,1,Dt);
+        C.Step(Run,Stop,Damped,Game,1,Dt);
+        const FVector Middle=C.Step(Left,Run,Damped,Game,2,Dt);
+        const FVector Fast=A.Step(Left,Run,Quick,Game,2,Dt);
+        const FVector Slow=B.Step(Left,Run,Steady,Game,2,Dt);
+        assert(Fast.Y>Middle.Y && Middle.Y>Slow.Y && Slow.Y>0. && Fast.X>0.);
+        for (int I=3; I<=40; ++I)
+            assert(A.Step(Left,Left,Quick,Game,I,Dt).Size2D()<=320.001);
+        assert((A.Wish-Left).Size2D()<.1);
+
+        // A sustained reversal must still take effect promptly.
+        for (int I=1; I*Dt<=.15; ++I) A.Step(-Left,Left,Quick,Game,40+I,Dt);
+        assert(A.Wish.Y<-100.);
+        A.Reset();
+        assert(A.Step(Run,Stop,Quick,Game,60,Dt)==Run);
+        assert(A.Step(Stop,Run,Quick,Game,61,Dt)==Stop);
+        assert(A.Step(-Run,Run,Quick,Game,62,Dt)==-Run);
+        assert(A.Step(Left,Run,Quick,Game,64,Dt)==Left);
+        assert(A.Step(Run,Run,Quick,Game,65,.2)==Run);
+
+        // Steering corrects lateral drift, without responding to vertical speed.
+        assert(A.Step(Run,FVector(0,0,600),Quick,Game,66,Dt)==Run);
+        assert(A.Step(Run,Left,Quick,Game,67,Dt).Y<0.);
+        assert(A.Step(Left,Run,Quick,Game==2 ? 3 : 2,68,Dt)==Left);
+
+        // Alternating full reversals shouldn't reach the feet at full strength.
+        FQuakeBotSteering Jitter;
+        for (int I=1; I<=60; ++I)
+            Jitter.Step(I%2 ? Run : -Run,Stop,Steady,Game,I,Dt);
+        assert(Jitter.Requested.Count==59 && Jitter.Filtered.Count<5);
+        assert(Jitter.Wish.Size2D()<100.);
+    }
+}
+
 int main()
 {
+    Steering();
     Quake2();
     Quake3();
     Resources();

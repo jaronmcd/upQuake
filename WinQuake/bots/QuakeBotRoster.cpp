@@ -65,7 +65,7 @@ namespace
 
     FString NameFor(int32 Character) { return FQuakeBotCharacters::Get(Character).Name; }
     // -QuakeBotStyleOverride=Knob=value[,Knob=value] sets knobs for every bot,
-    // so a measurement can hold the rest of a style fixed and move one knob.
+    // or prefix a knob with a character name and dot to tune just that bot.
     FQuakeBotStyle StyleFor(int32 Character,int32 Entity)
     {
         // The character's style now: evolved over its career, or its seed.
@@ -87,11 +87,20 @@ namespace
         {
             FString Knob,Value;
             if (!Pair.Split(TEXT("="),&Knob,&Value)) continue;
+            FString Name,Setting;
+            if (Knob.Split(TEXT("."),&Name,&Setting))
+            {
+                if (Name!=FQuakeBotCharacters::Get(Character).Name) continue;
+                Knob=Setting;
+            }
             const float Number=FMath::Clamp(FCString::Atof(*Value),0.f,1.f);
+            if (!FMath::IsFinite(Number)) continue;
             if (Knob==TEXT("Aggression")) Style.Aggression=Number;
             else if (Knob==TEXT("Patience")) Style.Patience=Number;
             else if (Knob==TEXT("Range")) Style.Range=Number;
             else if (Knob==TEXT("RocketTaste")) Style.RocketTaste=Number;
+            else if (Knob==TEXT("SteeringResponse")) Style.SteeringResponse=Number;
+            else if (Knob==TEXT("SteeringDamping")) Style.SteeringDamping=Number;
         }
         return Style;
     }

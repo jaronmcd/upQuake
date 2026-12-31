@@ -44,8 +44,7 @@ public:
     struct FCharacter
     {
         const TCHAR* Name;
-        // The style the character starts its career with, measured from its
-        // namesake's demos by Tools/demo_combat.py.
+        // The starting style combines demo measurements and steering presets.
         FQuakeBotStyle Seed;
     };
     static const FCharacter& Get(int32 Character);

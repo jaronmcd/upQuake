@@ -172,6 +172,7 @@ void FQuakeBotBrain::SetStyle(const FQuakeBotStyle& InStyle)
     if (bCampRoute) { bHasRoute=false; RouteDropLine=__LINE__; }
     bCampRoute=false; bCamping=false; NextCampAttempt=-1.f; NextPlanTime=0.f;
     Style=InStyle;
+    Steering.Reset();
     CombatMovement.SetHabits(Style.Habits);
 }
 
@@ -370,6 +371,10 @@ bool FQuakeBotBrain::GetDebugSnapshot(FQuakeBotDebugSnapshot& Out, bool bDetails
         !Read(TEXT("health"), 1, &Health) || !Read(TEXT("deadflag"), 1, &Dead)) return false;
     Out.Entity = Entity;
     Out.Health=Health;
+    Out.RequestedReversals=Steering.Requested.Count;
+    Out.FilteredReversals=Steering.Filtered.Count;
+    Out.SteeringResponse=Style.SteeringResponse;
+    Out.SteeringDamping=Style.SteeringDamping;
     Out.Recovery=Recovery.DescribeDiagnostics();
     if (!Read(TEXT("armorvalue"),1,&Out.Armor) || !Read(TEXT("frags"),1,&Out.Frags) ||
         !Read(TEXT("waterlevel"),1,&Out.Water) || !Read(TEXT("weapon"),1,&Out.Weapon)) return false;
@@ -1227,6 +1232,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     // running the way it wishes is against none, and needs no trace. With
     // bRound, one met square on is walked round, its move turned along it.
     FVector SlideWall=FVector::ZeroVector,SlideWish=FVector::ZeroVector,WalkVelocity=FVector::ZeroVector;
+    bool bRounding=false;
     const auto PressWall=[&](FQuakeCPlayerCommand& Move,bool bRound)
     {
         SlideWall=SlideWish=WalkVelocity=FVector::ZeroVector;
@@ -1257,7 +1263,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 }
             }
         }
-        bool bRounding=false;
+        bRounding=false;
         if (bOnFoot && bRound)
         {
             if (!WallRound.Update(*Trace,Entity,Origin,WalkVelocity.Size2D(),Time,SlideWish,SlideWall,bRounding,Error)) return false;
@@ -2767,6 +2773,20 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     const bool bOrdinaryControl=!bAirControl && !bInteraction && !bMovementLocked && !bAirborne && AirWater==0.f &&
         !Command.bJump && !Buttons.IsActive() && !TriggerAction.IsActive() && !RocketJump.IsActive() &&
         !HasPreciseRouteInput() && (!bRecoveryControls || Recovery.AllowsCombatAim());
+    // Keep the wall response and exact approaches intact. Guard() still
+    // checks the resulting command at the ledge before it reaches physics.
+    // Leave the last fraction of a second to the navigator. Carrying the
+    // previous heading through a waypoint can miss a turn or a pickup.
+    const int32 SteeringNode=Navigator.GetNextNode();
+    const bool bApproach=bHasRoute && (!Graph.GetNodes().IsValidIndex(SteeringNode) ||
+        FVector::DistSquared2D(Origin,Graph.GetNodes()[SteeringNode].Origin)<48.*48.);
+    if (bOrdinaryControl && !bApproach && !bConfined && !bLastDodge && !bRecoveryControls && !bCamping && AwaitedItem==INDEX_NONE &&
+        !bContactGrace && !bRounding && SlideWall.IsZero() && !Navigator.IsRunningAtJump() && !bTimeReversed)
+    {
+        const FVector Move=Steering.Step(SlideWish,WalkVelocity,Style,BotSV_PlayerGame(Entity),Frames,Delta);
+        if (Move!=SlideWish) FQuakeBotCombatMovement::ApplyWorldMove(Move,Command);
+    }
+    else Steering.Reset();
     bool bCanReorient=bOrdinaryControl || bFreeMove; float NativeRoll=0.f;
     ViewWishYaw=static_cast<float>(Command.ViewAngles.Y);
     ViewSource=Enemy!=INDEX_NONE ? TEXT("enemy") :
@@ -2968,6 +2988,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         }
     }
     if (!Guard(Command)) return false;
+    if (bLedgeStop) Steering.Reset();
     LastEnemy=Enemy; bLastRoute=bHasRoute || bRecoveryControls; LastItem=bRecoveryControls ? Recovery.GetPlannedItem() : CurrentItem;
     return StageMove(Command);
 }

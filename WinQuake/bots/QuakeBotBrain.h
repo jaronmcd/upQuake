@@ -32,7 +32,7 @@ namespace QuakeBotWater
 }
 
 #include "CoreMinimal.h"
-#include "QuakeBotStyle.h"
+#include "QuakeBotSteering.h"
 #include "QuakeBotNavigator.h"
 #include "QuakeBotAim.h"
 #include "QuakeBotGoals.h"
@@ -167,6 +167,7 @@ private:
     float Momentum=0.f,PreviousScore=0.f;
     float NextFeint=0.f,FeintStart=-100.f;
     FQuakeBotStyle Style;
+    FQuakeBotSteering Steering;
     uint32 AggressivePlans=0;
     const FQuakeBotNavigation& Graph;
     const FQuakeBotNavigation::FWorldFit& Fit;

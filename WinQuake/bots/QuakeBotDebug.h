@@ -45,6 +45,8 @@ struct FQuakeBotDebugSnapshot
     // to whoever is asking it to move before it can be quietened.
     FString ViewSource;
     float ViewWishYaw=0.f;
+    int32 RequestedReversals=0, FilteredReversals=0;
+    float SteeringResponse=.5f, SteeringDamping=.5f;
     int32 Transitions=0, StuckRoutes=0, FailedPlans=0, ConfinementFrames=0, HeardPickups=0;
     int32 LearnedIntercepts=0,ContestedPlans=0,RecognizedShots=0;
     // A bot may hold still while camping, riding a platform or timing a

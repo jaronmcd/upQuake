@@ -963,7 +963,10 @@ A pickup gives each player their own game's equivalent for now.
    underwater. See [bot habits](bot-habits.md#health-armor-and-powerups)
    for the timing rules and tests.
 
-   Next are movement, the remaining opponent cues and map control.
+   Ordinary ground movement now uses [character steering](bot-habits.md#character-steering).
+   Check reversals alongside progress and confinement in mixed matches.
+   Next are game-specific jumps and water exits, the remaining opponent
+   cues and map control.
 
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.
