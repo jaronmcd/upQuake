@@ -259,6 +259,13 @@ $(BUILDDIR)/sw $(BUILDDIR)/gl:
 # Generated fixtures, with no game data, SDL or renderer. CI adds sanitizers
 # through CHECK_FLAGS.
 CHECK_FLAGS ?=
+# Leaves out what a test doesn't reach, so it needn't be linked with all that
+# the rest of a file uses. Apple's linker has its own name for it.
+ifeq ($(shell uname -s),Darwin)
+CHECK_STRIP := -Wl,-dead_strip
+else
+CHECK_STRIP := -ffunction-sections -fdata-sections -Wl,--gc-sections
+endif
 CHECK_CC = $(CC) -std=gnu99 -Wall -Wextra -Wno-missing-field-initializers -g $(CHECK_FLAGS)
 PYTHON ?= python3
 
@@ -282,6 +289,9 @@ check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_combat$(EXE) \
 		tests/bot_combat.cpp bots/QuakeBotArms.cpp bots/QuakeBotAim.cpp bots/QuakeBotWeapons.cpp bots/QuakeBotTactics.cpp
 	$(BUILDDIR)/tests/bot_combat$(EXE)
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
+		-o $(BUILDDIR)/tests/bot_opponent$(EXE) bots/tools/test_opponent.cpp bots/QuakeBotPickups.cpp bots/core/CorePlatform.cpp
+	$(BUILDDIR)/tests/bot_opponent$(EXE)
 	$(CHECK_CC) -c -o $(BUILDDIR)/tests/bot_swim_q2.o q2_pmove.c
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_swim$(EXE) \
 		tests/bot_swim.cpp bots/QuakeCUserMove.cpp $(BUILDDIR)/tests/bot_swim_q2.o $(Q3_PLAYER_OBJS)

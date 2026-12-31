@@ -355,7 +355,9 @@ the opponent was caught or the item secured. The `heard shots` counter
 counts recognized weapon sounds per listener. Multiple bots can hear
 the same shot.
 
-Run the focused tests from the repository root after building the engine.
+`make -C WinQuake check` includes the opponent test. To run the focused
+tests by themselves, start from the repository root after building the engine.
+On macOS, use `-Wl,-dead_strip` in place of `-Wl,--gc-sections`.
 
 ```sh
 python3 -m unittest discover -s WinQuake/bots/tools
