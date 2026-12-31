@@ -2444,9 +2444,18 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 PendingItem=INDEX_NONE;
             }
         }
+        else if (bHasRoute && bAirborne && StrafeJump.IsActive())
+        {
+            // Over the route, not on it: walked by its own checks it would
+            // seem to have left the floor, and the way back a turn round.
+            const FVector On=StrafeJump.GetAim()-Origin;
+            Command.ViewAngles=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(On.Y,On.X)),0);
+            Command.ForwardMove=320.f; Command.SideMove=Command.UpMove=0.f;
+        }
         else if (bHasRoute)
         {
             bool bArrived=false;
+            if (StrafeJump.IsActive() && !Navigator.LandOnRoute(Origin,Error)) return false;
             if (!Navigator.Advance(Origin,Command,bArrived,Error)) return false;
             if (!bArrived && !Navigator.IsRouteBlocked())
             {
@@ -3001,6 +3010,37 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         {
             FQuakeBotViewMotor::Reorient(Command,FVector(Command.ViewAngles.X,Yaw,Command.ViewAngles.Z),NativeRoll);
             ViewSource=TEXT("wall-slide");
+        }
+    }
+    // Quake III's players strafe jump wherever there's a run to do it on.
+    if (StrafeJump.IsActive() || (bOrdinaryControl && bHasRoute && Enemy==INDEX_NONE && FQuakeCUserMove::GetGame()==3))
+    {
+        FQuakeCDefinition VelocityField; FVector Velocity;
+        if (!Program.FindField(TEXT("velocity"),VelocityField) || !Vector(Entity,VelocityField,Velocity))
+        { if (Error.IsEmpty()) Error=TEXT("Invalid bot velocity"); return false; }
+        // The server's own frame, of which there may be several to a decision.
+        float Frame=Delta; const int32 FrameOffset=Program.FindGlobal(TEXT("frametime"));
+        if (FrameOffset!=INDEX_NONE && !Server->GetRuntime().GetFloat(FrameOffset,Frame))
+        { Error=TEXT("Invalid server frame time"); return false; }
+        if (StrafeJump.IsActive() && (Frames!=StrafeFrame+1 || bTimeReversed || bAirControl || AirWater!=0.f || bMovementLocked ||
+            Buttons.IsActive() || TriggerAction.IsActive())) StrafeJump.Stop();
+        if (StrafeJump.IsActive() && !bAirborne && StrafeJump.Land(Origin,Time))
+            UE_LOG(LogTemp,Display,TEXT("Bot %d strafe jump %d landed at %.0f units a second, %.0f from where it meant to"),Entity-1,
+                StrafeJump.GetRun(),Velocity.Size2D(),FVector::Dist(Origin,StrafeJump.GetLanding()));
+        if (!StrafeJump.IsActive() && bOrdinaryControl && bHasRoute && Enemy==INDEX_NONE && FQuakeCUserMove::GetGame()==3 && !bConfined &&
+            !bLastDodge && !bRecoveryControls && !bCamping && AwaitedItem==INDEX_NONE && !bContactGrace && !bRounding && SlideWall.IsZero() &&
+            !Navigator.IsRunningAtJump() && !bTimeReversed)
+        {
+            TArray<FVector> Ahead; Navigator.GetWalkAhead(Ahead);
+            if (!StrafeJump.Plan(*Server,*Trace,Entity,Origin,Velocity,Ahead,Time,Frame,SkillValue,Style.Habits.HopScale,Command.bJump,Error)) return false;
+        }
+        if (StrafeJump.IsActive())
+        {
+            // Whatever the view is on, and even with someone in sight: it's
+            // the landing that was found safe.
+            const FVector Wish=StrafeJump.Follow(Origin,Velocity,Frame);
+            if (StrafeJump.IsActive()) { FQuakeBotCombatMovement::ApplyWorldMove(Wish*FQuakeBotStrafe::Run,Command); Command.UpMove=0.f; }
+            StrafeFrame=Frames;
         }
     }
     if (!Guard(Command)) return false;

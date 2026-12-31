@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotNavigator.h"
+#include "QuakeBotStrafe.h"
 #include "QuakeBotArms.h"
 #include "QuakeBotLedgeGuard.h"
 #include "QuakeBotDebug.h"
@@ -1987,6 +1988,45 @@ bool FQuakeBotNavigator::FollowScoutedSwim(int32 Edge,const FVector& Origin,cons
     Command.SideMove=0.f;
     FQuakeBotWalkProbe::SwimMove(Origin,Target,Water,bDryGoal,Command.ForwardMove,Command.UpMove);
     if (ObservedWalk!=-Edge-2) { ObservedWalk=-Edge-2; ObservedWalkStart=ObservedWalkPrevious=Origin; }
+    return true;
+}
+
+void FQuakeBotNavigator::GetWalkAhead(TArray<FVector>& Out) const
+{
+    Out.Reset();
+    if (bRouteBlocked || NextNode<1) return;
+    for (int32 I=NextNode; I<Path.Nodes.Num() && Path.Links.IsValidIndex(I-1); ++I)
+    {
+        const int32 Edge=Path.Links[I-1];
+        const uint8 Kind=Fit.TolerantWalkCandidate.IsValidIndex(Edge) ? Fit.TolerantWalkCandidate[Edge] : 0;
+        // Not a swim, nor through doors that only open for whoever walks up.
+        if (!Graph.GetLinks().IsValidIndex(Edge) || !Graph.GetNodes().IsValidIndex(Path.Nodes[I]) || Graph.GetLinks()[Edge].Type!=0 ||
+            Kind==5 || Kind==7 || (!Kind && !Fit.WalkLinkClear[Edge]) ||
+            (Fit.SecretDoors.IsValidIndex(Edge) && Fit.SecretDoors[Edge].Entity>0)) return;
+        Out.Add(Graph.GetNodes()[Path.Nodes[I]].Origin+FVector(0,0,24));
+    }
+}
+
+bool FQuakeBotNavigator::LandOnRoute(const FVector& Origin,FString& Error)
+{
+    Error.Reset(); LastRouteOrigin=Origin;
+    TArray<FVector> Ahead; GetWalkAhead(Ahead);
+    if (!RouteTrace || Ahead.IsEmpty() || !Graph.GetNodes().IsValidIndex(Path.Nodes[NextNode-1])) return true;
+    // On from the last point flown past that it can go on from: down on the
+    // walk after it, or with an open run to the next. A corner it can't is
+    // gone back to, not cut through the wall inside it.
+    FVector Before=Graph.GetNodes()[Path.Nodes[NextNode-1]].Origin+FVector(0,0,24); int32 Passed=0;
+    for (int32 I=0; I+1<Ahead.Num() && FQuakeBotStrafe::IsPast(Origin,Before,Ahead[I],Ahead[I+1]); ++I)
+    {
+        const FVector Leg=Ahead[I+1]-Ahead[I];
+        const double T=Leg.SizeSquared()<1.0 ? 0.0 : FMath::Clamp(FVector::DotProduct(Origin-Ahead[I],Leg)/Leg.SizeSquared(),0.0,1.0);
+        const FVector Near=Ahead[I]+Leg*T;
+        bool bOpen=FVector::DistSquared2D(Origin,Near)<=20.0*20.0 && FMath::Abs(Origin.Z-Near.Z)<=32.0;
+        if (!bOpen && !CheckOpenRun(Origin,Ahead[I+1],*RouteTrace,bOpen,Error)) return false;
+        if (bOpen) Passed=I+1;
+        Before=Ahead[I];
+    }
+    if (Passed) { PreparingWalkEdge=ObservedWalk=PassRefusedNode=INDEX_NONE; NextNode+=Passed; }
     return true;
 }
 

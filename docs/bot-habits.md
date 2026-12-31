@@ -70,7 +70,7 @@ rocket shot is a proxy for rocket jumping. Frequent launches lower the
 detour needed to justify trying a rocket jump. Both moves still require
 the usual safety checks.
 
-## Rocket jumps and leaving the water
+## Rocket jumps, strafe jumps and leaving the water
 
 From skill 2, bots of all three games rocket jump. Each reckons the jump
 with its own game's rocket, blast and air control, at four frame rates,
@@ -78,6 +78,16 @@ and tries it only if it comes down on the chosen floor every time. It
 needs at least three rockets, enough health for the blast and nobody in
 sight. In a local game, `sv_botrocket <entity>` has a bot look for one
 from where it stands. With `developer 1` it says how that went.
+
+Bots playing as Quake III's players also strafe jump along straight
+stretches of their routes, from above skill 1 and nearly always at skill 3.
+Each jump is flown ahead with id's air control and taken only if all of it
+is clear, over dry floor and lands beside the route with room to stop. One
+jump reaches about 480 units a second and two in a row about 600, where a run
+is 320. Most routes bend too soon for a third. Characters who like to jump
+do it more. They don't start one with an opponent in sight. Quake II holds
+off the next jump after a landing, so its bots don't try.
+`make check` compares the prediction with id's own movement code.
 
 To leave the water, each game wants a wall at the swimmer's waist and open
 air above it, at different heights. A bot swims up to where its own

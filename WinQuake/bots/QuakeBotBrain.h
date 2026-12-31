@@ -33,6 +33,7 @@ namespace QuakeBotWater
 
 #include "CoreMinimal.h"
 #include "QuakeBotSteering.h"
+#include "QuakeBotStrafeJump.h"
 #include "QuakeBotNavigator.h"
 #include "QuakeBotAim.h"
 #include "QuakeBotGoals.h"
@@ -185,6 +186,8 @@ private:
     FString BehaviorReason;
     FQuakeBotAir Air;
     FQuakeBotRocketJump RocketJump;
+    FQuakeBotStrafeJump StrafeJump;
+    uint32 StrafeFrame=0;	// the last it was thought about in the air
     bool bRocketTrial=false;
     FQuakeBotRecovery Recovery;
     FQuakeBotCombatMovement CombatMovement;

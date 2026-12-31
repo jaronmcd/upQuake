@@ -979,11 +979,11 @@ A pickup gives each player their own game's equivalent for now.
 
    **First movement pass.** Bots leave the water by their own game's rules
    and rocket jump with its launcher
-   ([how](bot-habits.md#rocket-jumps-and-leaving-the-water)). Tests run
-   the climbs through id's movement code and check that rocket jumps on
-   The Edge land where they were meant to.
-   Next are Quake II's double jumps, Quake III's strafe jumps, the
-   remaining opponent cues and map control.
+   ([how](bot-habits.md#rocket-jumps-strafe-jumps-and-leaving-the-water)).
+   Tests run the climbs through id's movement code and check that rocket
+   jumps on The Edge land where they were meant to. Quake III's bots now
+   strafe jump along straight routes too. Next are Quake II's double jumps,
+   the remaining opponent cues and map control.
 
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.

@@ -286,6 +286,9 @@ check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_swim$(EXE) \
 		tests/bot_swim.cpp bots/QuakeCUserMove.cpp $(BUILDDIR)/tests/bot_swim_q2.o $(Q3_PLAYER_OBJS)
 	$(BUILDDIR)/tests/bot_swim$(EXE)
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_strafe$(EXE) \
+		tests/bot_strafe.cpp $(Q3_PLAYER_OBJS)
+	$(BUILDDIR)/tests/bot_strafe$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_art$(EXE) tests/q2_art.c q2_art.c -lm
 	$(BUILDDIR)/tests/q2_art$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_film$(EXE) tests/q2_film.c q2_film.c

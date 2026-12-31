@@ -417,6 +417,43 @@ static float LogNormal(FRandomStream& Random,float Median,float Spread)
     return Median*FMath::Exp(Spread*FMath::Sqrt(-2.f*FMath::Loge(U))*FMath::Cos(2.f*PI*V));
 }
 
+bool FQuakeBotCombatMovement::ClearOfHazards(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,TConstArrayView<FVector> Path,
+    bool& bClear,FString& Error)
+{
+    bClear=false;
+    const auto [Mins,Maxs]=Trace.StandingHull();
+    // Nowhere near lava or slime. In the air a bot can't hold its ground
+    // against a hit: on dm4 one hopping along the edge of a lava pit was
+    // shafted in the air, lost 270 units a second of its 320 and dropped in.
+    // So none within a knock's reach of any point of the flight.
+    FBox Flight(ForceInit);
+    for (const FVector& Point : Path) Flight+=Point;
+    bool bBurning=false;
+    if (!Trace.IsBurningNear(FBox(Flight.Min-FVector(KnockRoom,KnockRoom,1024.0),Flight.Max+FVector(KnockRoom,KnockRoom,64.0)),bBurning,Error)) return false;
+    if (bBurning)
+    {
+        // A pool under a solid upper storey cannot catch a knocked player.
+        // Reject nearby liquid at foot height, then require solid world
+        // support under the entire knockback area, including both edges.
+        const FVector Low=Flight.Min-FVector(KnockRoom,KnockRoom,64);
+        const FVector High=Flight.Max+FVector(KnockRoom,KnockRoom,64);
+        if (!Trace.IsBurningNear(FBox(Low,High),bBurning,Error)) return false;
+        if (bBurning) return true;
+        const int32 NX=FMath::CeilToInt((High.X-Low.X)/24.0);
+        const int32 NY=FMath::CeilToInt((High.Y-Low.Y)/24.0);
+        for (int32 X=0; X<=NX; ++X)
+            for (int32 Y=0; Y<=NY; ++Y)
+            {
+                const FVector At(Low.X+(High.X-Low.X)*X/NX,Low.Y+(High.Y-Low.Y)*Y/NY,Path[0].Z+18.);
+                FQuakeCTraceResult Support;
+                if (!Trace.TraceWorldHull(At,At-FVector(0,0,58),Mins,Maxs,Support,Error)) return false;
+                if (!Support.bStartSolid && !Support.bAllSolid &&
+                    (Support.Fraction>=1.f || Support.PlaneNormal.Z<.7)) return true;
+            }
+    }
+    return ClearOfTriggers(Server,Path,nullptr,bClear,Error);
+}
+
 bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,const FVector& Origin,
     const FVector& Enemy,float Near,const FVector& Move,float Time,float Skill,bool& bOutJump,FString& Error)
 {
@@ -499,37 +536,8 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     // launcher inside its own blast.
     const double Kept=FMath::Min(double(Near),FVector::Dist2D(Origin,Enemy));
     if (FVector::Dist2D(Landing,Enemy)<Kept) return true;
-    // Nowhere near lava or slime. In the air a bot can't hold its ground
-    // against a hit: on dm4 one hopping along the edge of a lava pit was
-    // shafted in the air, lost 270 units a second of its 320 and dropped in.
-    // So none within a knock's reach of any point of the flight.
-    FBox Flight(ForceInit);
-    for (const FVector& Point : Path) Flight+=Point;
-    bool bBurning=false;
-    if (!Trace.IsBurningNear(FBox(Flight.Min-FVector(KnockRoom,KnockRoom,1024.0),Flight.Max+FVector(KnockRoom,KnockRoom,64.0)),bBurning,Error)) return false;
-    if (bBurning)
-    {
-        // A pool under a solid upper storey cannot catch a knocked player.
-        // Reject nearby liquid at foot height, then require solid world
-        // support under the entire knockback area, including both edges.
-        const FVector Low=Flight.Min-FVector(KnockRoom,KnockRoom,64);
-        const FVector High=Flight.Max+FVector(KnockRoom,KnockRoom,64);
-        if (!Trace.IsBurningNear(FBox(Low,High),bBurning,Error)) return false;
-        if (bBurning) return true;
-        const int32 NX=FMath::CeilToInt((High.X-Low.X)/24.0);
-        const int32 NY=FMath::CeilToInt((High.Y-Low.Y)/24.0);
-        for (int32 X=0; X<=NX; ++X)
-            for (int32 Y=0; Y<=NY; ++Y)
-            {
-                const FVector At(Low.X+(High.X-Low.X)*X/NX,Low.Y+(High.Y-Low.Y)*Y/NY,Origin.Z+18.);
-                FQuakeCTraceResult Support;
-                if (!Trace.TraceWorldHull(At,At-FVector(0,0,58),Mins,Maxs,Support,Error)) return false;
-                if (!Support.bStartSolid && !Support.bAllSolid &&
-                    (Support.Fraction>=1.f || Support.PlaneNormal.Z<.7)) return true;
-            }
-    }
     bool bClear=false;
-    if (!ClearOfTriggers(Server,Path,nullptr,bClear,Error)) return false;
+    if (!ClearOfHazards(Server,Trace,Entity,Path,bClear,Error)) return false;
     if (!bClear) return true;
     bOutJump=true; ++Hops;
     HopHeldUntil=Time+HopPress;

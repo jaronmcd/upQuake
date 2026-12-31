@@ -305,9 +305,11 @@ LEDGES = {
 	3: ((1209, 203, 664), (1193, 912, 472), (1362, 733, 472), (562, 458, 792), (420, 311, 482), (880, 1284, 792)),
 }
 
+JOINED = 1800	# frames for a bot to join: a busy machine takes a while over its map
+
 def rocket_jumps (game):
 	text = (f"developer 1\nskill 3\ngameplay quake\nsv_botgameplay quake{game}\nfraglimit 0\ntimelimit 0\nbotmatch 1 q2:q2dm1 spectate\n"
-		+ wait (900) + "host_maxfps 0\nhost_framerate 0.0139\nr_norefresh 1\n")
+		+ wait (JOINED) + "host_maxfps 0\nhost_framerate 0.0139\nr_norefresh 1\n")
 	for x, y, z in LEDGES[game]:
 		text += f"echo LEDGE\nsv_botplace 2 {x} {y} {z + 2} 0\nsv_botrocket 2\n" + wait (450)
 	return text
@@ -320,6 +322,27 @@ def check_rocket_jumps (output):
 	landed, missed = (sum (f"rocket jump {how}:" in one for one in tried) for how in ("landed", "missed"))
 	# it may think better of one, but not come down elsewhere
 	return None if landed >= 3 and missed <= 1 else f"landed {landed} and missed {missed} of 6"
+
+
+
+def strafe_jumps (game, level, frame):
+	"""One bot with nobody to fight, running its routes"""
+	return (f"developer 1\nskill 3\ngameplay quake\nsv_botgameplay quake{game}\nfraglimit 0\ntimelimit 0\nbotmatch 1 {level} spectate\n"
+		+ wait (JOINED) + f"host_maxfps 0\nhost_framerate {frame}\nr_norefresh 1\nalias w50 \"" + "wait;" * 50 + "\"\n" + "w50\n" * int (150 / frame / 50) + "botstatus\n")
+
+
+def check_strafe_jumps (output, game):
+	found = [(int (speed), int (off)) for speed, off in re.findall (r"strafe jump \d+ landed at (\d+) units a second, (\d+) from", output)]
+	if "FINISHED" not in output:
+		return "didn't finish"
+	# none is only right of a bot that was there and running
+	bot = re.findall (rf"^ *\d+ .+? +Q{game} .* arrived (\d+),", output, re.M)
+	if len (bot) != 1 or int (bot[0]) < 3:
+		return f"no Quake {'I' * game} bot running its routes: {bot}"
+	if game != 3:
+		return f"{len (found)} by Quake II's player" if found else None
+	fast, off = sum (speed > 420 for speed, _ in found), sum (off > 24 for _, off in found)
+	return None if len (found) >= 3 and fast >= 0.8 * len (found) and off <= 0.1 * len (found) else f"{len (found)} jumps, {fast} fast, {off} off their landing"
 
 
 OWN = (
@@ -391,6 +414,9 @@ def main ():
 		for level, mine, title, does, kinds in OWN]
 	games += [("Quake III retreat on the q2dm1 shelf", shelf (), check_shelf)]
 	games += [(f"Q{game} rocket jumps on q2dm1", rocket_jumps (game), check_rocket_jumps) for game in LEDGES]
+	games += [(f"Q{game} strafe jumps on {level.split (':')[-1]} at {1 / frame:.0f} frames a second", strafe_jumps (game, level, frame),
+			lambda output, game=game: check_strafe_jumps (output, game))
+		for game, level, frame in ((3, "q3:q3dm6", .0139), (3, "dm3", .0333), (3, "q2:q2dm1", .008), (2, "q2:q2dm1", .0139))]
 	games += [(f"Q{game} rocket after {'death' if dies else 'switch'}", rocket (game, dies),
 			lambda output, game=game, dies=dies: check_rocket (output, game, dies))
 		for game in (1, 2, 3) for dies in (False, True)]

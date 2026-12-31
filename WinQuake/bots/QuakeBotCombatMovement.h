@@ -65,6 +65,9 @@ public:
         const FVector& Origin,const FVector& Direction,double Most,double& OutRoom,FString& Error);
     // The floor a bot fighting keeps behind it, away from its opponent, before lava or slime.
     static constexpr double KnockRoom=128.0;
+    // Whether a jump's flight, from the floor it leaves, is clear of triggers
+    // and nowhere a knock could end in lava or slime.
+    static bool ClearOfHazards(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,TConstArrayView<FVector> Path,bool& bClear,FString& Error);
     // Keep horizontal movement in world space while combat owns the view.
     static void ApplyWorldMove(const FVector& Move,FQuakeCPlayerCommand& Command);
     // The same for a swimmer, up and down with it. Swimming takes the whole

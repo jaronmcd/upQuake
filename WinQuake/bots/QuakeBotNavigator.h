@@ -114,6 +114,11 @@ public:
     // at the edge it leaps from.
     bool IsRunningAtJump() const { return JumpRunup!=INDEX_NONE && JumpRunup==NextNode && LaunchedJump!=NextNode; }
     bool GetWaypoint(FVector& Out) const;
+    // The player's centre at each point of the ordinary walk ahead, for a bot
+    // that would jump along it. None before the route's first point.
+    void GetWalkAhead(TArray<FVector>& Out) const;
+    // Down from a jump along such a walk: goes on from what it has flown past.
+    bool LandOnRoute(const FVector& Origin,FString& Error);
     // Remaining player-center waypoints from the existing plan only. Never
     // probes, replans or advances; excludes blocked and exhausted routes.
     void GetDebugRoute(TArray<FVector>& Out) const;
