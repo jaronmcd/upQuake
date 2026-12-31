@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -186,6 +187,7 @@ void Bullet_Fire (gentity_t *ent, float spread, int damage ) {
 		}
 
 		traceEnt = &g_entities[ tr.entityNum ];
+		G_BodyShot( muzzle, &tr, forward, damage );
 
 		// snap the endpos to integers, but nudged towards the line
 		SnapVectorTowards( tr.endpos, muzzle );
@@ -283,6 +285,7 @@ qboolean ShotgunPellet( vec3_t start, vec3_t end, gentity_t *ent ) {
 			return qfalse;
 		}
 
+		G_BodyShot( tr_start, &tr, forward, DEFAULT_SHOTGUN_DAMAGE * s_quadFactor );
 		if ( traceEnt->takedamage) {
 			damage = DEFAULT_SHOTGUN_DAMAGE * s_quadFactor;
 #ifdef MISSIONPACK
@@ -511,6 +514,8 @@ void weapon_railgun_fire (gentity_t *ent) {
 		unlinked++;
 	} while ( unlinked < MAX_RAIL_HITS );
 
+	G_BodyShot( muzzle, &trace, forward, damage );
+
 	// link back in any entities we unlinked
 	for ( i = 0 ; i < unlinked ; i++ ) {
 		trap_LinkEntity( unlinkedEntities[i] );
@@ -643,6 +648,7 @@ void Weapon_LightningFire( gentity_t *ent ) {
 		}
 
 		traceEnt = &g_entities[ tr.entityNum ];
+		G_BodyShot( muzzle, &tr, forward, damage );
 
 		if ( traceEnt->takedamage) {
 #ifdef MISSIONPACK

@@ -363,7 +363,7 @@ Water drops thin blood where they hit a stained surface. Scorch marks clear some
 
 Quad explosions can move up to 12 pieces within 160 units, compared with six within 96 units for ordinary blasts. They give litter 50% more sideways speed with the same lift. With enhanced particles on, Quad adds up to 96 brief sparks in air or 48 extra particles underwater, subject to the available particle pool. Use `r_litterinfo` to inspect the most recent reaction.
 
-`cl_ragdolls` covers Quake II's and Quake III's players and bots too, on every game's maps, and the player and monsters in Quake II's campaign. Bodies follow doors, lifts and fans that slide or turn. Campaign monsters that explode and its largest bosses keep their own deaths, as does everyone in Quake III Arena by itself. A body in a saved game loads as Quake II's own corpse.
+`cl_ragdolls` covers Quake II's and Quake III's players and bots too, on every game's maps, and the player and monsters in Quake II's campaign. Bodies follow doors, lifts and fans that slide or turn. Campaign monsters that explode and its largest bosses keep their own deaths. In [Quake III Arena by itself](#quake-iii-arena-by-itself) everyone falls as one too. A body in a saved game loads as Quake II's own corpse.
 
 `cl_hitreactions` covers them as well. id's animation stays in charge, and the hit pushes the body off it: the part struck gives way, the torso leans with the blow, and the body returns to the animation in about a second. A shotgun blast lands as one blow. A monster killed while it flinches falls from that pose. The supertank, hornet, Jorg, Makron and prisoners on a cross keep id's own pain frames, and so do you unless you're seen from outside (`chase_active 1`). Quake III has no frames of pain for its players' bodies, so theirs bend the way the hit went and straighten again.
 
@@ -732,8 +732,18 @@ launcher, or start it with `-rules quake3`. If only `baseq3` is in the folder
   any time, as `r_enhancedlighting` does, and `r_bakedquake3` sets how much of the
   map's own light stays, from `0` to `1` (default `0.4`). With `r_vertexLight 1`
   there's none.
-- upQuake's ragdolls and other enhancements, its console commands and its bots
-  aren't used.
+- Players and bots fall as [ragdolls](#combat-and-animation), flinch where they're
+  hit and find their footing while they live. **Setup > Game Options > Ragdolls** turns
+  the ragdolls on and off, as `cl_ragdolls` does. `cl_hitreactions` (`0` or `1`),
+  `cl_liverigs` (how many at once, default `8`), `cl_corpsedamage` (shots and
+  blasts move the dead) and `cl_corpsetime` (seconds a body outlasts Quake III's own
+  corpse, default `0`) work in its console too. With `cl_ragdolls 0` it's all id's
+  animation. A body sinks into the ground when Quake III's own corpse would. Hits and
+  damage are the same with them on or off.
+- upQuake's other effects, such as shadows from flashes, liquids, mist, marks and
+  spent shells, aren't used here: Quake III has its own marks and shells. To
+  play its arenas with those effects, use [`map q3:q3dm17`](#quake-iiis-arenas) from Quake.
+  upQuake's console commands and bots aren't used here either.
 - You play against bots only. There's no network play, and no Team Arena or
   other mods.
 - Bots find their way by a map's `.aas` file. If it's missing, or was made for

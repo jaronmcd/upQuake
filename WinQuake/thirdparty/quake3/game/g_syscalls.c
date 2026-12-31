@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -775,6 +775,10 @@ void trap_BotResetWeaponState(int weaponstate) {
 
 int trap_GeneticParentsAndChildSelection(int numranks, float *ranks, int *parent1, int *parent2, int *child) {
 	return syscall( BOTLIB_AI_GENETIC_PARENTS_AND_CHILD_SELECTION, (intptr_t)numranks, (intptr_t)ranks, (intptr_t)parent1, (intptr_t)parent2, (intptr_t)child );
+}
+
+void trap_BodyEvent( const q3bodyevent_t *event ) {
+	syscall( G_BODYEVENT, (intptr_t)event );
 }
 
 int trap_PC_LoadSource( const char *filename ) {

@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -282,6 +282,12 @@ static cvarTable_t cvarTable[] = { // bk001129
 	{ &cg_buildScript, "com_buildScript", "0", 0 },	// force loading of all possible data amd error on failures
 	{ &cg_paused, "cl_paused", "0", CVAR_ROM },
 	{ &cg_blood, "com_blood", "1", CVAR_ARCHIVE },
+	{ &cg_ragdolls, "cl_ragdolls", "1", CVAR_ARCHIVE },
+	{ &cg_liverigs, "cl_liverigs", "8", CVAR_ARCHIVE },
+	{ &cg_hitreactions, "cl_hitreactions", "1", CVAR_ARCHIVE },
+	{ &cg_corpsedamage, "cl_corpsedamage", "1", CVAR_ARCHIVE },
+	{ &cg_corpsetime, "cl_corpsetime", "0", CVAR_ARCHIVE },
+	{ &cg_developer, "developer", "0", 0 },
 	{ &cg_synchronousClients, "g_synchronousClients", "0", 0 },	// communicated by systeminfo
 #ifdef MISSIONPACK
 	{ &cg_redTeamName, "g_redteam", DEFAULT_REDTEAM_NAME, CVAR_ARCHIVE | CVAR_SERVERINFO | CVAR_USERINFO },

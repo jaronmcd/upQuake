@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "tr_types.h"
 #include "../game/bg_public.h"
 #include "cg_public.h"
+#include "../../../q3bodies.h"
 
 
 // The entire cgame module is unloaded and reloaded on each level change,
@@ -1303,6 +1304,28 @@ qhandle_t CG_StatusHandle(int task);
 // cg_player.c
 //
 void CG_Player( centity_t *cent );
+void CG_PosePlayer( centity_t *cent, refEntity_t *legs, refEntity_t *torso, refEntity_t *head );
+
+//
+// cg_bodies.c
+//
+extern	vmCvar_t		cg_ragdolls;
+extern	vmCvar_t		cg_liverigs;
+extern	vmCvar_t		cg_hitreactions;
+extern	vmCvar_t		cg_corpsedamage;
+extern	vmCvar_t		cg_corpsetime;
+extern	vmCvar_t		cg_developer;
+int CG_BodyLook( clientInfo_t *ci );
+void CG_CalcEntityLerpPositions( centity_t *cent );	// cg_ents.c
+void CG_StandBodies( void );
+void CG_AddBodies( void );
+qboolean CG_BodyOf( const centity_t *cent, int *body );
+qboolean CG_BodyBursts( const centity_t *cent );
+void CG_AddBentPart( const refEntity_t *part, centity_t *cent, int team, int body, int which );
+void CG_BodyHand( refEntity_t *torso, qhandle_t model, int body );
+int trap_R_BodyShape( const qhandle_t models[3], const int *first, const int *num, int count );
+void trap_R_Bodies( const q3bodiesin_t *in, q3bodiesout_t *out );
+
 void CG_ResetPlayerEntity( centity_t *cent );
 void CG_AddRefEntityWithPowerups( refEntity_t *ent, entityState_t *state, int team );
 void CG_NewClientInfo( int clientNum );
@@ -1410,7 +1433,7 @@ void CG_LightningBoltBeam( vec3_t start, vec3_t end );
 #endif
 void CG_ScorePlum( int client, vec3_t org, int score );
 
-void CG_GibPlayer( vec3_t playerOrigin );
+void CG_GibPlayer( vec3_t playerOrigin, qboolean bursts );
 void CG_BigExplode( vec3_t playerOrigin );
 
 void CG_Bleed( vec3_t origin, int entityNum );

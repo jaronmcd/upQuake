@@ -529,6 +529,7 @@ typedef enum {
 	SF_FLARE,
 	SF_ENTITY,				// beams, rails, lightning, etc that can be determined by entity
 	SF_DISPLAY_LIST,
+	SF_BODYCAPS,			// where a body's cut
 
 	SF_NUM_SURFACE_TYPES,
 	SF_MAX = 0x7fffffff			// ensures that sizeof( surfaceType_t ) == sizeof( int )
@@ -1249,6 +1250,16 @@ void		R_FollowGrid( const vec3_t at, void (*patch)( int place, const byte *light
 void		R_RelightFrame( void );
 void		R_RelightAt( const vec3_t at );
 void		R_StopRelight( void );
+
+// tr_body.c, and q3video.c for it
+struct q3bodymesh_s;
+int			RE_BodyShape( const qhandle_t models[3], const int *first, const int *num, int count );
+void		R_InitBodies( void );
+void		R_AddBodySurfaces( trRefEntity_t *ent );
+void		RB_SurfaceBody( md3Surface_t *surface );
+void		RB_SurfaceBodyCaps( void *surface );
+int			R_BodyShape( const char *const names[3], const void *const files[3], const int lengths[3], const int *first, const int *num, int count );
+const struct q3bodymesh_s	*R_BodyMesh( int body );
 void		R_ReplaceImage( image_t *image, const byte *pic );
 int			Sys_Milliseconds( void );
 void		GLimp_Shutdown( void );

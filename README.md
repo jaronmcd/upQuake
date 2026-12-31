@@ -186,7 +186,7 @@ python3 WinQuake/tests/native_smoke.py --data "/path/to/Quake" --quake2 "/path/t
 
 Check Quake III Arena by itself. Without data it starts from an almost empty
 folder. With your copy it plays matches of each kind to their end, and checks the
-enhanced lighting and pulsing lamps there.
+enhanced lighting, pulsing lamps, ragdolls and hit reactions there.
 
 ```sh
 python3 WinQuake/tests/quake3_native_smoke.py --quake3 "/path/to/Quake III Arena"

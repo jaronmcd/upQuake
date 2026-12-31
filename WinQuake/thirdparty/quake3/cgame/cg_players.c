@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -722,6 +723,7 @@ static void CG_LoadClientInfo( clientInfo_t *ci ) {
 	}
 
 	ci->deferred = qfalse;
+	CG_BodyLook( ci );		// its rig's worked out now
 
 	// reset any existing players and bodies, because they might be in bad
 	// frames for this new model
@@ -2223,6 +2225,37 @@ int CG_LightVerts( vec3_t normal, int numVerts, polyVert_t *verts )
 
 /*
 ===============
+CG_PosePlayer
+
+Which way its models are turned, and which of their frames are shown.  Asked
+again in the same frame it's as it was: what turns, turns once
+===============
+*/
+void CG_PosePlayer( centity_t *cent, refEntity_t *legs, refEntity_t *torso, refEntity_t *head ) {
+	static struct {
+		int			frame;
+		refEntity_t	part[3];
+	} posed[MAX_GENTITIES];
+	refEntity_t		*part = posed[cent->currentState.number].part;
+
+	if ( posed[cent->currentState.number].frame != cg.clientFrame + 1 ) {
+		posed[cent->currentState.number].frame = cg.clientFrame + 1;
+		memset( part, 0, 3 * sizeof( *part ) );
+
+		// get the rotation information
+		CG_PlayerAngles( cent, part[0].axis, part[1].axis, part[2].axis );
+
+		// get the animation state (after rotation, to allow feet shuffle)
+		CG_PlayerAnimation( cent, &part[0].oldframe, &part[0].frame, &part[0].backlerp,
+			 &part[1].oldframe, &part[1].frame, &part[1].backlerp );
+	}
+	*legs = part[0];
+	*torso = part[1];
+	*head = part[2];
+}
+
+/*
+===============
 CG_Player
 ===============
 */
@@ -2232,6 +2265,7 @@ void CG_Player( centity_t *cent ) {
 	refEntity_t		torso;
 	refEntity_t		head;
 	int				clientNum;
+	int				body;
 	int				renderfx;
 	qboolean		shadow;
 	float			shadowPlane;
@@ -2272,16 +2306,10 @@ void CG_Player( centity_t *cent ) {
 	}
 
 
-	memset( &legs, 0, sizeof(legs) );
-	memset( &torso, 0, sizeof(torso) );
-	memset( &head, 0, sizeof(head) );
-
-	// get the rotation information
-	CG_PlayerAngles( cent, legs.axis, torso.axis, head.axis );
-	
-	// get the animation state (after rotation, to allow feet shuffle)
-	CG_PlayerAnimation( cent, &legs.oldframe, &legs.frame, &legs.backlerp,
-		 &torso.oldframe, &torso.frame, &torso.backlerp );
+	if ( CG_BodyOf( cent, &body ) ) {
+		return;				// it's fallen (CG_AddBodies)
+	}
+	CG_PosePlayer( cent, &legs, &torso, &head );
 
 	// add the talk baloon or disconnect icon
 	CG_PlayerSprites( cent );
@@ -2314,7 +2342,11 @@ void CG_Player( centity_t *cent ) {
 	legs.renderfx = renderfx;
 	VectorCopy (legs.origin, legs.oldorigin);	// don't positionally lerp at all
 
-	CG_AddRefEntityWithPowerups( &legs, &cent->currentState, ci->team );
+	if ( body >= 0 ) {
+		CG_AddBentPart( &legs, cent, ci->team, body, 0 );
+	} else {
+		CG_AddRefEntityWithPowerups( &legs, &cent->currentState, ci->team );
+	}
 
 	// if the model failed, allow the default nullmodel to be displayed
 	if (!legs.hModel) {
@@ -2338,7 +2370,11 @@ void CG_Player( centity_t *cent ) {
 	torso.shadowPlane = shadowPlane;
 	torso.renderfx = renderfx;
 
-	CG_AddRefEntityWithPowerups( &torso, &cent->currentState, ci->team );
+	if ( body >= 0 ) {
+		CG_AddBentPart( &torso, cent, ci->team, body, 1 );
+	} else {
+		CG_AddRefEntityWithPowerups( &torso, &cent->currentState, ci->team );
+	}
 
 #ifdef MISSIONPACK
 	if ( cent->currentState.eFlags & EF_KAMIKAZE ) {
@@ -2560,7 +2596,12 @@ void CG_Player( centity_t *cent ) {
 	head.shadowPlane = shadowPlane;
 	head.renderfx = renderfx;
 
-	CG_AddRefEntityWithPowerups( &head, &cent->currentState, ci->team );
+	if ( body >= 0 ) {
+		CG_AddBentPart( &head, cent, ci->team, body, 2 );
+		CG_BodyHand( &torso, ci->torsoModel, body );
+	} else {
+		CG_AddRefEntityWithPowerups( &head, &cent->currentState, ci->team );
+	}
 
 #ifdef MISSIONPACK
 	CG_BreathPuffs(cent, &head);

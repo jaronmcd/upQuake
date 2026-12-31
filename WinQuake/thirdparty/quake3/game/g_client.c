@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -351,8 +352,12 @@ void BodySink( gentity_t *ent ) {
 	if ( level.time - ent->timestamp > 6500 ) {
 		// the body ques are never actually freed, they are just unlinked
 		trap_UnlinkEntity( ent );
+		G_BodyEvent( Q3B_GONE, ent, NULL );
 		ent->physicsObject = qfalse;
 		return;	
+	}
+	if ( level.time - ent->timestamp < 5100 ) {
+		G_BodyEvent( Q3B_SINKS, ent, NULL );
 	}
 	ent->nextthink = level.time + 100;
 	ent->s.pos.trBase[2] -= 1;
@@ -387,6 +392,7 @@ void CopyToBodyQue( gentity_t *ent ) {
 	level.bodyQueIndex = (level.bodyQueIndex + 1) % BODY_QUEUE_SIZE;
 
 	trap_UnlinkEntity (body);
+	G_BodyEvent( Q3B_LEFT, ent, body );
 
 	body->s = ent->s;
 	body->s.eFlags = EF_DEAD;		// clear EF_TALK, etc
@@ -1066,6 +1072,7 @@ void ClientSpawn(gentity_t *ent) {
 
 	index = ent - g_entities;
 	client = ent->client;
+	G_BodyEvent( Q3B_GONE, ent, NULL );
 
 	// find a spawn point
 	// do it before setting health back up, so farthest
@@ -1286,6 +1293,7 @@ void ClientDisconnect( int clientNum ) {
 	if ( !ent->client ) {
 		return;
 	}
+	G_BodyEvent( Q3B_GONE, ent, NULL );
 
 	// stop any following clients
 	for ( i = 0 ; i < level.maxclients ; i++ ) {

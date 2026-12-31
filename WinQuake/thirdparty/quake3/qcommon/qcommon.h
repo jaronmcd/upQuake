@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -954,6 +954,8 @@ void	Sys_Print( const char *msg );
 int		Sys_Milliseconds (void);
 
 void	Sys_SnapVector( float *v );
+void	Sys_BodyEvent( const void *event );			// q3bodies.h
+void	Sys_Bodies( const void *in, void *out );
 
 // the system console is shown when a dedicated server is running
 void	Sys_DisplaySystemConsole( qboolean show );

@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -561,10 +562,28 @@ Generated a bunch of gibs launching out from the bodies location
 */
 #define	GIB_VELOCITY	250
 #define	GIB_JUMP		250
-void CG_GibPlayer( vec3_t playerOrigin ) {
+void CG_GibPlayer( vec3_t playerOrigin, qboolean bursts ) {
 	vec3_t	origin, velocity;
 
 	if ( !cg_blood.integer ) {
+		return;
+	}
+
+	// its own limbs fly, and only what was inside is id's
+	if ( bursts ) {
+		qhandle_t	inside[3];
+		int			i;
+
+		inside[0] = cgs.media.gibBrain;
+		inside[1] = cgs.media.gibAbdomen;
+		inside[2] = cgs.media.gibIntestine;
+		for ( i = 0 ; i < 3 ; i++ ) {
+			VectorCopy( playerOrigin, origin );
+			velocity[0] = crandom()*GIB_VELOCITY;
+			velocity[1] = crandom()*GIB_VELOCITY;
+			velocity[2] = GIB_JUMP + crandom()*GIB_VELOCITY;
+			CG_LaunchGib( origin, velocity, inside[i] );
+		}
 		return;
 	}
 

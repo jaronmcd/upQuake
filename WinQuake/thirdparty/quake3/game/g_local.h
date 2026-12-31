@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "q_shared.h"
 #include "bg_public.h"
 #include "g_public.h"
+#include "../../../q3bodies.h"
 
 //==================================================================
 
@@ -969,4 +970,13 @@ void	trap_BotResetWeaponState(int weaponstate);
 int		trap_GeneticParentsAndChildSelection(int numranks, float *ranks, int *parent1, int *parent2, int *child);
 
 void	trap_SnapVector( float *v );
+void	trap_BodyEvent( const q3bodyevent_t *event );
+
+//
+// g_bodies.c
+//
+void	G_BodyEvent( q3bodyeventtype_t type, const gentity_t *ent, const gentity_t *other );
+void	G_BodyHit( const gentity_t *targ, const vec3_t dir, const vec3_t point, int damage, int dflags );
+void	G_BodyShot( const vec3_t start, const trace_t *trace, const vec3_t dir, int damage );
+void	G_BodyBlast( const vec3_t origin, float damage );
 

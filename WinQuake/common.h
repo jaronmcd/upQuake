@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13,
-2026-12-27, 2026-12-28.
+2026-12-27, 2026-12-28, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -154,6 +154,7 @@ extern	char	**com_argv;
 
 int COM_CheckParm (char *parm);
 void COM_Init (char *path);
+void COM_InitSwap (void);
 void COM_InitArgv (int argc, char **argv);
 
 char *COM_SkipPath (char *pathname);

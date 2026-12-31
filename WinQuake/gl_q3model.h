@@ -45,7 +45,7 @@ typedef struct
 	vec3_t	origin, forward, right, up;
 } q3look_t;
 
-typedef struct
+typedef struct q3place_s
 {
 	vec3_t	origin, axis[3];		// forward, left, up
 } q3place_t;
@@ -106,6 +106,11 @@ void		R_Q3FlashLight (int weapon, const vec3_t at, int key);
 // a body for gl_ragdoll.c: its three models as one
 void		*R_Q3RagMdl (void);				// as an .mdl; free() it.  NULL if it can't be had
 struct model_s	*R_Q3RagModel (void);		// the same, loaded
+// Quake III Arena by itself has bodies of any of its models (gl_q3bodies.c): the one R_Q3RagMdl and R_Q3BodyVerts are for next
+q3md3_t		*R_Q3BareMd3 (const char *name, const byte *data, int length);	// without skins, which are its own renderer's; never freed
+void		R_Q3UseBody (q3md3_t *const parts[3], const int *first, const int *num, int count);
+void		R_Q3BodyVerts (const int frame[3][2], const float back[3], const q3place_t place[3], vec3_t *verts, vec3_t *normals);
+void		R_Q3BodyFirsts (int verts[3], int tris[3]);		// of each part's
 qboolean	R_Q3RagPose (int entnum, const vec3_t origin, const vec3_t angles, int frame, vec3_t *verts, q3place_t *hand);
 void		R_Q3RagDraw (vec3_t (*corners)[3], vec3_t (*normals)[3], const byte *shown, const byte *groups, int group, vec3_t at);
 // the living on their rigs.  yaw is the legs' and the torso's; hand is a 3x4, as gl_held.c's
@@ -113,5 +118,18 @@ qboolean	R_Q3LivePose (int entnum, const struct entity_s *e, vec3_t *verts, vec3
 void		R_Q3LiveDraw (int entnum, struct entity_s *e, vec3_t *verts, vec3_t *normals, float hand[3][4], qboolean later);
 qboolean	R_Q3GunBox (int weapon, float place[3][4], vec3_t center, float rot[3][3], vec3_t half);
 void		R_Q3GunPlaced (int weapon, float place[3][4], qboolean caster);		// caster: bare triangles, for its shadow
+
+// Quake III Arena by itself, whose players and brushes are told of by its own
+// game (gl_q3bodies.c).  Entities are by gl_ragdoll.c's numbers, one more than its own
+extern qboolean	q3n_active;
+#define	Q3N_MOST	1025
+qboolean	Q3N_MapReady (void);			// gl_q3relight.c: its map's been read, though its light may take a while longer
+struct entity_s	*Q3N_Shown (int entnum);	// as it's posed; NULL for one that isn't
+qboolean	Q3N_Lives (int entnum);
+qboolean	Q3N_Stands (int entnum);
+qboolean	Q3N_Unseen (int entnum);
+qboolean	Q3N_Pose (int entnum, vec3_t *verts, vec3_t *normals, q3place_t *hand, float yaw[2], qboolean *shoots);
+struct model_s	*Q3N_Brush (int entnum, float *origin, float *angles);
+void		Q3N_Sign (int type, const float *at, const float *way, float size);
 
 #endif

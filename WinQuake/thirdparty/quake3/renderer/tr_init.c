@@ -1029,6 +1029,8 @@ void R_Init( void ) {
 
 	R_ModelInit();
 
+	R_InitBodies();
+
 	R_InitFreeType();
 
 
@@ -1149,6 +1151,7 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.RemapShader = R_RemapShader;
 	re.GetEntityToken = R_GetEntityToken;
 	re.inPVS = R_inPVS;
+	re.BodyShape = RE_BodyShape;
 
 	return &re;
 }

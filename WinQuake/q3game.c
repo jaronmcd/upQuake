@@ -111,6 +111,15 @@ void QDECL Sys_Error( const char *error, ... ) {
 	q3host->Error( text );
 }
 
+// the players' bodies: what id's game says of them, and its client game (cg_bodies.c)
+void Sys_BodyEvent( const void *event ) {
+	q3host->BodyEvent( event );
+}
+
+void Sys_Bodies( const void *in, void *out ) {
+	q3host->Bodies( in, out );
+}
+
 // back to upQuake's list of games, as Quake and Quake II go
 static void Sys_Launcher_f( void ) {
 	Com_ShutdownAll( "Server quit\n" );

@@ -100,6 +100,8 @@ static void *Room (int num, int size)
 	return p;
 }
 
+static qboolean	bare;		// what's read is for its shape only (R_Q3BareMd3)
+
 static qboolean ReadSurface (md3surface_t *s, const byte *data, int length, int frames)
 {
 	int			numshaders, tris, shaders, st, verts, i, j;
@@ -140,7 +142,7 @@ static qboolean ReadSurface (md3surface_t *s, const byte *data, int length, int 
 		s->verts[i].lat = v[7];
 		s->verts[i].lng = v[6];
 	}
-	if (numshaders > 0 && data[shaders])
+	if (numshaders > 0 && data[shaders] && !bare)
 	{
 		char	name[65];
 
@@ -221,6 +223,17 @@ q3md3_t *R_Q3Md3 (const char *name)
 	}
 	free (data);
 	return m->good ? m : NULL;
+}
+
+q3md3_t *R_Q3BareMd3 (const char *name, const byte *data, int length)
+{
+	q3md3_t	*m = Room (1, sizeof(*m));
+
+	snprintf (m->name, sizeof(m->name), "%s", name);
+	bare = true;
+	m->good = ReadMd3 (m, data, length);
+	bare = false;
+	return m->good ? m : NULL;		// (what a bad one has been given isn't much)
 }
 
 /*
@@ -1172,6 +1185,55 @@ static void BodyVerts (const actor_t *a, const q3place_t place[3], vec3_t *out, 
 	}
 }
 
+void R_Q3UseBody (q3md3_t *const parts[3], const int *first, const int *num, int count)
+{
+	int		i;
+
+	lower = parts[0];
+	upper = parts[1];
+	head = parts[2];
+	memset (anims, 0, sizeof(anims));
+	for (i=0 ; i<NUM_Q3ANIMS ; i++)
+	{
+		anims[i].num = 1;
+		anims[i].fps = 1;
+		if (i >= count)
+			continue;
+		anims[i].first = first[i];
+		anims[i].num = max (1, num[i]);
+	}
+}
+
+void R_Q3BodyVerts (const int frame[3][2], const float back[3], const q3place_t place[3], vec3_t *verts, vec3_t *normals)
+{
+	actor_t	a;
+
+	memset (&a, 0, sizeof(a));
+	a.legs.frame = frame[0][0];
+	a.legs.old = frame[0][1];
+	a.legs.back = back[0];
+	a.torso.frame = frame[1][0];
+	a.torso.old = frame[1][1];
+	a.torso.back = back[1];
+	BodyVerts (&a, place, verts, normals);
+}
+
+void R_Q3BodyFirsts (int verts[3], int tris[3])
+{
+	int		part, i, v = 0, t = 0;
+
+	for (part=0 ; part<3 ; part++)
+	{
+		verts[part] = v;
+		tris[part] = t;
+		for (i=0 ; i<BodyPart (part)->numsurfaces ; i++)
+		{
+			v += BodyPart (part)->surfaces[i].numverts;
+			t += BodyPart (part)->surfaces[i].numindexes / 3;
+		}
+	}
+}
+
 void *R_Q3RagMdl (void)
 {
 	vec3_t		*verts, mins = {1e9, 1e9, 1e9}, maxs = {-1e9, -1e9, -1e9}, angles;
@@ -1290,6 +1352,8 @@ qboolean R_Q3RagPose (int entnum, const vec3_t origin, const vec3_t angles, int 
 	q3place_t	place[3];
 	int			legs = frame & 255 & ~Q3A_TOGGLE, torso = frame >> 8 & 255 & ~Q3A_TOGGLE;
 
+	if (q3n_active)
+		return Q3N_Pose (entnum, verts, NULL, hand, NULL, NULL);
 	if (!HaveBody ())
 		return false;
 	if (!a || !a->seen || cl.time < a->seen || cl.time - a->seen > 0.1 || (a->legs.anim & ~Q3A_TOGGLE) <= Q3A_DEAD3)
@@ -1389,6 +1453,8 @@ qboolean R_Q3LivePose (int entnum, const entity_t *e, vec3_t *verts, vec3_t *nor
 	q3place_t	place[3];
 	int			torso;
 
+	if (q3n_active)
+		return Q3N_Pose (entnum, verts, normals, hand, yaw, shoots);
 	if (!HaveBody () || entnum <= 0 || entnum >= MAX_EDICTS)
 		return false;
 	a = Act (entnum, e);

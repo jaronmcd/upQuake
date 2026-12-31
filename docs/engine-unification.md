@@ -316,7 +316,9 @@ or incompatible `.aas` files before offering a bot match.
 It runs id's own engine, not upQuake's: the client, server, renderer and botlib
 are one library, and the game, client game and menus are three more. That keeps
 MD3 animation, movement, weapon timing, items, scoreboards and tiers exactly as
-id wrote them, but upQuake's graphics enhancements don't reach it. The interface
+id wrote them. Of upQuake's enhancements it has the
+[lighting](#9-unify-lighting-across-q1-q2-and-q3) and the
+[bodies](#10-bring-upquake-enhancements-to-q2-and-q3). The interface
 is [q3game.h](../WinQuake/q3game.h). upQuake's side is
 [q3native.c](../WinQuake/q3native.c): the window, input, sound, files and
 launcher. The source's revision, licences and every change are in
@@ -708,10 +710,10 @@ results separately.
 
 ## 10. Bring upQuake enhancements to Q2 and Q3
 
-**Started.** Quake II's player, bots and campaign monsters fall as
+**Done.** Quake II's player, bots and campaign monsters fall as
 ragdolls, react to hits and stay on living rigs, and so do Quake III's player
-and bots in upQuake. Marks, shells and the other effects work on all three
-games' maps. Bodies in native Q3 are left.
+and bots, in upQuake and in native Q3. Marks, shells and the other effects work
+on all three games' maps.
 Track the player model, the map and the renderer separately.
 Quake's player on a Q3 map can use a Quake rig. That doesn't give Sarge a
 rig. Native Q3 runs its own renderer and game modules, so test it separately
@@ -748,7 +750,25 @@ from Q3 gameplay in upQuake.
    - Shots leave no wounds on these bodies, as wounds are painted on a skin and
      theirs is a shader. Team games show Quake's body, and its ragdoll.
    - Four bodies in view added about 0.3 ms a frame on the development machine.
-   - **Native Q3** is a separate port, not started.
+   - **Native Q3: done.** Every player model falls, bursts, reacts and stands on
+     a living rig. [gl_q3bodies.c](../WinQuake/gl_q3bodies.c) runs
+     [gl_ragdoll.c](../WinQuake/gl_ragdoll.c) on the map that its lighting reads
+     and on shapes made from the MD3s it's handed.
+     [q3bodies.h](../WinQuake/q3bodies.h) is what passes between them. id's game
+     tells of hits, deaths, blasts and bodies that make way for a respawn
+     ([g_bodies.c](../WinQuake/thirdparty/quake3/game/g_bodies.c)). Its client
+     game gives everyone's pose and gets back who's drawn how
+     ([cg_bodies.c](../WinQuake/thirdparty/quake3/cgame/cg_bodies.c)). Its
+     renderer draws them with their own skins, team colors, power-up shells and
+     light, in mirrors too
+     ([tr_body.c](../WinQuake/thirdparty/quake3/renderer/tr_body.c)). Nothing goes back
+     to id's game, so hits, damage and bots don't change. Until the map has been
+     read, a second or so after it starts, and where a body can't be made, id's
+     animation plays. [The test](../WinQuake/tests/quake3_native_smoke.py)
+     covers a hit, a death, the respawn and the corpse's end, with `cl_ragdolls`
+     on and off.
+     With eight bots on `q3tourney2` and `q3dm17` the bodies added 0.2 and 0.5 ms
+     a frame on the development machine.
 3. **Living rigs.** Add hit reactions, foot placement, leaning and weapon
    inertia to supported rigs. Check model wounds, the kill camera and how
    falling bodies move loose objects. Keep these effects cosmetic.

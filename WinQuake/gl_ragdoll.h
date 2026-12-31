@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -95,3 +96,22 @@ typedef struct
 qboolean Rag_BodyFor (int entnum, ragbody_t *b);
 void Rag_ClearFor (int entnum);
 void Rag_DeathVelocity (int entnum, vec3_t velocity);
+
+// Quake III's own game's (gl_q3bodies.c)
+#ifdef Q3BODIES_H
+typedef struct
+{
+	q3bodymesh_t	mesh;			// but for firstvert and firsttri
+	struct model_s	*model;			// NULL for one that can't be seen
+	qboolean	live, holds;
+	float		hand[3][4];
+	double		start;
+	int			pieces;				// 0 for a whole one
+	vec3_t		moving[RAG_MAXPARTS];
+} rag3body_t;
+
+void Rag_Q3Event (const q3bodyevent_t *e);
+int Rag_Q3Body (int i, rag3body_t *out);
+int Rag_Q3Most (void);
+void Rag_Q3Clear (void);
+#endif

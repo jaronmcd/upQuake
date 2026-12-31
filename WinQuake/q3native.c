@@ -709,6 +709,11 @@ const char *Q3N_Run (const char *root)
 	host.Relit = Q3N_Relit;
 	host.FollowLamps = Q3N_FollowLamps;
 	host.FollowGrid = Q3N_FollowGrid;
+	host.BodyShape = Q3N_BodyShape;
+	host.BodyEvent = Q3N_BodyEvent;
+	host.Bodies = Q3N_Bodies;
+	host.BodyMesh = Q3N_BodyMesh;
+	Q3N_BodiesInit ();
 
 	game = entry ? entry (&host) : NULL;
 	if (!game || game->version != Q3GAME_VERSION || game->size != (int)sizeof(*game))

@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -446,6 +446,9 @@ intptr_t SV_GameSystemCalls( intptr_t *args ) {
 		return 0;
 	case G_REAL_TIME:
 		return Com_RealTime( VMA(1) );
+	case G_BODYEVENT:
+		Sys_BodyEvent( VMA(1) );
+		return 0;
 	case G_SNAPVECTOR:
 		Sys_SnapVector( VMA(1) );
 		return 0;

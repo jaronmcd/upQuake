@@ -1809,7 +1809,7 @@ typedef struct {
 } curveCorner_t;
 
 static struct {
-	qboolean	kept;				// there's a map whose light can be replaced
+	qboolean	kept;				// there's a map for the bodies and, with light, relighting
 	int			state;				// 0 none asked for, 1 on its way or here
 	float		mix;				// it was asked for with
 	int			step, since;		// how much of it is shown, and when that last changed
@@ -1860,6 +1860,7 @@ static void KeepLight( void ) {
 	int		i, j, num, stride, total;
 
 	R_StopRelight();
+	relight.kept = qtrue;
 	if ( r_vertexLight->integer || glConfig.hardwareType == GLHW_PERMEDIA2 || r_lightmap->integer == 2 ) {
 		return;
 	}
@@ -1891,7 +1892,6 @@ static void KeepLight( void ) {
 	relight.surfaces = s_worldData.numsurfaces;
 	relight.curves = ri.Hunk_Alloc( ( s_worldData.numsurfaces + 1 ) * sizeof( *relight.curves ), h_low );
 	relight.seen = ri.Hunk_Alloc( ( s_worldData.numsurfaces + 1 ) * sizeof( int ), h_low );
-	relight.kept = qtrue;
 }
 
 /*
@@ -2123,9 +2123,12 @@ void R_RelightFrame( void ) {
 	if ( !relight.kept || !tr.world ) {
 		return;
 	}
-	want = r_enhancedlighting->integer != 0;
+	want = relight.light && r_enhancedlighting->integer != 0;
 	mix = Com_Clamp( 0, 1, r_bakedquake3->value );
-	if ( want && ( !relight.state || mix != relight.mix ) ) {
+	if ( !want ) {
+		mix = -1;		// only what the players' bodies need of it
+	}
+	if ( !relight.state || ( want && mix != relight.mix ) ) {
 		length = ri.FS_ReadFile( s_worldData.name, &file );
 		if ( !file ) {
 			relight.kept = qfalse;

@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -442,6 +442,14 @@ qboolean trap_getCameraInfo( int time, vec3_t *origin, vec3_t *angles) {
 
 qboolean trap_GetEntityToken( char *buffer, int bufferSize ) {
 	return syscall( CG_GET_ENTITY_TOKEN, (intptr_t)buffer, (intptr_t)bufferSize );
+}
+
+int trap_R_BodyShape( const qhandle_t models[3], const int *first, const int *num, int count ) {
+	return syscall( CG_R_BODYSHAPE, (intptr_t)models, (intptr_t)first, (intptr_t)num, (intptr_t)count );
+}
+
+void trap_R_Bodies( const q3bodiesin_t *in, q3bodiesout_t *out ) {
+	syscall( CG_R_BODIES, (intptr_t)in, (intptr_t)out );
 }
 
 qboolean trap_R_inPVS( const vec3_t p1, const vec3_t p2 ) {

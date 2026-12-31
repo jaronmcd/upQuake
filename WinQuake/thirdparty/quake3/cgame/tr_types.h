@@ -3,6 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
+Modified by the upQuake developers on 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -104,6 +105,11 @@ typedef struct {
 	// extra sprite information
 	float		radius;
 	float		rotation;
+
+	// upQuake: drawn as a body of the program's has it (q3bodies.h)
+	int			body;				// its number and one more, 0 for as its frames are
+	int			bodyPart;			// this is its legs, torso or head
+	int			bodyPiece;			// of one blown apart, -1 for all of it
 } refEntity_t;
 
 

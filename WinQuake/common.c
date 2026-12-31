@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28.
+2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1195,12 +1195,8 @@ void COM_InitArgv (int argc, char **argv)
 }
 
 
-/*
-================
-COM_Init
-================
-*/
-void COM_Init (char *basedir)
+// Which way round the machine's numbers are: all that Quake III Arena by itself has of COM_Init
+void COM_InitSwap (void)
 {
 	byte    swaptest[2] = {1,0};
 
@@ -1225,6 +1221,16 @@ void COM_Init (char *basedir)
 		BigFloat = FloatNoSwap;
 		LittleFloat = FloatSwap;
 	}
+}
+
+/*
+================
+COM_Init
+================
+*/
+void COM_Init (char *basedir)
+{
+	COM_InitSwap ();
 
 	Cvar_RegisterVariable (&registered);
 	Cvar_RegisterVariable (&cmdline);

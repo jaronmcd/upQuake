@@ -35,6 +35,17 @@ void Q3N_FollowLamps (float time, float swing, const int *surfaces, int num,
 	void (*patch) (int surface, int page, int s, int t, int width, int height, const unsigned char *light));
 void Q3N_FollowGrid (const float *at, void (*patch) (int place, const unsigned char *light));
 
+// gl_q3bodies.c, for it too: the players' bodies
+struct q3bodyevent_s;
+struct q3bodiesin_s;
+struct q3bodiesout_s;
+int Q3N_BodyShape (const char *const names[3], const void *const files[3], const int lengths[3],
+	const int *first, const int *num, int count);
+void Q3N_BodyEvent (const struct q3bodyevent_s *event);
+void Q3N_Bodies (const struct q3bodiesin_s *in, struct q3bodiesout_s *out);
+const struct q3bodymesh_s *Q3N_BodyMesh (int body);
+void Q3N_BodiesInit (void);
+
 // Quake III's numbers for SDL's keys, 0 for one it hasn't (q3keys.c)
 int Q3N_Key (int scancode, int sym);
 int Q3N_MouseButton (int button);

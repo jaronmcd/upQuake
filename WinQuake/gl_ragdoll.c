@@ -36,12 +36,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // Deaths and hits come from QuakeC itself (pr_functionhook), so this works
 // for local games; a client of a remote server sees Quake's death frames.
 // Quake II's own game tells of its player's and monsters' (Rag_Q2Death,
-// Rag_Q2Hit), and of who lives (Q2N_Lives).
+// Rag_Q2Hit), and of who lives (Q2N_Lives).  So does Quake III's by itself
+// (Rag_Q3Event), which has none of Quake running round it: its map's read, its
+// players are posed and its bodies drawn by others (gl_q3bodies.c), and what
+// a body leaves on the map or in the air is only told of (Q3N_Sign).
 
 #include <stddef.h>
 #include "quakedef.h"
 #include "gameplay.h"
 #include "q2native.h"
+#include "q3bodies.h"
 #include "gl_q3model.h"
 #include "gl_ragdoll.h"
 #include "gl_physics.h"
@@ -806,6 +810,81 @@ void Rag_Q2Hit (const q2ghit_t *hit)
 
 /*
 ================
+Rag_Q3Event
+
+What Quake III's own game says (q3game.h).  Its bodies fall from how they
+were last shown, too
+================
+*/
+void Rag_Q3Event (const q3bodyevent_t *e)
+{
+	const entity_t	*shown;
+	ragevent_t	*ev;
+	raghit_t	h;
+	int			n = e->entity + 1;
+
+	if (!ENHANCED (cl_ragdolls) || n < 1 || n >= Q3N_MOST)
+		return;
+	memset (&h, 0, sizeof(h));
+	h.time = cl.time;
+	h.damage = min (e->damage, 1000);
+	h.known = e->known;
+	h.located = e->direct;
+	VectorCopy (e->way, h.dir);
+	VectorCopy (e->point, h.point);
+	switch (e->type)
+	{
+	case Q3B_HURT:
+		if (!ENHANCED (cl_hitreactions) || Q3N_Unseen (n))
+			break;
+		if (e->health > vitality[n])
+			vitality[n] = e->health;
+		lasthit[n] = h;
+		AddHit (n, &h, h.damage);
+		break;
+	case Q3B_DIED:
+		lasthit[n] = h;
+		shown = Q3N_Shown (n);
+		if (!shown || !(ev = NewEvent (REV_DEATH, n)))
+			break;			// it wasn't in sight, and has its game's death
+		VectorCopy (e->velocity, ev->velocity);
+		ev->hit = h;
+		ev->model = shown->model;
+		VectorCopy (shown->origin, ev->origin);
+		VectorCopy (shown->angles, ev->angles);
+		break;
+	case Q3B_GIBBED:
+		if (e->known)
+			lasthit[n] = h;
+		NewEvent (REV_GIB, n);
+		break;
+	case Q3B_LEFT:
+		if (e->other >= 0 && e->other + 1 < Q3N_MOST && (ev = NewEvent (REV_BODYQUE, n)))
+			ev->ent2 = e->other + 1;
+		break;
+	case Q3B_GONE:
+		NewEvent (REV_RESPAWN, n);
+		break;
+	case Q3B_SHOT:
+		if (cl_corpsedamage.value && (ev = NewEvent (REV_SHOT, 0)))
+		{
+			VectorCopy (e->start, ev->start);
+			VectorCopy (e->end, ev->end);
+			ev->damage = e->damage;
+		}
+		break;
+	case Q3B_BLAST:
+		if ((ev = NewEvent (REV_BLAST, 0)))
+		{
+			VectorCopy (e->start, ev->start);
+			ev->damage = e->damage;
+		}
+		break;
+	}
+}
+
+/*
+================
 Rag_TraceHook
 
 Every QuakeC traceline, with what it hit.  Those that are shots (the
@@ -1059,6 +1138,40 @@ static qboolean PointSolid (vec3_t p)
 	if (world && Collide_WorldContents (world, p, &contents))
 		return Collide_QuakeContents (Collide_Format (world), contents) == CONTENTS_SOLID;
 	return Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_SOLID;
+}
+
+// Quake III's own game has its brushes and no leafs
+static int ContentsAt (vec3_t p)
+{
+	int		contents;
+
+	if (!q3n_active)
+		return Mod_PointInLeaf (p, cl.worldmodel)->contents;
+	if (!Collide_WorldContents (cl.worldmodel->brushes, p, &contents))
+		return CONTENTS_EMPTY;
+	return Collide_QuakeContents (Collide_Format (cl.worldmodel->brushes), contents);
+}
+
+static qboolean InLiquid (vec3_t p)
+{
+	int		c = R_LiquidMedium (ContentsAt (p));
+
+	return c <= CONTENTS_WATER && c >= CONTENTS_LAVA;
+}
+
+static float LiquidTop (vec3_t p)
+{
+	vec3_t	at;
+	float	step = 16;
+
+	if (!q3n_active)
+		return R_LiquidTop (p);
+	VectorCopy (p, at);
+	while (at[2] < p[2] + 4096 && InLiquid (at))
+		at[2] += step;
+	for (step=8 ; step>0.2f ; step/=2)
+		at[2] += InLiquid (at) ? step : -step;
+	return at[2];
 }
 
 static void BuildEdges (void)
@@ -1378,7 +1491,8 @@ static void Rag_Remove (ragdoll_t *r)
 		PHYS_DestroyBody (r->body[i]);
 	for (i=0 ; i<r->numweapons ; i++)
 		PHYS_DestroyBody (r->weapons[i].body);
-	R_WoundsDrop (r->wounds);
+	if (r->wounds)
+		R_WoundsDrop (r->wounds);
 	r->wounds = 0;
 	r->active = false;
 }
@@ -1410,7 +1524,7 @@ static void Rag_Clear (ragdoll_t *r)
 	float	q[4];
 	int		i, n = 0;
 
-	if (!r->live && !r->consumed)
+	if (!r->live && !r->consumed && !q3n_active)
 	{
 		for (i=0 ; i<r->numparts ; i++)
 			if (r->body[i] >= 0)
@@ -2005,7 +2119,7 @@ static void BuildCaps (ragdoll_t *r)
 
 static qboolean InWater (vec3_t pos)
 {
-	return R_LiquidMedium (Mod_PointInLeaf (pos, cl.worldmodel)->contents) == CONTENTS_WATER;
+	return R_LiquidMedium (ContentsAt (pos)) == CONTENTS_WATER;
 }
 
 /*
@@ -2100,7 +2214,7 @@ static void Rag_Gib (ragdoll_t *r, raghit_t *hit, qboolean deathgib, char *headm
 	// a head that's no part of its own is cut from the root, to be hidden
 	// as QuakeC throws its own: what's within that head's size of its top
 	headfrag = -1;
-	if (deathgib && p->head < 0 && p->headtop >= 0 && p->headtop < r->numverts && headmodel
+	if (deathgib && p->head < 0 && p->headtop >= 0 && p->headtop < r->numverts && headmodel && headmodel[0]
 		&& r->numfrags < RAG_MAXPARTS)
 	{
 		model_t		*thrown = Mod_ForName (headmodel, false);
@@ -2164,7 +2278,7 @@ static void Rag_Gib (ragdoll_t *r, raghit_t *hit, qboolean deathgib, char *headm
 	Con_DPrintf ("ragdoll: gibbed into %i fragments%s\n", r->numfrags,
 		InWater (bodycentre) ? " underwater" : "");
 	r->gibtime = cl.time;
-	if (InWater (bodycentre))
+	if (InWater (bodycentre) && !q3n_active)
 		R_WaterGibBubbles (bodycentre);
 	for (frag=0 ; frag<r->numfrags ; frag++)
 	{
@@ -2452,6 +2566,8 @@ static entity_t *ShownEntity (int entnum)
 
 	if (q2n_active)
 		return CL_Q2NShown (entnum);
+	if (q3n_active)
+		return Q3N_Shown (entnum);
 	if (entnum <= 0 || entnum >= MAX_EDICTS)
 		return NULL;
 	ent = &cl_entities[entnum];
@@ -2574,7 +2690,7 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 	qboolean	fromlive = false, carrystride = false;
 	vec3_t		stride[RAG_MAXPARTS], mean;
 	q3place_t	hand;
-	qboolean	quake3 = model && model != ev->model, holds = false;
+	qboolean	quake3 = model && IS_QUAKE3 (model->name), holds = false;
 	float		held[3][4];
 
 	if (!model)
@@ -2652,14 +2768,14 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 		// animation shows a little behind the server; failing that, from
 		// the server
 		memset (&posed, 0, sizeof(posed));
-		shown = q2n_active ? CL_Q2NShown (entnum) : entnum > 0 && entnum < MAX_EDICTS ? &cl_entities[entnum] : NULL;
+		shown = q2n_active || q3n_active ? ShownEntity (entnum) : entnum > 0 && entnum < MAX_EDICTS ? &cl_entities[entnum] : NULL;
 		if (shown)
 			VectorSubtract (shown->origin, ev->origin, d);
 		if (quake3)
 		{
 			vec3_t	raised;
 
-			if (shown && shown->model && shown->model->type == mod_quake3 && Length (d) < 64)
+			if (shown && shown->model && (shown->model->type == mod_quake3 || q3n_active) && Length (d) < 64)
 				holds = R_Q3RagPose (entnum, shown->origin, shown->angles, ev->frame, r->verts, &hand);
 			else
 				holds = R_Q3RagPose (0, ev->origin, ev->angles, ev->frame, r->verts, &hand);
@@ -2695,10 +2811,10 @@ static ragdoll_t *Rag_Start (ragevent_t *ev)
 	Q_strncpy (r->ownermodel, ev->ownermodel, MAX_QPATH - 1);
 	r->skinnum = quake3 ? 0 : ev->skinnum;
 	r->playerslot = (entnum >= 1 && entnum <= cl.maxclients && ev->colormapped && !Q2_NAME (model->name) && !quake3) ? entnum - 1 : -1;
-	r->wounds = R_WoundsTake (entnum, model);
+	r->wounds = q3n_active ? 0 : R_WoundsTake (entnum, model);
 	SetupWeapons (r);
 	SetupHeld (r, entnum);
-	if (holds)
+	if (holds && !q3n_active)			// (its own game throws the gun, to be picked up)
 		SetupQ3Gun (r, atoi (ev->model->name + sizeof(Q3_BODIES)-1), &hand);
 	for (i=0 ; i<r->numparts ; i++)
 		r->lastgravity[i] = 1;
@@ -2872,7 +2988,7 @@ static void Rag_CheckOwners (void)
 	edict_t		*e;
 	int			i, j;
 
-	if (!sv.active)
+	if (!sv.active && !q3n_active)
 		return;
 	for (i=0 ; i<MAX_RAGDOLLS ; i++)
 	{
@@ -2887,7 +3003,7 @@ static void Rag_CheckOwners (void)
 			if (j == r->numfrags)
 				Rag_Clear (r);
 		}
-		if (!r->active || r->entnum < 0 || r->live)
+		if (!r->active || r->entnum < 0 || r->live || q3n_active)		// (Quake III's game says when)
 			continue;
 		if (q2n_active)
 		{	// till its player lives again, a medic raises it or its game takes it away
@@ -3013,6 +3129,11 @@ static void BurstCorpse (ragdoll_t *r, vec3_t origin, vec3_t point, vec3_t dir, 
 	VectorCopy (dir, hit.dir);
 	WakeBody (r);
 	Rag_Gib (r, &hit, false, NULL);
+	if (q3n_active)
+	{
+		Q3N_Sign (Q3S_BURST, point, dir, 1);
+		return;
+	}
 	S_StartSound (-1, 0, S_PrecacheSound ("player/udeath.wav"), point, 1, 1);
 	R_RunParticleEffect (point, dir, 73, 64);
 	R_WaterBloodBurst (point, 120);
@@ -3058,7 +3179,10 @@ static void Rag_Shot (vec3_t start, vec3_t end, float damage, woundkind_t kind, 
 	WoundBody (hitbody, start, end, point, kind, damage);
 	hitbody->bleedtime = cl.time;
 	Con_DPrintf ("ragdoll: shot part %i for %.0f\n", hitpart, damage);
-	R_RunParticleEffect (point, dir, 73, (int)Clamp (2 * damage, 4, 64));
+	if (q3n_active)
+		Q3N_Sign (Q3S_BLOOD, point, dir, damage);
+	else
+		R_RunParticleEffect (point, dir, 73, (int)Clamp (2 * damage, 4, 64));
 }
 
 static qboolean ClearLine (vec3_t a, vec3_t b)
@@ -3598,6 +3722,8 @@ static qboolean CanPlantFeet (int entnum)
 
 	if (q2n_active)
 		return Q2N_Stands (entnum);
+	if (q3n_active)
+		return Q3N_Stands (entnum);
 	if (!sv.active || entnum < 1 || entnum >= sv.num_edicts)
 		return false;
 	e = EDICT_NUM (entnum);
@@ -3953,7 +4079,7 @@ static void LivePose3 (ragdoll_t *r, int entnum, const entity_t *ent)
 	int		i;
 
 	r->q3holds = R_Q3LivePose (entnum, ent, r->animverts, r->animnormals, &r->q3hand, r->q3yaw, &r->q3shoots);
-	r->q3gun = r->q3holds ? atoi (ent->model->name + sizeof(Q3_BODIES)-1) : 0;
+	r->q3gun = r->q3holds && !q3n_active ? atoi (ent->model->name + sizeof(Q3_BODIES)-1) : 0;
 	for (i=0 ; i<r->numgrip ; i++)
 		VectorCopy (r->animverts[r->grip[i]], r->gripfrom[i]);
 }
@@ -4065,7 +4191,7 @@ static ragdoll_t *Rag_StartLive (int entnum)
 
 	if (!cl.worldmodel || !(ent = ShownEntity (entnum)) || !(model = BodyModel (ent->model)))
 		return NULL;
-	if (model != ent->model ? cl.time - ent->viewseen > 0.1 : !ShownPose (ent, model, &pose0, &pose1, &blend))
+	if (IS_QUAKE3 (model->name) ? cl.time - ent->viewseen > 0.1 : !ShownPose (ent, model, &pose0, &pose1, &blend))
 		return NULL;
 	hdr = (aliashdr_t *)Mod_Extradata (model);
 	p = ProfileFor (model, hdr);
@@ -4076,7 +4202,7 @@ static ragdoll_t *Rag_StartLive (int entnum)
 		return NULL;
 	memset (r, 0, sizeof(*r));
 
-	if (model != ent->model)
+	if (IS_QUAKE3 (model->name))
 	{
 		LivePose3 (r, entnum, ent);
 		memcpy (r->verts, r->animverts, hdr->numverts * sizeof(vec3_t));
@@ -5761,7 +5887,7 @@ static void Q2MotionUpper (ragdoll_t *r, aliashdr_t *hdr)
 // already, but in an arena those who only could stand may be in the air
 static qboolean Q2OnGround (int entnum)
 {
-	return CanPlantFeet (entnum) && (q2n_active || ((int)EDICT_NUM (entnum)->v.flags & FL_ONGROUND));
+	return CanPlantFeet (entnum) && (q2n_active || q3n_active || ((int)EDICT_NUM (entnum)->v.flags & FL_ONGROUND));
 }
 
 // Off its feet, or somewhere else: none of the last step is left
@@ -7572,12 +7698,12 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 		size = scale * cbrtf (48 / M_PI * r->half[i][0] * r->half[i][1] * r->half[i][2]);
 
 		// how far into a liquid it's gone: its middle, or its underside
-		contents = Mod_PointInLeaf (pos, cl.worldmodel)->contents;
+		contents = ContentsAt (pos);
 		low = pos[2] - reach[2] * scale;
 		// One hard stop of the trunk, never a flurry of limb contacts.
 		if (i == core)
 		{
-			if (r->litterfall < -150 && lin[2] > -45 && contents == CONTENTS_EMPTY
+			if (!q3n_active && r->litterfall < -150 && lin[2] > -45 && contents == CONTENTS_EMPTY
 				&& cl.time >= r->nextlitter)
 			{
 				R_LitterLanding (pos, low);
@@ -7590,7 +7716,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 		{
 			VectorCopy (pos, p);
 			p[2] = low;
-			in = Mod_PointInLeaf (p, cl.worldmodel)->contents;
+			in = ContentsAt (p);
 		}
 		if (!IsLiquid (in))
 		{
@@ -7598,7 +7724,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			top = -99999;
 		}
 		else
-			top = R_LiquidTop (IsLiquid (contents) ? pos : p);
+			top = LiquidTop (IsLiquid (contents) ? pos : p);
 		if (in && in != CONTENTS_LAVA)
 		{
 			VectorCopy (IsLiquid (contents) ? pos : p, bloodat[numblood]);
@@ -7633,7 +7759,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 				volume = e;
 			if (volume < -e)
 				volume = -e;
-			if (fabs (volume) > 0.5f)
+			if (fabs (volume) > 0.5f && !q3n_active)
 			{
 				VectorCopy (pos, p);
 				p[2] = top;
@@ -7666,7 +7792,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			// volume tied to the map surface to avoid feedback.
 			vec3_t flow;
 			float level = top;
-			if (R_LiquidMedium (in) == CONTENTS_WATER && top - low < 2 * reach[2] * scale + 4)
+			if (!q3n_active && R_LiquidMedium (in) == CONTENTS_WATER && top - low < 2 * reach[2] * scale + 4)
 			{
 				VectorSet (p, pos[0], pos[1], top);
 				level += R_LiquidWaveOffset (p);
@@ -7688,7 +7814,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 						density = BODY_AIRY;
 					else if (t < 5)
 						density = BODY_AIRY + (BODY_DROWNED - BODY_AIRY) * (t - 3) / 2;
-					if (i == core && t > 1 && t < 5.5f)
+					if (i == core && t > 1 && t < 5.5f && !q3n_active)
 					{
 						VectorCopy (pos, p);
 						p[2] = top;
@@ -7696,8 +7822,10 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 					}
 				}
 			}
-			R_LocalCurrent (pos, in, false, flow);
-			if (R_LiquidMedium (contents) == CONTENTS_WATER)
+			VectorClear (flow);
+			if (!q3n_active)
+				R_LocalCurrent (pos, in, false, flow);
+			if (!q3n_active && R_LiquidMedium (contents) == CONTENTS_WATER)
 			{
 				// The launch already accounts for the blast that broke it.
 				if (cl_corpsedamage.value && (!r->gibbed || cl.time - r->gibtime > 0.5)
@@ -7707,7 +7835,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			}
 			// Drag and wake strength depend on motion through the water.
 			VectorSubtract (lin, flow, lin);
-			if (i == core && R_LiquidMedium (contents) == CONTENTS_WATER)
+			if (!q3n_active && i == core && R_LiquidMedium (contents) == CONTENTS_WATER)
 				R_SubmergedWake (pos, lin, top, size, dt);
 			LiquidHold (in, size, density, R_LiquidMedium (in) == CONTENTS_WATER
 				? WaterDragSpeed (lin, r->half[i], m) : Length (lin), Length (ang), &h);
@@ -7734,7 +7862,8 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			{
 				VectorCopy (pos, p);
 				p[2] = top;
-				R_LiquidEating (p, in, r->burn, size, dt);
+				if (!q3n_active)
+					R_LiquidEating (p, in, r->burn, size, dt);
 				eatingparts++;
 				if (i == core || !eating)
 				{
@@ -7775,7 +7904,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			r->bleedtime = cl.time;
 		r->wettime = cl.time;
 	}
-	for (i=0 ; i<numblood ; i++)
+	for (i=0 ; i<numblood && !q3n_active ; i++)
 	{
 		j = bloodpart[i];
 		R_WaterBloodBody (bloodat[i], bloodtop[i], bloodin[i],
@@ -7795,7 +7924,13 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			else
 				r->lastcrash = cl.time;
 		}
-		R_LiquidEnter (splashat, splashin, splash / splashsize, splashsize, heard);
+		if (!q3n_active)
+			R_LiquidEnter (splashat, splashin, splash / splashsize, splashsize, heard);
+		else if (heard != ENTER_QUIET)
+		{
+			VectorSet (pos, 0, 0, -splash / splashsize);
+			Q3N_Sign (Q3S_SPLASH, splashat, pos, splashsize);
+		}
 		r->lastsplash = cl.time;
 	}
 
@@ -7824,7 +7959,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 		PHYS_DestroyConstraint (r->joint[j]);
 		r->joint[j] = -1;
 		LooseFrom (r, r->profile->joints[j].distal);
-		if (r->body[r->profile->joints[j].distal] >= 0)
+		if (r->body[r->profile->joints[j].distal] >= 0 && !q3n_active)
 		{
 			PHYS_GetTransform (r->body[r->profile->joints[j].distal], pos, q);
 			R_RunParticleEffect (pos, up, 73, 24);
@@ -7922,11 +8057,11 @@ static void WeaponWater (ragweapon_t *w, float dt)
 	radius = fmaxf (radius, 0.25f);
 	VectorCopy (pos, bottom);
 	bottom[2] -= radius;
-	contents = Mod_PointInLeaf (bottom, cl.worldmodel)->contents;
+	contents = ContentsAt (bottom);
 	if (R_LiquidMedium (contents) != CONTENTS_WATER)
 	{
 		// The bottom can be just inside the bed on a contact.
-		contents = Mod_PointInLeaf (pos, cl.worldmodel)->contents;
+		contents = ContentsAt (pos);
 		if (R_LiquidMedium (contents) != CONTENTS_WATER)
 		{
 			if (w->wet)
@@ -7942,7 +8077,7 @@ static void WeaponWater (ragweapon_t *w, float dt)
 	else if (w->wet && !PHYS_IsActive (w->body))
 		return;
 
-	share = Clamp ((R_LiquidTop (bottom) - pos[2] + radius) / (2 * radius), 0, 1);
+	share = Clamp ((LiquidTop (bottom) - pos[2] + radius) / (2 * radius), 0, 1);
 	size = 2 * cbrtf (w->half[0] * w->half[1] * w->half[2]);
 	R_LocalCurrent (bottom, contents, false, flow);
 	VectorSubtract (lin, flow, lin);
@@ -8004,7 +8139,8 @@ static void Rag_Pieces (ragdoll_t *r, float dt)
 			if (r->partfrag[i] == frag && r->body[i] >= 0)
 			{
 				PHYS_GetTransform (r->body[i], pos, q);
-				R_WaterBloodGone (&pos, 1, BloodPiece (r, i), 1);		// its blood in the water goes with it
+				if (!q3n_active)
+					R_WaterBloodGone (&pos, 1, BloodPiece (r, i), 1);		// its blood in the water goes with it
 				PHYS_DestroyBody (r->body[i]);
 				r->body[i] = -1;
 			}
@@ -8071,7 +8207,10 @@ static void Rag_Bleed (ragdoll_t *r, float dt)
 		{
 			PHYS_GetTransform (r->body[best], pos, q);
 			reach = max (r->half[best][0], max (r->half[best][1], r->half[best][2]));
-			R_MarkKnock (pos, knock, Length (knock) * dt + reach + 8);
+			if (q3n_active)
+				Q3N_Sign (Q3S_KNOCK, pos, knock, 0);
+			else
+				R_MarkKnock (pos, knock, Length (knock) * dt + reach + 8);
 			r->partknock[best] = r->lastknock = cl.time;
 		}
 		return;
@@ -8087,7 +8226,12 @@ static void Rag_Bleed (ragdoll_t *r, float dt)
 		was = Length (r->fragvel[frag]);
 		VectorSubtract (lin, r->fragvel[frag], d);
 		if (was > 80 && Length (d) > max (was * 0.5f, 120))
-			R_MarkKnock (pos, r->fragvel[frag], was * dt + 24);
+		{
+			if (q3n_active)
+				Q3N_Sign (Q3S_KNOCK, pos, r->fragvel[frag], 1);
+			else
+				R_MarkKnock (pos, r->fragvel[frag], was * dt + 24);
+		}
 		VectorCopy (lin, r->fragvel[frag]);
 
 		// at rest: a pool under it
@@ -8104,7 +8248,10 @@ static void Rag_Bleed (ragdoll_t *r, float dt)
 				size = RandomRange (14, 20);
 			else
 				size = RandomRange (4, 7);
-			R_MarkPool (pos, size, 48);
+			if (q3n_active)
+				Q3N_Sign (Q3S_POOL, pos, r->fragvel[frag], size);
+			else
+				R_MarkPool (pos, size, 48);
 		}
 	}
 }
@@ -8122,6 +8269,8 @@ static qboolean Living (int entnum)
 
 	if (q2n_active)
 		return Q2N_Lives (entnum);
+	if (q3n_active)
+		return Q3N_Lives (entnum);
 	if (!sv.active || entnum < 1 || entnum >= sv.num_edicts)
 		return false;
 	e = EDICT_NUM (entnum);
@@ -8151,7 +8300,7 @@ static void KeepLiving (void)
 	model_t		*model;
 	ragdoll_t	*r;
 	vec3_t		d;
-	int			want, n, i, j, best, started, most = q2n_active ? Q2G_MAXENTITIES : min (cl.num_entities, MAX_EDICTS);
+	int			want, n, i, j, best, started, most = q3n_active ? Q3N_MOST : q2n_active ? Q2G_MAXENTITIES : min (cl.num_entities, MAX_EDICTS);
 	float		x;
 
 	for (i=0 ; i<MAX_RAGDOLLS ; i++)
@@ -8164,11 +8313,11 @@ static void KeepLiving (void)
 	for (i=1 ; i<most ; i++)
 	{
 		ent = ShownEntity (i);
-		if (!ent || !(model = BodyModel (ent->model)) || (!q2n_active && model == ent->model && ent->lerpmodel != model)
+		if (!ent || !(model = BodyModel (ent->model)) || (!q2n_active && !q3n_active && model == ent->model && ent->lerpmodel != model)
 			|| cl.time - ent->viewseen > 0.1 || !Living (i) || !RigsLiving (model))
 			continue;		// in sight lately: drawn in the view, not just posed for a shadow
 		// your own body only where it's seen (its shadow poses it too)
-		if (i == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
+		if (q3n_active ? Q3N_Unseen (i) : i == CL_ViewBody () && !chase_active.value && !v_frozenbody && !killcam_on)
 			continue;
 		r = Rag_ForEntity (i);
 		if (r && !r->live)
@@ -8254,7 +8403,7 @@ void Rag_Update (float dt)
 	CPU_End (CPU_RIGS);
 	CPU_Begin (CPU_PHYSICS);
 	PHYS_SetWorkers ((int)cl_physthreads.value);
-	PHYS_Step (dt, sv.active ? sv_gravity.value : 800.0f);
+	PHYS_Step (dt, sv.active || q3n_active ? sv_gravity.value : 800.0f);
 	CPU_End (CPU_PHYSICS);
 
 	for (i=0 ; i<MAX_RAGDOLLS ; i++)
@@ -8336,7 +8485,7 @@ qboolean Rag_HidesEntity (int entnum)
 {
 	ragdoll_t	*r = Rag_ForEntity (entnum);
 
-	return (r && !r->headapart) || R_PieceGone (entnum);
+	return (r && !r->headapart) || (!q3n_active && R_PieceGone (entnum));
 }
 
 /*
@@ -8352,7 +8501,7 @@ qboolean Rag_DeadStandsIn (int entnum)
 {
 	ragdoll_t	*r = Rag_ForEntity (entnum);
 
-	return (r && !r->live && !r->headapart) || R_PieceGone (entnum);
+	return (r && !r->live && !r->headapart) || (!q3n_active && R_PieceGone (entnum));
 }
 
 /*
@@ -8726,6 +8875,115 @@ static ragpose_t *PoseRagdoll (ragdoll_t *r)
 
 /*
 ================
+Rag_Q3Body
+
+One of Quake III's own game's bodies as it is now, for its renderer to draw
+(q3game.h): its entity, 0 when it has none, or -1 for no body at all
+================
+*/
+int Rag_Q3Body (int i, rag3body_t *out)
+{
+	static vec3_t	caps[MAX_RAGDOLLS][MAX_CAPTRIS][3], capnormals[MAX_RAGDOLLS][MAX_CAPTRIS][3];
+	static float	capst[MAX_RAGDOLLS][MAX_CAPTRIS][3][2];
+	static byte		cappieces[MAX_RAGDOLLS][MAX_CAPTRIS], pieces[MAX_RAGDOLLS][MAX_RAGTRIS];
+	static vec3_t	(*normals[MAX_RAGDOLLS])[3];
+	q3bodymesh_t	*m = &out->mesh;
+	ragdoll_t	*r = &ragdolls[i];
+	ragpose_t	*pose;
+	ragcap_t	*cap;
+	vec3_t		a, b, normal;
+	int			j, k, n;
+
+	if (i < 0 || i >= MAX_RAGDOLLS || !r->active)
+		return -1;
+	memset (out, 0, sizeof(*out));
+	out->live = r->live;
+	out->start = r->starttime;
+	pose = PoseRagdoll (r);
+	if (r->consumed || !pose->anyvisible)
+		return max (r->entnum, 0);
+	out->model = r->model;
+	m->numverts = r->numverts;
+	m->numtris = r->numtris;
+	VectorCopy (pose->mins, m->mins);
+	VectorCopy (pose->maxs, m->maxs);
+	m->verts = r->drawverts[0];
+	m->normals = pose->normals[0];
+	if (r->live)
+	{
+		out->holds = pose->heldok;
+		memcpy (out->hand, pose->heldplace, sizeof(out->hand));
+		return r->entnum;
+	}
+	if (!r->gibbed)
+	{
+		for (j=0 ; j<r->numverts ; j++)
+			VectorNormalize (pose->normals[j]);
+		return max (r->entnum, 0);
+	}
+	if (!normals[i] && !(normals[i] = malloc (MAX_RAGTRIS * sizeof(*normals[i]))))
+		return -1;
+	m->apart = true;
+	m->corners = pose->corners[0][0];
+	m->cornernormals = normals[i][0][0];
+	m->pieces = pieces[i];
+	out->pieces = r->numfrags;
+	for (j=0 ; j<r->numfrags ; j++)
+		VectorCopy (r->fragvel[j], out->moving[j]);
+	for (j=0 ; j<r->numtris ; j++)
+	{
+		pieces[i][j] = pose->visible[j] ? r->trifrag[j] : 255;
+		for (k=0 ; k<3 ; k++)
+			VectorCopy (pose->facenormals[j], normals[i][j][k]);
+	}
+	for (j=0, n=0, cap=r->caps ; j<r->numcaps ; j++, cap++)
+	{
+		if (cap->frag < 0 || cap->frag >= RAG_MAXPARTS || r->fragexpire[cap->frag] < 0)
+			continue;
+		for (k=0 ; k<3 && pose->parts[cap->part[k]].ok ; k++)
+		{
+			ApplyXform (&pose->parts[cap->part[k]], cap->pos[k], caps[i][n][k]);
+			capst[i][n][k][0] = cap->st[k][0];
+			capst[i][n][k][1] = cap->st[k][1];
+		}
+		if (k < 3)
+			continue;
+		VectorSubtract (caps[i][n][1], caps[i][n][0], a);
+		VectorSubtract (caps[i][n][2], caps[i][n][0], b);
+		CrossProduct (b, a, normal);
+		VectorNormalize (normal);
+		for (k=0 ; k<3 ; k++)
+			VectorCopy (normal, capnormals[i][n][k]);
+		cappieces[i][n++] = cap->frag;
+	}
+	m->numcaps = n;
+	m->caps = caps[i][0][0];
+	m->capst = capst[i][0][0];
+	m->capnormals = capnormals[i][0][0];
+	m->cappieces = cappieces[i];
+	return max (r->entnum, 0);
+}
+
+// The level's begun again on the same map
+void Rag_Q3Clear (void)
+{
+	int		i;
+
+	for (i=0 ; i<MAX_RAGDOLLS ; i++)
+		if (ragdolls[i].active)
+			Rag_Remove (&ragdolls[i]);
+	numevents = 0;
+	memset (lasthit, 0, sizeof(lasthit));
+	memset (vitality, 0, sizeof(vitality));
+}
+
+int Rag_Q3Most (void)
+{
+	return MAX_RAGDOLLS;
+}
+
+/*
+================
 Rag_DrawnVerts
 
 A living entity's mesh as it was drawn just now, in the world, by the
@@ -8765,8 +9023,11 @@ A hit on a body marks its skin where it meets it, as it lies (gl_wounds.c)
 */
 static void WoundBody (ragdoll_t *r, vec3_t start, vec3_t end, vec3_t hint, woundkind_t kind, float damage)
 {
-	ragpose_t	*pose = PoseRagdoll (r);
+	ragpose_t	*pose;
 
+	if (q3n_active)
+		return;
+	pose = PoseRagdoll (r);
 	if (pose->anyvisible)
 		r->wounds = R_WoundsBody (r->wounds, r->model, r->entnum, pose->corners, pose->visible,
 			start, end, hint, kind, damage);
@@ -9654,6 +9915,8 @@ static void Rag_UpdateBrushes (float dt)
 		count = Q2G_MAXENTITIES;
 		Rag_Q2Brushes ();
 	}
+	if (q3n_active)
+		count = Q3N_MOST;
 	if (count > MAX_EDICTS)
 		count = MAX_EDICTS;
 
@@ -9672,6 +9935,8 @@ static void Rag_UpdateBrushes (float dt)
 				VectorCopy (q2brushat[i], origin);
 				VectorCopy (q2brushturn[i], angles);
 			}
+			else if (q3n_active)
+				model = Q3N_Brush (i, origin, angles);
 			else if (sv.active)
 			{
 				// the game's own state: right even where the client can't see
@@ -9745,7 +10010,7 @@ void Rag_NewMap (void)
 
 	PHYS_Clear ();
 	Rag_ClearBrushes ();
-	if (!capstexture)
+	if (!capstexture && !q3n_active)
 		Rag_InitCapTexture ();
 	if (!cl.worldmodel)
 		return;

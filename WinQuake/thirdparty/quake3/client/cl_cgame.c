@@ -701,6 +701,11 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 */
 	case CG_GET_ENTITY_TOKEN:
 		return re.GetEntityToken( VMA(1), args[2] );
+	case CG_R_BODYSHAPE:
+		return re.BodyShape( VMA(1), VMA(2), VMA(3), args[4] );
+	case CG_R_BODIES:
+		Sys_Bodies( VMA(1), VMA(2) );
+		return 0;
 	case CG_R_INPVS:
 		return re.inPVS( VMA(1), VMA(2) );
 

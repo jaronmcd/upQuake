@@ -407,3 +407,12 @@ void R_FollowLamps( float time, float swing, const int *surfaces, int num,
 void R_FollowGrid( const vec3_t at, void (*patch)( int place, const byte *light ) ) {
 	q3host->FollowGrid( at, patch );
 }
+
+// the players' bodies, for tr_body.c
+int R_BodyShape( const char *const names[3], const void *const files[3], const int lengths[3], const int *first, const int *num, int count ) {
+	return q3host->BodyShape( names, files, lengths, first, num, count );
+}
+
+const q3bodymesh_t *R_BodyMesh( int body ) {
+	return q3host->BodyMesh( body );
+}

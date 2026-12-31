@@ -26,13 +26,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //
 // Nothing of Quake's is running then: no map, no console, no settings.  The
 // map is read again here, as far as light needs, and everything's done on one
-// thread of its own that the game never waits for but to leave a map.
+// thread of its own that the game never waits for but to leave a map.  Its
+// bodies (gl_q3bodies.c) fall on the same map, from when it's been read.
 
 #include "quakedef.h"
 #include "map_quake3.h"
 #include "gamedata.h"
 #include "q3game.h"
 #include "q3native.h"
+#include "gl_q3model.h"
 #include <SDL.h>
 
 void Mod_LoadQuake3Lamps (model_t *mod, const q3files_t *files);	// gl_model.c
@@ -41,6 +43,7 @@ static struct
 {
 	SDL_Thread		*thread;
 	SDL_atomic_t	stop, over;		// over: the thread's done
+	SDL_atomic_t	read;			// the map's there, and what stops bodies in it
 	void			*bsp;
 	int				length;
 	float			mix;
@@ -114,20 +117,45 @@ static qboolean Gather (void)
 	return true;
 }
 
+static void Bounds (void)
+{
+	const q3scene_t	*scene = relight.model.quake3;
+	int		i, k;
+
+	for (k=0 ; k<3 ; k++)
+	{
+		relight.model.mins[k] = scene->numverts ? scene->verts[0].xyz[k] : 0;
+		relight.model.maxs[k] = relight.model.mins[k];
+	}
+	for (i=0 ; i<scene->numverts ; i++)
+		for (k=0 ; k<3 ; k++)
+		{
+			relight.model.mins[k] = fminf (relight.model.mins[k], scene->verts[i].xyz[k]);
+			relight.model.maxs[k] = fmaxf (relight.model.maxs[k], scene->verts[i].xyz[k]);
+		}
+}
+
 static int Work (void *data)
 {
 	q3files_t	files = {LoadSource, ListSource, NULL};
 	char		why[160];
 
 	(void)data;
-	if ((MapSource_Holds (GAME_QUAKE3) || MapSource_Begin ("q3:")) && !R_RelightStopping ()
+	if (!relight.model.quake3 && (MapSource_Holds (GAME_QUAKE3) || MapSource_Begin ("q3:")) && !R_RelightStopping ()
 		&& Quake3_Convert (relight.bsp, relight.length, &files, &relight.map, why, sizeof(why)) && relight.map.scene && !R_RelightStopping ())
 	{
 		relight.model.quake3 = relight.map.scene;
 		relight.map.scene = NULL;
 		relight.model.brushes = Collide_Retain (relight.map.world);
-		Mod_LoadQuake3Lamps (&relight.model, &files);
+		Bounds ();
 		cl.worldmodel = &relight.model;
+		Rag_NewMap ();
+		SDL_AtomicSet (&relight.read, 1);
+	}
+	if (relight.model.quake3 && relight.mix >= 0 && !R_RelightStopping ())
+	{
+		if (!relight.model.light.lamps)
+			Mod_LoadQuake3Lamps (&relight.model, &files);
 		r_bakedquake3.value = relight.mix;
 		R_Quake3Undrawn (&relight.model);
 		relight.good = !R_RelightStopping () && Gather ();
@@ -136,7 +164,7 @@ static int Work (void *data)
 	return 0;
 }
 
-static void Stop (void)
+static void Stop (qboolean keepmap)
 {
 	if (relight.thread)
 	{
@@ -146,18 +174,34 @@ static void Stop (void)
 	if (relight.model.quake3)
 	{
 		R_BounceStop ();
-		R_Quake3Undrawn (NULL);
-		Quake3_FreeScene (relight.model.quake3);
-		Collide_Release (relight.model.brushes);
+		if (relight.mix >= 0)
+			R_Quake3Undrawn (NULL);
 	}
-	Quake3_Free (&relight.map);
-	free (relight.bsp);
 	free (relight.light);
 	free (relight.corners);
 	free (relight.places);
 	free (relight.first);
 	free (relight.num);
+	if (keepmap)
+	{
+		relight.thread = NULL;
+		SDL_AtomicSet (&relight.stop, 0);
+		SDL_AtomicSet (&relight.over, 0);
+		relight.good = false;
+		relight.light = relight.corners = NULL;
+		relight.places = NULL;
+		relight.first = relight.num = NULL;
+		return;
+	}
 	cl.worldmodel = NULL;
+	if (relight.model.quake3)
+	{
+		Rag_NewMap ();		// its bodies are over
+		Quake3_FreeScene (relight.model.quake3);
+		Collide_Release (relight.model.brushes);
+	}
+	Quake3_Free (&relight.map);
+	free (relight.bsp);
 	memset (&relight, 0, sizeof(relight));
 }
 
@@ -166,23 +210,32 @@ static void Stop (void)
 Q3N_Relight
 
 A map's begun: its new light's to be worked out, with this much of its own
-left in.  NULL for one that's over
+left in, or below 0 there's to be none.  NULL for one that's over
 ================
 */
 void Q3N_Relight (const void *bsp, int length, float mix)
 {
-	Stop ();
+	// Changing the lighting on the same map mustn't clear the bodies on it.
+	Stop (bsp && Q3N_MapReady () && length == relight.length && !memcmp (bsp, relight.bsp, length));
 	if (!bsp || length <= 0)
 		return;
-	relight.bsp = malloc (length);
 	if (!relight.bsp)
-		return;
-	memcpy (relight.bsp, bsp, length);
-	relight.length = length;
+	{
+		relight.bsp = malloc (length);
+		if (!relight.bsp)
+			return;
+		memcpy (relight.bsp, bsp, length);
+		relight.length = length;
+	}
 	relight.mix = mix;
 	relight.thread = SDL_CreateThread (Work, "relight", NULL);
 	if (!relight.thread)
-		Stop ();
+		Stop (false);
+}
+
+qboolean Q3N_MapReady (void)
+{
+	return relight.thread && SDL_AtomicGet (&relight.read) && relight.model.brushes;
 }
 
 // The light once it's there, till the next map's begun; NULL before, or if there's none to be had

@@ -14,6 +14,7 @@ Quake III's with --quake3, plays matches of every kind to their end."""
 
 import argparse
 import concurrent.futures
+import math
 import os
 from pathlib import Path
 import re
@@ -335,7 +336,69 @@ def relit (exe, root, user, timeout):
 		raise SystemExit ("The setting isn't kept")
 
 
-MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing)
+def bodies (exe, root, user, timeout):
+	"""Who's shot flinches where they're hit, and falls as a body of their own, which lies as it fell
+	once they're back, and then sinks; with cl_ragdolls 0 it's id's animation"""
+	def kills ():
+		return game.matches ().count (" Kill: ")
+
+	def floor ():
+		"""The middle of the picture's lower half: nothing turns there but they themselves"""
+		data = picture (game, user)
+		return b"".join (data[(y * 640 + 200) * 3:(y * 640 + 420) * 3] for y in range (240))		# (its lowest row's first)
+
+	with Game (exe, root, user, "+set", "developer", "1", "+devmap", "q3tourney2") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.wait ("enhanced light is ready", timeout)
+		game.say ("team s", "cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "com_blood 0", "com_maxfps 60", "g_forcerespawn 3")
+		time.sleep (0.5)
+		game.say (*(f"addbot {name} 4" for name in ("sarge", "visor", "major", "doom", "bones", "keel", "xaero")))
+		game.wait ("ClientBegin: 1", timeout, game.matches)
+		game.say ("bot_pause 1")
+		time.sleep (6)			# nobody may change sides twice in five seconds
+		game.say ("team f")
+		time.sleep (1.5)
+		game.say ("give all", "god")
+		time.sleep (0.3)
+		game.say ("weapon 2")
+		time.sleep (1)
+		fell = []
+		for ragdolls in (1, 0):
+			game.say (f"cl_ragdolls {ragdolls}")
+			for x, y, z, yaw in ((-984, 1120, 280, 0), (832, 128, 88, 180), (-960, 128, 88, 0), (-64, 1664, 280, 270),
+					(704, 1152, 24, 225), (-832, 1152, 24, 315), (856, 1120, 280, 180), (-64, 176, 24, 270)):
+				# in front of where they come in, and facing it
+				game.say (f"setviewpos {x + 170 * math.cos (math.radians (yaw)):.0f} {y + 170 * math.sin (math.radians (yaw)):.0f} {z + 4} {yaw + 180}")
+				time.sleep (0.8)
+				before, had, told = floor (), kills (), len (game.output)
+				game.say ("+attack")
+				end = time.monotonic () + 2.5
+				while kills () == had and time.monotonic () < end:
+					time.sleep (0.02)
+				game.say ("-attack")
+				if kills () > had:
+					break
+			else:
+				raise SystemExit (f"Nobody was where they come in:\n{game.matches ()[-2000:]}")
+			time.sleep (2.6)
+			lies = floor ()
+			time.sleep (2.4)		# they're back, and the body's one of the queue's
+			left = floor ()
+			time.sleep (7)
+			gone = floor ()
+			# Flush any buffered output from the physics before reading this run's log.
+			game.say (f"echo bodies-done-{ragdolls}")
+			game.wait (f"bodies-done-{ragdolls}", timeout)
+			fell.append ((apart (before, lies), apart (lies, left), apart (lies, gone), game.output[told:]))
+		game.quit ()
+	for (down, still, sunk, said), ragdolls in zip (fell, (1, 0)):
+		if down < 2 or still > 0.6 * sunk or sunk < 2:
+			raise SystemExit (f"With cl_ragdolls {ragdolls} the picture changed by {down:.2f} as one fell, {still:.2f} as they came back, {sunk:.2f} as it sank")
+		if ragdolls != bool (re.search (r"hit reaction: part.*ragdoll: q3:\S+ \d+ parts, \d+ joints.*from its rig", said, re.S)):
+			raise SystemExit (f"With cl_ragdolls {ragdolls}:\n{said[-2000:]}")
+
+
+MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing, bodies)
 
 
 def main ():

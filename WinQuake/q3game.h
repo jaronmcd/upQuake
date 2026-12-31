@@ -37,7 +37,9 @@ One game to a process, from one thread, which has the GL context.
 #ifndef Q3GAME_H
 #define Q3GAME_H
 
-#define	Q3GAME_VERSION		3		// goes up with any change below
+#include "q3bodies.h"
+
+#define	Q3GAME_VERSION		4		// goes up with any change below
 #define	Q3GAME_ENTRY		"Q3Game_Open"
 
 typedef enum
@@ -128,6 +130,7 @@ typedef struct
 
 	// works out a map's enhanced light in the background, with mix of its own
 	// left in; NULL when a map's over.  Relit is NULL till it's done
+	// With mix below 0 there's no new light, only what the bodies need of the map
 	void		(*Relight) (const void *bsp, int length, float mix);
 	const q3relit_t	*(*Relit) (void);
 
@@ -140,6 +143,14 @@ typedef struct
 	void		(*FollowLamps) (float time, float swing, const int *surfaces, int num,
 					void (*patch) (int surface, int page, int s, int t, int width, int height, const unsigned char *light));
 	void		(*FollowGrid) (const float *at, void (*patch) (int place, const unsigned char *light));
+
+	// A player's shape, of three .md3 files as they're loaded: its number, or 0
+	// if it can't fall.  first and num are id's animations' frames
+	int			(*BodyShape) (const char *const names[3], const void *const files[3], const int lengths[3],
+					const int *first, const int *num, int count);
+	void		(*BodyEvent) (const q3bodyevent_t *event);
+	void		(*Bodies) (const q3bodiesin_t *in, q3bodiesout_t *out);
+	const q3bodymesh_t	*(*BodyMesh) (int body);	// good till the next Bodies; NULL for none
 } q3host_t;
 
 // what the game does for the program

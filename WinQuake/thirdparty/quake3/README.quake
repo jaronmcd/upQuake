@@ -69,6 +69,14 @@ Fitted to upQuake
   r_lamppulse are in tr_init.c, and Enhanced Lighting is in Game Options
   (ui_preferences.c). Lamps that pulse take their light with them (tr_bsp.c,
   tr_light.c).
+- Bodies: ragdolls, hit reactions and living rigs are worked out by the program
+  (gl_q3bodies.c, q3bodies.h). The game tells it of hits, shots, blasts, deaths and
+  corpses (g_bodies.c, new, called from g_combat.c, g_client.c, g_main.c and
+  g_weapon.c). The client game gives it the players' poses and adds what comes back
+  (cg_bodies.c, new, with cg_players.c, cg_ents.c, cg_event.c, cg_effects.c,
+  cg_localents.c and cg_main.c). The renderer draws it (tr_body.c, new, with
+  tr_mesh.c, tr_surface.c and three fields in tr_types.h). The calls between them
+  are G_BODYEVENT, CG_R_BODYSHAPE and CG_R_BODIES. Ragdolls is in Game Options.
 - Bots aren't offered, nor added, where a map's .aas file is missing, damaged or made
   for another map or version: Q3_BotsKnowMap, sv_bot.c, g_bot.c, ui_confirm.c.
 - Menus: Skirmish in place of Multiplayer, Other Games in place of Mods.
