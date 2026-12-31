@@ -42,7 +42,11 @@ struct FQuakeBotArms
     // How a grenade leaves the hand: along the view, and up. Quake III's goes at
     // Forward along the view raised by that much of its length.
     struct FThrow { double Forward=600.0,Up=200.0,Raised=0.0,Height=0.0; };
-    struct FSituation { float Health=100.f,WaterLevel=0.f; bool bEnemy=false,bBurning=false,bLowAir=false; };
+    struct FSituation
+    {
+        float Health=100.f,WaterLevel=0.f;
+        bool bEnemy=false,bBurning=false,bLowAir=false,bQuad=false,bInvulnerable=false,bRecentlyHurt=false;
+    };
 
     botarms_t Has{};
     // Evidence about the current visible opponent, supplied by the brain.
@@ -66,7 +70,8 @@ struct FQuakeBotArms
     bool ContinuePlasma(bool bAttacking,double Distance) const;
     FThrow Throw() const;
     // What it's worth to go and get, as FQuakeBotGoals::ItemWeight has it
-    double ItemWeight(const botitem_t& Item,float Health,float Preference,bool bContested,float WaterLevel) const;
+    double ItemWeight(const botitem_t& Item,float Health,float Preference,bool bContested,float WaterLevel,float Wait=0.f) const;
+    bool CanBreathe() const { return Has.suit>0.f || Has.breather>0.f; }
     // The impulse that uses something carried, or 0
     uint8 Use(const FSituation& Situation) const;
     // Opens what's opened by a shot, and hurts nobody near it

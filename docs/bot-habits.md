@@ -161,6 +161,29 @@ WinQuake/build/glquake -basedir "/path/to/Quake" \
 The build directory is disposable. Copy the `profiles` folder somewhere
 permanent before cleaning the build if you want to keep the trained careers.
 
+## Health, armor and powerups
+
+Quake II bots seek cells for a screen or shield even without a cell
+weapon. They value a short detour for three or more visible shards on
+the same floor. A bot with a useful gun normally waits for a quarter
+second of contact before using Quad. It can use it sooner when badly hurt.
+
+Quake II megahealth starts wearing off after five seconds. The 20-second
+respawn timer starts when a check finds no excess health left. A bot
+that heard itself take a remembered megahealth revises its estimate
+using its own health. For another Quake II player it budgets the full
+100 points of decay. Seeing the pickup again overrides the estimate.
+Quake III players start a 35-second timer on pickup.
+
+Quake III bots weigh the armor they expect to have room for when a
+timed pickup returns. With Regeneration running they can save a medkit
+while safe. A visible enemy, recent damage, an unprotected burn or
+health at 25 or below can make them use it immediately. A Battle Suit
+or Haste can encourage a chase, but critical health still prompts retreat.
+
+Run `make -C WinQuake check` for the combat and resource decisions.
+The focused opponent tests below cover pickup clocks and shard groups.
+
 ## Learning opponents during a match
 
 At skill 2 and above, bots use sightings to learn where individual

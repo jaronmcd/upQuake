@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #include "QuakeBotAim.h"
 #include "QuakeBotOpponent.h"
+#include "QuakeBotTactics.h"
 #include "QuakeBotWeapons.h"
 #include <cassert>
 
@@ -131,6 +132,121 @@ static void Quake3()
     assert(!A.ContinuePlasma(true,350));
 }
 
+static void Resources()
+{
+    FInventory I;
+    auto& A=I.Arms;
+    auto& Has=A.Has;
+    Has.game=2;
+    botitem_t Item{};
+    Item.kind=BOTITEM_AMMO;
+    Item.weapons=(1u<<8)|(1u<<10);
+    Item.cells=Item.gain=50;
+    auto Worth=[&](float Health=100.f,float Wait=0.f) { return A.ItemWeight(Item,Health,.5f,false,0.f,Wait); };
+    assert(Worth()==0.);
+    Has.held=1u<<7;
+    assert(Worth()>90.);
+    FQuakeBotArms::FSituation Now;
+    assert(A.Use(Now)==0);
+    Has.cells=5;
+    assert(A.Use(Now)==21);
+    Has.power=1;
+    assert(A.Use(Now)==0);
+    Has.cells=80;
+    assert(Worth()==0.);
+    Has.held=(1u<<1)|(1u<<2);
+    Give(I,4,40);
+    Now.bEnemy=true;
+    assert(A.Use(Now)==0);
+    A.ContactSeconds=.5f;
+    assert(A.Use(Now)==16);
+    Now.bQuad=true;
+    assert(A.Use(Now)==0);
+    Now.Health=55;
+    assert(A.Use(Now)==17);
+    Now.bInvulnerable=true;
+    assert(A.Use(Now)==0);
+    Now={};
+    Now.WaterLevel=3;
+    Now.bLowAir=true;
+    Has.held=(1u<<3)|(1u<<4);
+    assert(A.Use(Now)==19);
+    Has.breather=12;
+    assert(A.CanBreathe() && !A.Use(Now));
+    Now.bBurning=true;
+    assert(A.Use(Now)==18);
+    Has.suit=10;
+    assert(!A.Use(Now));
+    Has.held=1u<<5;
+    Now.bEnemy=true;
+    assert(A.Use(Now)==20);
+    Has.silenced=10;
+    assert(!A.Use(Now));
+
+    I={};
+    Has.game=3;
+    Now={};
+    Now.Health=40;
+    Has.held=1u<<2;
+    assert(A.Use(Now)==24);
+    Has.regen=6;
+    assert(!A.Use(Now));
+    Now.bRecentlyHurt=true;
+    assert(A.Use(Now)==24);
+    Now.bRecentlyHurt=false;
+    Now.bEnemy=true;
+    assert(A.Use(Now)==24);
+    Now.bEnemy=false;
+    Now.Health=20;
+    assert(A.Use(Now)==24);
+    Now.bBurning=true;
+    Now.Health=55;
+    Has.held=1u<<1;
+    assert(A.Use(Now)==24);
+    Has.suit=5;
+    assert(A.CanBreathe() && !A.Use(Now));
+    Item={};
+    Item.kind=BOTITEM_HEALTH;
+    Item.gain=25;
+    Item.healthRoom=35;
+    assert(Worth(65,3)==0. && Worth(20,3)>150.);
+    const double Healing=Worth(65);
+    Has.regen=0;
+    assert(Worth(65)>Healing);
+    Item.kind=BOTITEM_ARMOR;
+    Item.gain=0;
+    Item.armorDecay=5;
+    assert(Worth()==0. && Worth(100,5)>0. && Worth(100,5)==Worth(100,12));
+}
+
+static void Protection()
+{
+    FQuakeBotTactics::FContext Context;
+    Context.bVisibleEnemy=true;
+    Context.Distance=400.;
+    auto& Has=Context.Inventory.Arms.Has;
+    auto Fight=[&]() { return FQuakeBotTactics().Update(Context,10); };
+    Has.game=2;
+    Give(Context.Inventory,4,80);
+    Has.held=1u<<7;
+    Has.power=1;
+    const auto Empty=Fight();
+    Has.cells=60;
+    assert(Fight().Confidence>Empty.Confidence);
+    Context.Inventory={};
+    Has.game=3;
+    Give(Context.Inventory,2,80);
+    const auto Normal=Fight();
+    Has.haste=5;
+    assert(Fight().Confidence>Normal.Confidence);
+    Has.haste=.1f;
+    assert(Fight().Confidence==Normal.Confidence);
+    Has.suit=10;
+    assert(Fight().Confidence>Normal.Confidence);
+    Context.Health=20;
+    assert(Fight().bRetreat);
+}
+
 static void Sounds()
 {
     FQuakeBotOpponent O;
@@ -177,6 +293,8 @@ int main()
 {
     Quake2();
     Quake3();
+    Resources();
+    Protection();
     Sounds();
     const FVector Direction(320,0,0),Across(0,300,0);
     const double Follow=FQuakeBotAim::BeamYaw(Direction,Across,3.f,0.f);

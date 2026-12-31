@@ -28,6 +28,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 namespace
 {
+    constexpr float MegaGrace=5.f,FullMegaDecay=MegaGrace+100.f;
+
     float NativeRespawnDelay(const FString& Class,const FQuakeBotGoals::FPickupInfo& Pickup,
         int32 Touch,const FQuakeCProgram& Program)
     {
@@ -47,14 +49,17 @@ namespace
     }
     // How long it's gone when nobody knows who took it: as long as it is for
     // any of those playing. 0 for one the bots don't time.
-    float LongestRespawn(int32 Item,const FString& Class,float QuakeDelay,uint32 Games)
+    float LongestRespawn(int32 Item,const FString& Class,float QuakeDelay,uint32 Games,bool bMega)
     {
-        if (QuakeDelay<=0.f && !FQuakeBotPickups::IsNative(Class)) return 0.f;
+        if (QuakeDelay<=0.f && !bMega && !FQuakeBotPickups::IsNative(Class)) return 0.f;
         float Longest=0.f;
         for (const int32 Game : {0,2,3})
         {
             if (!(Games&(1u<<Game))) continue;
-            const float Delay=BotSV_ItemRespawn(Item,Game);
+            float Delay=BotSV_ItemRespawn(Item,Game);
+            // For somebody else's mega assume the full 100 extra points
+            // wear off, starting after five seconds (sv_quake2.c RunMega).
+            if (bMega && Game==2 && Delay>0.f) Delay+=FullMegaDecay;
             Longest=FMath::Max(Longest,Delay>0.f ? Delay : QuakeDelay);
         }
         return Longest>0.f ? Longest : QuakeDelay;
@@ -64,7 +69,7 @@ namespace
 void FQuakeBotPickups::FItemMemory::Reset()
 {
     Entries.Reset(); Owner=nullptr; World=nullptr; WorldRevision=ClientGeneration=0;
-    ClientEntity=0; LastTime=-1.f;
+    ClientEntity=0; LastTime=-1.f; bTrackingMega=false;
 }
 
 void FQuakeBotPickups::FItemMemory::ObservePresent(const FObservedItem& Item,float Time)
@@ -85,13 +90,16 @@ void FQuakeBotPickups::FItemMemory::ObservePresent(const FObservedItem& Item,flo
     if (Entry->Item.Generation!=Item.Generation || !Entry->Item.Position.Equals(Item.Position,1.))
         *Entry=FEntry{};
     Entry->Item=Item; Entry->Item.AvailableAt=0.f; Entry->LastSeen=Entry->LastPresent=Time; Entry->MissingSince=-1.f;
+    Entry->MegaOwner=INDEX_NONE;
 }
 
 void FQuakeBotPickups::FItemMemory::ObserveMissing(int32 Entity,uint64 Generation,float Time,bool bNativeRegen)
 {
     FEntry* Entry=Entries.FindByPredicate([&](const FEntry& E) { return E.Item.Entity==Entity && E.Item.Generation==Generation; });
     if (!Entry || !FMath::IsFinite(Time) || Time<Entry->LastSeen) return;
-    if (!bNativeRegen) { Entries.RemoveAll([&](const FEntry& E) { return E.Item.Entity==Entity; }); return; }
+    // Quake II doesn't schedule SUB_regen until the extra health is gone.
+    if (!bNativeRegen && !Entry->Item.Pickup.bMegaHealth)
+    { Entries.RemoveAll([&](const FEntry& E) { return E.Item.Entity==Entity; }); return; }
     // A late sighting gives a conservative availability estimate: it never
     // guesses that a respawn occurred before the observed disappearance.
     if (Entry->MissingSince<0.f)
@@ -137,7 +145,8 @@ bool FQuakeBotPickups::Believe(FQuakeCServer& Server,const FQuakeCHullTrace& Tra
         { FMemory::Memcpy(&Value,&Word,4); Pickup.bMegaHealth=Value==2.f; }
     }
     const float QuakeDelay=NativeRespawnDelay(ClassName,Pickup,static_cast<int32>(Touch),Program);
-    const float RespawnDelay=LongestRespawn(Entity,ClassName,QuakeDelay,BotSV_GamesInPlay());
+    if (IsNative(ClassName)) Pickup.bMegaHealth=!strcmp(BotSV_ItemName(Entity),"item_health_mega");
+    const float RespawnDelay=LongestRespawn(Entity,ClassName,QuakeDelay,BotSV_GamesInPlay(),Pickup.bMegaHealth);
     if (RespawnDelay<=0.f) return true;
     const FVector ItemOrigin(Position[0],Position[1],Position[2]),Target=ItemOrigin+FVector(0,0,16);
     bool bVisible=false;
@@ -187,6 +196,7 @@ bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,con
     for (FEntry& Entry : Entries)
     {
         // Seen gone before the sound is made sense of, it's the same taking
+        if (Entry.Item.Pickup.bMegaHealth && Sample!=TEXT("items/r_item2.wav")) continue;
         if (Time<(Entry.MissingSince<0.f ? Entry.LastSeen : Entry.LastPresent) ||
             (!PickupSoundMatches(Sample,Entry.Item.ClassName) && !BotSV_ItemSounds(Entry.Item.Entity,*Sample))) continue;
         const FVector Offset=Origin-(Entry.Item.Position+FVector(0,0,24));
@@ -198,8 +208,16 @@ bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,con
     const float LastDelay=Best->TakenDelay>0.f ? Best->TakenDelay : Best->Item.RespawnDelay;
     if (Best->MissingSince<0.f || Time>Best->Item.AvailableAt || Time<=Best->MissingSince)
     {
-        const float Theirs=Taker>0 ? BotSV_ItemRespawn(Best->Item.Entity,BotSV_PlayerGame(Taker)) : 0.f;
+        const int32 Game=Taker>0 ? BotSV_PlayerGame(Taker) : INDEX_NONE;
+        const float Theirs=Taker>0 ? BotSV_ItemRespawn(Best->Item.Entity,Game) : 0.f;
         Best->TakenDelay=Theirs>0.f ? Theirs : Taker>0 && Best->Item.QuakeDelay>0.f ? Best->Item.QuakeDelay : Best->Item.RespawnDelay;
+        Best->MegaOwner=INDEX_NONE;
+        if (Best->Item.Pickup.bMegaHealth && Game==2 && Theirs>0.f)
+        {
+            Best->TakenDelay+=FullMegaDecay;
+            Best->MegaOwner=Taker;
+            bTrackingMega=true;
+        }
         Best->MissingSince=Time; Best->Item.AvailableAt=Time+Best->TakenDelay;
     }
     // A repeat within a few seconds of the native respawn suggests a
@@ -214,6 +232,24 @@ bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,con
     }
     Best->LastSeen=FMath::Max(Best->LastSeen,Time);
     return true;
+}
+
+void FQuakeBotPickups::FItemMemory::ObserveHealth(int32 Client,float Time,float Excess)
+{
+    if (!bTrackingMega) return;
+    bTrackingMega=false;
+    for (FEntry& Entry : Entries)
+    {
+        if (Entry.MegaOwner!=Client || Time<Entry.MissingSince) continue;
+        // Only our own health can shorten the estimate. Damage may bring
+        // the next check forward by many seconds. Once the clock starts,
+        // a later heal no longer postpones the return.
+        const float First=Entry.MissingSince+MegaGrace;
+        const float Check=First+FMath::Max(0,FMath::CeilToInt(Time-First));
+        Entry.Item.AvailableAt=Check+FMath::Max(0.f,Excess)+(Entry.TakenDelay-FullMegaDecay);
+        if (Excess<=0.f) Entry.MegaOwner=INDEX_NONE;
+        else bTrackingMega=true;
+    }
 }
 
 bool FQuakeBotPickups::FItemMemory::Contested(int32 Entity,uint64 Generation,float Time,FVector* Watch) const
@@ -243,7 +279,8 @@ bool FQuakeBotPickups::FItemMemory::GetExpectedAvailability(int32 Entity,uint64 
             !Program.FindField(TEXT("origin"),Origin) || !Host.ReadEntityField(Entity,Origin.Offset,3,PositionWords,Ignored) ||
             !Host.ReadEntityField(Entity,Touch.Offset,1,&TouchWord,Ignored) || !Host.ReadEntityField(Entity,Think.Offset,1,&ThinkWord,Ignored) ||
             !Host.ReadEntityField(Entity,Class.Offset,1,&ClassWord,Ignored) || ClassWord>MAX_int32 ||
-            TouchWord!=static_cast<uint32>(Entry->Item.TouchFunction) || ThinkWord!=static_cast<uint32>(Program.FindFunction(TEXT("SUB_regen"))) ||
+            TouchWord!=static_cast<uint32>(Entry->Item.TouchFunction) ||
+            (!Entry->Item.Pickup.bMegaHealth && ThinkWord!=static_cast<uint32>(Program.FindFunction(TEXT("SUB_regen")))) ||
             Owner->GetRuntime().GetString(static_cast<int32>(ClassWord))!=Entry->Item.ClassName) return false;
         float Position[3]; FMemory::Memcpy(Position,PositionWords,sizeof(Position));
         const FVector Current(Position[0],Position[1],Position[2]);
@@ -387,7 +424,8 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
         bool bVisible=false;
         const bool bPresent=ModelValue>0.f && SolidValue==1.f;
         const float QuakeDelay=bTiming ? NativeRespawnDelay(ClassName,Pickup,static_cast<int32>(Callback),Program) : 0.f;
-        const float RespawnDelay=bTiming && !bBackpack ? LongestRespawn(Entity,ClassName,QuakeDelay,Games) : 0.f;
+        if (bNative) Pickup.bMegaHealth=!strcmp(BotSV_ItemName(Entity),"item_health_mega");
+        const float RespawnDelay=bTiming && !bBackpack ? LongestRespawn(Entity,ClassName,QuakeDelay,Games,Pickup.bMegaHealth) : 0.f;
         // What it is to a player of another game
         botitem_t Theirs{}; const bool bTheirs=!Arms.IsQuakes() && !bBackpack && BotSV_ItemFor(Entity,Client,&Theirs);
         if (bNative && !bTheirs) continue;
@@ -437,6 +475,7 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
         }
         if (Weight<=0.0) continue;
         FCandidate Candidate; Candidate.Position=ItemOrigin; Candidate.Weight=Weight;
+        Candidate.bVisibleShard=bVisible && bTheirs && Theirs.shard;
         Candidate.Entity=Entity; Candidate.Generation=Generation;
         Candidate.Score=FQuakeBotGoals::Score(Weight,Distance+Tour.Surcharge(Origin,ItemOrigin,Time));
         Candidate.bWorthwhile=Candidate.Score>=FQuakeBotGoals::MinimumScore();
@@ -444,6 +483,14 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
             ClassName.StartsWith(TEXT("item_artifact_")) || (bNative && IsTheirMajor(Theirs));
         Candidate.bMajor=!bBackpack && (bTheirs ? IsTheirMajor(Theirs) : IsMajor(ClassName,Pickup));
         Out.Add(Candidate);
+    }
+    for (FCandidate& Candidate : Out)
+    {
+        if (!Candidate.bVisibleShard) continue;
+        Candidate.Weight+=ShardBonus(Origin,Candidate,Out);
+        const double Distance=FVector::Dist(Origin,Candidate.Position+FVector(0,0,24));
+        Candidate.Score=FQuakeBotGoals::Score(Candidate.Weight,Distance+Tour.Surcharge(Origin,Candidate.Position,Time));
+        Candidate.bWorthwhile=Candidate.Score>=FQuakeBotGoals::MinimumScore();
     }
     if (Memory && bTiming)
     {
@@ -457,7 +504,7 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
             botitem_t Theirs{};
             const bool bTheirs=!Arms.IsQuakes() && BotSV_ItemFor(Item.Entity,Client,&Theirs);
             const double Weight=TimingScale*(bTheirs ?
-                Arms.ItemWeight(Theirs,Inventory.Health,Preference,bContested,Inventory.WaterLevel) :
+                Arms.ItemWeight(Theirs,Inventory.Health,Preference,bContested,Inventory.WaterLevel,Item.AvailableAt-Time) :
                 FQuakeBotGoals::ItemWeight(Item.ClassName,Inventory,Item.Pickup,Preference));
             if (Weight<=0.0) continue;
             FCandidate Candidate; Candidate.Position=Item.Position; Candidate.Weight=Weight;
@@ -470,6 +517,26 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
     }
     Out.Sort([](const FCandidate& A,const FCandidate& B) { return A.Score>B.Score; });
     return true;
+}
+
+double FQuakeBotPickups::ShardBonus(const FVector& Origin,const FCandidate& Item,TConstArrayView<FCandidate> Candidates)
+{
+    // Three or more visible shards on one floor can justify a short detour.
+    // Favor the far end if a straight approach would collect the others.
+    // Leave the route and its safety checks to the regular pickup planner.
+    const FVector Way=(Item.Position-Origin).GetSafeNormal2D();
+    const double Distance=FVector::Dist2D(Item.Position,Origin);
+    int32 Others=0,OnWay=0;
+    for (const auto& Nearby : Candidates)
+    {
+        if (!Nearby.bVisibleShard || Nearby.Entity==Item.Entity || FMath::Abs(Nearby.Position.Z-Item.Position.Z)>24.) continue;
+        if (FVector::DistSquared(Nearby.Position,Item.Position)>128.*128.) continue;
+        ++Others;
+        const double Along=FVector::DotProduct(Nearby.Position-Origin,Way);
+        if (Along>0. && Along<Distance && FVector::Dist2D(Origin+Way*Along,Nearby.Position)<=24.) ++OnWay;
+        if (OnWay>=3) break;
+    }
+    return Others>=2 ? 26.+8.*OnWay : 0.;
 }
 
 void FQuakeBotPickups::RankRoutes(const FQuakeBotNavigator& Navigator,const FQuakeCHullTrace& Trace,

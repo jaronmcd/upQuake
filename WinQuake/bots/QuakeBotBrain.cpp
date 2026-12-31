@@ -434,7 +434,9 @@ bool FQuakeBotBrain::GetDebugSnapshot(FQuakeBotDebugSnapshot& Out, bool bDetails
 bool FQuakeBotBrain::StageCommand(const FQuakeCPlayerCommand& Wanted, bool bSwimming, FString& Error)
 {
     FQuakeCPlayerCommand Command = Wanted;
-    if (UseImpulse != 0 && Command.Impulse == 0) { Command.Impulse = UseImpulse; UseImpulse = 0; }
+    if (UseImpulse != 0 && Command.Impulse == 0)
+    { Command.Impulse = UseImpulse; NextUseTime = LastThinkTime + 1.f; }
+    UseImpulse = 0;
     if (!Game.StageScriptedClientCommand(Entity, Command, Error)) return false;
     const double Yaw = FMath::DegreesToRadians(Command.ViewAngles.Y);
     const double Pitch = bSwimming ? FMath::DegreesToRadians(Command.ViewAngles.X) : 0.0;
@@ -525,6 +527,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         if (Program.FindField(TEXT("max_health"),MaxHealthField) && !Number(Entity,MaxHealthField,MaxHealth))
         { if (Error.IsEmpty()) Error=TEXT("Invalid bot state"); return false; }
         if (LastHealth>MaxHealth && Health==LastHealth-1.f) CampHealth-=1.f;
+        ItemMemory.ObserveHealth(Entity,Time,Health-MaxHealth);
         // A new life starts somewhere else; the old tour no longer applies.
         // What the bot knows of the items, and their respawn clocks, does.
         if (LastHealth<=0.f && Health>0.f)
@@ -548,7 +551,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     auto HoldPost=[&](FQuakeCPlayerCommand& Out) { return HoldAt(Out,CampTarget); };
     const bool bTimeReversed=LastThinkTime>=0.f && Time<LastThinkTime;
     const float Delta=LastThinkTime>=0.f && !bTimeReversed ? Time-LastThinkTime : 1.f/72.f;
-    if (bTimeReversed) { Opponents.Reset(); LastHeardSequence=0; }
+    if (bTimeReversed) { Opponents.Reset(); LastHeardSequence=0; NextUseTime=0.f; }
     LastThinkTime=Time;
     const bool bWasDodging=bLastDodge; bLastDodge=false; bLedgeStop=false;
     // A command starts from where the bot is looking: a path that leaves the
@@ -663,7 +666,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     if (!UpdateMechanismDestination(*Server,Time,Error)) return false;
     // Whose weapons it has. Quake's are told by QuakeC's fields, as ever.
     FQuakeBotArms Arms=FQuakeBotArms::Of(Entity);
-    if (AirWater<3.f)
+    if (AirWater<3.f || Arms.CanBreathe())
     {
         SubmergedSince=-1.f;
         if (bSeekingAir) { Air.Reset(); bSeekingAir=false; NextPlanTime=Time; }
@@ -1183,18 +1186,20 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     TacticalContext.Inventory.Items=static_cast<uint32>(TacticalItems); TacticalContext.Inventory.WaterLevel=AirWater;
     TacticalContext.Inventory.Gravity=Gravity; TacticalContext.Inventory.Arms=Arms;
     TacticalContext.bVisibleEnemy=Enemy!=INDEX_NONE;
+    const auto& Damage=Awareness.GetDamage();
+    const bool bRecentDamage=Time>=Damage.Time && Time-Damage.Time<=3.f;
     UseImpulse=0;
     if (Arms.Has.held!=0 && Time>=NextUseTime)
     {
         FQuakeBotArms::FSituation Now; Now.Health=Health; Now.WaterLevel=AirWater; Now.bEnemy=Enemy!=INDEX_NONE;
+        Now.bQuad=(TacticalContext.Inventory.Items&(1u<<22))!=0;
+        Now.bInvulnerable=(TacticalContext.Inventory.Items&(1u<<20))!=0;
+        Now.bRecentlyHurt=bRecentDamage;
         float Liquid=0; if (!TacticalNumber(TEXT("watertype"),Liquid)) return false;
         Now.bBurning=AirWater>0.f && (Liquid==-4.f || Liquid==-5.f);
         Now.bLowAir=SubmergedSince>=0.f && Time-SubmergedSince>=8.f;
         UseImpulse=Arms.Use(Now);
-        if (UseImpulse!=0) NextUseTime=Time+1.f;
     }
-    const auto& Damage=Awareness.GetDamage();
-    const bool bRecentDamage=Time>=Damage.Time && Time-Damage.Time<=3.f;
     TacticalContext.RecentDamage=bRecentDamage ? Damage.Amount*FMath::Max(0.f,1.f-(Time-Damage.Time)/3.f) : 0.f;
     const float PursuitMemory=FQuakeBotStyle::Blend(Profile.Memory,FMath::Max(Profile.Memory,8.f),Style.Pursuit());
     const bool bRememberedEnemy=Time>=LastSeenTime && Time-LastSeenTime<=PursuitMemory;

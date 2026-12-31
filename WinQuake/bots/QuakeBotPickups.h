@@ -55,6 +55,7 @@ struct FQuakeBotPickups
         void Reset();
         void ObservePresent(const FObservedItem& Item,float Time);
         void ObserveMissing(int32 Entity,uint64 Generation,float Time,bool bNativeRegen);
+        void ObserveHealth(int32 Client,float Time,float Excess);
         // A pickup heard where a remembered item of that kind stands starts its
         // respawn clock, as a player times an item by its sound. items.qc plays
         // the sound from the player who took it, so the item is the nearest one
@@ -78,6 +79,7 @@ struct FQuakeBotPickups
             FObservedItem Item;
             float LastSeen=0.f,LastPresent=-1000.f,MissingSince=-1.f,LastRivalPickup=-1000.f,TakenDelay=0.f;
             int32 Rival=INDEX_NONE;
+            int32 MegaOwner=INDEX_NONE;
             uint64 RivalGeneration=0;
             FVector Approach=FVector::ZeroVector;
             bool bReturns=false;
@@ -89,6 +91,7 @@ struct FQuakeBotPickups
         uint64 WorldRevision=0,ClientGeneration=0;
         int32 ClientEntity=0;
         float LastTime=-1.f;
+        bool bTrackingMega=false;
     };
     struct FCandidate
     {
@@ -99,9 +102,10 @@ struct FQuakeBotPickups
         bool bRocketGoal=false,bWorthwhile=false,bVerifiedRoute=false,bPredicted=false;
         // Armour, megahealth, a powerup or a weapon the bot lacks: what
         // players route between.
-        bool bMajor=false,bContestedRoute=false;
+        bool bMajor=false,bContestedRoute=false,bVisibleShard=false;
         float AvailableAt=0.f;
     };
+    static double ShardBonus(const FVector& Origin,const FCandidate& Item,TConstArrayView<FCandidate> Candidates);
     static bool Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Client,
         const FVector& Origin,const FVector& View,const FVector& Angles,float FieldOfView,float Time,
         FQuakeBotGoals::FAvoidedItems& Avoided,const FQuakeBotGoals::FTourMemory& Tour,

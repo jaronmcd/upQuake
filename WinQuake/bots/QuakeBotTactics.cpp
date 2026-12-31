@@ -51,6 +51,22 @@ FQuakeBotTactics::FDecision FQuakeBotTactics::Update(const FContext& Context,flo
     if (Health<80.0 && EffectiveArmor<40.0) Confidence-=12.0;
     if ((Context.Inventory.Items&(1u<<22))!=0) Confidence+=24.0;
     if ((Context.Inventory.Items&(1u<<20))!=0) Confidence+=30.0;
+    const auto& Has=Context.Inventory.Arms.Has;
+    if (Has.game==2 && Has.power && Has.cells>0)
+    {
+        // The shield can save two damage per cell. A screen only guards
+        // the front, so give it less credit in a fight.
+        const bool bShield=(Has.held&(1u<<7))!=0;
+        Confidence+=FMath::Min(bShield ? 18. : 8.,Has.cells*(bShield ? .4 : .15));
+    }
+    if (Has.game==3)
+    {
+        // Count only effects with time left to use them. A suit stops
+        // splash but a direct hit can still kill a wounded player.
+        if (Has.suit>1.f) Confidence+=18.;
+        if (Has.haste>1.f && Context.Distance>320.) Confidence+=8.;
+        if (Has.regen>2.f && Health<100. && Context.RecentDamage<15.f) Confidence+=6.;
+    }
     Decision.Confidence=static_cast<float>(FMath::Clamp(Confidence,0.0,100.0));
     Decision.bRetreat=Decision.bChase=false;
     if (!Context.bVisibleEnemy && !Context.bRecentThreat)

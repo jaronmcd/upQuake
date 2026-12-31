@@ -166,6 +166,8 @@ typedef struct botarms_s
 	int			power, cells;	// Quake II's power armor is on, and what it runs on
 	int			spinning, charging;	// Quake II chaingun firing, BFG between flash and release
 	int			refire;			// milliseconds until one can fire again after a Quake III shot
+	float		suit, breather, haste, regen;	// seconds left on one's own protection and boosts
+	int			silenced;		// Quake II shots left
 } botarms_t;
 
 typedef enum {BOTITEM_NONE, BOTITEM_WEAPON, BOTITEM_AMMO, BOTITEM_HEALTH, BOTITEM_ARMOR, BOTITEM_POWERUP, BOTITEM_HELD} botitemkind_t;
@@ -176,6 +178,9 @@ typedef struct botitem_s
 	unsigned	weapons;		// the one it is, or those it's ammo for
 	int			gain;			// what they'd get of it now; 0: it would stay where it is.  Armor in points of damage
 	int			past;			// health past the most they should have
+	int			cells, shard;	// Quake II cells gained and whether this is an armor shard
+	int			armorDecay;		// Quake III armor points that decay would make room for
+	int			healthRoom;		// missing health before Quake III regeneration
 	float		respawn;		// seconds till it's back
 } botitem_t;
 

@@ -2024,6 +2024,9 @@ void SV_Q2Arms (edict_t *ent, botarms_t *out)
 			out->held |= 1u<<w;
 	out->power = p->c.power;
 	out->cells = p->c.ammo[Q2A_CELLS];
+	out->suit = fmax (0, SVP_FieldTime (ent, "radsuit_finished") - sv.time);
+	out->breather = fmax (0, p->breather - sv.time);
+	out->silenced = p->silenced;
 	if (p->state == W_FIRING)
 	{
 		// gunframe is the next frame. FireChaingun loops through 21,
@@ -2033,7 +2036,7 @@ void SV_Q2Arms (edict_t *ent, botarms_t *out)
 	}
 }
 
-static unsigned Feeds (const carried_t *c, q2ammo_t ammo, int count, int *gain)
+static unsigned Feeds (const carried_t *c, q2ammo_t ammo, int count, int *gain, botitem_t *out)
 {
 	unsigned	fed = 0;
 	int			w, room = c->max[ammo] - c->ammo[ammo];
@@ -2042,7 +2045,12 @@ static unsigned Feeds (const carried_t *c, q2ammo_t ammo, int count, int *gain)
 		if (ammo != Q2A_NONE && weapons[w].ammo == ammo)
 			fed |= 1u<<w;
 	if (room > 0)
-		*gain += count < room ? count : room;
+	{
+		int amount = count < room ? count : room;
+		*gain += amount;
+		if (ammo == Q2A_CELLS)
+			out->cells += amount;
+	}
 	return fed;
 }
 
@@ -2106,7 +2114,7 @@ qboolean SV_Q2ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 	case Q2I_WEAPON:
 		out->kind = BOTITEM_WEAPON;
 		out->weapons = 1u<<item->which;
-		Feeds (c, weapons[item->which].ammo, pickupcount[weapons[item->which].ammo], &gain);
+		Feeds (c, weapons[item->which].ammo, pickupcount[weapons[item->which].ammo], &gain, out);
 		if (!(c->have & 1u<<item->which))
 			gain++;
 		else if (coop.value)
@@ -2114,16 +2122,16 @@ qboolean SV_Q2ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 		break;
 	case Q2I_AMMO:
 		out->kind = BOTITEM_AMMO;
-		out->weapons = Feeds (c, item->which, count, &gain);
+		out->weapons = Feeds (c, item->which, count, &gain, out);
 		if (pair && pair->also)
-			out->weapons |= Feeds (c, pair->also, pair->alsocount ? pair->alsocount : count, &gain);
+			out->weapons |= Feeds (c, pair->also, pair->alsocount ? pair->alsocount : count, &gain, out);
 		break;
 	case Q2I_PACK:
 	case Q2I_BANDOLIER:
 		out->kind = BOTITEM_AMMO;
 		for (i=1 ; i<NUM_Q2AMMO ; i++)
 			if (item->kind == Q2I_PACK || i == Q2A_SHELLS || i == Q2A_BULLETS)
-				out->weapons |= Feeds (c, i, pickupcount[i], &gain);
+				out->weapons |= Feeds (c, i, pickupcount[i], &gain, out);
 		gain++;						// it raises the most they can carry
 		break;
 	case Q2I_HEALTH:
@@ -2141,7 +2149,10 @@ qboolean SV_Q2ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 		value = ent->v.armorvalue;
 		type = ent->v.armortype;
 		if (item->kind == Q2I_SHARD)
+		{
+			out->shard = true;
 			gain = count;
+		}
 		else if (TakeArmor (ent, item->which))
 		{	// by trying it on
 			gain = ent->v.armorvalue * ent->v.armortype - value * type;

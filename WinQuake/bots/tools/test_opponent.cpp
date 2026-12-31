@@ -11,8 +11,16 @@ uint64 FQuakeCEntityHost::GetEntityGeneration(int32) const { assert(false); retu
 // Three players, one of each game, and an armor that's back after 20, 22 and
 // 25 seconds.
 extern "C" int BotSV_PlayerGame(int Entity) { return Entity==4 ? 2 : Entity==5 ? 3 : 0; }
-extern "C" float BotSV_ItemRespawn(int,int Game) { return Game==2 ? 22.f : Game==3 ? 25.f : 0.f; }
-extern "C" int BotSV_ItemSounds(int Item,const char* Sample) { return Item==30 && FString(Sample)==TEXT("items/haste.wav"); }
+extern "C" float BotSV_ItemRespawn(int Item,int Game)
+{
+    if (Item==31) return Game==2 ? 20.f : Game==3 ? 35.f : 0.f;
+    return Game==2 ? 22.f : Game==3 ? 25.f : 0.f;
+}
+extern "C" int BotSV_ItemSounds(int Item,const char* Sample)
+{
+    return (Item==30 && FString(Sample)==TEXT("items/haste.wav")) ||
+        (Item==31 && FString(Sample)==TEXT("items/r_item2.wav"));
+}
 
 int main()
 {
@@ -96,4 +104,48 @@ int main()
     Native.ObservePresent(Haste,1);
     assert(!Native.ObserveHeardPickup(TEXT("items/armor1.wav"),Start,2,INDEX_NONE,0,FVector::ZeroVector,5));
     assert(Native.ObserveHeardPickup(TEXT("items/haste.wav"),Start,2,INDEX_NONE,0,FVector::ZeroVector,5));
+
+    FQuakeBotPickups::FObservedItem Mega;
+    Mega.Entity=31; Mega.Generation=1; Mega.ClassName=TEXT("item_health");
+    Mega.RespawnDelay=125; Mega.Pickup.bMegaHealth=true;
+    const auto TookMega=[&](int Client) {
+        Native.ObservePresent(Mega,10);
+        Native.ObserveMissing(31,1,11.1f,false);
+        assert(!Native.ObserveHeardPickup(TEXT("items/health1.wav"),Start,11,INDEX_NONE,0,FVector::ZeroVector,Client));
+        assert(Native.ObserveHeardPickup(TEXT("items/r_item2.wav"),Start,11,INDEX_NONE,0,FVector::ZeroVector,Client));
+    };
+    const auto Due=[&]() {
+        FQuakeBotPickups::FObservedItem Seen;
+        assert(Native.GetObservedItem(31,1,Seen));
+        return Seen.AvailableAt;
+    };
+    TookMega(4);
+    Native.ObserveHealth(4,12,70);
+    assert(Due()==106.f); // 11 + 5 + 70 + 20
+    Native.ObserveHealth(4,18.5f,10);
+    assert(Due()==49.f);
+    Native.ObserveHealth(4,19.5f,-25);
+    assert(Due()==40.f);
+    Native.ObserveHealth(4,23,60);
+    assert(Due()==40.f);
+    TookMega(4);
+    Native.ObserveHealth(5,14,-50);
+    assert(Due()==136.f);
+    TookMega(5);
+    Native.ObserveHealth(5,14,100);
+    assert(Due()==46.f);
+
+    TArray<FQuakeBotPickups::FCandidate> Row;
+    for (int I=0; I<3; ++I)
+    {
+        auto& Shard=Row.AddDefaulted_GetRef();
+        Shard.Entity=41+I; Shard.bVisibleShard=true; Shard.Position=FVector(I*48,0,0);
+    }
+    const FVector From(-128,0,0);
+    const auto Bonus=[&](int I) { return FQuakeBotPickups::ShardBonus(From,Row[I],Row); };
+    assert(Bonus(2)>Bonus(1) && Bonus(1)>Bonus(0) && Bonus(0)>0);
+    Row[2].Position.Z=64;
+    assert(!Bonus(0));
+    Row[2].Position.Z=0; Row[2].bVisibleShard=false;
+    assert(!Bonus(0));
 }

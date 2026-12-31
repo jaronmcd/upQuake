@@ -1082,6 +1082,12 @@ void SV_Q3Arms (edict_t *ent, botarms_t *out)
 		return;
 	out->weapon = p->s.weapon;
 	out->have = p->s.weapons;
+	if (Has (p, Q3P_BATTLESUIT))
+		out->suit = (p->s.powerups[Q3P_BATTLESUIT] - Now ()) * 0.001f;
+	if (Has (p, Q3P_HASTE))
+		out->haste = (p->s.powerups[Q3P_HASTE] - Now ()) * 0.001f;
+	if (Has (p, Q3P_REGEN))
+		out->regen = (p->s.powerups[Q3P_REGEN] - Now ()) * 0.001f;
 	if (p->s.weaponstate == Q3S_FIRING && p->s.weapontime > 0)
 		out->refire = p->s.weapontime;
 	for (w=1 ; w<NUM_Q3WEAPONS ; w++)
@@ -1171,11 +1177,14 @@ qboolean SV_Q3ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 		out->kind = BOTITEM_ARMOR;
 		most = p->s.maxhealth * 2 - p->s.armor;
 		out->gain = (count < most ? count : most) * PROTECTION;
+		if (most < count && p->s.armor > p->s.maxhealth)
+			out->armorDecay = fmin (count - most, p->s.armor - p->s.maxhealth);
 		break;
 	case Q3I_HEALTH:
 		out->kind = BOTITEM_HEALTH;
 		out->past = item->quantity == 5 || item->quantity == 100;
 		most = (out->past ? p->s.maxhealth * 2 : p->s.maxhealth) - p->s.health;
+		out->healthRoom = most;
 		out->gain = count < most ? count : most;
 		break;
 	case Q3I_POWERUP:

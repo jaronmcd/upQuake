@@ -183,11 +183,16 @@ int32 FQuakeBotArms::Choose(double Distance,double Height,float Gravity,float Ag
     return Best;
 }
 
-double FQuakeBotArms::ItemWeight(const botitem_t& Item,float Health,float Preference,bool bContested,float WaterLevel) const
+double FQuakeBotArms::ItemWeight(const botitem_t& Item,float Health,float Preference,bool bContested,float WaterLevel,float Wait) const
 {
-    if (Item.gain<=0) return 0;
+    double Gain=Item.gain;
+    // Above max health Quake III armor loses one point a second. A pickup
+    // that's full now may be useful by the time it comes back.
+    if (Has.game==3 && Item.kind==BOTITEM_ARMOR && Item.armorDecay>0 && Wait>0.f)
+        Gain+=.66*FMath::Min(float(Item.armorDecay),Wait);
+    if (Gain<=0) return 0;
     Preference=FMath::IsFinite(Preference) ? FMath::Clamp(Preference,0.f,1.f) : .5f;
-    const double Survival=1.2-.4*Preference,Equipment=.85+.3*Preference,Gain=Item.gain;
+    const double Survival=1.2-.4*Preference,Equipment=.85+.3*Preference;
     // How short they are of what it's ammo for, of those they have
     double Need=0; bool bUses=false;
     for (int32 Which=1; Which<16; ++Which)
@@ -204,9 +209,27 @@ double FQuakeBotArms::ItemWeight(const botitem_t& Item,float Health,float Prefer
             if (Item.weapons&~Has.have&(1u<<Which)) return Gun(Which).Worth*Equipment;
         return bUses ? 90.0*Need*Equipment : 0;
     case BOTITEM_AMMO:
-        return bUses ? (12.0+80.0*Need)*Equipment : 0;
+    {
+        double Worth=bUses ? (12.0+80.0*Need)*Equipment : 0;
+        // A screen or shield can be the only reason to seek cells.
+        if (Has.game==2 && Item.cells>0 && (Has.held&((1u<<6)|(1u<<7))))
+        {
+            const int32 Reserve=(Has.held&(1u<<7)) ? 50 : 30;
+            const double Refill=FMath::Clamp(double(Reserve-Has.cells)/Reserve,0.,1.);
+            Worth=FMath::Max(Worth,110.*Refill*FMath::Min(1.,Item.cells/25.)*Survival);
+        }
+        return Worth;
+    }
     case BOTITEM_HEALTH:
     {
+        if (Has.game==3 && Has.regen>0.f && Health>=40.f && !Item.past)
+        {
+            // Count only whole seconds before the pickup. Still seek help
+            // when badly hurt, even with regeneration running.
+            const double Restored=15.*FMath::FloorToInt(FMath::Clamp(Wait,0.f,Has.regen));
+            Gain=FMath::Min(Gain,FMath::Max(0.,Item.healthRoom-Restored));
+            if (Has.regen-Wait>=2.f) Gain*=.4;
+        }
         const double Urgency=Health<40 ? 180.0 : Health<75 ? 110.0 : 35.0;
         const bool bMega=Item.past && Gain>=50;
         return (Urgency*FMath::Min(Gain/25.0,1.5)+(bMega ? Gain*.4 : 0.0))*Survival+(bMega && bContested ? 60.0 : 0.0);
@@ -215,7 +238,9 @@ double FQuakeBotArms::ItemWeight(const botitem_t& Item,float Health,float Prefer
         return 110.0*FMath::Min(Gain/60.0,2.0)*Survival+(bContested ? 40.0*FMath::Min(Gain/60.0,1.0) : 0.0);
     case BOTITEM_POWERUP:   // Quake III's, which begin at once
     {
-        static constexpr double Worth[]={0,160,60,90,95,130,30};
+        static constexpr double Worth[]={0,160,120,90,95,130,30};
+        if (Item.which==2 && WaterLevel>0.f) return 160.;
+        if (Item.which==5 && Health<75.f) return 170.;
         return Item.which>0 && Item.which<static_cast<int32>(std::size(Worth)) ? Worth[Item.which] : 0;
     }
     case BOTITEM_HELD:
@@ -235,21 +260,30 @@ uint8 FQuakeBotArms::Use(const FSituation& Now) const
     const auto Carries=[&](int32 Which) { return (Has.held&(1u<<Which))!=0; };
     if (Has.game==2)
     {
-        if (Now.bBurning && Carries(3)) return 18;                                 // environment suit
-        if (Now.bBurning && Now.Health<60.f && Carries(2)) return 17;              // invulnerability
-        if (Now.WaterLevel>=3.f && Now.bLowAir && Carries(4)) return 19;           // rebreather
-        if (!Has.power && Has.cells>=10 && (Carries(6) || Carries(7))) return 21;  // power armor, which stays on
+        if (Now.bBurning && !Now.bInvulnerable && Has.suit<=0.f)
+        {
+            if (Carries(3)) return 18;
+            if (Now.Health<60.f && Carries(2)) return 17;
+        }
+        if (Now.WaterLevel>=3.f && Now.bLowAir && !CanBreathe())
+        {
+            if (Carries(4)) return 19;
+            if (Carries(3)) return 18;
+        }
+        if (!Has.power && Has.cells>0 && (Carries(6) || Carries(7))) return 21;
         if (Now.bEnemy)
         {
-            if (Now.Health<70.f && Carries(2)) return 17;
-            if (IsArmed() && Carries(1)) return 16;                                // quad
-            if (Carries(5)) return 20;                                             // silencer
+            if (!Now.bInvulnerable && Now.Health<70.f && Carries(2)) return 17;
+            if (!Now.bQuad && IsArmed() && Carries(1) && (ContactSeconds>=.25f || Now.Health<50.f)) return 16;
+            if (!Has.silenced && Carries(5)) return 20;
         }
     }
     else if (Has.game==3)
     {
-        if (Carries(2) && Now.Health<=45.f) return 24;                             // medkit
-        if (Carries(1) && ((Now.bEnemy && Now.Health<=30.f) || (Now.bBurning && Now.Health<=60.f))) return 24; // teleporter
+        const bool bHazard=Now.bBurning && Has.suit<=0.f;
+        if (Carries(2) && Now.Health<=45.f &&
+            (Now.bEnemy || Now.bRecentlyHurt || bHazard || Now.Health<=25.f || Has.regen<2.f)) return 24;
+        if (Carries(1) && ((Now.bEnemy && Now.Health<=30.f) || (bHazard && Now.Health<=60.f))) return 24;
     }
     return 0;
 }

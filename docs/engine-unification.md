@@ -951,8 +951,19 @@ A pickup gives each player their own game's equivalent for now.
    after hearing a rail shot. They must have seen the player near the
    sound. Only their own weapon timers are available to them.
    [Combat tests](../WinQuake/tests/bot_combat.cpp) in `make check` cover
-   these choices and compare tracking on the same moving target. The
-   resource, movement, opponent and map control rows still have work left.
+   these choices and compare tracking on the same moving target.
+
+   **First resource pass.** Quake II bots seek cells for power armor,
+   save spare powerups while an effect lasts and favor an approach that
+   crosses several visible armor shards. After taking megahealth, they
+   update the predicted return as their own excess health falls.
+   Quake III bots account for armor decay and Regeneration when planning
+   a return to a pickup. Haste and Battle Suit affect which fights they
+   take. Both games' bots know when their equipment lets them breathe
+   underwater. See [bot habits](bot-habits.md#health-armor-and-powerups)
+   for the timing rules and tests.
+
+   Next are movement, the remaining opponent cues and map control.
 
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.
