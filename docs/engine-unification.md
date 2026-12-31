@@ -987,6 +987,8 @@ A pickup gives each player their own game's equivalent for now.
 5. **Playlist and lasting roster,** as below, with a game chosen for each bot
    in the menu.
 6. **Learn from people's demos** of Quake II and III, as is done for Quake's.
+   The [first movement study](bot-demo-study.md) covers five direct views.
+   Compare more players and matched bot recordings before tuning steering.
    Measure on DM2, DM4 and DM6, Q2DM1, Q2DM2 and Q2DM8, and Q3DM6, Q3DM7 and
    Q3DM17. For each game, measure accuracy, weapon variety, pickup timing,
    movement, evasion, self-kills, confinement and combat results.

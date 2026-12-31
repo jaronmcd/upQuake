@@ -39,6 +39,10 @@ Each game takes matching names first. A character never fills another
 game's slot. For training, the character pool indices are 0–15 for Q1,
 16–31 for Q2 and 32 onward for Q3.
 
+See the [Quake II and III duel study](bot-demo-study.md) for measured
+changes in movement after damage. Those measurements are separate from
+the current character presets.
+
 ## Quake demo habits
 
 The common movement model uses NetQuake and QuakeWorld recordings. For
