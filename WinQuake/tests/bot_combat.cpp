@@ -341,8 +341,53 @@ static void Steering()
     }
 }
 
+static void Panic()
+{
+    FQuakeBotStyle Calm,Jumpier;
+    Calm.Composure=1.f;
+    Jumpier.Composure=0.f;
+    FQuakeBotSteering A,B;
+    A.UpdatePanic(Calm,1.f,25.f,false);
+    B.UpdatePanic(Jumpier,1.f,25.f,false);
+    assert(A.Panic==.25f && B.Panic==.5f);
+    B.Reset(); // A dodge interrupts steering, not the reaction to a hit.
+    B.UpdatePanic(Jumpier,2.25f,25.f,false);
+    assert(B.Panic==.75f);
+    A.UpdatePanic(Calm,3.f,200.f,false);
+    B.UpdatePanic(Jumpier,3.f,200.f,false);
+    assert(A.Panic==1.f && B.Panic==1.f);
+    Calm.PanicRecovery=1.f;
+    Jumpier.PanicRecovery=0.f;
+    A.UpdatePanic(Calm,5.f,0.f,false);
+    B.UpdatePanic(Jumpier,5.f,0.f,false);
+    assert(A.Panic==0.f && B.Panic>.33f);
+    B.UpdatePanic(Jumpier,6.f,0.f,false);
+    assert(B.Panic==0.f);
+    B.UpdatePanic(Jumpier,7.f,50.f,false);
+    B.UpdatePanic(Jumpier,7.1f,0.f,true);
+    B.UpdatePanic(Jumpier,7.2f,0.f,false);
+    assert(B.Panic==0.f);
+
+    const FVector Run(320,0,0),Turn(0,320,0);
+    for (int Game : {0,2,3})
+    for (double Dt : {1./72.,.03,.05})
+    {
+        FQuakeBotSteering Normal,Hurt;
+        Normal.Step(Run,Run,Calm,Game,1,Dt);
+        Hurt.Step(Run,Run,Calm,Game,1,Dt);
+        Hurt.UpdatePanic(Calm,1.f,100.f,false);
+        const FVector Usual=Normal.Step(Turn,Run,Calm,Game,2,Dt);
+        const FVector Urgent=Hurt.Step(Turn,Run,Calm,Game,2,Dt);
+        assert(Urgent.Y>Usual.Y && Urgent.Size2D()<=320.001);
+        for (int I=3; I<=40; ++I)
+            assert(Hurt.Step(Turn,Turn,Calm,Game,I,Dt).Size2D()<=320.001);
+        assert((Hurt.Wish-Turn).Size2D()<.1);
+    }
+}
+
 int main()
 {
+    Panic();
     Steering();
     Quake2();
     Quake3();

@@ -68,6 +68,8 @@ struct FQuakeBotStyle
     // Character presets independent of the four saved career knobs.
     float SteeringResponse = .5f;
     float SteeringDamping = .5f;
+    float Composure = .5f;
+    float PanicRecovery = .5f;
 
     static FQuakeBotStyle FromPersonality(EQuakeBotPersonality Personality);
     // The knobs by number, for evolution: Aggression, Patience, Range, RocketTaste.
@@ -82,7 +84,8 @@ struct FQuakeBotStyle
     {
         return Aggression == Other.Aggression && Patience == Other.Patience && Range == Other.Range &&
             RocketTaste == Other.RocketTaste && Habits == Other.Habits &&
-            SteeringResponse == Other.SteeringResponse && SteeringDamping == Other.SteeringDamping;
+            SteeringResponse == Other.SteeringResponse && SteeringDamping == Other.SteeringDamping &&
+            Composure == Other.Composure && PanicRecovery == Other.PanicRecovery;
     }
 
     // How far the bot leans toward pursuit, 0 at Aggression 0.5 or less, 1 at 0.8 or more.

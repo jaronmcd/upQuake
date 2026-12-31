@@ -964,7 +964,9 @@ A pickup gives each player their own game's equivalent for now.
    for the timing rules and tests.
 
    Ordinary ground movement now uses [character steering](bot-habits.md#character-steering).
-   Check reversals alongside progress and confinement in mixed matches.
+   Hits briefly increase steering response and damping according to each
+   character's composure and recovery. Check reversals alongside progress
+   and confinement in mixed matches.
    Next are game-specific jumps and water exits, the remaining opponent
    cues and map control.
 

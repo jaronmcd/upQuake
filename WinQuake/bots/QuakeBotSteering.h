@@ -50,6 +50,25 @@ struct FQuakeBotSteering
     };
     FTurns Requested,Filtered;
 
+    // Damage feedback includes armor hits. Accumulate only fresh damage,
+    // even while a dodge or recovery owns the command. A new life starts calm.
+    float Panic=0.f, Peak=0.f, LastHit=0.f;
+
+    void UpdatePanic(const FQuakeBotStyle& Style,float Time,float NewDamage,bool bClear)
+    {
+        if (bClear)
+        {
+            Panic=Peak=0.f;
+            return;
+        }
+        Panic=Peak*FMath::Clamp(1.f-(Time-LastHit)/(3.f-Style.PanicRecovery),0.f,1.f);
+        if (NewDamage>0.f)
+        {
+            LastHit=Time;
+            Peak=Panic=FMath::Min(1.f,Panic+NewDamage/(50.f+50.f*Style.Composure));
+        }
+    }
+
     void Reset() { LastGame=INDEX_NONE; }
 
     FVector Step(const FVector& Target,const FVector& Velocity,const FQuakeBotStyle& Style,
@@ -78,8 +97,8 @@ struct FQuakeBotSteering
         const FVector Side(-Target.Y/Speed,Target.X/Speed,0.);
         const double Drift=FMath::Clamp(FVector::DotProduct(Velocity,Side),-Speed,Speed);
         const FVector Goal=Target-Side*(Drift*.12);
-        const double Omega=(Game==2 ? 36. : Game==3 ? 42. : 39.)*(.85+.3*Style.SteeringResponse);
-        const double Kp=Omega*Omega, Kd=2.*Omega*(.85+.3*Style.SteeringDamping);
+        const double Omega=(Game==2 ? 36. : Game==3 ? 42. : 39.)*(.85+.3*Style.SteeringResponse)*(1.+.45*Panic);
+        const double Kp=Omega*Omega, Kd=2.*Omega*(.85+.3*Style.SteeringDamping)*(1.+.15*Panic);
         // Implicit Euler stays stable even at the longer bot think intervals.
         Rate=(Rate+(Goal-Wish)*(Dt*Kp))/(1.+Dt*Kd+Dt*Dt*Kp);
         Wish+=Rate*Dt;

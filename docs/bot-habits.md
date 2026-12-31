@@ -34,17 +34,29 @@ leave that behavior unchanged. Movement safety checks still apply.
 
 ## Character steering
 
-Each character has two hand-set values between 0 and 1 in
+Each character has four hand-set values between 0 and 1 in
 [QuakeBotCharacters.cpp](../WinQuake/bots/QuakeBotCharacters.cpp).
 Higher `SteeringResponse` turns sooner. Higher `SteeringDamping` settles
 the turn more gradually. These stay with the character when its combat
 skill or career changes. The presets are experimental and independent of
 the demo measurements.
 
+Fresh damage raises panic, including damage absorbed by armor. Higher
+`Composure` takes more damage to reach full panic (50 to 100 points).
+Repeated hits build on the remaining panic. Higher `PanicRecovery` shortens
+the time to calm down from three seconds to two after the last hit. Death
+clears panic. The bot uses its own damage feedback, so environmental and
+self-inflicted damage can also startle it.
+
+At full panic the steering response frequency rises by 45% and the damping
+ratio by 15%. Smaller reactions scale both increases proportionally. This
+changes how fast the bot turns its movement toward a new direction. It
+leaves top speed, aim, decision timing and emergency dodges alone.
+
 To try a change for one launch, add this argument to the game command line.
 
 ```sh
--QuakeBotStyleOverride=Thresh.SteeringResponse=0.9,Thresh.SteeringDamping=0.6
+-QuakeBotStyleOverride=Thresh.SteeringResponse=0.9,Thresh.SteeringDamping=0.6,Thresh.Composure=0.8,Thresh.PanicRecovery=0.7
 ```
 
 Use the character's name from the roster. Quote the whole argument for
@@ -59,7 +71,8 @@ recovery keep their own commands. Steering also gives way near waypoints,
 on the final approach to a pickup and when a bot is confined. The ledge
 check runs after steering.
 
-In `botstatus`, `steering` shows response/damping. The two `reversals`
+In `botstatus`, `steering` shows base response/damping and `panic` runs
+from 0 (calm) to 1 (full panic). The two `reversals`
 counts compare requests with controller outputs during the same walks.
 A reversal is a turn over 120 degrees within 100 ms between commands of
 at least 100 units per second. Check arrivals and confinement too. Fewer

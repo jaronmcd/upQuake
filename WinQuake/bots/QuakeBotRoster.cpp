@@ -101,6 +101,8 @@ namespace
             else if (Knob==TEXT("RocketTaste")) Style.RocketTaste=Number;
             else if (Knob==TEXT("SteeringResponse")) Style.SteeringResponse=Number;
             else if (Knob==TEXT("SteeringDamping")) Style.SteeringDamping=Number;
+            else if (Knob==TEXT("Composure")) Style.Composure=Number;
+            else if (Knob==TEXT("PanicRecovery")) Style.PanicRecovery=Number;
         }
         return Style;
     }

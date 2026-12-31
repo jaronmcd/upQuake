@@ -375,6 +375,7 @@ bool FQuakeBotBrain::GetDebugSnapshot(FQuakeBotDebugSnapshot& Out, bool bDetails
     Out.FilteredReversals=Steering.Filtered.Count;
     Out.SteeringResponse=Style.SteeringResponse;
     Out.SteeringDamping=Style.SteeringDamping;
+    Out.Panic=Steering.Panic;
     Out.Recovery=Recovery.DescribeDiagnostics();
     if (!Read(TEXT("armorvalue"),1,&Out.Armor) || !Read(TEXT("frags"),1,&Out.Frags) ||
         !Read(TEXT("waterlevel"),1,&Out.Water) || !Read(TEXT("weapon"),1,&Out.Weapon)) return false;
@@ -497,7 +498,10 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     { if (Error.IsEmpty()) Error=TEXT("Invalid bot state"); return false; }
     const float Time=Server->GetTime();
     if (!Awareness.UpdateDamage(*Server,Entity,Origin,Time,Error)) return false;
-    if (Awareness.GetDamage().bNewDamage) NextPerceptionScanTime=Time;
+    const auto& Damage=Awareness.GetDamage();
+    if (Damage.bNewDamage) NextPerceptionScanTime=Time;
+    Steering.UpdatePanic(Style,Time,Damage.bNewDamage ? Damage.Amount : 0.f,
+        Health<=0.f || LastHealth<=0.f || Time<LastThinkTime);
     // A frag or a death shifts willingness to pursue for a few seconds.
     // Count a suicide once. A new level starts with no carried confidence.
     FQuakeCDefinition ScoreField; float Score=0.f;
@@ -1191,7 +1195,6 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     TacticalContext.Inventory.Items=static_cast<uint32>(TacticalItems); TacticalContext.Inventory.WaterLevel=AirWater;
     TacticalContext.Inventory.Gravity=Gravity; TacticalContext.Inventory.Arms=Arms;
     TacticalContext.bVisibleEnemy=Enemy!=INDEX_NONE;
-    const auto& Damage=Awareness.GetDamage();
     const bool bRecentDamage=Time>=Damage.Time && Time-Damage.Time<=3.f;
     UseImpulse=0;
     if (Arms.Has.held!=0 && Time>=NextUseTime)

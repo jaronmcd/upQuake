@@ -214,6 +214,11 @@ def check_shelf (output):
 		return "couldn't put a wounded Quake III bot beside the wall"
 	if not re.search (r"^ +2 \S+ +Q3 .* 25 health .* (shaking off a threat|retreating)", test, re.M):
 		return "the bot didn't retreat"
+	# A single heavy hit, sampled every 0.36 seconds. The retreat can own
+	# movement throughout, but panic should still rise and then wear off.
+	panic = [float (v) for v in re.findall (r"^ +2 \S+ +Q3 .* panic ([\d.]+)", test, re.M)]
+	if len (panic) < 9 or not (0.7 < panic[0] <= 1 and 0 < panic[3] < panic[0] and panic[8] == 0):
+		return f"unexpected response to the shelf hit: {panic}"
 	for sample in test.split ("EDICT 2:\n")[1:]:
 		at = re.search (r"^origin +' *([-\d.]+) +([-\d.]+) +([-\d.]+)'", sample, re.M)
 		if not at or "deadflag " in sample:
