@@ -2062,6 +2062,8 @@ void R_RenderScene (void)
 	R_WoundsFrame ();		// and bodies' wounds
 	R_LitterFrame ();		// shells thrown out, and what's in the air moved
 
+	R_PortalFrame ();		// what the mirrors and portals in view show
+
 	R_SetupGL ();
 	Fog_Frame ();		// after the shadows' own drawing, before the view's
 

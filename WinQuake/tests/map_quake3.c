@@ -66,7 +66,7 @@ static const char	script[] =
 	"textures/test/wall\n{\n\t{\n\t\tmap $lightmap\n\t}\n\t{\n\t\tmap textures/test/wall.tga\n\t\tblendFunc filter\n\t}\n}\n"
 	"textures/test/sky\n{\n\tsurfaceparm sky\n\tq3map_sun 3 0 4 100 90 30\n\tskyparms - 512 -\n\t{\n\t\tmap textures/test/cloud.tga\n\t\ttcMod scroll 0.1 0\n\t}\n}\n"
 	"textures/test/glow\n{\n\tcull none\n\tq3map_lightimage textures/test/warm.tga\n\tq3map_surfacelight 1000\n\t{\n\t\tclampmap textures/test/glow.tga\n\t\tblendFunc add\n\t\trgbGen wave sin 0.5 0.5 0 1\n\t}\n}\n"
-	"textures/test/mirror\n{\n\tportal\n\t{\n\t\tmap textures/test/m.tga\n\t}\n}\n"
+	"textures/test/mirror\n{\n\tportal\n\tdeformVertexes text0\n\t{\n\t\tmap textures/test/m.tga\n\t\tblendFunc blend\n\t\talphaGen portal 100\n\t}\n}\n"
 	"textures/test/fog\n{\n\tsurfaceparm nodraw\n\tfogparms ( .5 0.25 2 ) 300\n}\n";
 
 static void Shader (const char *name, int flags, int contents)
@@ -592,6 +592,29 @@ static void CheckLamps (void)
 	assert (fabsf (s->sundir[0]) < 0.001f && fabsf (s->sundir[1] - sqrtf (0.75f)) < 0.001f && fabsf (s->sundir[2] - 0.5f) < 0.001f);
 }
 
+// what a mirror and a camera's portal show, by the entity nearest: the surface's at 50, facing up
+static void CheckPortals (void)
+{
+	const q3portal_t	*p;
+
+	Convert ("");
+	assert (made.scene->shaders[4].portal && made.scene->shaders[4].sort == Q3SORT_PORTAL && !made.scene->numportals);	// nothing says what
+	Convert ("{ classname misc_portal_surface origin \"100 100 200\" }");
+	assert (!made.scene->numportals);		// too far from it
+	Convert ("{ classname misc_portal_surface origin \"100 100 60\" }");
+	p = made.scene->portals;
+	assert (made.scene->numportals == 1 && p->surface == 5 && p->mirror && p->origin[2] == 50 && p->normal[2] == 1 && p->camera[0] == 100 && p->camera[2] == 50 && !p->range);
+	Convert ("{ classname misc_portal_surface origin \"100 100 40\" target eye }{ classname misc_portal_camera targetname eye origin \"10 20 30\" target aim roll 90 spawnflags 1 }"
+		"{ classname target_position targetname aim origin \"10 -20 30\" }");
+	p = made.scene->portals;
+	assert (made.scene->numportals == 1 && !p->mirror && p->camera[1] == 20 && p->dir[1] == -1 && !p->dir[0] && p->roll == 90 && p->turns > 0 && p->sways && p->range == 100);
+	Convert ("{ classname misc_portal_surface origin \"100 100 40\" target eye }{ classname misc_portal_camera targetname eye origin \"10 20 30\" angle 180 spawnflags 4 }");
+	p = made.scene->portals;
+	assert (made.scene->numportals == 1 && fabsf (p->dir[0] + 1) < 0.001f && fabsf (p->dir[1]) < 0.001f && !p->roll && !p->turns && !p->sways);
+	Convert ("{ classname misc_portal_surface origin \"100 100 40\" target nowhere }");
+	assert (!made.scene->numportals);
+}
+
 static void CheckEntities (void)
 {
 	const char	*e = Convert (
@@ -785,6 +808,7 @@ int main (int argc, char **argv)
 	}
 	CheckRoom ();
 	CheckLava ();
+	CheckPortals ();
 	CheckLamps ();
 	CheckEntities ();
 	Quake3_Free (&made);

@@ -295,6 +295,13 @@ static void AlphaGen (q3shader_t *s, q3stage_t *g, text_t *t)
 		g->alphagen = Q3A_CONST;
 		g->alpha = Number (t);
 	}
+	else if (Same (t->word, "portal"))
+	{
+		g->alphagen = Q3A_PORTAL;
+		g->alpha = Number (t);
+		if (!(g->alpha > 0))
+			g->alpha = Q3_PORTALRANGE;
+	}
 	else
 	{
 		Undone (s, "alphaGen", t->word);
@@ -470,7 +477,7 @@ static void Deform (q3shader_t *s, text_t *t)
 
 static void Sort (q3shader_t *s, text_t *t)
 {
-	static const struct {const char *name; float sort;} sorts[] = {{"portal", 1}, {"sky", 2}, {"opaque", Q3SORT_OPAQUE},
+	static const struct {const char *name; float sort;} sorts[] = {{"portal", Q3SORT_PORTAL}, {"sky", 2}, {"opaque", Q3SORT_OPAQUE},
 		{"decal", Q3SORT_DECAL}, {"seeThrough", Q3SORT_SEETHROUGH}, {"banner", 6}, {"additive", 10}, {"nearest", 16},
 		{"underwater", 8}, {NULL, 0}};
 	int		i;
@@ -585,7 +592,10 @@ static void Body (q3shader_t *s, text_t *t)
 				s->fogopaque = 0;
 		}
 		else if (Same (t->word, "portal"))
-			Undone (s, "portal", "");
+		{
+			s->portal = 1;
+			s->sort = Q3SORT_PORTAL;
+		}
 		else if (Same (t->word, "q3map_surfacelight"))
 		{
 			s->light = Number (t);

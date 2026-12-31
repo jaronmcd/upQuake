@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Look at the fog Quake III's maps are made with, the sun's shafts on them, the mist over Quake II's and III's pools, and
 the light gathered under III's water, lamps' and flashes' light in both games' water, the light along lightning, and the
-glow round lamps. Each has to be there. Fog is in
+glow round lamps, and what its mirrors and portals show. Each has to be there. Fog is in
 the original look too, and only ever draws the map toward its own color; a map without any has none. Shafts only add light. The original look has none of the rest. From
 inside, Quake III's water is its own color. Its surface, slime's and lava's are drawn as Quake's are unless that's turned off. Needs all three games' files.
 """
@@ -27,6 +27,7 @@ POOLS = ("r_enhanced 1", "r_enhanced 0")
 MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_waterlight",) + POOLS
 SURFACE = ("r_liquids",) + POOLS
 FLARES = ("r_lightflares",) + POOLS
+PORTALS = ("r_enhanced 1\nr_reflections 0", "r_reflections 2", "r_reflections 1", "r_enhanced 0")
 # in two runs, the water first drawn once its light has come, and before: by then it's the same
 LATE = ("r_liquids 0", "r_liquids 1")
 # in two runs, without mist and with: by the map's own light, then by the new alone, which is dimmer over that pool
@@ -61,6 +62,10 @@ VIEWS = {
 	"q3dm12's lamps": ("q3:q3dm12", (100, -1750, 400, 10, 180), FLARES),
 	"base1's lamps": ("q2:base1", None, FLARES),
 	"start's fires": ("start", None, FLARES),
+	"q3dm0's mirror": ("q3:q3dm0", (-1152, -1240, 30, 0, 270), PORTALS),
+	"q3dm8's mirror in a ceiling": ("q3:q3dm8", (1088, -60, 120, -50, 270), PORTALS),
+	"q3dm7's portal": ("q3:q3dm7", (1078, -932, -400, 0, 90), PORTALS),
+	"q3dm11's portal": ("q3:q3dm11", (60, -128, -80, 0, 0), PORTALS),
 	"q3dm11's slime": ("q3:q3dm11", (752, -588, 74, 35, 90), SURFACE),
 	"q3ctf2's surface, there before its light": ("q3:q3ctf2", (200, -100, 150, 25, 120), LATE),
 	"q3dm12's mist, as its light changes": ("q3:q3dm12", (224, -1450, -190, 30, 90), MISTLIGHT),
@@ -128,6 +133,11 @@ def check (what, settings, pictures):
 	if settings is BOLT:
 		more, less = changed (b, d)		# (by its light the pattern on the bottom is sharper too, so a little darker between its lines)
 		return None if sum (changed (a, c, 1)) < 0.002 * len (a) and sum (changed (b, d, 1)) > 5000 and more > 300 and more > 3 * less else f"no pulse: {more} samples brighter, {less} darker"
+	if settings is PORTALS:
+		for shown, look in ((b, "whole"), (c, "at half its size"), (d, "in the original look")):
+			if changed (a, shown, 8)[0] < 0.02 * len (a):
+				return f"it shows nothing {look}: {changed (a, shown, 8)[0]} samples brighter than black"
+		return None if sum (changed (b, c, 24)) < 0.05 * len (a) else f"it shows something else at half its size: {sum (changed (b, c, 24))} samples differ"
 	if settings is FLASH:
 		still, shot = (sum (max (y - x, 0) for x, y in zip (*pair)) for pair in ((a, c), (b, d)))
 		return None if shot > 1.2 * still and shot > 100000 else f"it lights the water no more than the lamps do: {shot}, {still} before"

@@ -180,6 +180,7 @@ live**, **Light once a texel**, and **Glints**.
 | Auto Color | `r_lamphue` | `0` off, `0.6` default, up to `1.2` for stronger color |
 | Fire flicker | `r_fireflicker` | `0` off, `1` default, up to `2` |
 | Pulsing lamps | `r_lamppulse` | `0` steady, up to `1` default. Quake III maps only. |
+| Mirrors and portals | `r_reflections` | `0` off (black), `1` drawn at half size, `2` whole, the default. Quake III maps only. |
 | Sunlight | `r_sun` | `0` to `1.6` |
 | Sky light | `r_skylight` | `0` to `2` |
 | Light on models | `r_modellight` | Toggle |
@@ -772,5 +773,6 @@ With `gameplay quake`, Quake's own weapons and items stand in:
 Armor shards, small health, held items and the other powerups are there only with
 Quake III's gameplay. Flags are left out, with the maps' own sounds and music. With `gameplay quake2` you play the arenas with
 Quake II's movement and weapons instead, and these pickups become Quake II's as
-they do [on Quake's maps](#quake-iis-gameplay-on-quake-maps). Mirrors and portals' views
-aren't drawn. `mapinfo` lists what a map loses.
+they do [on Quake's maps](#quake-iis-gameplay-on-quake-maps). Mirrors reflect the
+room and you in it, and portals show where they lead (`r_reflections`).
+`mapinfo` lists what a map loses.

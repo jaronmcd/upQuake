@@ -289,7 +289,7 @@ files included, in `make check`. Given real maps, the same program compares
 their curves. [The game test](../WinQuake/tests/quake3_smoke.py) covers pads, the
 void, whole matches and the rotation below, with and without bots.
 
-Not drawn or played: mirrors, portals' views, the maps' sounds and music, and items with no like in Quake. A person
+Not played: the maps' sounds and music, and items with no like in Quake. A person
 hasn't played a whole match against the bots yet, and it has run only on Linux.
 
 **Pass when** both maps support complete local matches. Rotate Q1 → Q2 → Q3
@@ -511,7 +511,7 @@ gameplay collision and preserve the original look with enhancements off.
 
 ## 9. Unify lighting across Q1, Q2 and Q3
 
-**Done, except for mirrors, portals' views and timings on other machines.** Use [upQuake's enhanced lighting](../WinQuake/gl_enhance.c)
+**Done, except for timings on other machines.** Use [upQuake's enhanced lighting](../WinQuake/gl_enhance.c)
 as the shared foundation. Keep each map's authored lightmaps and materials.
 Build the lighting interface before porting the remaining graphics effects.
 Ragdolls and living rigs can proceed in parallel.
@@ -685,7 +685,7 @@ Reuse existing controls and ranges. Names for new controls are proposals.
 | `r_indirectlight` | `r_bounce` and `r_flashbounce` |
 | `r_volumetricfog` | `r_fogvolumes` and `r_sunshafts` |
 | `r_materiallayers` | `r_teleportlayers` |
-| `r_reflections` | Left. Water's are part of `r_liquids`. Q3's mirrors and portals aren't drawn. |
+| `r_reflections` | Added, 0–2, for Q3's [mirrors and portals](../WinQuake/gl_portal.c). Water's are part of `r_liquids`. |
 | `r_flowing` | Not needed, as above |
 
 The **Graphics preset** row has Classic, Balanced, Full and Custom. Classic

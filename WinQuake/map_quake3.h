@@ -105,6 +105,19 @@ typedef struct
 	float	color[3];				// 0 to 1, as it's shown
 } q3flare_t;
 
+// A surface that shows what a camera sees, or what's before it as a mirror does
+typedef struct
+{
+	int		surface;
+	float	origin[3], normal[3];	// on it, and out of it
+	int		mirror;
+	float	camera[3], dir[3];		// where it looks from, the mirror's own origin if it is one; and which way
+	float	roll;					// degrees round that
+	float	turns;					// how many a second, or 0
+	int		sways;					// a little each way
+	float	range;					// how far off nothing's seen through it: 0 for however far
+} q3portal_t;
+
 typedef struct q3scene_s
 {
 	q3vert_t	*verts;
@@ -135,6 +148,8 @@ typedef struct q3scene_s
 	int			numliquids;
 	q3flare_t	*flares;
 	int			numflares;
+	q3portal_t	*portals;
+	int			numportals;
 } q3scene_t;
 
 typedef struct

@@ -188,6 +188,7 @@ void R_Init (void)
 	R_TexelInit ();
 	R_AtmosphereInit ();
 	R_FlaresInit ();
+	R_PortalInit ();
 	R_MistInit ();
 	R_FogVolumesInit ();
 	Fog_Init ();
@@ -451,6 +452,7 @@ void R_NewMap (void)
 	R_LiquidsNewMap ();
 	R_FogVolumesNewMap ();
 	R_FlaresNewMap ();
+	R_PortalNewMap ();
 	R_MistNewMap ();		// not where there's fog
 	R_TeleportNewMap ();
 	R_WaterLightNewMap ();

@@ -52,7 +52,7 @@ typedef enum {Q3ALPHA_ANY, Q3ALPHA_GT0, Q3ALPHA_LT128, Q3ALPHA_GE128} q3alphates
 typedef enum {Q3RGB_IDENTITY, Q3RGB_VERTEX, Q3RGB_ONE_MINUS_VERTEX, Q3RGB_WAVE, Q3RGB_CONST,
 	Q3RGB_LIGHTING, Q3RGB_ENTITY, Q3RGB_ONE_MINUS_ENTITY} q3rgbgen_t;
 typedef enum {Q3A_IDENTITY, Q3A_VERTEX, Q3A_ONE_MINUS_VERTEX, Q3A_WAVE, Q3A_CONST, Q3A_SPECULAR,
-	Q3A_ENTITY, Q3A_ONE_MINUS_ENTITY} q3alphagen_t;
+	Q3A_ENTITY, Q3A_ONE_MINUS_ENTITY, Q3A_PORTAL} q3alphagen_t;
 typedef enum {Q3TC_BASE, Q3TC_LIGHTMAP, Q3TC_ENVIRONMENT, Q3TC_VECTOR} q3tcgen_t;
 typedef enum {Q3TM_SCROLL, Q3TM_SCALE, Q3TM_ROTATE, Q3TM_STRETCH, Q3TM_TURB, Q3TM_TRANSFORM} q3tcmod_t;
 typedef enum {Q3D_WAVE, Q3D_BULGE, Q3D_MOVE, Q3D_AUTOSPRITE, Q3D_AUTOSPRITE2} q3deform_t;
@@ -88,14 +88,17 @@ typedef struct
 	float		color[3];
 	q3alphagen_t	alphagen;
 	q3wave_t	alphawave;
-	float		alpha;
+	float		alpha;			// ...or, of Q3A_PORTAL, how far off nothing's seen through it
 	q3tcgen_t	tcgen;
 	float		vectors[2][3];
 	q3tcmods_t	tcmods[Q3_TCMODS];
 	int			numtcmods;
 } q3stage_t;
 
+#define	Q3_PORTALRANGE	256		// how far off one's still seen through, unless it says
+
 // what's drawn after what
+#define	Q3SORT_PORTAL		1
 #define	Q3SORT_OPAQUE		3
 #define	Q3SORT_DECAL		4
 #define	Q3SORT_SEETHROUGH	5
@@ -106,6 +109,7 @@ typedef struct
 	char		name[Q3_NAME];
 	int			scripted;		// 0: only a picture of that name
 	int			sky, nodraw, nomipmaps, offset;
+	int			portal;			// it shows another place, or what's before it, under its stages
 	float		cloudheight;
 	char		farbox[Q3_NAME];	// "" for none
 	q3cull_t	cull;

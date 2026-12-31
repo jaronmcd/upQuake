@@ -2,7 +2,8 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28.
+2026-12-09, 2026-12-13, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28,
+2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1106,8 +1107,9 @@ byte *SV_FatPVS (vec3_t org)
 	SV_AddToFatPVS (org, sv.worldmodel->nodes);
 #ifdef GLQUAKE
 	// the GL client sees through liquids (gl_liquid.c), so what's across
-	// them is sent too
+	// them is sent too, and what Quake III's portals show
 	Mod_AddLiquidPVS (sv.worldmodel, fatpvs);
+	Mod_AddPortalPVS (sv.worldmodel, fatpvs);
 #endif
 	return fatpvs;
 }

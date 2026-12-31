@@ -205,6 +205,45 @@ void Mod_AddLiquidPVS (model_t *model, byte *vis)
 }
 
 /*
+===============
+Mod_AddPortalPVS
+
+And what the portals and mirrors of a Quake III map show, of those whose
+surface is in vis: the leafs visible from where each looks from
+===============
+*/
+void Mod_AddPortalPVS (model_t *model, byte *vis)
+{
+	static byte	seen[MAX_MAP_LEAFS/8];
+	const q3scene_t		*scene = model->quake3;
+	q3portal_t	*p;
+	vec3_t	at;
+	byte	*pvs;
+	int		i, j, k, bytes = (model->numleafs+7)>>3;
+
+	if (!scene || !scene->numportals)
+		return;
+	memcpy (seen, vis, bytes);
+	for (i=0, p=scene->portals ; i<scene->numportals ; i++, p++)
+	{
+		for (j=1 ; j<=model->numleafs && j<=scene->numleafs ; j++)
+			if (seen[(j-1)>>3] & (1<<((j-1)&7)))
+			{
+				for (k=0 ; k<scene->leafs[j][1] && scene->leafsurfaces[scene->leafs[j][0] + k] != p->surface ; k++)
+					;
+				if (k < scene->leafs[j][1])
+					break;
+			}
+		if (j > model->numleafs || j > scene->numleafs)
+			continue;
+		VectorMA (p->camera, 8, p->mirror ? p->normal : p->dir, at);
+		pvs = Mod_LeafPVS (Mod_PointInLeaf (at, model), model);
+		for (k=0 ; k<bytes ; k++)
+			vis[k] |= pvs[k];
+	}
+}
+
+/*
 ===================
 Mod_ClearAll
 ===================

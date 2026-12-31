@@ -142,7 +142,7 @@ typedef struct
 	const char	*classname, *model, *origin, *angle, *angles, *message, *sky, *nextmap, *noise, *target, *targetname, *killtarget,
 				*team, *height, *lip, *speed, *wait, *delay, *dmg, *health, *count, *sounds, *spawnflags,
 				*notfree, *notq3a, *gametype, *gridsize,	// Quake III's
-				*light, *_light, *_color, *_cone, *style, *radius;	// lights'
+				*roll, *light, *_light, *_color, *_cone, *style, *radius;	// lights'
 	int			flags;
 	int			linked;				// a door's group, or the next corner on a train's way: -1 for none
 } entity_t;
@@ -153,7 +153,7 @@ static const struct {const char *key; size_t at;} keys[] = {
 	KEY(targetname), KEY(killtarget), KEY(team), KEY(height), KEY(lip), KEY(speed), KEY(wait), KEY(delay),
 	KEY(dmg), KEY(health), KEY(count), KEY(sounds), KEY(spawnflags),
 	KEY(notfree), KEY(notq3a), KEY(gametype), KEY(gridsize),
-	KEY(light), KEY(_light), KEY(_color), KEY(_cone), KEY(style), KEY(radius),
+	KEY(roll), KEY(light), KEY(_light), KEY(_color), KEY(_cone), KEY(style), KEY(radius),
 };
 #define	NUM_KEYS	(sizeof(keys) / sizeof(keys[0]))
 

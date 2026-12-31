@@ -1320,6 +1320,7 @@ static void LiveStage (const q3stage_t *g, int num, const vec3_t eye)
 		out->color[3] = g->alphagen == Q3A_VERTEX ? v->color[3] : g->alphagen == Q3A_ONE_MINUS_VERTEX ? 255 - v->color[3]
 			: g->alphagen == Q3A_ENTITY ? (entitycolor ? entitycolor : v->color)[3]
 			: g->alphagen == Q3A_ONE_MINUS_ENTITY ? 255 - (entitycolor ? entitycolor : v->color)[3]
+			: g->alphagen == Q3A_PORTAL ? (byte)(Unit (sqrtf (powf (v->xyz[0] - eye[0], 2) + powf (v->xyz[1] - eye[1], 2) + powf (v->xyz[2] - eye[2], 2)) / g->alpha) * 255)
 			: g->alphagen == Q3A_SPECULAR ? (byte)(Specular (v, eye) * 255) : (byte)(color[3] * 255);
 	}
 	if (stagefog)
@@ -1395,6 +1396,36 @@ static void EndStages (void)
 	currenttexture = -1;
 }
 
+// What's under a mirror's or portal's stages (gl_portal.c), black where it shows nothing
+static void DrawPortal (const int *list, int num)
+{
+	const q3surface_t	*f;
+	GLuint	texture;
+	float	matrix[16];
+	int		i;
+
+	qglBindBuffer (GL_ARRAY_BUFFER, buffers[0]);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+	glVertexPointer (3, GL_FLOAT, sizeof(q3vert_t), (const void *)offsetof(q3vert_t, xyz));
+	glTexCoordPointer (3, GL_FLOAT, sizeof(q3vert_t), (const void *)offsetof(q3vert_t, xyz));
+	glDisable (GL_BLEND);
+	glDisable (GL_ALPHA_TEST);
+	glDepthMask (0);			// the first of its stages has its depth
+	for (i=0 ; i<num ; i++)
+	{
+		f = &scene->surfaces[list[i]];
+		texture = R_PortalPicture (list[i], matrix);
+		GL_Bind (texture ? texture : whitetexture);
+		if (texture)
+			glLoadMatrixf (matrix);
+		glColor4f (texture != 0, texture != 0, texture != 0, 1);
+		glDrawElements (GL_TRIANGLES, f->numindexes, GL_UNSIGNED_INT, (const void *)(f->firstindex * sizeof(unsigned)));
+		glLoadIdentity ();
+	}
+	qglBindBuffer (GL_ARRAY_BUFFER, 0);
+	qglBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
 // Surfaces of one shader and one page of light
 static void DrawRun (const int *list, int num, const view_t *view, GLint depthfunc)
 {
@@ -1432,6 +1463,8 @@ static void DrawRun (const int *list, int num, const view_t *view, GLint depthfu
 		indexes += scene->surfaces[list[i]].numindexes;
 	}
 
+	if (s->portal)
+		DrawPortal (list, num);
 	for (j=0, g=s->stages ; j<s->numstages ; j++, g++)
 	{
 		texture = StagePicture (g, &d->stages[j], f->lightmap);
@@ -2299,7 +2332,7 @@ static qboolean Enhanced (int surface)
 {
 	extern cvar_t	r_liquids;
 
-	return scene->surfaces[surface].face >= 0 && ENHANCED (r_liquids);
+	return scene->surfaces[surface].face >= 0 && ENHANCED (r_liquids) && !r_portalview;
 }
 
 void R_Quake3DrawWorld (void)

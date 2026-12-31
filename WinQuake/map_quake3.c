@@ -71,7 +71,7 @@ typedef struct
 	int			*leafcluster;	// by its new number, from 1
 	int			numleafs;
 	int			numfaces;
-	buf_t		verts, indexes, leafsurfaces, lamps, flares;
+	buf_t		verts, indexes, leafsurfaces, lamps, flares, portals;
 	buf_t		lumps[NUM_OUTPUT];
 	char		*error;
 	size_t		errorsize;
@@ -1847,6 +1847,125 @@ static int PutAll (convert_t *c, entities_t *list)
 	return 1;
 }
 
+#define	PORTAL_NEAR		256			// an entity farther than this from a surface isn't about it
+
+// which way an entity looks: -1 and -2 are up and down
+static void Facing (const entity_t *e, float dir[3])
+{
+	float	angles[3], turn, tilt;
+
+	if (!Vector (e->angles, angles))
+	{
+		angles[0] = angles[2] = 0;
+		angles[1] = Number (e->angle, 0);
+	}
+	memset (dir, 0, 3 * sizeof(float));
+	if (!angles[0] && !angles[2] && (angles[1] == -1 || angles[1] == -2))
+	{
+		dir[2] = angles[1] == -1 ? 1 : -1;
+		return;
+	}
+	tilt = angles[0] * (float)M_PI / 180;
+	turn = angles[1] * (float)M_PI / 180;
+	dir[0] = cosf (tilt) * cosf (turn);
+	dir[1] = cosf (tilt) * sinf (turn);
+	dir[2] = -sinf (tilt);
+}
+
+// how far a point is from a surface's box
+static float Away (const q3surface_t *s, const float p[3])
+{
+	float	d, all = 0;
+	int		k;
+
+	for (k=0 ; k<3 ; k++)
+	{
+		d = p[k] < s->mins[k] ? s->mins[k] - p[k] : p[k] > s->maxs[k] ? p[k] - s->maxs[k] : 0;
+		all += d * d;
+	}
+	return sqrtf (all);
+}
+
+/*
+What each surface that shows another place shows.  An entity by it says: with
+no target it's a mirror, and one with none by it shows nothing, as in Quake
+III.  That takes the first whose place is within 64 of the surface's plane,
+here the nearest to the surface itself.
+*/
+static int PutPortals (convert_t *c)
+{
+	entities_t		list = {0};
+	const char		*why = ReadEntities ((const char *)c->lump[L_ENTITIES], c->count[L_ENTITIES], &list);
+	const q3scene_t	*scene = c->scene;
+	const q3surface_t	*s;
+	const q3stage_t	*g;
+	const q3shader_t	*shader;
+	const entity_t	*e, *camera;
+	const q3vert_t	*v;
+	q3portal_t		p;
+	float			at[3], best, away, length, plane;
+	int				i, j, k, found, to;
+
+	for (i=0, s=scene->surfaces ; i<scene->numsurfaces && !why ; i++, s++)
+	{
+		shader = &scene->shaders[s->shader];
+		if (!shader->portal || !s->numindexes)
+			continue;
+		memset (&p, 0, sizeof(p));
+		p.surface = i;
+		v = (const q3vert_t *)c->verts.data + s->firstvert;
+		memcpy (p.normal, v->normal, sizeof(p.normal));
+		Normalize (p.normal);
+		plane = v->xyz[0]*p.normal[0] + v->xyz[1]*p.normal[1] + v->xyz[2]*p.normal[2];
+		for (j=0, found=-1, best=PORTAL_NEAR ; j<list.num ; j++)
+			if (!strcmp (list.e[j].classname, "misc_portal_surface") && Vector (list.e[j].origin, at) && (away = Away (s, at)) <= best
+				&& fabsf (at[0]*p.normal[0] + at[1]*p.normal[1] + at[2]*p.normal[2] - plane) <= 64)
+			{
+				best = away;
+				found = j;
+				memcpy (p.origin, at, sizeof(at));
+			}
+		if (found < 0)
+			continue;
+		e = &list.e[found];
+		length = plane - p.origin[0]*p.normal[0] - p.origin[1]*p.normal[1] - p.origin[2]*p.normal[2];
+		for (k=0 ; k<3 ; k++)
+			p.origin[k] += p.normal[k] * length;
+		p.mirror = !e->target[0];
+		if (p.mirror)
+			memcpy (p.camera, p.origin, sizeof(p.camera));
+		else
+		{
+			to = Named (&list, e->target);
+			if (to < 0 || !Vector (list.e[to].origin, p.camera))
+				continue;
+			camera = &list.e[to];
+			to = camera->target[0] ? Named (&list, camera->target) : -1;
+			if (to >= 0 && Vector (list.e[to].origin, at))
+				for (k=0 ; k<3 ; k++)
+					p.dir[k] = at[k] - p.camera[k];
+			for (k=0, length=0 ; k<3 ; k++)
+				length += p.dir[k] * p.dir[k];
+			if (length > 0)
+				for (k=0 ; k<3 ; k++)
+					p.dir[k] /= sqrtf (length);
+			else
+				Facing (camera, p.dir);
+			p.roll = Number (camera->roll, 0);
+			p.turns = camera->flags & 1 ? 25 / 360.0f : camera->flags & 2 ? 75 / 360.0f : 0;
+			p.sways = !(camera->flags & 4);
+			p.range = Q3_PORTALRANGE;
+			for (j=0, g=shader->stages ; j<shader->numstages ; j++, g++)
+				if (g->alphagen == Q3A_PORTAL)
+					p.range = g->alpha;
+		}
+		Put (&c->portals, &p, sizeof(p));
+	}
+	free (list.e);
+	free (list.text);
+	return c->portals.failed ? Fail (c, "not enough memory") : 1;
+}
+
 static int PutEntities (convert_t *c)
 {
 	entities_t	list = {0};
@@ -1932,7 +2051,9 @@ static int Finish (convert_t *c)
 	scene->numlamps = (int)(c->lamps.size / sizeof(maplamp_t));
 	scene->flares = (q3flare_t *)c->flares.data;
 	scene->numflares = c->flares.data ? (int)(c->flares.size / sizeof(q3flare_t)) : 0;
-	c->verts.data = c->indexes.data = c->leafsurfaces.data = c->lamps.data = c->flares.data = NULL;
+	scene->portals = (q3portal_t *)c->portals.data;
+	scene->numportals = c->portals.data ? (int)(c->portals.size / sizeof(q3portal_t)) : 0;
+	c->verts.data = c->indexes.data = c->leafsurfaces.data = c->lamps.data = c->flares.data = c->portals.data = NULL;
 	if (c->leafsurfaces.failed || !PutFile (c->lumps, &c->out->bsp, &c->out->bsplen))
 		return Fail (c, "not enough memory");
 	return 1;
@@ -1958,7 +2079,7 @@ int Quake3_Convert (const void *data, size_t size, const q3files_t *files, q3map
 		out->world = Collide_FromMap (data, size, error, errorsize);
 		ok = out->world != NULL;
 	}
-	ok = ok && PutEntities (&c) && (!files || (FindShaders (&c) && PutScene (&c) && PutLiquids (&c) && PutLight (&c) && PutLamps (&c))) && PutLeafs (&c);
+	ok = ok && PutEntities (&c) && (!files || (FindShaders (&c) && PutScene (&c) && PutLiquids (&c) && PutLight (&c) && PutLamps (&c) && PutPortals (&c))) && PutLeafs (&c);
 	if (ok)
 	{
 		out->report.leafs = c.numleafs;
@@ -1980,6 +2101,7 @@ int Quake3_Convert (const void *data, size_t size, const q3files_t *files, q3map
 	free (c.leafsurfaces.data);
 	free (c.lamps.data);
 	free (c.flares.data);
+	free (c.portals.data);
 	free (c.newleaf);
 	free (c.leafcluster);
 	return ok;
@@ -2006,6 +2128,7 @@ void Quake3_FreeScene (q3scene_t *scene)
 	free (scene->lamps);
 	free (scene->fogs);
 	free (scene->flares);
+	free (scene->portals);
 	if (scene->liquids)
 		free (scene->liquids[0].planes);
 	free (scene->liquids);

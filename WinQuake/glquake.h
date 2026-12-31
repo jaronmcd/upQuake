@@ -795,6 +795,14 @@ void R_MistInit (void);
 void R_MistNewMap (void);
 void R_DrawMist (void);
 
+// gl_portal.c: Quake III's mirrors and portals
+extern cvar_t	r_reflections;
+extern qboolean	r_portalview;
+void R_PortalInit (void);
+void R_PortalNewMap (void);
+void R_PortalFrame (void);
+GLuint R_PortalPicture (int surface, float *matrix);
+
 // gl_flare.c: the glow round lamps
 void R_FlaresInit (void);
 void R_FlaresClear (void);

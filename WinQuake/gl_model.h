@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-18, 2026-12-27,
-2026-12-28.
+2026-12-28, 2026-12-30.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -457,6 +457,7 @@ void	Mod_TouchModel (char *name);
 mleaf_t *Mod_PointInLeaf (float *p, model_t *model);
 byte	*Mod_LeafPVS (mleaf_t *leaf, model_t *model);
 void	Mod_AddLiquidPVS (model_t *model, byte *vis);
+void	Mod_AddPortalPVS (model_t *model, byte *vis);
 const byte *Mod_TexturePalette (texture_t *tx);	// 768 bytes
 
 #endif	// __MODEL__
