@@ -128,7 +128,7 @@ public:
      * character left for it: a lineup never borrows from outside its pool. */
     int32 CharacterFor(int32 Slot,int32 Game);
     /** A new match chooses its lineup afresh. */
-    void ResetLineup();
+    void ResetLineup(int32 Seed);
     /** A new match with this lineup, slot by slot, as a fixed schedule wants. */
     void SetLineup(TConstArrayView<int32> InLineup);
     const TArray<int32>& GetLineup() const { return Lineup; }
@@ -181,6 +181,7 @@ private:
     void Touch(int32 Character) { Dirty.Add(Character); }
 
     TArray<int32> Lineup;
+    FRandomStream LineupRandom;
     FCareer Careers[Capacity];
     TSet<int32> Dirty;
     bool bLoaded = false;

@@ -8,8 +8,10 @@ Python at runtime. The four saved style settings still evolve independently.
 
 A bot slot draws from the game selected by `sv_botgameplay`. Changing maps
 keeps the lineup as long as the slots keep the same games. New matches
-favor characters with fewer matches, then less time played. Ties go to the
-earlier name in that game's roster.
+favor characters with fewer matches. With `sv_botgameplay mixed`, each
+game gets an equal share of slots to within one bot, and ties between
+characters are broken at random. Other modes break ties by less time
+played, then by roster order.
 
 The default `sv_botprofiles 2` saves careers, including results by map,
 head-to-head kills and deaths, and changes to the four evolving style

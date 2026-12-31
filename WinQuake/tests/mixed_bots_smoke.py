@@ -32,7 +32,7 @@ GUNS = {
 		"HyperBlaster", "Railgun", "BFG10K", "Grenades"},
 	"Quake III's": set (player.GUNS),
 }
-DEATH = r"^(\S+) (?:was|ate|almost dodged|chewed|rides|accepts|eats)\b(.*)$"
+DEATH = r"^(.+?) (?:was|ate|almost dodged|chewed|rides|accepts|eats)\b(.*)$"
 LOOK = "gameplay_info\nbotstatus\n"
 
 
@@ -50,15 +50,15 @@ def looks (output):
 	for part in re.split (r"^LOOK .*\n", output, flags=re.M)[1:]:
 		mine = re.search (r"^Playing (.*) gameplay$", part, re.M)
 		level = re.search (r"^(\S+): \d+ bots, \d+ in play", part, re.M)
-		plays = dict (re.findall (r"^(\S+) plays (.*)$", part, re.M))
+		plays = dict (re.findall (r"^(.+?) plays (.*)$", part, re.M))
 		holds = dict (re.findall (r"^(\S+): ([A-Z][\w ]*)$", part, re.M))
 		status = [(name, int (game), int (kills), int (deaths), int (arrived)) for name, game, kills, deaths, arrived in
-			re.findall (r"^ *\d+ (\S+) +Q(\d) .*? health +(\d+)/(\d+) +arrived (\d+),", part, re.M)]
+			re.findall (r"^ *\d+ (.+?) +Q(\d) .*? health +(\d+)/(\d+) +arrived (\d+),", part, re.M)]
 		yield level and level[1], mine and mine[1], plays, holds, status
 
 
 def problem_of (output, level, mine, order, need=True, far=True):
-	"""level is the map, or a list of one for each look"""
+	"""level is the map, or a list of one for each look. A mixed order is dealt once per match."""
 	if "FINISHED" not in output:
 		return "the commands didn't all run"
 	for bad in ("Native bots failed", "Native bots stopped", "could not start", "Bot scout walked as"):
@@ -76,6 +76,11 @@ def problem_of (output, level, mine, order, need=True, far=True):
 			return f"this computer's player had {whose} gameplay"
 		if len (status) != 6:
 			return f"{len (status)} bots of 6 were in play"
+		if order is None:
+			games = [bot[1] for bot in status]
+			if any (sorted (games[i:i+3]) != [1, 2, 3] for i in (0, 3)):
+				return f"unbalanced mix: {games}"
+			order = tuple (TITLES[game-1] for game in games)
 		if names and names != [bot[0] for bot in status]:
 			return f"{', '.join (names)} became {', '.join (bot[0] for bot in status)}"
 		names = [bot[0] for bot in status]
@@ -89,17 +94,19 @@ def problem_of (output, level, mine, order, need=True, far=True):
 			did[name] = tuple (max (pair) for pair in zip (before, (kills, deaths, arrived)))
 	if not need:
 		return None
-	took = set (re.findall (r"^(\S+) took weapon_", output, re.M))
+	took = set (re.findall (r"^(.+?) took weapon_", output, re.M))
+	slots = [order[i % len (order)] for i in range (6)]
 	# one can be kept from it, by whoever it's running from; not two, nor all who play one game
 	nowhere = [slot for slot, name in enumerate (names) if did[name][2] < 1]
-	if far and (len (nowhere) > 1 or any (all (slot in nowhere for slot in range (i, 6, len (order))) for i in range (len (order)))):
+	reached = {game for i, game in enumerate (slots) if i not in nowhere}
+	if far and (len (nowhere) > 1 or reached != set (slots)):
 		return f"{', '.join (names[slot] for slot in nowhere)} got nowhere"
 	for slot, name in enumerate (names):
 		kills, deaths, arrived = did[name]
 		if not kills and not deaths and not arrived:
-			return f"{name}, who plays {order[slot % len (order)]}, did nothing"
+			return f"{name}, who plays {slots[slot]}, did nothing"
 	for want in set (order) & set (GUNS):
-		if not any (name in took for slot, name in enumerate (names) if order[slot % len (order)] == want):
+		if not any (name in took for slot, name in enumerate (names) if slots[slot] == want):
 			return f"no bot of {want} picked up a weapon"
 	if not any (dead in names and any (re.search (rf"(?<!\S){re.escape (name)}(?!\w)", how) for name in names if name != dead)
 			for dead, how in re.findall (DEATH, output, re.M)):
@@ -118,8 +125,9 @@ def spectate ():
 
 def check_spectate (output):
 	games = dict (re.findall (r"^ *\d+ (.+?) +Q([123]) +-?\d+ frags? ", output, re.M))
-	if sorted (games.values ()) != sorted ("123" * 5):
-		return "didn't get five bots of each game"
+	order = list (games.values ())
+	if len (order) != 15 or any (sorted (order[i:i+3]) != list ("123") for i in range (0, 15, 3)):
+		return f"didn't get five balanced groups of three: {order}"
 	# Profiles off gives each game its own fixed order. The installed Arena
 	# roster supplies both names and style, even on another game's map.
 	for game, roster in enumerate (("Thresh Unholy Reload Sujoy Romero",
@@ -151,10 +159,10 @@ def check_tour (output):
 	mixed, _, same = output.partition ("SAME\n")
 	if len (list (looks (mixed))) != len (TOUR):
 		return "not every map was looked at"
-	problem = problem_of (mixed + "FINISHED", TOUR, "Quake's", TITLES, need=False)
+	problem = problem_of (mixed + "FINISHED", TOUR, "Quake's", None, need=False)
 	if problem:
 		return problem
-	if re.search (r" plays Quake", same) or len (re.findall (r"^ *\d+ \S+ +Q1 ", same, re.M)) != 6:
+	if re.search (r" plays Quake", same) or len (re.findall (r"^ *\d+ .+? +Q1 ", same, re.M)) != 6:
 		return "with sv_botgameplay same they weren't"
 	return None
 
@@ -339,6 +347,8 @@ def proof ():
 	same = "SAME\n" + "".join (f"  {i+2} Bot{i} Q1 \n" for i in range (6))
 	good = "".join (look (level, six) for level in TOUR) + same
 	assert problem_of (fine, "dm4", "Quake's", TITLES) is None and check_tour (good) is None
+	assert problem_of (fine.replace ("Bot0", "Lord Vader"), "dm4", "Quake's", None) is None
+	assert problem_of (fine.replace ("Q1", "Q2"), "dm4", "Quake's", None)
 	assert problem_of (fine.replace ("Bot1 was railed by Bot2", "Bot1 cratered"), "dm4", "Quake's", TITLES)
 	assert problem_of (took + "Bot1 was railed by Bot2\n" + look ("dm4", six, arrived=0) + "FINISHED", "dm4", "Quake's", TITLES)
 	assert problem_of ("Bot scout walked as game 0, not 3: discarded\n" + fine, "dm4", "Quake's", TITLES)
@@ -366,12 +376,12 @@ def main ():
 			# in the open of q3dm17 bots of any one game fight far more than they arrive
 			lambda output, title=title, order=order, level=level: problem_of (output, level, title, order, far=level != "q3:q3dm17"))
 		for level, mine, title, bots, order in (
-			("dm4", "quake", TITLES[0], "mixed", TITLES),
-			("dm6", "quake3", TITLES[2], "mixed", TITLES),
-			("q2:q2dm1", "quake2", TITLES[1], "mixed", TITLES),
-			("q2:q2dm1", "quake", TITLES[0], "mixed", TITLES),
-			("q3:q3dm17", "quake", TITLES[0], "mixed", TITLES),
-			("q3:q3dm7", "quake3", TITLES[2], "mixed", TITLES),
+			("dm4", "quake", TITLES[0], "mixed", None),
+			("dm6", "quake3", TITLES[2], "mixed", None),
+			("q2:q2dm1", "quake2", TITLES[1], "mixed", None),
+			("q2:q2dm1", "quake", TITLES[0], "mixed", None),
+			("q3:q3dm17", "quake", TITLES[0], "mixed", None),
+			("q3:q3dm7", "quake3", TITLES[2], "mixed", None),
 			("dm4", "quake2", TITLES[1], "quake3", TITLES[2:]),
 			("dm4", "quake", TITLES[0], "same quake3", (TITLES[0], TITLES[2])))]
 	games += [("maps of each game in one match", tour (), check_tour), ("hits between games", hits (), check_hits)]

@@ -19,7 +19,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `film ntro` | Show one of Quake II's films. `film` alone passes over the one that's on, as any key does. |
 | `gameplay authentic` | Choose how you play from the next map on. `authentic` (default) plays each map as its own game, `quake` plays Quake everywhere, `quake2` plays Quake II everywhere and `quake3` plays Quake III everywhere. See [Quake II's gameplay](#quake-iis-gameplay) and [Quake III's](#quake-iiis-gameplay). On someone else's server, theirs counts. |
 | `gameplay_info` | Say which gameplay the current map is using and, for Quake II's and Quake III's, what you carry. |
-| `sv_botgameplay mixed` | Choose what a bot match's bots play, from the next map on. `same` (default) is what you play, `mixed` deals out Quake, Quake II and Quake III in turn, and `quake`, `quake2` or `quake3` gives them all that one. A list such as `"quake3 same"` goes round the bots in order. See [mixed bots](#mixed-bots). |
+| `sv_botgameplay mixed` | Choose what a bot match's bots play, from the next map on. `same` (default) is what you play, `mixed` shuffles and balances the available games, and `quake`, `quake2` or `quake3` gives them all that one. A list such as `"quake3 same"` goes round the bots in order. See [mixed bots](#mixed-bots). |
 | `game` / `game hipnotic` | List available game folders or restart into an installed game such as Scourge of Armagon. |
 | `launcher` | Restart into the launcher to choose another installation, game or map. |
 | `path` | List the folders and archives in use, and where settings and saves are written. |
@@ -437,7 +437,8 @@ to find the separate yaw and pitch sensitivity and dead-zone settings.
 
 ## Mixed bots
 
-With `sv_botgameplay mixed`, or **Bots play** in Multiplayer > Bot Match, bots of
+With `sv_botgameplay mixed`, or **Bots play** set to **balanced random mix**
+in Multiplayer > Bot Match, bots of
 all three games play one match (`glquake` only). Each has its own game's movement,
 weapons, health and armor rules, and looks. `gameplay` still says what you play.
 
@@ -451,7 +452,11 @@ weapons, health and armor rules, and looks. `gameplay` still says what you play.
   five bots from each game when all three are installed.
 - **Navigation** is made for each game's movement, and what bots learn of a map
   is saved for each. On a map with none ready, that can take a few seconds more.
-- A game whose files are missing is left out of `mixed`.
+- Each new match shuffles the available games once per group of bots.
+  With all three installed, each group of three has one Q1, one Q2 and
+  one Q3 bot. Eight bots split 3/3/2, with a random game getting two.
+  Adding or removing bots keeps the counts within one of each other.
+  To repeat a fixed order, use `sv_botgameplay "quake quake2 quake3"`.
 - `bottrain auto` measures the routes of the first bot's game only.
 
 ## Quake II's gameplay

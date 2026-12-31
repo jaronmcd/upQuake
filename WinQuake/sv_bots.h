@@ -227,6 +227,7 @@ int			Bot_WantsTriggerReceipts (int entity);
 int			Bot_ReservesSlot (int entity);
 int			Bot_MatchActive (void);			// a botmatch is being played
 int			Bot_MatchWanted (void);			// or its map is only now being loaded
+void		Bot_MixedOrder (int *order, int slots, int games);	// indices into this match's available games
 int			Bot_GetDebugSnapshot (int entity, int details, botdebug_t *out);
 int			Bot_TryRocketJump (int entity);		// developer test: from where it stands, to any floor it can; 0 for no such bot
 const char	*Bot_LevelChange (const char *map);	// the level QuakeC's changelevel goes to: in bot training, training's

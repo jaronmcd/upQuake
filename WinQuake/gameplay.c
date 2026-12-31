@@ -1,6 +1,7 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
+Modified by the upQuake developers on 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -737,14 +738,15 @@ const char *Gameplay_Lacks (const char *choice)
 }
 
 /*
-What each bot of a botmatch plays.  "mixed" goes round the games that are
-here; else it's a game for each slot in turn, round again at its end.
+What each bot of a botmatch plays. "mixed" shuffles each round of the
+available games. An explicit list repeats in the order given.
 */
 static void ChooseBots (void)
 {
 	static const struct {char *name; gameplay_t which;} names[] =
 		{{"quake", GAMEPLAY_QUAKE}, {"quake2", GAMEPLAY_QUAKE2}, {"quake3", GAMEPLAY_QUAKE3}};
 	gameplay_t	order[MAX_SCOREBOARD];
+	int			mix[MAX_SCOREBOARD-1];
 	qboolean	mixed = !Q_strcasecmp (sv_botgameplay.string, "mixed");
 	char		*text = mixed ? "quake quake2 quake3" : sv_botgameplay.string;
 	int			i, count = 0;
@@ -775,9 +777,11 @@ static void ChooseBots (void)
 		else if (!mixed)
 			order[count++] = sv_gameplay;	// the others keep their places
 	}
+	if (mixed)
+		Bot_MixedOrder (mix, MAX_SCOREBOARD-1, count);
 	for (i=1 ; count && i<MAX_SCOREBOARD ; i++)
 	{
-		botgames[i] = order[(i - 1) % count];	// the first is this computer's player
+		botgames[i] = order[mixed ? mix[i-1] : (i-1) % count];	// slot zero is this computer's player
 		if (botgames[i] != sv_gameplay)
 			sv_mixedgameplay = true;
 		running |= 1u<<botgames[i];

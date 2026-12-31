@@ -525,7 +525,7 @@ static char *M_BotGameplayTitle (void)
 	char	*choice = sv_botgameplay.string;
 
 	return !Q_strcasecmp (choice, "same") ? "the same"
-		: !Q_strcasecmp (choice, "mixed") ? "mixed, each its own"
+		: !Q_strcasecmp (choice, "mixed") ? "balanced random mix"
 		: !Q_strcasecmp (choice, "quake") ? "Quake"
 		: !Q_strcasecmp (choice, "quake2") ? Gameplay_Lacks ("quake2") ? "Quake II (missing)" : "Quake II"
 		: !Q_strcasecmp (choice, "quake3") ? Gameplay_Lacks ("quake3") ? "Quake III (missing)" : "Quake III"

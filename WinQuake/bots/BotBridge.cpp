@@ -74,6 +74,7 @@ namespace
         int32 PreviousSlots = 0; // nonzero while a local match owns the server settings
         FString PreviousDeathmatch, PreviousCoop;
         int32 Bots = 0;
+        int32 MixSeed = 0;
         FString Map;
         TArray<float> Skills;		// carried from level to level
     } GMatch;
@@ -1488,7 +1489,8 @@ namespace
     {
         if (bSpectate && BotSV_Dedicated()) Print(TEXT("A dedicated server has no player of its own to spectate\n"));
         else if (bSpectate) BotSV_SpectateOnJoin();
-        FQuakeBotCharacters::Instance().ResetLineup();
+        GMatch.MixSeed = static_cast<int32>(FPlatformTime::Cycles64() ^ FPlatformProcess::GetCurrentProcessId());
+        FQuakeBotCharacters::Instance().ResetLineup(GMatch.MixSeed);
         GMatch.bActive = true; GMatch.bPendingMap = true; GMatch.Bots = Bots; GMatch.Map = Map; GMatch.Skills.Reset();
         BotSV_CvarSet("sv_bots", *FString::FromInt(Bots));
         // A dedicated server has no client to disconnect; the map command ends its level.
@@ -2156,6 +2158,21 @@ extern "C" int Bot_ReservesSlot(int entity)
 
 // Before its bots are there too: from the command, over each of its maps' loading.
 extern "C" int Bot_MatchWanted(void) { return GMatch.bActive; }
+
+// Replay the same shuffle on changelevel. Deal a complete set before
+// repeating a game so even a partly filled match stays balanced.
+extern "C" void Bot_MixedOrder(int* Order, int Slots, int Games)
+{
+    FRandomStream Random(GMatch.MixSeed);
+    TArray<int32> Round;
+    for (int32 I = 0; I < Games; ++I) Round.Add(I);
+    for (int32 I = 0; I < Slots && Games > 0; ++I)
+    {
+        const int32 Next = I % Games;
+        Round.Swap(Next, Random.RandRange(Next, Games - 1));
+        Order[I] = Round[Next];
+    }
+}
 
 extern "C" int Bot_MatchActive(void)
 {

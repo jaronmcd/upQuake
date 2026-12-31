@@ -404,13 +404,18 @@ int32 FQuakeBotCharacters::Pick(int32 Game) const
             if (Index>=Pool.Key && Index<=Pool.Value && GameOf(Index)==Game && !Lineup.Contains(Index)) return Index;
         }
     }
-    int32 Best = INDEX_NONE;
+    // In a mixed match draw uniformly among those with the fewest matches.
+    // Profiles off still gives the fixed order used by training and tests.
+    const bool bMix = FString(BotSV_CvarString("sv_botgameplay")).Equals(TEXT("mixed"), ESearchCase::IgnoreCase);
+    int32 Best = INDEX_NONE, Ties = 1;
     for (int32 Index = 0; Index < Count; ++Index)
     {
         if (GameOf(Index)!=Game || Lineup.Contains(Index) || Index < Pool.Key || Index > Pool.Value) continue;
         if (Best == INDEX_NONE) { Best = Index; if (!bRotate) break; continue; }
         const FCareer& A = Careers[Index]; const FCareer& B = Careers[Best];
-        if (A.Matches < B.Matches || (A.Matches == B.Matches && A.Deciseconds < B.Deciseconds)) Best = Index;
+        if (A.Matches < B.Matches) { Best = Index; Ties = 1; }
+        else if (A.Matches == B.Matches && (bMix ? LineupRandom.RandHelper(++Ties) == 0 : A.Deciseconds < B.Deciseconds))
+            Best = Index;
     }
     return Best;
 }
@@ -431,7 +436,11 @@ int32 FQuakeBotCharacters::CharacterFor(int32 Slot,int32 Game)
     return Lineup[Slot];
 }
 
-void FQuakeBotCharacters::ResetLineup() { Lineup.Reset(); }
+void FQuakeBotCharacters::ResetLineup(int32 Seed)
+{
+    Lineup.Reset();
+    LineupRandom.Initialize(Seed);
+}
 
 void FQuakeBotCharacters::SetLineup(TConstArrayView<int32> InLineup)
 {
