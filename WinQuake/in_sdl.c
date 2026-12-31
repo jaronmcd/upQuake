@@ -827,6 +827,12 @@ static void IN_MouseMove (usercmd_t *cmd)
 	mouse_x *= sensitivity.value;
 	mouse_y *= sensitivity.value;
 
+	if (CL_FollowMouse (-m_yaw.value * mouse_x, m_pitch.value * mouse_y))
+	{
+		mouse_x = mouse_y = 0;
+		return;
+	}
+
 	mlook = IN_MouseLook ();
 
 	if ( (in_strafe.state & 1) || (lookstrafe.value && mlook))

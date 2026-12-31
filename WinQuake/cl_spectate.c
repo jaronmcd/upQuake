@@ -75,6 +75,7 @@ static char	*cameranames[NUM_CAMERAS] = {"through their eyes", "following", "cin
 #define	TELEPORTED_LAG		256
 #define	ARM_LENGTH			150
 #define	ARM_RISE			56
+#define	ORBIT_HOLD			2.0		// seconds after the last mouse motion
 #define	ARM_SPEED			0.8
 #define	MOST_ARM_TURN		50		// degrees a second
 // walls shorten it quickly, more so once one really is between it and the
@@ -110,6 +111,8 @@ static struct
 	double		lasttime;
 	vec3_t		followed;		// where the camera takes the player to be
 	float		armyaw;			// the way it stands from them
+	float		tilt;			// degrees above the usual follow angle
+	double		orbituntil;
 	float		armturn;		// the turn from behind them it eases toward
 	float		armreach;		// how much of its length the walls leave
 	float		nextcheck;
@@ -162,6 +165,26 @@ static int CL_CameraInUse (void)
 	if (cl.stats[STAT_SPECTATE] < 0)
 		return CAM_FREE;
 	return CL_CameraWanted () == CAM_CINEMATIC ? CAM_CINEMATIC : CAM_FOLLOW;
+}
+
+// Orbit the player independently of where they turn. A stationary mouse
+// must leave the automatic camera alone, including its choice of side.
+qboolean CL_FollowMouse (float yaw, float pitch)
+{
+	if (cls.state != ca_connected || cls.signon != SIGNONS || cls.demoplayback ||
+		key_dest != key_game || v_frozen || cl.intermission || cl.stats[STAT_SPECTATE] <= 0 ||
+		CL_CameraInUse () != CAM_FOLLOW || !cam.hasview || cam.camera != CAM_FOLLOW ||
+		cam.target != cl.stats[STAT_SPECTATE])
+		return false;
+	if (yaw || pitch)
+	{
+		cam.armyaw = fmodf (cam.armyaw + yaw, 360);
+		cam.tilt = bound (-45, cam.tilt + pitch, 55);
+		cam.armturn = 0;
+		cam.nextcheck = 0;
+		cam.orbituntil = cl.time + ORBIT_HOLD;
+	}
+	return true;
 }
 
 // the server's word for a camera: filming is following, to it
@@ -860,11 +883,12 @@ static float CL_ClearShare (vec3_t focus, vec3_t end)
 
 static void CL_ArmEnd (float yaw, vec3_t out)
 {
-	float	r = DEG2RAD (yaw);
+	float	r = DEG2RAD (yaw), t = DEG2RAD (cam.tilt);
+	float	length = ARM_LENGTH * cosf (t) - ARM_RISE * sinf (t);
 
-	out[0] = cam.followed[0] - ARM_LENGTH * cosf (r);
-	out[1] = cam.followed[1] - ARM_LENGTH * sinf (r);
-	out[2] = cam.followed[2] + ARM_RISE;
+	out[0] = cam.followed[0] - length * cosf (r);
+	out[1] = cam.followed[1] - length * sinf (r);
+	out[2] = cam.followed[2] + ARM_RISE * cosf (t) + ARM_LENGTH * sinf (t);
 }
 
 static float CL_Ease (float from, float to, float dt, float speed)
@@ -1000,7 +1024,7 @@ void V_SpectateCam (void)
 	entity_t	*e;
 	float		dt, yaw, turn, clear, wanted, speed, room, best, len, aimspeed;
 	vec3_t		focus, d, end, a, b, aim;
-	qboolean	cut;
+	qboolean	cut, orbit;
 
 	if (target <= 0 || target >= cl.num_entities || cl.intermission || !cl.worldmodel || cl.stats[STAT_SPECTATEEYES])
 	{
@@ -1032,10 +1056,13 @@ void V_SpectateCam (void)
 	cut = target != cam.target || !cam.hasview || Length (d) > TELEPORTED_LAG || camera != cam.camera;
 	cam.target = target;
 	cam.camera = camera;
+	orbit = !cut && cl.time < cam.orbituntil;
 	if (cut)
 	{
 		VectorCopy (focus, cam.followed);
 		cam.armyaw = yaw;
+		cam.tilt = 0;
+		cam.orbituntil = 0;
 		cam.armturn = 0;
 		cam.nextcheck = 0;
 	}
@@ -1048,8 +1075,17 @@ void V_SpectateCam (void)
 		len = Length (d);
 		if (len > MOST_LAG)
 			VectorMA (focus, MOST_LAG / len, d, cam.followed);
-		turn = CL_AngleDelta (cam.armyaw, yaw + cam.armturn) * fmin (dt * ARM_SPEED, 1);
-		cam.armyaw += bound (-MOST_ARM_TURN * dt, turn, MOST_ARM_TURN * dt);
+		if (!orbit)
+		{
+			qboolean returning = cam.orbituntil > 0 && cl.time < cam.orbituntil + 1.5;
+			float limit = (returning ? 180 : MOST_ARM_TURN) * dt;
+
+			turn = CL_AngleDelta (cam.armyaw, yaw + cam.armturn) * fmin (dt * (returning ? 4 : ARM_SPEED), 1);
+			cam.armyaw += bound (-limit, turn, limit);
+			cam.tilt = CL_Ease (cam.tilt, 0, dt, 4);
+			if (fabsf (cam.tilt) < 0.01f)
+				cam.tilt = 0;
+		}
 	}
 
 	CL_ArmEnd (cam.armyaw, end);
@@ -1058,7 +1094,7 @@ void V_SpectateCam (void)
 	// with a wall right behind them, ease round to whichever side has room,
 	// rather than sit inside their model
 	cam.nextcheck -= dt;
-	if (cam.nextcheck <= 0 && (cam.armturn != 0 || clear * ARM_LENGTH < CRAMPED_ARM))
+	if (!orbit && cam.nextcheck <= 0 && (cam.armturn != 0 || clear * ARM_LENGTH < CRAMPED_ARM))
 	{
 		cam.nextcheck = ARM_CHECK_EVERY;
 		CL_ArmEnd (yaw + cam.armturn, a);
@@ -1079,6 +1115,8 @@ void V_SpectateCam (void)
 	wanted = fmin (clear, fmin (CL_ClearShare (focus, a), CL_ClearShare (focus, b)));
 	speed = wanted >= cam.armreach ? REACH_LENGTHEN : clear < cam.armreach ? REACH_BLOCKED : REACH_SHORTEN;
 	cam.armreach = cut ? clear : CL_Ease (cam.armreach, wanted, dt, speed);
+	if (orbit && cam.armreach > clear)
+		cam.armreach = clear;	// a fast mouse sweep can cross a thin wall in one frame
 
 	VectorSubtract (end, cam.followed, d);
 	VectorMA (cam.followed, cam.armreach, d, cam.origin);
@@ -1107,7 +1145,12 @@ void V_SpectateCam (void)
 		VectorSubtract (cam.followed, cam.origin, d);
 	aim[YAW] = RAD2DEG (atan2 (d[1], d[0]));
 	aim[PITCH] = -RAD2DEG (atan2 (d[2], sqrtf (d[0]*d[0] + d[1]*d[1])));
-	if (cut)
+	if (orbit)
+	{	// Keep the player centered even on a quick sweep past a wall.
+		cam.angles[YAW] = cam.armyaw;
+		cam.angles[PITCH] = RAD2DEG (atan2f (ARM_RISE, ARM_LENGTH)) + cam.tilt;
+	}
+	else if (cut)
 	{
 		cam.angles[YAW] = aim[YAW];
 		cam.angles[PITCH] = aim[PITCH];

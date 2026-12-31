@@ -392,6 +392,7 @@ void CL_SignonReply (void);
 //
 void CL_SpectateInit (void);
 void CL_SpectateFrame (void);
+qboolean CL_FollowMouse (float yaw, float pitch);
 void V_SpectateCam (void);
 void V_SpectateEyes (void);
 void CL_SpectateTyped (void);

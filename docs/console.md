@@ -31,6 +31,8 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `spectate 0` | Rejoin the match with the normal spawn loadout. |
 | `cd info` / `cd play 2` | Check which music tracks are available or play track 2. On a Quake II map these are Quake II's tracks. Use `cd stop` to stop playback. |
 
+In **Follow** mode, move the mouse to orbit the player. After two seconds without mouse movement, the camera eases back behind the player, adjusting for walls. Switching players resets the angle. Use the wheel to switch players and Space or F6 to change cameras.
+
 In free camera, press **F8** to arm or disarm. Armed shots can kill bots and change the score. Fire shoots, the wheel cycles weapons, and the usual weapon keys select them directly. F7 flies to another player. F6 or Jump changes camera and disarms. Once disarmed, release Fire and press it again to rejoin. During training, F8 still marks issues and the armed camera is unavailable.
 
 After a local bot match, `map` restores the previous game mode and player
