@@ -123,6 +123,7 @@ float		BotSV_CvarHandleValue (const void *cvar);	// as Cvar_VariableValue reads 
 void		BotSV_CvarSet (const char *name, const char *value);
 void		BotSV_InsertCommands (const char *text);	// run before anything else waiting
 void		BotSV_SetMaxClients (int n);	// only with no server running
+const char	*BotSV_Quake3Root (void);
 void		*BotSV_LoadFile (const char *path, int *length);	// from the game's search path; free() it
 int		BotSV_MapEntityRange (const void *map, int length, int *offset, int *size);
 char		*BotSV_LoadMapEntities (const char *path);	// NUL-terminated BSP entity lump; free() it

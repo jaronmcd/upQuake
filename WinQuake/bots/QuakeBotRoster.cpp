@@ -437,7 +437,7 @@ bool FQuakeBotRoster::ResolveCharacter(int32 Index,FString& Error)
 {
     if (SlotCharacters.IsValidIndex(Index)) return true;
     // Slots are resolved in order, so the list never has a gap.
-    const int32 Character=Index==SlotCharacters.Num() ? FQuakeBotCharacters::Instance().CharacterFor(Index) : INDEX_NONE;
+    const int32 Character=Index==SlotCharacters.Num() ? FQuakeBotCharacters::Instance().CharacterFor(Index,BotSV_BotGame(Index+2)) : INDEX_NONE;
     if (Character==INDEX_NONE)
     { Error=FString::Printf(TEXT("The bot character pool has no character for bot %d"),Index+1); return false; }
     SlotCharacters.Add(Character);

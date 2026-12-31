@@ -4,6 +4,43 @@ Try `botmatch 8 dm4 spectate` and then `changelevel dm6`. Each character keeps
 its habits across maps and career updates. The game needs no demo files or
 Python at runtime. The four saved style settings still evolve independently.
 
+## Rosters by game
+
+A bot slot draws from the game selected by `sv_botgameplay`. Changing maps
+keeps the lineup as long as the slots keep the same games. New matches
+favor characters with fewer matches, then less time played. Ties go to the
+earlier name in that game's roster.
+
+The default `sv_botprofiles 2` saves careers, including results by map,
+head-to-head kills and deaths, and changes to the four evolving style
+settings. A bot can meet the same rival in a later session. Their past
+score is a record only. [Tactical observations](#learning-opponents-during-a-match)
+expire during play. Use `sv_botprofiles 1` to read careers without saving
+changes, or `sv_botprofiles 0` to draw in roster order with the starting
+styles.
+
+- **Quake** keeps all 16 original characters and their existing career files.
+- **Quake II** has 16 original characters using the shared brain's Quake II
+  movement, weapon timing and pickup rules. RailJunkie prefers range,
+  GibSocket presses in close and NullRoute favors holding a vantage.
+- **Quake III** reads up to 32 names from `scripts/bots.txt` in the
+  installed game. The shared brain uses the skill 4 block of each
+  `botfiles/bots/*_c.c` profile as a personality preset. Aggression and
+  camping influence pursuit and patience. Jumping and weapon jumping
+  influence hops and route choice. Self-preservation, attack skill and
+  view factor set preferred range, composure and steering response.
+  Match skill still controls aim and reaction time. The engine reads the
+  values as data and runs its own AI. If the roster has fewer than 16
+  usable entries, numbered Orbit bots fill the gaps.
+
+To request particular characters, add
+`-QuakeBotCharacters=Thresh,RailJunkie,Xaero` to the command line.
+Each game takes matching names first. A character never fills another
+game's slot. For training, the character pool indices are 0–15 for Q1,
+16–31 for Q2 and 32 onward for Q3.
+
+## Quake demo habits
+
 The common movement model uses NetQuake and QuakeWorld recordings. For
 individual habits we use only NetQuake recorder views, which include the
 player's inventory and pickup messages. Each measurement compares the
@@ -34,7 +71,7 @@ leave that behavior unchanged. Movement safety checks still apply.
 
 ## Character steering
 
-Each character has four hand-set values between 0 and 1 in
+Each character has four steering and panic settings between 0 and 1 in
 [QuakeBotCharacters.cpp](../WinQuake/bots/QuakeBotCharacters.cpp).
 Higher `SteeringResponse` turns sooner. Higher `SteeringDamping` settles
 the turn more gradually. These stay with the character when its combat

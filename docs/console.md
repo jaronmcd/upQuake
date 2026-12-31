@@ -443,6 +443,9 @@ weapons, health and armor rules, and looks. `gameplay` still says what you play.
   III's to another. No one carries another game's weapons.
 - **Who's who:** the rankings show Q1, Q2 or Q3 beside each name, and so does
   `botstatus`. Bots keep their game through deaths and map changes.
+  Each game has [its own roster](bot-habits.md#rosters-by-game). Try
+  `sv_botgameplay mixed` followed by `botmatch 15 q2:q2dm1 spectate` for
+  five bots from each game when all three are installed.
 - **Navigation** is made for each game's movement, and what bots learn of a map
   is saved for each. On a map with none ready, that can take a few seconds more.
 - A game whose files are missing is left out of `mixed`.

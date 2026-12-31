@@ -963,6 +963,10 @@ A pickup gives each player their own game's equivalent for now.
    underwater. See [bot habits](bot-habits.md#health-armor-and-powerups)
    for the timing rules and tests.
 
+   [Separate rosters](bot-habits.md#rosters-by-game) keep the original 16
+   characters in Quake, add 16 original Quake II opponents and read Quake
+   III personalities from the installed game. Each uses the shared brain.
+
    Ordinary ground movement now uses [character steering](bot-habits.md#character-steering).
    Hits briefly increase steering response and damping according to each
    character's composure and recovery. Check reversals alongside progress

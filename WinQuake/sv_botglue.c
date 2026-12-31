@@ -527,6 +527,12 @@ static const char *OthersMap (const char *path)
 	return game == GAME_QUAKE ? NULL : name;
 }
 
+const char *BotSV_Quake3Root (void)
+{
+	Host_FindGames ();
+	return MapSource_Root (GAME_QUAKE3);
+}
+
 void *BotSV_LoadFile (const char *path, int *length)
 {
 	int		h, len;

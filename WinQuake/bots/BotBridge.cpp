@@ -2109,7 +2109,7 @@ extern "C" void Bot_Command(int argc, const char** argv)
         if (!FQuakeBotCharacters::Instance().Reset(Args[1]))
         {
             FString Names;
-            for (int32 Index=0; Index<FQuakeBotCharacters::Count; ++Index) Names+=(Index ? TEXT(", ") : TEXT(""))+FString(FQuakeBotCharacters::Get(Index).Name);
+            for (int32 Index=0; Index<FQuakeBotCharacters::Num(); ++Index) Names+=(Index ? TEXT(", ") : TEXT(""))+FString(FQuakeBotCharacters::Get(Index).Name);
             Print(FString::Printf(TEXT("No bot character is called %s. They are: %s\n"),*Args[1],*Names)); return;
         }
         Print(FString::Printf(TEXT("Forgot the career of %s.\n"),*Args[1]));

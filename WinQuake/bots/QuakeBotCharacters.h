@@ -26,25 +26,24 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 class FQuakeCvars;
 
 /**
- * The sixteen native bot characters: each a name honouring a player who
- * recorded the archive's deathmatch demos, a pair of colours and a career that
- * persists between sessions.
+ * Each game fields its own characters with their own persistent careers.
  *
  * Quake has 16 client slots and the human, or the spectator, holds one, so a
  * match fields at most fifteen of them. The lineup, which character sits in
  * which bot slot, holds for a whole match, level changes included, and is
  * chosen again when a new match starts: the characters who have played least
- * come first. With profiles off, as in automation, slot n is always character
- * n, so tests and score cards stay deterministic.
+ * come first. With profiles off, each game draws in roster order.
  */
 class FQuakeBotCharacters
 {
 public:
-    static constexpr int32 Count = 16;
+    static constexpr int32 Quake2Start=16, ArenaStart=32, Capacity=64;
+    static int32 Num() { LoadArenaCharacters(); return Count; }
+    static int32 GameOf(int32 Index) { return Index<ArenaStart ? (Index<Quake2Start ? 0 : 2) : 3; }
     struct FCharacter
     {
-        const TCHAR* Name;
-        // The starting style combines demo measurements and steering presets.
+        FString Name;
+        // The seed stays with the character as its career evolves.
         FQuakeBotStyle Seed;
     };
     static const FCharacter& Get(int32 Character);
@@ -127,7 +126,7 @@ public:
     /** The character for a bot slot (0 is the first bot), choosing one for a
      * slot that has none in this match yet. INDEX_NONE when the pool has no
      * character left for it: a lineup never borrows from outside its pool. */
-    int32 CharacterFor(int32 Slot);
+    int32 CharacterFor(int32 Slot,int32 Game);
     /** A new match chooses its lineup afresh. */
     void ResetLineup();
     /** A new match with this lineup, slot by slot, as a fixed schedule wants. */
@@ -175,12 +174,14 @@ private:
     FSettings CurrentSettings() const;
     FString CurrentDirectory() const;
     TPair<int32, int32> CurrentPool() const;
+    static inline int32 Count=ArenaStart;
+    static void LoadArenaCharacters();
     void LoadAll();
-    int32 Pick() const;
+    int32 Pick(int32 Game) const;
     void Touch(int32 Character) { Dirty.Add(Character); }
 
     TArray<int32> Lineup;
-    FCareer Careers[Count];
+    FCareer Careers[Capacity];
     TSet<int32> Dirty;
     bool bLoaded = false;
     int32 LoadedMode = -1;

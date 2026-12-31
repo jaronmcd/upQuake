@@ -108,7 +108,7 @@ def problem_of (output, level, mine, order, need=True, far=True):
 
 def spectate ():
 	"""Space from free flight to first person, then wheel through the roster."""
-	return ("developer 1\nskill 3\ngameplay quake2\nsv_botgameplay mixed\nfraglimit 0\ntimelimit 0\n"
+	return ("developer 1\nsv_botprofiles 0\nskill 3\ngameplay quake2\nsv_botgameplay mixed\nfraglimit 0\ntimelimit 0\n"
 		"cl_spectatecamera 3\nbotmatch 15 q2:q2dm1 spectate\n" + wait (60) + "r_norefresh 1\n" + wait (1500)
 		+ "botstatus\nr_norefresh 0\nr_drawviewmodel 1\n" + wait (5)
 		+ "+jump\nwait\n-jump\n" + wait (5) + ("spectate_next 1\n" + wait (5)) * 15
@@ -119,6 +119,15 @@ def check_spectate (output):
 	games = dict (re.findall (r"^ *\d+ (.+?) +Q([123]) +-?\d+ frags? ", output, re.M))
 	if sorted (games.values ()) != sorted ("123" * 5):
 		return "didn't get five bots of each game"
+	# Profiles off gives each game its own fixed order. The installed Arena
+	# roster supplies both names and style, even on another game's map.
+	for game, roster in enumerate (("Thresh Unholy Reload Sujoy Romero",
+			"RailJunkie FragModem NullRoute GibSocket VoodooRush", "Xaero Orbb Slash Sorlag Daemia"), 1):
+		if [name for name in games if games[name] == str (game)] != roster.split ():
+			return f"wrong Q{game} lineup: {games}"
+	for name, response in (("Xaero", "0.95"), ("Orbb", "0.75")):
+		if not re.search (rf"^ +\d+ {name} +Q3 .* steering {re.escape (response)}/", output, re.M):
+			return f"{name} didn't get its Arena steering response"
 	_, eyes, watched = output.partition ("Spectator camera: through their eyes\n")
 	if not eyes or "FINISHED" not in watched:
 		return "didn't finish switching players in first person"

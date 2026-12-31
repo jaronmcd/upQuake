@@ -18,6 +18,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotCharacters.h"
+#include "../sv_bots.h"
+extern "C" {
+#include "../gamedata.h"
+}
 #include "QuakeAtomicFile.h"
 #include "QuakeBotRoster.h"
 #include "QuakeCvars.h"
@@ -46,7 +50,7 @@ namespace
     // starts at 0.5. Time nearly still doesn't separate players in the demos;
     // it is the only measure behind camping, so Patience uses it anyway.
     // After the measured habits, steering response, damping, composure and panic recovery.
-    const FQuakeBotCharacters::FCharacter Characters[FQuakeBotCharacters::Count] = {
+    FQuakeBotCharacters::FCharacter Characters[FQuakeBotCharacters::Capacity] = {
         {TEXT("Thresh"), {.53f, .53f, .73f, .63f, ThreshHabits, .75f, .65f, .85f, .75f}},
         {TEXT("Unholy"), {.1f, .63f, .87f, 0.f, UnholyHabits, .35f, .75f, .65f, .45f}},
         {TEXT("Reload"), {.26f, .47f, .67f, .44f, ReloadHabits, .55f, .45f, .50f, .70f}},
@@ -63,11 +67,28 @@ namespace
         {TEXT("Gollum"), {.47f, .59f, .53f, .5f, GollumHabits, .50f, .60f, .50f, .35f}},
         {TEXT("Rix"), {.84f, .16f, .8f, .24f, RixHabits, .85f, .45f, .40f, .75f}},
         {TEXT("Lord Vader"), {.41f, .31f, .5f, .5f, LordVaderHabits, .40f, .65f, .70f, .40f}},
+        // Original Quake II handles and play styles, with the shared Q2 tactics.
+        {TEXT("RailJunkie"), {.43f, .68f, .94f, .12f, {}, .66f, .72f, .75f, .60f}},
+        {TEXT("FragModem"), {.78f, .21f, .28f, .75f, {}, .80f, .48f, .35f, .75f}},
+        {TEXT("NullRoute"), {.38f, .72f, .64f, .35f, {}, .55f, .84f, .81f, .45f}},
+        {TEXT("GibSocket"), {.85f, .15f, .18f, .82f, {}, .86f, .40f, .42f, .80f}},
+        {TEXT("VoodooRush"), {.65f, .38f, .45f, .54f, {}, .77f, .62f, .63f, .66f}},
+        {TEXT("LagSpiker"), {.54f, .47f, .73f, .42f, {}, .53f, .57f, .25f, .40f}},
+        {TEXT("RustByte"), {.31f, .82f, .85f, .25f, {}, .42f, .79f, .70f, .48f}},
+        {TEXT("QuadFiend"), {.90f, .20f, .21f, .90f, {}, .85f, .50f, .38f, .90f}},
+        {TEXT("ShellShock"), {.73f, .28f, .16f, .18f, {}, .72f, .53f, .34f, .55f}},
+        {TEXT("ZBuffer"), {.49f, .57f, .58f, .52f, {}, .60f, .66f, .57f, .55f}},
+        {TEXT("NoCarrier"), {.34f, .75f, .75f, .32f, {}, .45f, .77f, .66f, .50f}},
+        {TEXT("ScudWire"), {.66f, .35f, .68f, .95f, {}, .64f, .52f, .58f, .62f}},
+        {TEXT("BitRot"), {.50f, .55f, .43f, .48f, {}, .61f, .69f, .50f, .47f}},
+        {TEXT("FlakRat"), {.77f, .31f, .23f, .62f, {}, .81f, .45f, .30f, .70f}},
+        {TEXT("IRQCrash"), {.62f, .48f, .36f, .68f, {}, .73f, .51f, .27f, .75f}},
+        {TEXT("CinderLAN"), {.57f, .40f, .50f, .51f, {}, .70f, .65f, .62f, .58f}},
     };
     const TCHAR* const Weapons[] = {TEXT("axe"), TEXT("sg"), TEXT("ssg"), TEXT("ng"), TEXT("sng"), TEXT("gl"), TEXT("rl"), TEXT("lg"), TEXT("tele")};
     constexpr int32 FormatVersion = 3;
     constexpr int32 MostMaps = 256, MostOpponents = 64, LongestName = 64, Largest = 1000000000;
-    float Fraction[FQuakeBotCharacters::Count] = {};
+    float Fraction[FQuakeBotCharacters::Capacity] = {};
 
     // client.qc's ClientObituary: what comes between the victim's name and the
     // killer's, what follows the killer's, and the weapon it means.
@@ -88,6 +109,45 @@ namespace
         TEXT(" sucks it down"), TEXT(" tries to put the pin back in"), TEXT(" was squished"), TEXT(" blew himself up"),
         TEXT(" was spiked"), TEXT(" was zapped"),
     };
+
+    // These are data files in the player's installation. Read the middle
+    // skill preset for personality only. Aim and reaction still follow skill.
+    FString ArenaText(gamedata_t* Data,const char* Path)
+    {
+        int Size=0;
+        char* Text=static_cast<char*>(GameData_Load(Data,Path,&Size));
+        FString Result;
+        if (Text && Size>0 && Size<=256*1024) Result=FString(Size,Text);
+        free(Text);
+        return Result;
+    }
+
+    FQuakeBotStyle ArenaStyle(const FString& Text)
+    {
+        FQuakeBotStyle S;
+        TArray<FString> Lines;
+        Text.ParseIntoArrayLines(Lines);
+        bool Active=false;
+        for (const FString& Line : Lines)
+        {
+            const TCHAR* Cursor=*Line;
+            FString Key,Value;
+            if (!FParse::Token(Cursor,Key,false)) continue;
+            if (Key==TEXT("}")) Active=false;
+            if (!FParse::Token(Cursor,Value,false)) continue;
+            if (Key==TEXT("skill")) { Active=Value==TEXT("4"); continue; }
+            float V;
+            if (!Active || !FDefaultValueHelper::ParseFloat(Value,V) || !FMath::IsFinite(V) || V<0.f || V>1.f) continue;
+            if (Key==TEXT("CHARACTERISTIC_AGGRESSION")) S.Aggression=V;
+            else if (Key==TEXT("CHARACTERISTIC_CAMPER")) S.Patience=V;
+            else if (Key==TEXT("CHARACTERISTIC_JUMPER")) S.Habits.HopScale=.7f+.6f*V;
+            else if (Key==TEXT("CHARACTERISTIC_WEAPONJUMPING")) S.Habits.DetourScale=1.2f-.4f*V;
+            else if (Key==TEXT("CHARACTERISTIC_SELFPRESERVATION")) S.Range=V;
+            else if (Key==TEXT("CHARACTERISTIC_ATTACK_SKILL")) S.Composure=V;
+            else if (Key==TEXT("CHARACTERISTIC_VIEW_FACTOR")) S.SteeringResponse=V;
+        }
+        return S;
+    }
 
     // MurmurHash3's finalizer: every bit of the result depends on every bit of X.
     uint32 MixSeed(uint32 X)
@@ -146,6 +206,47 @@ namespace
         TArray<FString> Keys; Map.GetKeys(Keys); Keys.Sort();
         for (const FString& Key : Keys) Object->SetNumberField(Key, Map[Key]);
         return Object;
+    }
+}
+
+void FQuakeBotCharacters::LoadArenaCharacters()
+{
+    if (Count>ArenaStart) return;
+    const char* Root=BotSV_Quake3Root();
+    if (gamedata_t* Data=*Root ? GameData_Mount(GAME_QUAKE3,Root,nullptr) : nullptr)
+    {
+        TArray<FString> Lines;
+        ArenaText(Data,"scripts/bots.txt").ParseIntoArrayLines(Lines);
+        FString Name,File;
+        bool InBot=false;
+        for (const FString& Line : Lines)
+        {
+            const TCHAR* Cursor=*Line;
+            FString Key;
+            if (!FParse::Token(Cursor,Key,false)) continue;
+            if (Key==TEXT("{")) { Name.Reset(); File.Reset(); InBot=true; continue; }
+            if (!InBot) continue;
+            if (Key==TEXT("name")) FParse::Token(Cursor,Name,false);
+            if (Key==TEXT("aifile")) FParse::Token(Cursor,File,false);
+            if (Key!=TEXT("}")) continue;
+            InBot=false;
+            // Names also become profile filenames and console arguments.
+            if (Name.IsEmpty() || Name.Len()>15 || Name.Equals(TEXT("all"),ESearchCase::IgnoreCase) ||
+                Find(Name)!=INDEX_NONE) continue;
+            bool Safe=true;
+            for (TCHAR C : Name)
+                if (!FChar::IsAlnum(C) && C!='_') Safe=false;
+            if (!Safe || File!=TEXT("bots/")+Name.ToLower()+TEXT("_c.c")) continue;
+            Characters[Count++]={Name,ArenaStyle(ArenaText(Data,*(TEXT("botfiles/")+File)))};
+            if (Count==Capacity) break;
+        }
+        GameData_Unmount(Data);
+    }
+    // Keep a full game playable even with absent or partial data.
+    for (int I=1; Count<ArenaStart+16; ++I)
+    {
+        FString Name=FString::Printf(TEXT("Orbit%02d"),I);
+        if (Find(Name)==INDEX_NONE) Characters[Count++]={Name,{}};
     }
 }
 
@@ -244,6 +345,7 @@ TPair<int32, int32> FQuakeBotCharacters::GetPool()
 {
     // -QuakeBotCharacterPool=<first>-<last> draws only from those characters,
     // so runs sharing a profile directory never write the same profile.
+    LoadArenaCharacters();
     static const TPair<int32, int32> Pool = [] {
         FString Text, First, Last;
         if (FParse::Value(FCommandLine::Get(), TEXT("QuakeBotCharacterPool="), Text) && Text.Split(TEXT("-"), &First, &Last))
@@ -266,6 +368,7 @@ TPair<int32, int32> FQuakeBotCharacters::CurrentPool() const
 
 void FQuakeBotCharacters::LoadAll()
 {
+    LoadArenaCharacters();
     const FSettings Settings = CurrentSettings();
     if (bLoaded && LoadedMode == Settings.Mode) return;
     bLoaded = true; LoadedMode = Settings.Mode;
@@ -285,14 +388,26 @@ void FQuakeBotCharacters::LoadAll()
     }
 }
 
-int32 FQuakeBotCharacters::Pick() const
+int32 FQuakeBotCharacters::Pick(int32 Game) const
 {
     const bool bRotate = CurrentSettings().CanLoad();
     const TPair<int32, int32> Pool = CurrentPool();
+    // A named lineup is a preference within each game, in list order.
+    FString Names;
+    if (FParse::Value(FCommandLine::Get(), TEXT("QuakeBotCharacters="), Names, false))
+    {
+        TArray<FString> List;
+        Names.ParseIntoArray(List, TEXT(","));
+        for (const FString& Name : List)
+        {
+            const int32 Index=Find(Name.TrimStartAndEnd());
+            if (Index>=Pool.Key && Index<=Pool.Value && GameOf(Index)==Game && !Lineup.Contains(Index)) return Index;
+        }
+    }
     int32 Best = INDEX_NONE;
     for (int32 Index = 0; Index < Count; ++Index)
     {
-        if (Lineup.Contains(Index) || Index < Pool.Key || Index > Pool.Value) continue;
+        if (GameOf(Index)!=Game || Lineup.Contains(Index) || Index < Pool.Key || Index > Pool.Value) continue;
         if (Best == INDEX_NONE) { Best = Index; if (!bRotate) break; continue; }
         const FCareer& A = Careers[Index]; const FCareer& B = Careers[Best];
         if (A.Matches < B.Matches || (A.Matches == B.Matches && A.Deciseconds < B.Deciseconds)) Best = Index;
@@ -300,28 +415,20 @@ int32 FQuakeBotCharacters::Pick() const
     return Best;
 }
 
-int32 FQuakeBotCharacters::CharacterFor(int32 Slot)
+int32 FQuakeBotCharacters::CharacterFor(int32 Slot,int32 Game)
 {
     LoadAll();
-    if (Slot < 0 || Slot >= Count) return INDEX_NONE;
-    // -QuakeBotCharacters=<names> fields those characters first, in order, so a
-    // measurement can put any of them under the same conditions.
-    FString Names;
-    if (Lineup.IsEmpty() && FParse::Value(FCommandLine::Get(), TEXT("QuakeBotCharacters="), Names, false))
+    if (Slot < 0 || Slot > Lineup.Num()) return INDEX_NONE;
+    // A map change can also change the slot's rules. Keep earlier matching
+    // slots and rebuild the suffix in order from the appropriate rosters.
+    if (Lineup.IsValidIndex(Slot) && GameOf(Lineup[Slot])!=Game) Lineup.SetNum(Slot);
+    if (Slot==Lineup.Num())
     {
-        TArray<FString> List;
-        Names.ParseIntoArray(List, TEXT(","));
-        for (const FString& Name : List)
-            if (const int32 Character = Find(Name.TrimStartAndEnd()); Character != INDEX_NONE && !Lineup.Contains(Character)) Lineup.Add(Character);
-    }
-    while (Lineup.Num() <= Slot)
-    {
-        const int32 Next = Pick();
-        if (Next == INDEX_NONE) break;
+        const int32 Next=Pick(Game);
+        if (Next==INDEX_NONE) return INDEX_NONE;
         Lineup.Add(Next);
     }
-    // Borrowing a character from outside the pool would let two runs write one profile.
-    return Lineup.IsValidIndex(Slot) ? Lineup[Slot] : INDEX_NONE;
+    return Lineup[Slot];
 }
 
 void FQuakeBotCharacters::ResetLineup() { Lineup.Reset(); }
@@ -664,6 +771,7 @@ bool FQuakeBotCharacters::Save()
 
 bool FQuakeBotCharacters::Reset(const FString& Name)
 {
+    LoadArenaCharacters();
     TArray<int32> Targets;
     if (Name.Equals(TEXT("all"), ESearchCase::IgnoreCase)) for (int32 Index = 0; Index < Count; ++Index) Targets.Add(Index);
     else if (const int32 Index = Find(Name); Index != INDEX_NONE) Targets.Add(Index);
