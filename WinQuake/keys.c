@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
-2026-12-27, 2026-12-28.
+2026-12-27, 2026-12-28, 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -156,6 +156,7 @@ static const struct
 	{'a', "+moveleft", "+lookup"},
 	{'s', "+back"},
 	{'d', "+moveright", "+moveup"},
+	{'h', "toggleenhanced"},
 	{K_JOY1, "+jump"},
 	{K_JOY2, "+movedown"},
 	{K_AUX5, "impulse 12"},
@@ -167,6 +168,7 @@ static const struct
 };
 
 static int key_default_config_depth;
+static int key_saved_config_depth;
 
 /*
 ==============================================================================
@@ -706,6 +708,10 @@ void Key_Unbindall_f (void)
 		for (i=0 ; i<(int)(sizeof(key_defaults) / sizeof(key_defaults[0])) ; i++)
 			if (!keybindings[key_defaults[i].key])
 				Key_SetBinding (key_defaults[i].key, "");
+
+	// Even upQuake v1 configs can predate H. A later bind or unbind still wins.
+	if (legacy || key_saved_config_depth)
+		Key_SetBinding ('h', NULL);
 }
 
 
@@ -790,6 +796,7 @@ Key_DefaultKeys_f
 Apply keyboard movement and pad defaults after default.cfg.
 Upgrade the original A and D pair from older configs before autoexec.cfg.
 Between begin and base or upgrade, old configs leave missing defaults open.
+Saved and end mark upQuake configs, which record explicit unbinds.
 Run again at startup to fill in unused keys. Reset Defaults can restore
 explicitly cleared bindings.
 ===================
@@ -805,6 +812,17 @@ void Key_DefaultKeys_f (void)
 	if (!Q_strcasecmp (Cmd_Argv (1), "begin"))
 	{
 		key_default_config_depth++;
+		return;
+	}
+	if (!Q_strcasecmp (Cmd_Argv (1), "saved"))
+	{
+		key_saved_config_depth++;
+		return;
+	}
+	if (!Q_strcasecmp (Cmd_Argv (1), "end"))
+	{
+		if (key_saved_config_depth)
+			key_saved_config_depth--;
 		return;
 	}
 	if ((base || upgrade) && key_default_config_depth)
@@ -1043,7 +1061,8 @@ static void Key_EventInternal (int key, qboolean down, qboolean controller)
 //
 // during demo playback, most keys bring up the main menu
 //
-	if (cls.demoplayback && down && consolekeys[key] && key_dest == key_game)
+	if (cls.demoplayback && down && consolekeys[key] && key_dest == key_game
+		&& (!keybindings[key] || Q_strcasecmp (keybindings[key], "toggleenhanced")))
 	{
 		M_ToggleMenu_f ();
 		return;

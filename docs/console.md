@@ -166,6 +166,9 @@ water they drift gently. This effect leaves player movement unchanged.
 
 ## Enhanced video settings
 
+Press **H** during play or demos to switch between classic and enhanced video.
+Use **Options → Customize controls → enhanced video** to change the key, or
+type `bind h toggleenhanced` in the console to restore it.
 Set `r_enhanced 1` to enable enhancements or `r_enhanced 0` for classic mode.
 Choose **Classic**, **Balanced** or **Full** with the **Graphics preset** row in
 **Options → Enhanced video**. **Classic** is the same as `r_enhanced 0`. It keeps

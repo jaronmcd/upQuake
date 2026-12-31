@@ -77,8 +77,9 @@ give one of them its own `-userdir` if you want to keep them apart.
 - Choose installed campaigns in **Single Player**. For offline deathmatch,
   open **Multiplayer → Bot Match**. Use the **Game folder** row for maps from
   another pack.
-- **Options → Enhanced video** switches between classic and enhanced rendering
-  in `glquake`. Try **Balanced** to reduce the cost of lighting and ragdolls.
+- Press **H** during play or demos to switch between classic and enhanced
+  video. In **Options → Enhanced video**, try **Balanced** to reduce the cost
+  of lighting and ragdolls.
   Adjust **Water Quality** there to tune liquid rendering independently.
   Use **Options → Video Options** for window size, fullscreen, and vsync.
 - Move with WASD or the left stick. **Options → Customize controls** edits

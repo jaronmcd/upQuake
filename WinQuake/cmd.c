@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
-2026-12-16, 2026-12-27.
+2026-12-16, 2026-12-27, 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -367,7 +367,7 @@ void Cmd_Exec_f (void)
 {
 	char	*f;
 	int		mark;
-	qboolean	defaults, legacy;
+	qboolean	defaults, config, saved;
 
 	if (Cmd_Argc () != 2)
 	{
@@ -391,17 +391,17 @@ void Cmd_Exec_f (void)
 	else
 		Con_Printf ("execing %s\n",Cmd_Argv(1));
 
-	legacy = !Q_strcasecmp (Cmd_Argv (1), "config.cfg")
-		&& strncmp (f, KEY_CONFIG_HEADER, sizeof(KEY_CONFIG_HEADER) - 1);
+	config = !Q_strcasecmp (Cmd_Argv (1), "config.cfg");
+	saved = config && !strncmp (f, KEY_CONFIG_HEADER, sizeof(KEY_CONFIG_HEADER) - 1);
 	if (defaults)
 		Cbuf_InsertText ("\ndefaultkeys base\n");
-	else if (legacy)
-		Cbuf_InsertText ("\ndefaultkeys upgrade\n");
+	else if (config)
+		Cbuf_InsertText (saved ? "\ndefaultkeys end\n" : "\ndefaultkeys upgrade\n");
 	else if (*f && f[Q_strlen (f) - 1] != '\n')
 		Cbuf_InsertText ("\n");	// keep the next queued command separate
 	Cbuf_InsertText (f);
-	if (defaults || legacy)
-		Cbuf_InsertText ("defaultkeys begin\n");
+	if (defaults || config)
+		Cbuf_InsertText (saved ? "defaultkeys saved\n" : "defaultkeys begin\n");
 	Hunk_FreeToLowMark (mark);
 }
 

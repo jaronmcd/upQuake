@@ -3,7 +3,7 @@ Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
 2026-12-13, 2026-12-15, 2026-12-18, 2026-12-19, 2026-12-20,
-2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30.
+2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30, 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1482,6 +1482,11 @@ static cvar_t *M_Gamma (void)
 	return &v_gamma;
 }
 
+static void M_ToggleEnhanced_f (void)
+{
+	Cvar_SetValue ("r_enhanced", !r_enhanced.value);
+}
+
 void M_AdjustSliders (int dir)
 {
 	S_LocalSound ("misc/menu3.wav");
@@ -1589,7 +1594,7 @@ void M_AdjustSliders (int dir)
 		break;
 
 	case ENHANCED_OPTION:	// classic or enhanced
-		Cvar_SetValue ("r_enhanced", !r_enhanced.value);
+		M_ToggleEnhanced_f ();
 		break;
 	}
 }
@@ -2280,6 +2285,7 @@ static char *bindnames[][2] =
 	{"+moveup", "swim up"},
 	{"+movedown", "swim down"},
 	{"+showscores", "show scores"},
+	{"toggleenhanced", "enhanced video"},
 	{"togglemenu", "open menu"}
 };
 
@@ -4716,6 +4722,7 @@ void M_ServerList_Key (int k)
 void M_Init (void)
 {
 	Cmd_AddCommand ("togglemenu", M_ToggleMenu_f);
+	Cmd_AddCommand ("toggleenhanced", M_ToggleEnhanced_f);
 
 #ifdef GLQUAKE
 	Cmd_AddCommand ("menu_first", M_First_f);

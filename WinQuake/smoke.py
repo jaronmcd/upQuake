@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 the upQuake developers
 # Modified 2026-12-20 to test water quality persistence.
+# Modified 2026-12-31 to test the enhanced video shortcut.
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of the GNU General Public License as published by the Free
@@ -27,9 +28,9 @@ SAVE = "smoke.sav"
 FINISHED = "smoke finished"
 RESET = "smoke reset defaults"
 CLEAR_ALL = "smoke clear all bindings"
-CLEARED_BINDINGS = ("z", "w", "JOY1", "MWHEELUP", "MWHEELDOWN", "p")
+CLEARED_BINDINGS = ("z", "w", "h", "JOY1", "MWHEELUP", "MWHEELDOWN", "p")
 CUSTOM_BINDINGS = {"x": "impulse 7"}
-RESTORED_BINDINGS = {"w": "+forward", "JOY1": "+jump", "MWHEELUP": "impulse 10",
+RESTORED_BINDINGS = {"w": "+forward", "h": "toggleenhanced", "JOY1": "+jump", "MWHEELUP": "impulse 10",
 	"MWHEELDOWN": "impulse 12", "p": "botpaths"}
 # Settings controlled by graphics presets and independent overrides.
 GRAPHICS_SETTINGS = {"r_waterquality": "3", "r_shadowlights": "4", "r_livelights": "0", "r_particlescale": "0.6", "r_lamphue": "0.8"}
@@ -145,7 +146,8 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 		queries = "".join (f"bind {key}\n" for key in bindings)
 		queries += "".join (f"{name}\n" for name in graphics)
 		after_reset = "".join (f"bind {key}\n" for key in RESTORED_BINDINGS)
-		commands = (f"defaultkeys\n{queries}echo {RESET}\nexec default.cfg\ndefaultkeys reset\n"
+		toggle = "r_enhanced 1\ntoggleenhanced\nr_enhanced\ntoggleenhanced\nr_enhanced\n"
+		commands = (f"defaultkeys\n{queries}echo {RESET}\nexec default.cfg\ndefaultkeys reset\n{toggle}"
 			f"{after_reset}echo {CLEAR_ALL}\nunbindall\ndefaultkeys\n{after_reset}"
 			f"echo {FINISHED}\ndisconnect\ntoggleconsole\nquit\n")
 		problem, output = run_script (command, base, folder, env, commands, timeout)
@@ -157,6 +159,9 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 			return "did not reach the end of the restart script", output
 		persisted = before.splitlines ()
 		restored = after.splitlines ()
+		modes = re.findall (r'^"r_enhanced" is "([\d.]+)"', after, re.MULTILINE)
+		if list (map (float, modes)) != [0, 1]:
+			return "enhanced video did not toggle off and back on", output
 		for key, value in bindings.items ():
 			if f'"{key}" = "{value}"' not in persisted:
 				return f"binding {key} did not persist after restart", output
@@ -168,6 +173,18 @@ def run (exe, driver, packs, game, level, nested, timeout, gameplay_only):
 				return f"reset did not restore the default binding for {key}", output
 			if f'"{key}" = ""' not in cleared.splitlines ():
 				return f"startup defaults restored {key} after unbindall", output
+
+		# A saved config from before the shortcut gets H without reviving older defaults.
+		if game == "id1" and driver == "dummy":
+			saves[0].with_name ("config.cfg").write_text ("// upQuake key bindings v1\nunbindall\n", encoding="ascii")
+			commands = f"defaultkeys\n{after_reset}echo {FINISHED}\ntoggleconsole\nquit\n"
+			problem, output = run_script (command, base, folder, env, commands, timeout)
+			if problem or FINISHED not in output:
+				return problem or "did not finish loading the older config", output
+			for key in RESTORED_BINDINGS:
+				value = "toggleenhanced" if key == "h" else ""
+				if f'"{key}" = "{value}"' not in output.splitlines ():
+					return f"unexpected binding for {key} with the older config", output
 		return None, output
 
 
