@@ -843,9 +843,15 @@ static void Begin (q3paint_t *paint, uintptr_t key, vec3_t at)
 	R_Q3Light (key, at, paint);
 }
 
+static actor_t *Act (int num, const entity_t *e);
+static qboolean Firing (const actor_t *a, int weapon);
+
 void R_Q3DrawGun (entity_t *gun)
 {
 	const char	*name = gun->model->name;
+	actor_t		*a;
+	qboolean	firing;
+	int			num = CL_ViewBody ();
 	q3md3_t		*hand;
 	q3place_t	place;
 	q3paint_t	paint;
@@ -862,10 +868,27 @@ void R_Q3DrawGun (entity_t *gun)
 		hand = R_Q3Md3 ("models/weapons2/shotgun/shotgun_hand.md3");
 	if (!hand)
 		return;
-	R_Q3Animate (&ownactor.torso, cl.stats[STAT_Q3TORSO] & 255);
+	if (num != cl.viewentity)
+	{	// The spectator gets the player's gun but not their private stats.
+		// Use the same animation, flashes and skins as in third person.
+		if (num <= 0 || num >= cl.num_entities || !cl_entities[num].model || cl_entities[num].model->type != mod_quake3)
+			return;
+		a = Act (num, &cl_entities[num]);
+		firing = Firing (a, weapon);
+		powers = cl_entities[num].skinnum;
+	}
+	else
+	{
+		a = &ownactor;
+		R_Q3Animate (&a->torso, cl.stats[STAT_Q3TORSO] & 255);
+		firing = cl.stats[STAT_Q3FIRING] != 0;
+		for (i=1 ; i<NUM_Q3POWERUPS ; i++)
+			if (cl.stats[STAT_Q3POWERUP + i - 1])
+				powers |= 1<<i;
+	}
 	for (i=0 ; i<2 ; i++)
 	{	// the hands' own frames go with the arms'
-		n = i ? ownactor.torso.old : ownactor.torso.frame;
+		n = i ? a->torso.old : a->torso.frame;
 		frame[i] = 0;
 		if (n >= anims[Q3A_TORSO_DROP].first && n < anims[Q3A_TORSO_DROP].first + 9)
 			frame[i] = n - anims[Q3A_TORSO_DROP].first + 6;
@@ -880,13 +903,10 @@ void R_Q3DrawGun (entity_t *gun)
 	Begin (&paint, (uintptr_t)gun, gun->origin);
 	for (i=0 ; i<3 ; i++)
 		paint.ambient[i] = max (paint.ambient[i], 0.15f);
-	for (i=1 ; i<NUM_Q3POWERUPS ; i++)
-		if (cl.stats[STAT_Q3POWERUP + i - 1])
-			powers |= 1<<i;
 	pass = PASS_ALL;
-	R_Q3DrawMd3 (hand, frame[0], frame[1], ownactor.torso.back, &place, &paint);
-	if (R_Q3Tag (hand, frame[0], frame[1], ownactor.torso.back, "tag_weapon", &place))
-		DrawGun (weapon, place, &paint, &ownactor, cl.viewentity, cl.stats[STAT_Q3FIRING] != 0, powers);
+	R_Q3DrawMd3 (hand, frame[0], frame[1], a->torso.back, &place, &paint);
+	if (R_Q3Tag (hand, frame[0], frame[1], a->torso.back, "tag_weapon", &place))
+		DrawGun (weapon, place, &paint, a, num, firing, powers);
 }
 
 /*

@@ -106,6 +106,27 @@ def problem_of (output, level, mine, order, need=True, far=True):
 	return None
 
 
+def spectate ():
+	"""Space from free flight to first person, then wheel through the roster."""
+	return ("developer 1\nskill 3\ngameplay quake2\nsv_botgameplay mixed\nfraglimit 0\ntimelimit 0\n"
+		"cl_spectatecamera 3\nbotmatch 15 q2:q2dm1 spectate\n" + wait (60) + "r_norefresh 1\n" + wait (1500)
+		+ "botstatus\nr_norefresh 0\nr_drawviewmodel 1\n" + wait (5)
+		+ "+jump\nwait\n-jump\n" + wait (5) + ("spectate_next 1\n" + wait (5)) * 15
+		+ "spectate_next -1\n" + wait (5))
+
+
+def check_spectate (output):
+	games = dict (re.findall (r"^ *\d+ (.+?) +Q([123]) +-?\d+ frags? ", output, re.M))
+	if sorted (games.values ()) != sorted ("123" * 5):
+		return "didn't get five bots of each game"
+	_, eyes, watched = output.partition ("Spectator camera: through their eyes\n")
+	if not eyes or "FINISHED" not in watched:
+		return "didn't finish switching players in first person"
+	if {games.get (name) for name in re.findall (r"^.* watches (.+)$", watched, re.M)} != set ("123"):
+		return "didn't watch a bot of each game in first person"
+	return None
+
+
 TOUR = ("dm4", "q2:q2dm1", "q3:q3dm17", "dm4")
 
 def tour ():
@@ -316,6 +337,7 @@ def main ():
 			("dm4", "quake2", TITLES[1], "quake3", TITLES[2:]),
 			("dm4", "quake", TITLES[0], "same quake3", (TITLES[0], TITLES[2])))]
 	games += [("maps of each game in one match", tour (), check_tour), ("hits between games", hits (), check_hits)]
+	games += [("first person spectator in a full mixed match", spectate (), check_spectate)]
 	games += [(f"what only {title} players have, on {level}", fight (level, mine, "same"),
 			lambda output, level=level, title=title, does=does, kinds=kinds: check_own (output, level, title, (title,), does, kinds))
 		for level, mine, title, does, kinds in OWN]

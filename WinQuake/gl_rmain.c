@@ -1659,7 +1659,11 @@ void R_DrawViewModel (void)
 		return;
 
 	currententity = &cl.viewent;
-	if (CL_Q3Active () && currententity->model && currententity->model->type == mod_quake3)
+	// In a bot's eyes the gun belongs to the player being watched.
+	// CL_Q3Active is false for spectators, even with a Quake III gun.
+	if (!currententity->model)
+		return;
+	if (currententity->model->type == mod_quake3)
 	{	// one that can't be seen has a skin of its own
 		glDepthRange (gldepthmin, gldepthmin + 0.3*(gldepthmax-gldepthmin));
 		CL_Q3DrawGun (currententity);
@@ -1667,10 +1671,7 @@ void R_DrawViewModel (void)
 		return;
 	}
 
-	if (cl.items & IT_INVISIBILITY)
-		return;
-
-	if (!currententity->model)
+	if (currententity->model->type != mod_alias || (cl.items & IT_INVISIBILITY))
 		return;
 
 	// R_AliasLighting lights it, with its least light and the dynamic lights
