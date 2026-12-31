@@ -1006,6 +1006,7 @@ extern cvar_t	*r_inGameVideo;				// controls whether in game video should be dra
 extern cvar_t	*r_fastsky;				// controls whether sky should be cleared or drawn
 extern cvar_t	*r_drawSun;				// controls drawing of sun quad
 extern cvar_t	*r_enhancedlighting;	// light the map anew, softer and with bounces
+extern cvar_t	*r_lamppulse;			// how far the light of lamps that blink or flicker goes with them
 extern cvar_t	*r_bakedquake3;			// how much of its own light stays in that
 extern cvar_t	*r_dynamiclight;		// dynamic lights enabled/disabled
 extern cvar_t	*r_dlightBacks;			// dlight non-facing surfaces for continuity
@@ -1242,7 +1243,11 @@ void		R_FreeImage( byte *pic );
 // a map's enhanced light (q3video.c, tr_bsp.c)
 void		R_BeginRelight( const void *bsp, int length, float mix );
 const struct q3relit_s	*R_Relit( void );
+void		R_FollowLamps( float time, float swing, const int *surfaces, int num,
+				void (*patch)( int surface, int page, int s, int t, int width, int height, const byte *light ) );
+void		R_FollowGrid( const vec3_t at, void (*patch)( int place, const byte *light ) );
 void		R_RelightFrame( void );
+void		R_RelightAt( const vec3_t at );
 void		R_StopRelight( void );
 void		R_ReplaceImage( image_t *image, const byte *pic );
 int			Sys_Milliseconds( void );

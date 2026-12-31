@@ -31,6 +31,9 @@ const char *Q3N_Run (const char *root);
 // gl_q3relight.c, for its q3host_t
 void Q3N_Relight (const void *bsp, int length, float mix);
 const struct q3relit_s *Q3N_Relit (void);
+void Q3N_FollowLamps (float time, float swing, const int *surfaces, int num,
+	void (*patch) (int surface, int page, int s, int t, int width, int height, const unsigned char *light));
+void Q3N_FollowGrid (const float *at, void (*patch) (int place, const unsigned char *light));
 
 // Quake III's numbers for SDL's keys, 0 for one it hasn't (q3keys.c)
 int Q3N_Key (int scancode, int sym);

@@ -1791,11 +1791,22 @@ its own (gl_q3relight.c).  Once that's there it's faded in, in the places the
 map's has: the lightmaps, the corners of what's lit by those and the grid that
 models are lit from.  r_enhancedlighting 0 fades back to the map's own.
 
+Once it's all in, lamps that blink or flicker take their light with them, as
+r_lamppulse says: the program works out the surfaces in sight again as they do.
+
 =============================================================================
 */
 
 #define	RELIGHT_STEPS	12			// it fades in this many, as each sends every lightmap
 #define	RELIGHT_MSEC	50			// of each
+#define	RELIGHT_PULSE	1000		// for lamps to come to pulse, after that
+#define	CURVE_NEAR		4			// corners of the program's cut of a curve that one of its own takes its light from
+
+// which those are, by how much of each
+typedef struct {
+	int			from[CURVE_NEAR];
+	float		much[CURVE_NEAR];
+} curveCorner_t;
 
 static struct {
 	qboolean	kept;				// there's a map whose light can be replaced
@@ -1808,12 +1819,17 @@ static struct {
 	int			gridbytes;
 	int			*first;				// of each surface's corners, -1 for none
 	byte		*corners;
+	curveCorner_t	**curves;		// each surface's that's a curve lit by its corners, once there's light for it
+	int			*seen;				// surfaces in the last frame
+	int			views;				// tr.viewCount before it
+	int			surfaces;
 } relight;
 
 // a surface's corners' colors, that many bytes apart
 static byte *CornerColors( const msurface_t *surf, int *num, int *stride ) {
 	srfSurfaceFace_t	*face;
 	srfTriangles_t		*tri;
+	srfGridMesh_t		*grid;
 
 	*num = 0;
 	if ( *surf->data == SF_FACE ) {
@@ -1827,6 +1843,12 @@ static byte *CornerColors( const msurface_t *surf, int *num, int *stride ) {
 		*num = tri->numVerts;
 		*stride = sizeof( tri->verts[0] );
 		return tri->verts[0].color;
+	}
+	if ( *surf->data == SF_GRID ) {
+		grid = (srfGridMesh_t *)surf->data;
+		*num = grid->width * grid->height;
+		*stride = sizeof( grid->verts[0] );
+		return grid->verts[0].color;
 	}
 	return NULL;
 }
@@ -1866,7 +1888,57 @@ static void KeepLight( void ) {
 			VectorCopy( from, ( relight.corners + ( relight.first[i] + j ) * 3 ) );
 		}
 	}
+	relight.surfaces = s_worldData.numsurfaces;
+	relight.curves = ri.Hunk_Alloc( ( s_worldData.numsurfaces + 1 ) * sizeof( *relight.curves ), h_low );
+	relight.seen = ri.Hunk_Alloc( ( s_worldData.numsurfaces + 1 ) * sizeof( int ), h_low );
 	relight.kept = qtrue;
+}
+
+/*
+A curve's cut into triangles one way here and another by the program, so each
+corner takes its light from the nearest there, the nearer the more.
+*/
+static curveCorner_t *CurveCorners( int surface, const q3relit_t *relit ) {
+	const srfGridMesh_t	*grid = (const srfGridMesh_t *)s_worldData.surfaces[surface].data;
+	const float			*place = relit->places + relit->first[surface] * 3;
+	curveCorner_t		*to;
+	vec3_t				off;
+	float				d, all, best[CURVE_NEAR];
+	int					i, j, k, m, num = grid->width * grid->height;
+
+	if ( relight.curves[surface] ) {
+		return relight.curves[surface];
+	}
+	to = relight.curves[surface] = ri.Malloc( num * sizeof( *to ) );
+	for ( i = 0 ; i < num ; i++, to++ ) {
+		for ( k = 0 ; k < CURVE_NEAR ; k++ ) {
+			best[k] = 1e30f;
+			to->from[k] = 0;
+		}
+		for ( j = 0 ; j < relit->num[surface] ; j++ ) {
+			VectorSubtract( ( place + j * 3 ), grid->verts[i].xyz, off );
+			d = DotProduct( off, off );
+			for ( k = 0 ; k < CURVE_NEAR && d >= best[k] ; k++ ) {
+			}
+			if ( k == CURVE_NEAR ) {
+				continue;
+			}
+			for ( m = CURVE_NEAR - 1 ; m > k ; m-- ) {
+				best[m] = best[m - 1];
+				to->from[m] = to->from[m - 1];
+			}
+			best[k] = d;
+			to->from[k] = j;
+		}
+		for ( k = 0, all = 0 ; k < CURVE_NEAR ; k++ ) {
+			to->much[k] = best[k] < 1e30f ? 1 / ( best[k] + 0.01f ) : 0;
+			all += to->much[k];
+		}
+		for ( k = 0 ; k < CURVE_NEAR ; k++ ) {
+			to->much[k] /= all;
+		}
+	}
+	return relight.curves[surface];
 }
 
 // The new light was brightened for a screen that shows it as it is
@@ -1893,6 +1965,39 @@ static void Between( const byte *own, const byte *in, byte *out ) {
 	}
 }
 
+// a surface lit by its corners, whose new light this is
+static void ShowCorners( int surface, const q3relit_t *relit, const byte *in ) {
+	const byte		*own;
+	curveCorner_t	*c;
+	vec3_t			sum;
+	byte			*to, lit[3];
+	int				i, j, k, num, stride;
+
+	to = CornerColors( &s_worldData.surfaces[surface], &num, &stride );
+	if ( !to || relit->num[surface] < 1 ) {
+		return;
+	}
+	own = relight.corners + relight.first[surface] * 3;
+	if ( *s_worldData.surfaces[surface].data != SF_GRID ) {
+		for ( i = 0 ; i < num && num == relit->num[surface] ; i++, own += 3, in += 3, to += stride ) {
+			Between( own, in, to );
+		}
+		return;
+	}
+	for ( i = 0, c = CurveCorners( surface, relit ) ; i < num ; i++, c++, own += 3, to += stride ) {
+		VectorClear( sum );
+		for ( j = 0 ; j < CURVE_NEAR ; j++ ) {
+			for ( k = 0 ; k < 3 ; k++ ) {
+				sum[k] += in[c->from[j] * 3 + k] * c->much[j];
+			}
+		}
+		for ( k = 0 ; k < 3 ; k++ ) {
+			lit[k] = sum[k] + 0.5f;
+		}
+		Between( own, lit, to );
+	}
+}
+
 static void ShowRelight( const q3relit_t *relit ) {
 	static byte	image[LIGHTMAP_SIZE * LIGHTMAP_SIZE * 4];
 	const byte	*own, *in;
@@ -1913,13 +2018,8 @@ static void ShowRelight( const q3relit_t *relit ) {
 	}
 	for ( i = 0 ; i < s_worldData.numsurfaces && i < relit->surfaces ; i++ ) {
 		to = CornerColors( &s_worldData.surfaces[i], &num, &stride );
-		if ( !to || relit->first[i] < 0 || relit->num[i] != num ) {
-			continue;
-		}
-		own = relight.corners + relight.first[i] * 3;
-		in = relit->corners + relit->first[i] * 3;
-		for ( j = 0 ; j < num ; j++, own += 3, in += 3, to += stride ) {
-			Between( own, in, to );
+		if ( to && relit->first[i] >= 0 ) {
+			ShowCorners( i, relit, relit->corners + relit->first[i] * 3 );
 		}
 	}
 	if ( relight.grid && relight.gridbytes == relit->gridbytes ) {
@@ -1932,6 +2032,77 @@ static void ShowRelight( const q3relit_t *relit ) {
 			to[6] = relight.step * 2 > RELIGHT_STEPS ? in[6] : own[6];
 			to[7] = relight.step * 2 > RELIGHT_STEPS ? in[7] : own[7];
 		}
+	}
+}
+
+// a piece of a surface's light, its lamps being brighter or dimmer than they were
+static void PatchLight( int surface, int page, int s, int t, int width, int height, const byte *light ) {
+	static byte	image[LIGHTMAP_SIZE * LIGHTMAP_SIZE * 4];
+	int			i;
+
+	if ( page < 0 ) {
+		if ( surface < s_worldData.numsurfaces ) {
+			ShowCorners( surface, R_Relit(), light );
+		}
+		return;
+	}
+	if ( page >= MAX_LIGHTMAPS || !tr.lightmaps[page] || width * height > LIGHTMAP_SIZE * LIGHTMAP_SIZE ) {
+		return;
+	}
+	for ( i = 0 ; i < width * height ; i++, light += 3 ) {
+		AsShown( light, &image[i * 4] );
+		image[i * 4 + 3] = 255;
+	}
+	if ( qglActiveTextureARB ) {
+		GL_SelectTexture( tr.lightmaps[page]->TMU );
+	}
+	GL_Bind( tr.lightmaps[page] );
+	qglTexSubImage2D( GL_TEXTURE_2D, 0, s, t, width, height, GL_RGBA, GL_UNSIGNED_BYTE, image );
+	if ( tr.lightmaps[page]->TMU == 1 ) {
+		GL_SelectTexture( 0 );
+	}
+}
+
+static void PatchGrid( int place, const byte *light ) {
+	byte	*to;
+
+	if ( place < 0 || place >= relight.gridbytes / 8 ) {
+		return;
+	}
+	to = s_worldData.lightGridData + place * 8;
+	AsShown( light, to );
+	AsShown( light + 3, to + 3 );
+	to[6] = light[6];
+	to[7] = light[7];
+}
+
+// how far lamps that pulse are followed now
+static float Swing( void ) {
+	if ( !relight.kept || relight.step < RELIGHT_STEPS || !r_enhancedlighting->integer ) {
+		return 0;
+	}
+	return Com_Clamp( 0, 1, r_lamppulse->value ) * Com_Clamp( 0, 1, ( Sys_Milliseconds() - relight.since ) / (float)RELIGHT_PULSE );
+}
+
+static void FollowLamps( void ) {
+	int		i, num;
+
+	for ( i = 0, num = 0 ; i < s_worldData.numsurfaces ; i++ ) {
+		if ( s_worldData.surfaces[i].viewCount > relight.views ) {
+			relight.seen[num++] = i;
+		}
+	}
+	relight.views = tr.viewCount;
+	if ( num ) {
+		R_SyncRenderThread();
+		R_FollowLamps( tr.refdef.floatTime, Swing(), relight.seen, num, PatchLight );
+	}
+}
+
+// before a model's light is looked up there
+void R_RelightAt( const vec3_t at ) {
+	if ( relight.kept && relight.grid && relight.step == RELIGHT_STEPS && r_enhancedlighting->integer ) {
+		R_FollowGrid( at, PatchGrid );
 	}
 }
 
@@ -1972,7 +2143,13 @@ void R_RelightFrame( void ) {
 		return;
 	}
 	now = Sys_Milliseconds();		// not the game's, which timescale changes
-	if ( relight.since && ( relight.step == ( want ? RELIGHT_STEPS : 0 ) || now - relight.since < RELIGHT_MSEC ) ) {
+	if ( relight.since && relight.step == ( want ? RELIGHT_STEPS : 0 ) ) {
+		if ( want ) {
+			FollowLamps();
+		}
+		return;
+	}
+	if ( relight.since && now - relight.since < RELIGHT_MSEC ) {
 		return;
 	}
 	if ( relight.step != ( want ? RELIGHT_STEPS : 0 ) ) {
@@ -1987,7 +2164,14 @@ void R_RelightFrame( void ) {
 
 // the map's over, and its light with it
 void R_StopRelight( void ) {
+	int		i;
+
 	R_BeginRelight( NULL, 0, 0 );
+	for ( i = 0 ; relight.curves && i < relight.surfaces ; i++ ) {
+		if ( relight.curves[i] ) {
+			ri.Free( relight.curves[i] );
+		}
+	}
 	Com_Memset( &relight, 0, sizeof( relight ) );
 }
 

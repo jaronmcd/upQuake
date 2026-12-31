@@ -727,8 +727,8 @@ launcher, or start it with `-rules quake3`. If only `baseq3` is in the folder
   as for Quake. Alt+Enter switches to full screen and back.
 - Quake III draws itself, with upQuake's [enhanced lighting](#lighting-and-surfaces)
   on its walls, players and items. The map starts in its own light, and the new
-  light fades in a few seconds later. Lamps that pulse don't take their light with
-  them here. **Setup > Game Options > Enhanced Lighting** turns it on and off at
+  light fades in a few seconds later. Lamps that pulse take their light with them,
+  as far as `r_lamppulse` says. **Setup > Game Options > Enhanced Lighting** turns it on and off at
   any time, as `r_enhancedlighting` does, and `r_bakedquake3` sets how much of the
   map's own light stays, from `0` to `1` (default `0.4`). With `r_vertexLight 1`
   there's none.

@@ -49,6 +49,7 @@ static struct
 	qboolean		good;
 	q3relit_t		out;
 	byte			*light, *corners;
+	float			*places;
 	int				*first, *num;
 } relight;
 
@@ -86,12 +87,16 @@ static qboolean Gather (void)
 	relight.corners = malloc ((size_t)scene->numverts * 3 + 1);
 	relight.first = malloc ((scene->numsurfaces + 1) * sizeof(int));
 	relight.num = malloc ((scene->numsurfaces + 1) * sizeof(int));
-	if (!relight.light || !relight.corners || !relight.first || !relight.num)
+	relight.places = malloc ((size_t)scene->numverts * 3 * sizeof(float) + 1);
+	if (!relight.light || !relight.corners || !relight.places || !relight.first || !relight.num)
 		return false;
 	for (i=0 ; i<texels ; i++)
 		memcpy (relight.light + i*3, (covered[i] ? light : scene->lightmaps) + i*3, 3);
 	for (i=0 ; i<(size_t)scene->numverts ; i++)
+	{
+		memcpy (relight.places + i*3, scene->verts[i].xyz, 3 * sizeof(float));
 		memcpy (relight.corners + i*3, covered[texels + i] ? light + (texels + i)*3 : scene->verts[i].color, 3);
+	}
 	for (k=0, s=scene->surfaces ; k<scene->numsurfaces ; k++, s++)
 	{
 		relight.first[k] = s->lightmap < 0 && s->numindexes ? s->firstvert : -1;
@@ -100,6 +105,7 @@ static qboolean Gather (void)
 	relight.out.light = relight.light;
 	relight.out.pages = scene->numlightmaps;
 	relight.out.corners = relight.corners;
+	relight.out.places = relight.places;
 	relight.out.first = relight.first;
 	relight.out.num = relight.num;
 	relight.out.surfaces = scene->numsurfaces;
@@ -148,6 +154,7 @@ static void Stop (void)
 	free (relight.bsp);
 	free (relight.light);
 	free (relight.corners);
+	free (relight.places);
 	free (relight.first);
 	free (relight.num);
 	cl.worldmodel = NULL;
@@ -182,4 +189,34 @@ void Q3N_Relight (const void *bsp, int length, float mix)
 const q3relit_t *Q3N_Relit (void)
 {
 	return relight.thread && SDL_AtomicGet (&relight.over) && relight.good ? &relight.out : NULL;
+}
+
+/*
+================
+Q3N_FollowLamps, Q3N_FollowGrid
+
+The light of lamps that blink, flicker or fade, once it's there.  Quake III's
+clock is the one its shaders go by, so the light goes with the lamp
+================
+*/
+void Q3N_FollowLamps (float time, float swing, const int *surfaces, int num,
+	void (*patch) (int surface, int page, int s, int t, int width, int height, const unsigned char *light))
+{
+	if (!Q3N_Relit ())
+		return;
+	cl.time = time;
+	r_framecount++;
+	R_Quake3PatchTo (patch);
+	R_Quake3BakeFollow (swing, surfaces, num);
+	R_Quake3PatchTo (NULL);
+}
+
+void Q3N_FollowGrid (const float *at, void (*patch) (int place, const unsigned char *light))
+{
+	vec3_t	p;
+
+	if (!Q3N_Relit ())
+		return;
+	VectorCopy (at, p);
+	R_Quake3BakeGridAt (p, patch);
 }

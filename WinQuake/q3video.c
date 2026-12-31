@@ -398,3 +398,12 @@ void R_BeginRelight( const void *bsp, int length, float mix ) {
 const q3relit_t *R_Relit( void ) {
 	return q3host->Relit();
 }
+
+void R_FollowLamps( float time, float swing, const int *surfaces, int num,
+		void (*patch)( int surface, int page, int s, int t, int width, int height, const byte *light ) ) {
+	q3host->FollowLamps( time, swing, surfaces, num, patch );
+}
+
+void R_FollowGrid( const vec3_t at, void (*patch)( int place, const byte *light ) ) {
+	q3host->FollowGrid( at, patch );
+}

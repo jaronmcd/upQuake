@@ -707,6 +707,8 @@ const char *Q3N_Run (const char *root)
 	host.FreeImage = FreeImage;
 	host.Relight = Q3N_Relight;
 	host.Relit = Q3N_Relit;
+	host.FollowLamps = Q3N_FollowLamps;
+	host.FollowGrid = Q3N_FollowGrid;
 
 	game = entry ? entry (&host) : NULL;
 	if (!game || game->version != Q3GAME_VERSION || game->size != (int)sizeof(*game))

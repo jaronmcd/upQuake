@@ -995,6 +995,7 @@ void R_Quake3Undrawn (model_t *m)
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
 		if (s->numindexes && !shaders[s->shader].ready)
 			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
+	FindPulses ();
 }
 
 // The light to draw the map with: gl_quake3bake.c's, or some of the way to it from the map's own
@@ -1026,12 +1027,26 @@ void R_Quake3SetLight (const byte *light, const byte *covered, const byte *grid,
 	SendGrid (grid, much);
 }
 
+// Where the next goes to, for a map that's not drawn here (R_Quake3Undrawn)
+static void	(*patchto) (int surface, int page, int s, int t, int width, int height, const byte *light);
+
+void R_Quake3PatchTo (void (*patch) (int surface, int page, int s, int t, int width, int height, const byte *light))
+{
+	patchto = patch;
+}
+
 // One surface's, three bytes for each of its texels, or of its corners where it has none
 void R_Quake3PatchLight (int surface, int s, int t, int width, int height, const byte *light)
 {
 	const q3surface_t	*q = &scene->surfaces[surface];
 	int		i;
 
+	if (undrawn)
+	{
+		if (patchto)
+			patchto (surface, q->lightmap, s, t, width, height, light);
+		return;
+	}
 	if (q->lightmap >= 0)
 	{
 		GL_Bind (lightpages[q->lightmap]);

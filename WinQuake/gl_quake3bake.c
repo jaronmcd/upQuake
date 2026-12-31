@@ -1335,7 +1335,7 @@ static int GridCorner (int cell, int lit, int i)
 }
 
 // the places of the grid round one, as their lamps are now
-static void FreshenGrid (vec3_t p)
+static void FreshenGrid (vec3_t p, void (*patch) (int place, const byte *light))
 {
 	float		corners[8][3];
 	int			i, j, cell, at, lit;
@@ -1352,6 +1352,8 @@ static void FreshenGrid (vec3_t p)
 			;
 		MixPlace (at, bake.mix, j < bake.numpulses ? bake.levels : NULL);
 		bake.gridshown[at] = bake.pulseframe;
+		if (patch)
+			patch (at, bake.relit.grid + (size_t)at*8);
 	}
 }
 
@@ -1574,6 +1576,34 @@ qboolean R_Quake3BakeNow (const byte **light, const byte **covered, const byte *
 	return true;
 }
 
+// As R_Quake3BakeFrame and R_Quake3BakeShow have a map that's drawn here follow
+// its lamps, for one that's drawn by Quake III's own renderer (gl_q3relight.c)
+void R_Quake3BakeFollow (float swing, const int *surfaces, int num)
+{
+	float	level;
+	int		i;
+
+	if (!bake.ready || bake.map != cl.worldmodel || bake.mix >= 1)
+		return;
+	for (i=0 ; i<bake.numpulses ; i++)
+	{
+		level = swing > 0 ? 1 + (R_Quake3Pulse (i) - 1) * min (swing, 1) : 1;
+		if (level == bake.levels[i])
+			continue;
+		bake.levels[i] = level;
+		bake.pulseframe = r_framecount;
+	}
+	bake.fade = 1;
+	bake.worked = 0;
+	R_Quake3BakeShow (surfaces, num);
+}
+
+void R_Quake3BakeGridAt (vec3_t p, void (*patch) (int place, const byte *light))
+{
+	if (bake.ready && bake.map == cl.worldmodel)
+		FreshenGrid (p, patch);
+}
+
 /*
 ================
 R_Quake3BakeFrame
@@ -1660,7 +1690,7 @@ void R_Quake3BakeLight (vec3_t p, int hidden, vec3_t ambient, vec3_t directed, v
 		Quake3_LightPast (scene, p, hidden, ambient, directed, dir);
 	if (fade <= 0)
 		return;
-	FreshenGrid (p);
+	FreshenGrid (p, NULL);
 	Quake3_LightPast (&bake.relit, p, hidden, all, one, way);
 	if (fade >= 1)
 	{

@@ -37,7 +37,7 @@ One game to a process, from one thread, which has the GL context.
 #ifndef Q3GAME_H
 #define Q3GAME_H
 
-#define	Q3GAME_VERSION		2		// goes up with any change below
+#define	Q3GAME_VERSION		3		// goes up with any change below
 #define	Q3GAME_ENTRY		"Q3Game_Open"
 
 typedef enum
@@ -79,6 +79,7 @@ typedef struct q3relit_s
 	int					surfaces;			// the map's.  One that's lit by its corners
 	const int			*first, *num;		// has num of them, from first in corners: -1 for any other
 	const unsigned char	*corners;
+	const float			*places;			// where each of those is
 	int					gridbytes;			// of the light by place, laid out as the map's own
 	const unsigned char	*grid;
 } q3relit_t;
@@ -129,6 +130,16 @@ typedef struct
 	// left in; NULL when a map's over.  Relit is NULL till it's done
 	void		(*Relight) (const void *bsp, int length, float mix);
 	const q3relit_t	*(*Relit) (void);
+
+	// Once that's done, how lamps that blink or flicker are at a time (the
+	// shaders'), swing being how far they're followed, 0 to 1.  Those of the
+	// surfaces whose light has changed enough are handed to patch: a piece of
+	// page's texels, or with page -1 all the surface's corners.  Too many for
+	// one frame wait for the next.  FollowGrid does it for the light by place
+	// round a point
+	void		(*FollowLamps) (float time, float swing, const int *surfaces, int num,
+					void (*patch) (int surface, int page, int s, int t, int width, int height, const unsigned char *light));
+	void		(*FollowGrid) (const float *at, void (*patch) (int place, const unsigned char *light));
 } q3host_t;
 
 // what the game does for the program

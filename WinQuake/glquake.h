@@ -265,6 +265,9 @@ qboolean R_Quake3BakePulsesAt (vec3_t p);
 // pages and then each corner, where covered isn't 0: how much of it, 0 for the map's own
 // grid's what its models are lit by, in the same way
 void R_Quake3SetLight (const byte *light, const byte *covered, const byte *grid, float much);
+void R_Quake3PatchTo (void (*patch) (int surface, int page, int s, int t, int width, int height, const byte *light));
+void R_Quake3BakeFollow (float swing, const int *surfaces, int num);
+void R_Quake3BakeGridAt (vec3_t p, void (*patch) (int place, const byte *light));
 void R_Quake3PatchLight (int surface, int s, int t, int width, int height, const byte *light);
 // its lamps that blink or flicker: the light style of the first kind, past all of Quake's
 #define	STYLE_PULSE		MAPLIGHT_PLAYED		// no light of a map's own has it (PutLamp)

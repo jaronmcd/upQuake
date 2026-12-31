@@ -628,9 +628,11 @@ Ragdolls and living rigs can proceed in parallel.
    The switch is in Quake III's own Game Options. On four maps the new light
    came 1.5 to 5 seconds after it was asked for
    ([native checks](../WinQuake/tests/quake3_native_smoke.py)). Curves lit by
-   their corners keep the map's light, and lamps that pulse don't take theirs
-   with them. Native Q3 has none of the other effects: shadows, bounce of
-   flashes, water, mist or marks.
+   their corners are relit too, and lamps that pulse take their light with them
+   (`r_lamppulse`). Mirrors, portals, fog and flares there are id's own.
+   Native Q3 has none of the other effects: shadows from flashes and their
+   bounce, liquids, mist or lit particles. They belong to upQuake's renderer,
+   which draws the same arenas with Q3's gameplay through `map q3:`.
 
 **Bring the gains back to Q1.** Test Q2-style colored emission and flowing
 surfaces and Q3-style directional probes, layered materials, local fog,

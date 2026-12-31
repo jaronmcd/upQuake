@@ -59,6 +59,7 @@ cvar_t	*r_fastsky;
 cvar_t	*r_drawSun;
 cvar_t	*r_enhancedlighting;
 cvar_t	*r_bakedquake3;
+cvar_t	*r_lamppulse;
 cvar_t	*r_dynamiclight;
 cvar_t	*r_dlightBacks;
 
@@ -857,6 +858,7 @@ void R_Register( void )
 	r_drawSun = ri.Cvar_Get( "r_drawSun", "0", CVAR_ARCHIVE );
 	r_enhancedlighting = ri.Cvar_Get( "r_enhancedlighting", "1", CVAR_ARCHIVE );
 	r_bakedquake3 = ri.Cvar_Get( "r_bakedquake3", "0.4", CVAR_ARCHIVE );
+	r_lamppulse = ri.Cvar_Get( "r_lamppulse", "1", CVAR_ARCHIVE );
 	r_dynamiclight = ri.Cvar_Get( "r_dynamiclight", "1", CVAR_ARCHIVE );
 	r_dlightBacks = ri.Cvar_Get( "r_dlightBacks", "1", CVAR_ARCHIVE );
 	r_finish = ri.Cvar_Get ("r_finish", "0", CVAR_ARCHIVE);

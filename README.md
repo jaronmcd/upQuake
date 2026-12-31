@@ -184,6 +184,14 @@ goes through every exit of every level. With
 python3 WinQuake/tests/native_smoke.py --data "/path/to/Quake" --quake2 "/path/to/Quake II" --maps --walk
 ```
 
+Check Quake III Arena by itself. Without data it starts from an almost empty
+folder. With your copy it plays matches of each kind to their end, and checks the
+enhanced lighting and pulsing lamps there.
+
+```sh
+python3 WinQuake/tests/quake3_native_smoke.py --quake3 "/path/to/Quake III Arena"
+```
+
 Check that `glquake` starts from Quake II's folder alone. This needs no game
 data. Add `--quake2` to try your own copy too.
 

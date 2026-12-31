@@ -258,24 +258,52 @@ def capitals (exe, _, user, timeout):
 	empty (exe, _, user, timeout, "BaseQ3", "Scripts/Extra.Cfg")
 
 
+def picture (game, user):
+	folder = user / "quake3" / "baseq3" / "screenshots"
+	before = set (folder.glob ("*.tga"))
+	game.say ("screenshot silent")
+	end = time.monotonic () + 15
+	while time.monotonic () < end:
+		for path in set (folder.glob ("*.tga")) - before:
+			data = path.read_bytes ()
+			if len (data) >= 18 + 640 * 480 * 3:
+				return data[18:]
+		time.sleep (0.1)
+	raise SystemExit ("No picture")
+
+
+def apart (a, b):
+	return sum (abs (x - y) for x, y in zip (a[::7], b[::7])) / len (a[::7])
+
+
+def pulsing (exe, root, user, timeout):
+	"""The light of a lamp that blinks goes with it, unless r_lamppulse is 0"""
+	with Game (exe, root, user, "+set", "developer", "1", "+devmap", "q3dm12") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "noclip", "setviewpos 103 314 86 18")
+		game.wait ("enhanced light is ready", timeout)
+		time.sleep (3)
+		moved = []
+		for moment in range (6):
+			game.say ("com_maxfps 20", "timescale 0.01")		# (a frame's never less than a thousandth of a second)
+			time.sleep (0.4)
+			follows = picture (game, user)
+			game.say ("r_lamppulse 0")
+			time.sleep (0.3)
+			steady = picture (game, user)
+			game.say ("r_lamppulse 1")
+			time.sleep (0.3)
+			moved.append ((apart (follows, steady), apart (follows, picture (game, user))))
+			game.say ("timescale 1", "com_maxfps 85")
+			time.sleep (0.23)
+		game.quit ()
+	most = max (m[0] for m in moved)
+	if most < 0.5 or max (m[1] for m in moved) > 0.5 * most:
+		raise SystemExit ("How far its light is from what it is over time, and from itself once that's been looked at: " + ", ".join (f"{a:.2f} {b:.2f}" for a, b in moved))
+
+
 def relit (exe, root, user, timeout):
 	"""The enhanced light comes, goes back to the map's own when it's turned off, and is left behind by the next map"""
-	def picture ():
-		folder = user / "quake3" / "baseq3" / "screenshots"
-		before = set (folder.glob ("*.tga"))
-		game.say ("screenshot silent")
-		end = time.monotonic () + 15
-		while time.monotonic () < end:
-			for path in set (folder.glob ("*.tga")) - before:
-				data = path.read_bytes ()
-				if len (data) >= 18 + 640 * 480 * 3:
-					return data[18:]
-			time.sleep (0.1)
-		raise SystemExit ("No picture")
-
-	def apart (a, b):
-		return sum (abs (x - y) for x, y in zip (a[::7], b[::7])) / len (a[::7])
-
 	still = ("cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "noclip", "setviewpos 216 1328 24 0")
 	with Game (exe, root, user, "+set", "developer", "1", "+set", "r_enhancedlighting", "0", "+devmap", "q3dm1") as game:
 		game.wait ("ClientBegin: 0", timeout, game.matches)
@@ -283,16 +311,16 @@ def relit (exe, root, user, timeout):
 		time.sleep (4)
 		game.say ("timescale 0.01")		# so nothing moves, though the light still fades by the clock
 		time.sleep (1)
-		own = picture ()
+		own = picture (game, user)
 		if "enhanced light is ready" in game.output:
 			raise SystemExit ("It was worked out with r_enhancedlighting 0")
 		game.say ("r_enhancedlighting 1")
 		game.wait ("enhanced light is ready", timeout)
 		time.sleep (3)
-		new = picture ()
+		new = picture (game, user)
 		game.say ("r_enhancedlighting 0")
 		time.sleep (3)
-		back = picture ()
+		back = picture (game, user)
 		if apart (own, new) < 5 or apart (own, back) > 0.3 * apart (own, new):
 			raise SystemExit (f"The light is {apart (own, new):.1f} from the map's own, and {apart (own, back):.1f} once it's off")
 		# away while it's being worked out, and then again to the end
@@ -307,7 +335,7 @@ def relit (exe, root, user, timeout):
 		raise SystemExit ("The setting isn't kept")
 
 
-MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit)
+MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing)
 
 
 def main ():
