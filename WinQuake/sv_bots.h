@@ -186,6 +186,11 @@ typedef struct botitem_s
 	float		respawn;		// seconds till it's back
 } botitem_t;
 
+#define	BOTPOWER_GLOW		1			// a quad, or one that can't be hurt: they look the same
+#define	BOTPOWER_SUIT		2			// Quake III's battle suit
+#define	BOTPOWER_REGEN		4			// a tenth of every second
+#define	BOTPOWER_FLIGHT		8
+int			BotSV_SeenPowers (int entity);	// those anybody looking at that player now sees on them
 int			BotSV_BotGame (int entity);		// 0, 2 or 3: what a bot in that slot plays on this map, there or not
 void		BotSV_Arms (int entity, botarms_t *out);
 int			BotSV_PlayerGame (int entity);	// the same of any player there is, this computer's too
@@ -221,6 +226,7 @@ int			Bot_MapHasDeathmatchStart (const char *map, char *title, int titlesize);	/
 // what the server saw
 void		Bot_HeardSound (int entity, const char *sample, float volume, float attenuation, const float origin[3]);
 void		Bot_MuzzleFlash (int entity);
+void		Bot_PowerArmor (int entity, int shield);	// it sparks, taking a hit
 void		Bot_Broadcast (const char *text);
 int			Bot_WantsTriggerReceipts (int entity);
 // whether a botmatch keeps this client slot for one of its bots

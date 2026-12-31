@@ -397,6 +397,55 @@ def check_taken_double_jump (output):
 	return "the bot that didn't fit was sent off all the same" if "Bot 1 double jump" in tried else None
 
 
+HIDE = "sv_botplace 1 -1250 0 940;sv_botplace 2 850 0 960;wait;"		# farther than anyone sees
+CUES = {
+	"power shield": ("quake2", "quake2", "sv_bothit 1 1 50 guard"),
+	"power shield under steady fire": ("quake2", "quake2", "sv_bothit 1 1 2 guard"),
+	"powerup": ("quake3", "quake3", "sv_botgive 1 p 1"),
+	"battle suit": ("quake3", "quake2", "sv_botgive 1 p 2"),
+	"regeneration": ("quake3", "quake3", "sv_botgive 1 h 900;sv_botgive 1 p 5"),
+	"reloading": ("quake2", "quake3", "sv_botgive 1 a;impulse 3|+attack"),
+	"nothing on someone invisible": ("quake3", "quake3", "sv_botgive 1 p 4;sv_botgive 1 p 1;sv_botgive 1 p 2"),
+	"nothing from a shield hit out of sight": ("quake2", "quake2", HIDE + "sv_bothit 1 1 2 guard;sv_bothit 1 1 1;wait;" + HIDE * 2),
+	"nothing at skill 1": ("quake3", "quake3", "sv_botgive 1 p 1"),
+	"nothing by Quake's bots": ("quake3", "quake", "sv_botgive 1 p 1"),
+}
+
+def cue (what):
+	"""A bot face to face with a player in the open air of q3dm17, and what it makes of them"""
+	mine, bot, do = CUES[what]
+	ready, _, do = do.rpartition ("|")		# what takes a while is done before they meet
+	apart = "sv_botplace 1 -850 0 940\nsv_botplace 2 850 0 960\nwait\n"		# while the bot joins, as in rocket
+	face = "sv_botplace 1 -150 0 940\nsv_botplace 2 150 0 940\nwait\n"
+	do = "\n".join (do.split (";")) + "\n"
+	again = do if "steady" in what else ""
+	return (f"developer 1\nskill {1 if '1' in what else 3}\ngameplay {mine}\nsv_botgameplay {bot}\nfraglimit 0\ntimelimit 0\nbotmatch 1 q3:q3dm17\n"
+		+ wait (30) + (apart * 15 + "sv_bothit 1 1 1\n") * 40 + "host_maxfps 0\nhost_framerate 0.03\nr_norefresh 1\necho CUE\nsv_bothit 1 1 1\n"
+		+ ("\n".join (ready.split (";")) + "\n" + apart * 50 if ready else "")
+		+ "sv_botplace 1 -150 0 940 0\nsv_botplace 2 150 0 940 180\nwait\n" + face * 14
+		+ do + face * 3 + "echo SOON\n" + (again + face) * (45 if what == "regeneration" else 17) + "echo HELD\n-attack\nstatus\nedict 1\nbotstatus\n" + wait (4))
+
+
+def check_cue (output, what):
+	test = output.partition ("CUE\n")[2]
+	if "FINISHED" not in test or "sv_bot" in test:
+		return "couldn't put them face to face"
+	if not re.search (r"^   2 .* (fight|chase|retreat|recover\w*)  intercepts", test, re.M | re.I):
+		return "the bot didn't see them"
+	noticed = r"^Bot 1 noticed on entity 1 at (\S+): (.+)$"
+	soon, _, test = test.partition ("HELD\n")[0].partition ("SOON\n")
+	if re.search (noticed, soon, re.M):
+		return "noticed sooner than it could react"
+	seen = re.findall (noticed, test, re.M)
+	found = {one for _, one in seen}
+	# it flashes for the first tenth of each second, and they take 0.12 to react
+	if early := [when for when, one in seen if "regeneration" in one and not .11 <= float (when) % 1 <= .27]:
+		return f"noticed regeneration between flashes, at {early}"
+	if what.startswith ("nothing"):
+		return f"noticed {found}" if found else None
+	return None if any (what.partition (" under")[0] in one for one in found) else f"noticed {found or 'nothing'}"
+
+
 OWN = (
 	("q3:q3dm11", "quake3", TITLES[2], "sets out for", ("item_haste", "holdable_medkit")),
 	("q2:q2dm5", "quake2", TITLES[1], "times", ("item_pack", "item_health_small", "item_armor_shard")),		# worth too little to set out for
@@ -473,6 +522,7 @@ def main ():
 			lambda output, game=game, skill=skill: check_double_jumps (output, game, skill))
 		for game, skill, level, frame in ((2, 3, "q2:q2dm1", .0139), (2, 3, "q2:q2dm6", .0333), (2, 2, "q2:q2dm1", .008),
 			(2, 1, "q2:q2dm1", .0139), (1, 3, "q2:q2dm1", .0139), (3, 3, "q2:q2dm1", .0139))]
+	games += [(f"opponent cues: {what}", cue (what), lambda output, what=what: check_cue (output, what)) for what in CUES]
 	games += [("double jumps as gravity changes", heavy_double_jumps (), check_heavy_double_jumps),
 		("double jump from a place that's taken", taken_double_jump (), check_taken_double_jump)]
 	games += [(f"Q{game} rocket after {'death' if dies else 'switch'}", rocket (game, dies),

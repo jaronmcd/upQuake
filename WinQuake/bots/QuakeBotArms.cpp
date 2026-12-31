@@ -137,9 +137,12 @@ double FQuakeBotArms::Utility(int32 Which,double Distance,double Height,float Gr
     if (FMath::IsFinite(RocketScale) && RocketScale>0.f)
         Worth*=Which==Launcher() ? RocketScale : Held.Like==Lightning || Held.Like==Rail ? 1.0/RocketScale : 1.0;
     if (Has.game==2 && Has.power && Which==8 && Has.cells<=10) Worth*=.55;
+    // A battle suit stops all of a blast and half of a direct hit.
+    if (bFoeSuited) Worth*=Held.Like==Grenades ? .4 : Held.Like==Rockets ? .65 : 1.0;
     // A recent low-health cry makes a single slug attractive even with
-    // few left. Don't abandon a running chaingun to draw it up close.
-    if (Held.Like==Rail && bSoundsWounded && Distance>=280.0 && !Has.spinning)
+    // few left. Don't abandon a running chaingun to draw it up close. A
+    // power shield would take two thirds of it.
+    if (Held.Like==Rail && bSoundsWounded && !bFoeShielded && Distance>=280.0 && !Has.spinning)
         Worth=FMath::Max(Worth,132.0);
     return Worth;
 }
@@ -147,9 +150,9 @@ double FQuakeBotArms::Utility(int32 Which,double Distance,double Height,float Gr
 float FQuakeBotArms::Spacing() const
 {
     // The railgun won't fire or switch during recovery. Give ground until
-    // nearly ready. Press a heard rail shot with a close-range weapon.
+    // nearly ready. Press someone heard to fire a slow gun with a close-range one.
     if (CoolingRail() && Has.refire>250) return 1.3f;
-    if (bHeardRail && (TrackingBeam() || Has.spinning)) return .8f;
+    if (bReloading && (TrackingBeam() || Has.spinning || InHand().Like==Double)) return .8f;
     return 1.f;
 }
 

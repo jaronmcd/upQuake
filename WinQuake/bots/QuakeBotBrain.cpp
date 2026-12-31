@@ -1218,7 +1218,35 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             Arms.ContactSeconds=FMath::Max(0.f,Time-EnemyContactSince);
         Arms.Weave=TurnRate;
         Arms.bSoundsWounded=Rival && Rival->SoundsWounded(Time);
-        Arms.bHeardRail=Rival && Rival->JustRailed(Time);
+        if (Rival)
+        {
+            // What shows on it, once there's been time to take it in. Only
+            // sparks from a hit made in plain sight tell of power armor.
+            Rival->Look(Time,Time-Delta);
+            Rival->SeePowers(BotSV_SeenPowers(Enemy),Time,Profile.Reaction);
+            float When=0.f; bool bShield=false;
+            if (Map->GetPowerArmorSparks(Enemy,When,bShield)) Rival->SeeSparks(bShield,When,Time,Profile.Reaction);
+        }
+    }
+    // It's still like that a moment after it's out of sight.
+    if (SkillValue>=2.f && !Arms.IsQuakes())
+    {
+        const int32 Known=Enemy!=INDEX_NONE ? Enemy : ObservedEnemy;
+        if (Opponents.IsValidIndex(Known) && Opponents[Known].Generation && Host.IsAlive(Known) &&
+            Opponents[Known].Generation==Host.GetEntityGeneration(Known))
+        {
+            const FQuakeBotOpponent& Foe=Opponents[Known];
+            TacticalContext.FoeArmor=Foe.PowerArmor(Time); TacticalContext.FoePowers=Foe.KnownPowers(Time);
+            Arms.bFoeShielded=TacticalContext.FoeArmor==2; Arms.bFoeSuited=(TacticalContext.FoePowers&BOTPOWER_SUIT)!=0;
+            Arms.bReloading=Enemy!=INDEX_NONE && Foe.Reloading(Time) && !(TacticalContext.FoePowers&BOTPOWER_GLOW);
+        }
+        const int32 Cues=(TacticalContext.FoePowers&(BOTPOWER_GLOW|BOTPOWER_SUIT|BOTPOWER_REGEN)) |
+            (TacticalContext.FoeArmor ? 16*TacticalContext.FoeArmor : 0) | (Arms.bReloading ? 64 : 0);
+        if (const int32 New=Known==NoticedOn ? Cues&~NoticedCues : Cues)
+            UE_LOG(LogTemp,Display,TEXT("Bot %d noticed on entity %d at %.2f:%s%s%s%s%s%s"),Entity-1,Known,Time,(New&BOTPOWER_GLOW) ? TEXT(" powerup") : TEXT(""),
+                (New&BOTPOWER_SUIT) ? TEXT(" battle suit") : TEXT(""),(New&BOTPOWER_REGEN) ? TEXT(" regeneration") : TEXT(""),
+                (New&16) ? TEXT(" power screen") : TEXT(""),(New&32) ? TEXT(" power shield") : TEXT(""),(New&64) ? TEXT(" reloading") : TEXT(""));
+        NoticedCues=Cues; NoticedOn=Known;
     }
     TacticalContext.Inventory.Items=static_cast<uint32>(TacticalItems); TacticalContext.Inventory.WaterLevel=AirWater;
     TacticalContext.Inventory.Gravity=Gravity; TacticalContext.Inventory.Arms=Arms;
@@ -1483,9 +1511,36 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             // A long intercept assumes a steady run. Lead a weaving player
             // less, especially on distant shots. Preserve the vertical arc.
             const float Weave=Rival ? FMath::Max(TurnRate,Rival->Weave*.8f) : TurnRate;
-            const double Trust=1.-.65*Weave*FMath::Min(1.,FVector::Dist2D(Origin,EnemyOrigin)/500.);
+            const double Weaving=1.-.65*Weave*FMath::Min(1.,FVector::Dist2D(Origin,EnemyOrigin)/500.);
+            // Off the ground only Quake's players can turn much: until they
+            // land, where the others are going is known, and how they fall.
+            double Trust=Weaving;
+            bool bExposed=false;
+            if (Rival && !Arms.IsQuakes() && BotSV_PlayerGame(Enemy)!=0 && !(Rival->KnownPowers(Time)&BOTPOWER_FLIGHT))
+            {
+                FQuakeCDefinition ExposedFlagsField; float Flags=0.f;
+                if (!Program.FindField(TEXT("flags"),ExposedFlagsField) || !Number(Enemy,ExposedFlagsField,Flags))
+                { if (Error.IsEmpty()) Error=TEXT("Invalid bot target flags"); return false; }
+                bExposed=(static_cast<int32>(Flags)&(512|16|2|1))==0;
+                if (bExposed) Trust=1.;
+            }
             EnemyVelocity.X*=Trust; EnemyVelocity.Y*=Trust;
             AimPoint=FQuakeBotAim::PredictTarget(Origin+View,EnemyEye,EnemyVelocity,MissileSpeed);
+            if (bExposed && CurrentWeapon!=32u)
+            {
+                bool bTraceFailed=false;
+                const FVector Fall=FQuakeBotAim::PredictFalling(Origin+View,EnemyOrigin,EnemyVelocity,Gravity,MissileSpeed,[&](const FVector& From,const FVector& To) {
+                    FQuakeCTraceResult Line; FString TraceError;
+                    if (!Trace->TraceLine(From,To,1,Enemy,Line,TraceError)) { bTraceFailed=true; return 0.0; }
+                    return Line.bStartSolid || Line.bAllSolid ? 0.0 : double(Line.Fraction);
+                });
+                // Once they've landed they can weave again.
+                if (!bTraceFailed)
+                {
+                    const FVector Landed=Fall+(EnemyEye-EnemyOrigin);
+                    AimPoint=FVector(Landed.X+(AimPoint.X-Landed.X)*Weaving,Landed.Y+(AimPoint.Y-Landed.Y)*Weaving,Landed.Z);
+                }
+            }
             if (CurrentWeapon==32u && FQuakeBotTrial::Applies(Entity))
             {
                 FQuakeCDefinition TargetFlagsField; float Flags=0.f;
@@ -1507,7 +1562,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     }) :
                     FQuakeBotAim::PredictTarget(Origin+View,EnemyOrigin,EnemyVelocity,MissileSpeed);
                 // A line through the world only: the target's own hull is where the rocket should go.
-                AimPoint=FQuakeBotAim::RocketAimPoint(Lead,AimPoint,(TargetFlags&512)!=0 || bFalling,[&](const FVector& Point) {
+                // At the body of one in a battle suit, which its blast does nothing to.
+                AimPoint=FQuakeBotAim::RocketAimPoint(Lead,AimPoint,!Arms.bFoeSuited && ((TargetFlags&512)!=0 || bFalling),[&](const FVector& Point) {
                     FQuakeCTraceResult Line; FString TraceError;
                     if (!Trace->TraceLine(Origin+View,Point,1,Entity,Line,TraceError)) { bTraceFailed=true; return false; }
                     return !Line.bStartSolid && !Line.bAllSolid && Line.Fraction>=1.f;

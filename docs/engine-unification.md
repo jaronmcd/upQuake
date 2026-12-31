@@ -955,6 +955,11 @@ A pickup gives each player their own game's equivalent for now.
    a low-health cry, or close in with lightning or a spinning chaingun
    after hearing a rail shot. They must have seen the player near the
    sound. Only their own weapon timers are available to them.
+
+   **Opponent cues.** They also notice power armor from its sparks, the
+   pause after a slow gun's shot, the glow of a powerup, and a player who
+   can't turn in the air
+   ([what each one changes](bot-habits.md#learning-opponents-during-a-match)).
    [Combat tests](../WinQuake/tests/bot_combat.cpp) in `make check` cover
    these choices and compare tracking on the same moving target.
 
@@ -983,8 +988,8 @@ A pickup gives each player their own game's equivalent for now.
    Tests run the climbs through id's movement code and check that rocket
    jumps on The Edge land where they were meant to. Quake III's bots now
    strafe jump along straight routes too, and Quake II's double jump off
-   boxes and steps to ledges they had no short way up to. Next are the
-   remaining opponent cues and map control.
+   boxes and steps to ledges they had no short way up to. Next is
+   map control.
 
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.

@@ -67,6 +67,12 @@ FQuakeBotTactics::FDecision FQuakeBotTactics::Update(const FContext& Context,flo
         if (Has.haste>1.f && Context.Distance>320.) Confidence+=8.;
         if (Has.regen>2.f && Health<100. && Context.RecentDamage<15.f) Confidence+=6.;
     }
+    // Nobody stands up to a quad without one, or can hurt who can't be hurt.
+    const bool bOutmatched=(Context.FoePowers&BOTPOWER_GLOW)!=0 && (Context.Inventory.Items&((1u<<22)|(1u<<20)))==0;
+    if (bOutmatched) Confidence-=38.0;
+    if (Context.FoePowers&BOTPOWER_SUIT) Confidence-=10.0;
+    // A screen only guards the front.
+    Confidence-=Context.FoeArmor==2 ? 12.0 : Context.FoeArmor==1 ? 5.0 : 0.0;
     Decision.Confidence=static_cast<float>(FMath::Clamp(Confidence,0.0,100.0));
     Decision.bRetreat=Decision.bChase=false;
     if (!Context.bVisibleEnemy && !Context.bRecentThreat)
@@ -82,17 +88,18 @@ FQuakeBotTactics::FDecision FQuakeBotTactics::Update(const FContext& Context,flo
     const bool bShouldRetreat=bUnableToFight || bCritical || bUnderPressure || Decision.Confidence<34.f;
     if (bShouldRetreat) RetreatUntil=Time+.8f;
     const bool bReadyToFight=Decision.Confidence>=52.f ||
-        (Health>=90.0 && WeaponUtility>=45.0 && Context.RecentDamage<10.f && Context.EnemyHeight<=128.0);
+        (!bOutmatched && Health>=90.0 && WeaponUtility>=45.0 && Context.RecentDamage<10.f && Context.EnemyHeight<=128.0);
     Decision.bRetreat=bShouldRetreat || (bWasRetreating && (Time<RetreatUntil || !bReadyToFight));
     if (Decision.bRetreat)
     {
         Decision.Reason=bUnableToFight ? TEXT("rearming before fighting") : bCritical ? TEXT("escaping critical health") :
-            Context.RecentDamage>=20.f ? TEXT("breaking sustained incoming fire") : TEXT("retreating from a poor fight");
+            bOutmatched ? TEXT("avoiding a powerup") : Context.RecentDamage>=20.f ? TEXT("breaking sustained incoming fire") : TEXT("retreating from a poor fight");
         return Decision;
     }
 
-    const float ChaseThreshold=FMath::Lerp(66.f,50.f,Aggression)-(bWasChasing ? 6.f : 0.f);
-    Decision.bChase=Decision.Confidence>=ChaseThreshold && Context.EnemyHeight<=200.0;
+    const float ChaseThreshold=FMath::Lerp(66.f,50.f,Aggression)-(bWasChasing ? 6.f : 0.f)-
+        ((Context.FoePowers&BOTPOWER_REGEN) ? 8.f : 0.f);   // left alone, they heal
+    Decision.bChase=!bOutmatched && Decision.Confidence>=ChaseThreshold && Context.EnemyHeight<=200.0;
     Decision.Reason=Decision.bChase ? (Context.bVisibleEnemy ? TEXT("pressing combat advantage") : TEXT("pursuing last sighting")) :
         Context.EnemyHeight>200.0 ? TEXT("holding below an elevated enemy") : TEXT("holding weapon range");
     return Decision;

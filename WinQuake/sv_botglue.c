@@ -901,6 +901,18 @@ void BotSV_Arms (int entity, botarms_t *out)
 		SV_Q3Arms (EDICT_NUM(entity), out);
 }
 
+int BotSV_SeenPowers (int entity)
+{
+	edict_t	*ent;
+
+	if (!ClientOf (entity))
+		return 0;
+	ent = EDICT_NUM(entity);
+	if (GameNumber (Gameplay_Of (ent)) == 3)
+		return SV_Q3SeenPowers (ent);
+	return (int)ent->v.effects & EF_DIMLIGHT && (int)ent->v.items & (IT_QUAD|IT_INVULNERABILITY) ? BOTPOWER_GLOW : 0;
+}
+
 int BotSV_ItemFor (int item, int entity, botitem_t *out)
 {
 	edict_t		*thing;
@@ -1418,6 +1430,27 @@ static void ClearTime (edict_t *ent, char *field, float to)
 
 /*
 ==================
+SV_BotGive_f
+
+Developer test: "sv_botgive <entity> <what> [count]" is "give", for any
+player of Quake II's or III's game and in deathmatch.
+==================
+*/
+static void SV_BotGive_f (void)
+{
+	int		n = Cmd_Argc () > 2 ? Q_atoi (Cmd_Argv (1)) : 0;
+	int		count = Cmd_Argc () > 3 ? Q_atoi (Cmd_Argv (3)) : 0;
+
+	if (!sv.active || n < 1 || n > svs.maxclients || !svs.clients[n-1].active || !svs.clients[n-1].spawned)
+		Con_Printf ("sv_botgive <entity> <what> [count], for a player in a local game\n");
+	else if (Cmd_Argv (2)[0] == 'h' && count > 0 && EDICT_NUM (n)->v.health > 0)
+		EDICT_NUM (n)->v.health = count;
+	else if (!SV_Q2Give (EDICT_NUM (n), Cmd_Argv (2), count) && !SV_Q3Give (EDICT_NUM (n), Cmd_Argv (2), count))
+		Con_Printf ("sv_botgive: entity %i can't be given %s\n", n, Cmd_Argv (2));
+}
+
+/*
+==================
 SV_BotHit_f
 
 Developer test: "sv_bothit <attacker> <target> <damage> [energy] [quad]
@@ -1555,6 +1588,7 @@ void SV_BotInit (void)
 		Cmd_AddCommand ((char *)commands[i], SV_BotCommand_f);
 	Cmd_AddCommand ("sv_botplace", SV_BotPlace_f);
 	Cmd_AddCommand ("sv_bothit", SV_BotHit_f);
+	Cmd_AddCommand ("sv_botgive", SV_BotGive_f);
 	Cmd_AddCommand ("sv_botdouble", SV_BotDouble_f);
 	Cmd_AddCommand ("sv_botrocket", SV_BotRocket_f);
 	Bot_Init (com_argc, (const char **)com_argv);

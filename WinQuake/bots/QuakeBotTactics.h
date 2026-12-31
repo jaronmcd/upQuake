@@ -33,6 +33,8 @@ public:
         double Distance=0,EnemyHeight=0;
         bool bVisibleEnemy=false,bRecentThreat=false;
         float RecentDamage=0,Aggression=.5f;
+        // What's been seen on the opponent (FQuakeBotOpponent): its power armor, and BOTPOWER_*
+        int32 FoeArmor=0,FoePowers=0;
     };
     struct FDecision
     {

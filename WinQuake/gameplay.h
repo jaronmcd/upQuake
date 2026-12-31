@@ -265,6 +265,7 @@ qboolean	SV_Q3Give (edict_t *ent, const char *what, int count);
 qboolean	SV_Q3Loadout (edict_t *ent);
 qboolean	SV_Q3Shown (edict_t *ent, int *model, int *frame);
 void	SV_Q3Arms (edict_t *ent, struct botarms_s *out);
+int		SV_Q3SeenPowers (edict_t *ent);
 int		SV_Q3ItemRespawn (edict_t *thing);
 const char	*SV_Q3ItemName (edict_t *thing);
 const char	*SV_Q3ItemSound (edict_t *thing);

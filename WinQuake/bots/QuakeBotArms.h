@@ -51,7 +51,7 @@ struct FQuakeBotArms
     botarms_t Has{};
     // Evidence about the current visible opponent, supplied by the brain.
     float ContactSeconds=0.f,Weave=0.f;
-    bool bSoundsWounded=false,bHeardRail=false;
+    bool bSoundsWounded=false,bReloading=false,bFoeShielded=false,bFoeSuited=false;
 
     static FQuakeBotArms Of(int32 Entity) { FQuakeBotArms Arms; BotSV_Arms(Entity,&Arms.Has); return Arms; }
     bool IsQuakes() const { return Has.game==0; }

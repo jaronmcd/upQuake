@@ -59,6 +59,8 @@ public:
     const TArray<TMap<FString,FString>>& GetSpawnSourceProperties() const { return SourceProperties; }
     const TArray<FQuakeCHeardSound>* GetPlayerSoundEvents() const { return &Sounds; }
     bool HasRecentPlayerMuzzleFlash(int32 Entity,const FVector& CurrentOrigin) const;
+    // A player's power armor sparked taking a hit, at When: anyone looking saw it.
+    bool GetPowerArmorSparks(int32 Entity,float& When,bool& bShield) const;
     bool GetCvar(const FString& Name, float& Value, FString& Error) const;
     bool GetCvar(const TCHAR* Name, float& Value, FString& Error) const;
 
@@ -66,6 +68,7 @@ public:
     void Reset();
     void HeardSound(int32 Entity, const FString& Sample, float Volume, float Attenuation, const FVector& Origin);
     void MuzzleFlash(int32 Entity);
+    void PowerArmor(int32 Entity,bool bShield);
     void Broadcast(const FString& Text);
 
 private:
@@ -75,6 +78,8 @@ private:
     uint64 HearingSequence = 0;
     struct FFlash { uint64 Generation=0; float Time=0.f; FVector Origin=FVector::ZeroVector; };
     FFlash Flashes[17];
+    struct FSparks { uint64 Generation=0; float Time=0.f; bool bShield=false; };
+    FSparks Sparks[17];
     FString PartialLine;
     TArray<FString> Lines;
     uint64 LineSerial = 0;

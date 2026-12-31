@@ -332,6 +332,7 @@ float SV_Q2PowerArmor (edict_t *targ, edict_t *inflictor, edict_t *attacker, flo
 	if (save < 1)
 		return damage;
 	p->c.ammo[Q2A_CELLS] -= save / percell;
+	Bot_PowerArmor (NUM_FOR_EDICT(targ), shield);
 	VectorMA (targ->v.origin, 20, way, point);
 	if (SVP_BeginTempEntity (TE_Q2SPARKS, point))
 	{

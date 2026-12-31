@@ -1079,6 +1079,7 @@ void FQuakeCMapWorld::Reset()
 {
     Records.Reset(); SourceProperties.Reset(); Sounds.Reset();
     for (FFlash& Flash : Flashes) Flash = FFlash();
+    for (FSparks& One : Sparks) One = FSparks();
     PartialLine.Reset(); Lines.Reset();
 }
 
@@ -1119,6 +1120,20 @@ bool FQuakeCMapWorld::HasRecentPlayerMuzzleFlash(int32 Entity,const FVector& Cur
     const FFlash& Event=Flashes[Entity]; const float Time=GServer.GetTime();
     return Event.Generation!=0 && Event.Generation==BotSV_EdictGeneration(Entity) &&
         Time>=Event.Time && Time-Event.Time<=.18f && FVector::DistSquared(CurrentOrigin,Event.Origin)<=64.0*64.0;
+}
+
+void FQuakeCMapWorld::PowerArmor(int32 Entity,bool bShield)
+{
+    if (Entity<=0 || Entity>=static_cast<int32>(UE_ARRAY_COUNT(Sparks)) || !BotSV_EdictInUse(Entity)) return;
+    Sparks[Entity]={BotSV_EdictGeneration(Entity),GServer.GetTime(),bShield};
+}
+
+bool FQuakeCMapWorld::GetPowerArmorSparks(int32 Entity,float& When,bool& bShield) const
+{
+    if (Entity<=0 || Entity>=static_cast<int32>(UE_ARRAY_COUNT(Sparks)) || !BotSV_EdictInUse(Entity)) return false;
+    const FSparks& Event=Sparks[Entity];
+    When=Event.Time; bShield=Event.bShield;
+    return Event.Generation!=0 && Event.Generation==BotSV_EdictGeneration(Entity) && GServer.GetTime()>=Event.Time;
 }
 
 void FQuakeCMapWorld::Broadcast(const FString& Text)
@@ -2129,6 +2144,11 @@ extern "C" void Bot_HeardSound(int entity, const char* sample, float volume, flo
 extern "C" void Bot_MuzzleFlash(int entity)
 {
     if (GRoster) GMap.MuzzleFlash(entity);
+}
+
+extern "C" void Bot_PowerArmor(int entity, int shield)
+{
+    if (GRoster) GMap.PowerArmor(entity, shield!=0);
 }
 
 extern "C" void Bot_Broadcast(const char* text)

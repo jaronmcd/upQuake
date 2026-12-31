@@ -321,8 +321,27 @@ weaving and recognizable rocket or lightning sounds affect combat decisions.
 A bot associates a sound with a player only near a recent sighting.
 Quake II and III bots can take a low-health pain sound as a reason to
 switch to the railgun for up to 1.5 seconds. Hearing a health or armor
-pickup can end that guess early. Hearing a rail shot gives them a brief
-chance to move closer with a spinning chaingun or a lightning gun.
+pickup can end that guess early.
+
+Quake II and III bots also read what a person there could see or hear:
+
+| Cue | How a bot learns it | What it does |
+| --- | --- | --- |
+| Reloading | Hears the railgun, or Quake II's shotguns, grenade launcher or rocket launcher | Closes in with lightning, a spinning chaingun or a double-barrel shotgun until the next shot is due |
+| Power screen or shield | Sees the sparks when a hit lands | Is less keen to fight, and doesn't count on one rail to finish a player with a shield |
+| Quad Damage or invulnerability | Sees the glow, which is the same for both | Keeps away and won't chase, unless it has one of its own |
+| Battle Suit | Sees it | Favors guns without a blast, and aims rockets at the body |
+| Regeneration | Sees one of its flashes, a tenth of a second long and a second apart | Chases sooner, before the player heals |
+| Off the ground | Sees a Quake II or III player in the air | Trusts its lead more, and follows the fall with other missiles as it already did with rockets |
+
+Seeing a cue takes the bot's reaction time, counted from the first hit it
+saw spark or from when the powerup first showed. A hit made while the player
+was out of sight doesn't count, however briefly. It remembers power armor for
+six seconds and a powerup for three. Nothing shows on an invisible player.
+Haste isn't drawn on other players here, so bots aren't told about it.
+Bots playing as Quake don't use these cues. With `developer 1`, the console
+prints each cue as a bot notices it, apart from players in the air.
+
 These observations age out during play and stay out of saved careers.
 
 When the same player repeatedly takes an item near its respawn time,

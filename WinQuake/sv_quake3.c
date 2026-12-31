@@ -1097,6 +1097,18 @@ void SV_Q3Arms (edict_t *ent, botarms_t *out)
 		out->held = 1u<<Quake3_Item (p->s.holdable)->which;
 }
 
+// What's drawn over them just now (Layer in gl_q3model.c), and that they fly.  Nothing shows on someone
+// invisible, and regeneration only flashes, for the first tenth of each second.
+int SV_Q3SeenPowers (edict_t *ent)
+{
+	const player_t	*p = PlayerOf (ent);
+
+	if (!SV_Q3Plays (ent) || !p->alive)
+		return 0;
+	return (Has (p, Q3P_FLIGHT) ? BOTPOWER_FLIGHT : 0) | (Has (p, Q3P_INVIS) ? 0 :
+		(Has (p, Q3P_QUAD) ? BOTPOWER_GLOW : 0) | (Has (p, Q3P_BATTLESUIT) ? BOTPOWER_SUIT : 0) | (Has (p, Q3P_REGEN) && !((int)(sv.time * 10) % 10) ? BOTPOWER_REGEN : 0));
+}
+
 // What a thing is to anyone who plays this: seconds till it's back, and its noise.  0 and NULL if it's nothing to them.
 int SV_Q3ItemRespawn (edict_t *thing)
 {
@@ -2137,7 +2149,8 @@ qboolean SV_Q3Give (edict_t *ent, const char *what, int count)
 	case 'l': w = Q3W_RAILGUN; break;
 	case 'p':
 		for (i=1 ; i<NUM_Q3POWERUPS ; i++)
-			p->s.powerups[i] = Now () + 30000;
+			if (!count || count == i)	// or the one of that number
+				p->s.powerups[i] = Now () + 30000;
 		if (!p->s.holdable)
 			p->s.holdable = Quake3_ItemNamed ("holdable_medkit");
 		return true;

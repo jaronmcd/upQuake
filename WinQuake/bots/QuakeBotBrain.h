@@ -167,6 +167,7 @@ private:
     float LastMiss=-100.f,WanderUntil=0.f;
     FVector MissOrigin=FVector::ZeroVector;
     TArray<FQuakeBotOpponent> Opponents;
+    int32 NoticedCues=0,NoticedOn=INDEX_NONE;   // told of in a developer's console
     float TurnRate=0.f;
     float Momentum=0.f,PreviousScore=0.f;
     float NextFeint=0.f,FeintStart=-100.f;

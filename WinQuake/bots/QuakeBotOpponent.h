@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma once
 
 #include "CoreMinimal.h"
+#include "../sv_bots.h"
 
 // One observer's evidence about one player, scoped to a client generation.
 // Positions come only from visible samples. Never join runs across a gap.
@@ -27,7 +28,15 @@ struct FQuakeBotOpponent
 {
     uint64 Generation=0;
     float Seen=-1000.f,RunStart=-1000.f,LastShot=-1000.f;
-    float LastWound=-1000.f,LastRail=-1000.f;
+    float LastWound=-1000.f,ReloadUntil=-1000.f;
+    // The last sparks seen from its power armor, and what glowed on it (BOTPOWER_*) when.
+    float LastSparks=-1000.f,PowersSeen=-1000.f;
+    bool bShield=false;
+    int32 Powers=0;
+    // What it has seen but not yet taken in: sparks, and since when each
+    // powerup has looked different from what it knows.
+    float LookedSince=-1000.f,LookedLast=-1000.f,LookedBefore=-1000.f,SparksAt=-1000.f,FlashAt=-1000.f,Changed[4]={-1.f,-1.f,-1.f,-1.f};
+    bool bSparksPending=false,bSparksShield=false,bWatching=false;
     FVector Position=FVector::ZeroVector,Anchor=FVector::ZeroVector;
     float Rush=0.f,Weave=0.f,Lightning=0.f,Rockets=0.f;
     struct FLeg
@@ -42,6 +51,8 @@ struct FQuakeBotOpponent
     {
         const float Delta=Time-Seen;
         if (Delta<0.f || Delta>30.f) Rush=Weave=0.f;
+        // Farther than anyone runs, it has likely died and is back with nothing.
+        if (Delta<0.f || FVector::Dist(Position,Here)>Delta*700.+64.) ForgetGear();
         if (Delta<=0.f || Delta>.3f || FVector::Dist(Position,Here)>Delta*600.+16.)
         {
             Anchor=Here; RunStart=Time;
@@ -91,9 +102,21 @@ struct FQuakeBotOpponent
         }
         else if (Sample==TEXT("items/health1.wav") || Sample==TEXT("items/r_item2.wav") || Sample==TEXT("items/armor1.wav"))
             LastWound=-1000.f;
+        else if (Sample.StartsWith(TEXT("player/")) && Sample.Contains(TEXT("/death")))
+        {
+            LastWound=ReloadUntil=-1000.f; ForgetGear();
+        }
         else if (Sample==TEXT("weapons/railgf1a.wav") || Sample==TEXT("weapons/railgun/railgf1a.wav"))
         {
-            LastRail=Time;
+            // A short opportunity even against Haste. No access to their weapon timer.
+            ReloadUntil=Time+.85f;
+            return true;
+        }
+        // Quake II's slow ones, by how long id's frames keep them from firing
+        // again, less a little to be away in.
+        else if (Sample==TEXT("weapons/sshotf1b.wav") || Sample==TEXT("weapons/shotgf1b.wav") || Sample==TEXT("weapons/grenlf1a.wav"))
+        {
+            ReloadUntil=Time+.9f;
             return true;
         }
         else
@@ -101,6 +124,7 @@ struct FQuakeBotOpponent
             const bool bBeam=Sample==TEXT("weapons/lhit.wav") || Sample==TEXT("weapons/lightning/lg_fire.wav");
             if (!bBeam && Sample!=TEXT("weapons/sgun1.wav") && Sample!=TEXT("weapons/rocklf1a.wav") &&
                 Sample!=TEXT("weapons/rocket/rocklf1a.wav")) return false;
+            if (Sample==TEXT("weapons/rocklf1a.wav")) ReloadUntil=Time+.65f;	// Quake II's launcher
             Shot(bBeam,Time);
             return true;
         }
@@ -108,8 +132,68 @@ struct FQuakeBotOpponent
     }
 
     bool SoundsWounded(float Time) const { return Time>=LastWound && Time-LastWound<1.5f; }
-    // A short opportunity even against Haste. No access to their weapon timer.
-    bool JustRailed(float Time) const { return Time>=LastRail && Time-LastRail<.85f; }
+    // Between shots with a slow gun, as heard.
+    bool Reloading(float Time) const { return Time<ReloadUntil && ReloadUntil-Time<=.9f; }
+    void ForgetGear()
+    {
+        LastSparks=PowersSeen=FlashAt=-1000.f; bSparksPending=false;
+        for (float& One : Changed) One=-1.f;
+    }
+    // Every time it's in sight, before the two below. LastThought is when the
+    // bot last looked around, whether or not it saw this one.
+    void Look(float Time,float LastThought)
+    {
+        bWatching=FMath::Abs(LastThought-LookedLast)<=.001f;
+        LookedBefore=LookedLast;
+        if (Time<LookedLast || Time-LookedLast>.2f)
+        {
+            LookedSince=Time;
+            for (float& One : Changed) One=-1.f;
+        }
+        LookedLast=Time;
+    }
+    // The latest sparks from its power armor. Each is taken in a reaction
+    // after it was made: under steady fire the ones that follow don't put that
+    // off, and wait their turn.
+    void SeeSparks(bool bFull,float When,float Time,float Reaction)
+    {
+        if (bSparksPending && Time-SparksAt>=Reaction)
+        {
+            bSparksPending=false; bShield=bSparksShield; LastSparks=SparksAt;
+        }
+        // Made while it was in sight: now, just after the bot last saw it, or
+        // between two looks one after the other. Not while it was away,
+        // however short that was.
+        const bool bSeen=FMath::Abs(When-Time)<=.001f || FMath::Abs(When-LookedBefore)<=.001f ||
+            (bWatching && When>LookedBefore && When<Time);
+        if (!bSparksPending && When!=SparksAt && bSeen)
+        {
+            bSparksPending=true; bSparksShield=bFull; SparksAt=When;
+        }
+    }
+    // 0 for none known, 1 for a power screen and 2 for a shield. It can run out unseen.
+    int32 PowerArmor(float Time) const { return Time>=LastSparks && Time-LastSparks<6.f ? (bShield ? 2 : 1) : 0; }
+    // What shows on it now. Each powerup is timed by itself, from when it
+    // came or went, or from when it came into sight.
+    void SeePowers(int32 Shown,float Time,float Reaction)
+    {
+        Powers=KnownPowers(Time);
+        // Regeneration flashes once a second. The flash is what it reacts to,
+        // though it may be over by then, and only a second without one tells
+        // that it has ended.
+        if (Shown&BOTPOWER_REGEN) FlashAt=Time;
+        else if (Time-FlashAt<1.1f) Shown|=BOTPOWER_REGEN;
+        else if (Time-LookedSince<1.1f) Shown|=Powers&BOTPOWER_REGEN;
+        for (int32 I=0; I<4; ++I)
+        {
+            const int32 One=1<<I;
+            if ((Shown&One)==(Powers&One)) { Changed[I]=-1.f; continue; }
+            if (Changed[I]<0.f) Changed[I]=Time;
+            if (Time-Changed[I]>=Reaction) { Powers^=One; Changed[I]=-1.f; }
+        }
+        PowersSeen=Time;
+    }
+    int32 KnownPowers(float Time) const { return Time>=PowersSeen && Time-PowersSeen<3.f ? Powers : 0; }
 
     void Shot(bool bLightning,float Time)
     {
