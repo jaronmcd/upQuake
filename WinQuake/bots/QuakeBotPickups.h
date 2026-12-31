@@ -29,6 +29,12 @@ class FQuakeBotNavigator;
 // Shared pickup perception and bounded route valuation for main goals and detours.
 struct FQuakeBotPickups
 {
+    // What another game's map has and Quake has nothing like: Quake II's or
+    // III's players alone can take it.
+    static bool IsNative(const FString& Class) { return Class==TEXT("q2_pickup") || Class==TEXT("q3_pickup"); }
+    static bool IsPickup(const FString& Class)
+    { return Class.StartsWith(TEXT("item_")) || Class.StartsWith(TEXT("weapon_")) || IsNative(Class); }
+
     struct FObservedItem
     {
         int32 Entity=INDEX_NONE;
@@ -37,7 +43,9 @@ struct FQuakeBotPickups
         FVector Position=FVector::ZeroVector;
         FQuakeBotGoals::FPickupInfo Pickup;
         int32 TouchFunction=0;
-        float RespawnDelay=0.f,AvailableAt=0.f;
+        // Until it's back: at most, whoever of those playing took it, and
+        // after one of Quake's own players did.
+        float RespawnDelay=0.f,QuakeDelay=0.f,AvailableAt=0.f;
     };
     // Knowledge of a disappearance requires a visible previously-seen item.
     // No global respawn clock or hidden entity schedule is consulted.
@@ -50,10 +58,11 @@ struct FQuakeBotPickups
         // A pickup heard where a remembered item of that kind stands starts its
         // respawn clock, as a player times an item by its sound. items.qc plays
         // the sound from the player who took it, so the item is the nearest one
-        // of that kind within a player's reach of the sound. False when the sound
+        // of that kind within a player's reach of the sound. It's back when it is
+        // for the taker's game, which the sound tells. False when the sound
         // is no pickup or no remembered item matches.
         bool ObserveHeardPickup(const FString& Sample,const FVector& Origin,float Time,
-            int32 Rival=INDEX_NONE,uint64 RivalGeneration=0,const FVector& Approach=FVector::ZeroVector);
+            int32 Rival=INDEX_NONE,uint64 RivalGeneration=0,const FVector& Approach=FVector::ZeroVector,int32 Taker=INDEX_NONE);
         bool Contested(int32 Entity,uint64 Generation,float Time,FVector* Watch=nullptr) const;
         static bool PickupSoundMatches(const FString& Sample,const FString& ClassName);
         bool GetExpectedAvailability(int32 Entity,uint64 Generation,float Time,float& OutAvailableAt) const;
@@ -67,7 +76,7 @@ struct FQuakeBotPickups
         struct FEntry
         {
             FObservedItem Item;
-            float LastSeen=0.f,MissingSince=-1.f,LastRivalPickup=-1000.f;
+            float LastSeen=0.f,LastPresent=-1000.f,MissingSince=-1.f,LastRivalPickup=-1000.f,TakenDelay=0.f;
             int32 Rival=INDEX_NONE;
             uint64 RivalGeneration=0;
             FVector Approach=FVector::ZeroVector;

@@ -22,7 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 namespace
 {
-    std::atomic<int32> PlayersGame{0};
+    thread_local int32 PlayersGame=0;
 
     constexpr double AirControlSpeed = 30.0;
     constexpr double SwimSpeedScale = .7;
@@ -113,8 +113,9 @@ namespace
     }
 }
 
-void FQuakeCUserMove::SetGame(int32 Game) { PlayersGame.store(Game, std::memory_order_relaxed); }
-int32 FQuakeCUserMove::GetGame() { return PlayersGame.load(std::memory_order_relaxed); }
+FQuakeCUserMove::FPlaying::FPlaying(int32 Game) : Before(PlayersGame) { PlayersGame = Game; }
+FQuakeCUserMove::FPlaying::~FPlaying() { PlayersGame = Before; }
+int32 FQuakeCUserMove::GetGame() { return PlayersGame; }
 double FQuakeCUserMove::RunSpeed() { return GetGame() == 2 ? OtherTwo.Speed : OtherThree.Speed; }
 
 bool FQuakeCUserMove::Accelerate(const FQuakeCUserMoveInput& Input, const FQuakeCUserMoveConfig& Config,

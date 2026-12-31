@@ -394,8 +394,8 @@ static void Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t
 		SV_StartParticle ((float *)point, way, 73, damage*2 < 255 ? damage*2 : 254);
 	}
 
-	// Quake's armor takes the same from everything
-	kind = ArmorKind (targ);
+	// Quake's armor, and Quake III's, take the same from everything
+	kind = SV_Q2Plays (targ) ? ArmorKind (targ) : 0;
 	if (flags & DAMAGE_NO_ARMOR)
 		targ->v.armortype = 0;
 	else if (flags & DAMAGE_ENERGY && kind)
@@ -883,7 +883,7 @@ qboolean SV_Q2Impact (edict_t *ent, edict_t *other)
 	vec3_t		way;
 	int			i;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2))
 		return false;
 	if (missiles[NUM_FOR_EDICT (ent)].hit == MOD_NONE)
 	{
@@ -1945,7 +1945,7 @@ qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 	ddef_t		*activator;
 	qboolean	took;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || !SV_Q2Plays (ent) || ent->v.health <= 0)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2) || !SV_Q2Plays (ent) || ent->v.health <= 0)
 		return false;
 	p = PlayerOf (ent);
 	if (f_backpack && thing->v.touch == f_backpack)
@@ -1968,6 +1968,7 @@ qboolean SV_Q2Touch (edict_t *thing, edict_t *ent)
 	if (!took)
 		return true;
 	Show (ent, p, itemof[num]);
+	Con_DPrintf ("%s took %s, a %s\n", PR_GetString (ent->v.netname), item.classname, PR_GetString (thing->v.classname));
 	SVP_Sound (ent, 3, item.sound, 1);
 
 	if (item.kind == Q2I_WEAPON && coop.value && !deathmatch.value)
@@ -2038,6 +2039,45 @@ static unsigned Feeds (const carried_t *c, q2ammo_t ammo, int count, int *gain)
 	return fed;
 }
 
+// What a thing is to anyone who plays this: seconds till it's back, and its noise.  0 and NULL if it's nothing to them.
+int SV_Q2ItemRespawn (edict_t *thing)
+{
+	int		which = Gameplay_Runs (GAMEPLAY_QUAKE2) ? itemof[NUM_FOR_EDICT (thing)] : 0;
+
+	return which ? q2_items[which - 1].respawn : 0;
+}
+
+const char *SV_Q2ItemName (edict_t *thing)
+{
+	int		which = Gameplay_Runs (GAMEPLAY_QUAKE2) ? itemof[NUM_FOR_EDICT (thing)] : 0;
+
+	return which ? q2_items[which - 1].classname : "nothing";
+}
+
+const char *SV_Q2ItemSound (edict_t *thing)
+{
+	int		which = Gameplay_Runs (GAMEPLAY_QUAKE2) ? itemof[NUM_FOR_EDICT (thing)] : 0;
+
+	return which ? q2_items[which - 1].sound : NULL;
+}
+
+// For tests: a hit as one of its weapons makes it (sv_botglue.c)
+void SV_Q2TestHit (edict_t *targ, edict_t *attacker, vec3_t dir, int damage, qboolean energy)
+{
+	Damage (targ, attacker, attacker, dir, targ->v.origin, damage, damage, energy ? DAMAGE_ENERGY : 0, energy ? MOD_HYPERBLASTER : MOD_MACHINEGUN);
+}
+
+// For tests: the power shield on, with the cells for it, or off
+void SV_Q2TestGuard (edict_t *ent, qboolean on)
+{
+	carried_t	*c = &PlayerOf (ent)->c;
+
+	c->held[Q2H_SHIELD] = on;
+	c->held[Q2H_SCREEN] = 0;
+	c->power = on;
+	c->ammo[Q2A_CELLS] = on ? 200 : 0;
+}
+
 qboolean SV_Q2ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 {
 	const q2item_t	*item;
@@ -2046,7 +2086,7 @@ qboolean SV_Q2ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 	int				i, count, gain = 0;
 	float			value, type;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || !SV_Q2Plays (ent) || !itemof[NUM_FOR_EDICT (thing)])
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2) || !SV_Q2Plays (ent) || !itemof[NUM_FOR_EDICT (thing)])
 		return false;
 	item = &q2_items[itemof[NUM_FOR_EDICT (thing)] - 1];
 	pair = PairOf (thing);
@@ -2180,12 +2220,12 @@ void SV_Q2DressPickup (edict_t *ent)
 	model_t		*model;
 	const q2pair_t	*pair;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || ent->free)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2) || ent->free)
 		return;
 	if (!itemof[num] && (pair = PairOf (ent)) != NULL)
 		SV_Q2EdictKey (ent, pair->quake2);
-	if (!itemof[num])
-		return;
+	if (!itemof[num] || sv_gameplay != GAMEPLAY_QUAKE2)
+		return;			// it's this to those who play Quake II's, and looks like the map's
 	model = Mod_ForName (q2_items[itemof[num] - 1].model, false);
 	if (!model)
 		return;			// it keeps Quake's
@@ -2217,7 +2257,7 @@ qboolean SV_Q2Plays (edict_t *ent)
 	int			num;
 	client_t	*cl;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2)
+	if (Gameplay_Of (ent) != GAMEPLAY_QUAKE2)
 		return false;
 	num = NUM_FOR_EDICT (ent);
 	if (num < 1 || num > svs.maxclients)
@@ -2320,7 +2360,7 @@ qboolean SV_Q2Shown (edict_t *ent, int *model, int *frame)
 {
 	int		num, m, f;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || teamplay.value || !quakebody || (int)ent->v.modelindex != quakebody)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2) || teamplay.value || !quakebody || (int)ent->v.modelindex != quakebody)
 		return false;
 	num = NUM_FOR_EDICT (ent);
 	if (num <= svs.maxclients)
@@ -2756,9 +2796,9 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 	{
 		if (SV_Q2Plays (ent) && ent->v.health <= 0)
 			RunDeadBody (p);
-		if (sv_gameplay == GAMEPLAY_QUAKE2 && p->alive && (ent->v.health <= 0 || !SV_Q2Plays (ent)))
+		if (Gameplay_Runs (GAMEPLAY_QUAKE2) && p->alive && (ent->v.health <= 0 || !SV_Q2Plays (ent)))
 			p->alive = false;
-		if (sv_gameplay == GAMEPLAY_QUAKE2)
+		if (Gameplay_Runs (GAMEPLAY_QUAKE2))
 			SetLoop (ent, NULL);
 		if (SV_Q2Plays (ent) && ent->v.impulse > 0 && ent->v.impulse <= Q2IMP_LAST)
 			ent->v.impulse = 0;			// QuakeC knows other weapons by them
@@ -2851,7 +2891,7 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 
 void SV_Q2Frame (void)
 {
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || sv.state != ss_active)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2) || sv.state != ss_active)
 		return;
 	RunMissiles ();
 	RunMega ();
@@ -2864,11 +2904,11 @@ void SV_Q2SendStats (client_t *client, qboolean all)
 	player_t	*p;
 	int			i, now[NUM_Q2STATS];
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2))
 		return;
 	p = PlayerOf (ent);
 	memset (now, 0, sizeof(now));
-	if (SV_Q2Plays (ent) || all)
+	if (SV_Q2Plays (ent) || (all && Gameplay_Of (ent) == GAMEPLAY_QUAKE2))
 	{
 		now[0] = 1;
 		now[STAT_Q2AMMOKIND - STAT_Q2FIRST] = weapons[p->c.weapon].ammo;
@@ -2972,7 +3012,7 @@ void SV_Q2Precache (void)
 	};
 	int		i;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2))
 		return;
 	for (i=1 ; i<NUM_Q2WEAPONS ; i++)
 		SVP_Precache (sv.model_precache, MAX_MODELS, weapons[i].model);
@@ -3015,7 +3055,7 @@ void SV_Q2Leaving (void)
 		player_t		*p = &players[i];
 		const player_t	*now = loadedmap && !i ? &loaded->p : p;	// a loaded one may not be back yet
 
-		p->kept = sv_gameplay == GAMEPLAY_QUAKE2 && svs.clients[i].active
+		p->kept = svs.clients[i].active && Gameplay_Of (svs.clients[i].edict) == GAMEPLAY_QUAKE2
 			&& now->alive && svs.clients[i].edict->v.health > 0;
 		p->carry = now->c;
 	}
@@ -3118,7 +3158,7 @@ void SV_Q2Describe (void)
 	player_t	*p;
 	int			i;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE2 || !sv.active)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE2) || !sv.active)
 		return;
 	for (i=0, p=players ; i<svs.maxclients ; i++, p++)
 		if (svs.clients[i].active && svs.clients[i].bot && p->alive)

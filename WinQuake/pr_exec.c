@@ -331,7 +331,7 @@ int PR_EnterFunction (dfunction_t *f)
 		SV_Q3Spawned (PROG_TO_EDICT (pr_global_struct->self));
 	}
 
-	if ((sv_gameplay == GAMEPLAY_QUAKE2 || sv_gameplay == GAMEPLAY_QUAKE3) && sv.active)
+	if ((Gameplay_Runs (GAMEPLAY_QUAKE2) || Gameplay_Runs (GAMEPLAY_QUAKE3)) && sv.active)
 	{
 		int		fnum = f - pr_functions;
 

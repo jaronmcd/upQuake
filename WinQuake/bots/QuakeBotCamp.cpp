@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotCamp.h"
+#include "QuakeBotPickups.h"
 #include "QuakeBotNavigator.h"
 #include "QuakeBotSenses.h"
 #include "QuakeBotWalkProbe.h"
@@ -32,6 +33,7 @@ namespace
     {
         if (Class.StartsWith(TEXT("item_artifact_")) || Class==TEXT("weapon_rocketlauncher") || Class==TEXT("weapon_lightning")) return 3.0;
         if (Class.StartsWith(TEXT("item_armor")) || Class==TEXT("item_health") || Class.StartsWith(TEXT("weapon_"))) return 2.0;
+        if (FQuakeBotPickups::IsNative(Class)) return 2.0;
         if (Class==TEXT("item_rockets") || Class==TEXT("item_cells")) return 1.0;
         return 0.0;
     }

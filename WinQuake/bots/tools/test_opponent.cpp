@@ -8,6 +8,12 @@
 // The clock tests have no server. Fail if they consult live entity data.
 uint64 FQuakeCEntityHost::GetEntityGeneration(int32) const { assert(false); return 0; }
 
+// Three players, one of each game, and an armor that's back after 20, 22 and
+// 25 seconds.
+extern "C" int BotSV_PlayerGame(int Entity) { return Entity==4 ? 2 : Entity==5 ? 3 : 0; }
+extern "C" float BotSV_ItemRespawn(int,int Game) { return Game==2 ? 22.f : Game==3 ? 25.f : 0.f; }
+extern "C" int BotSV_ItemSounds(int Item,const char* Sample) { return Item==30 && FString(Sample)==TEXT("items/haste.wav"); }
+
 int main()
 {
     FQuakeBotOpponent Rival;
@@ -65,4 +71,29 @@ int main()
     assert(!Items.Contested(24,13,191) && !Items.Contested(24,12,191));
     Items.Reset();
     assert(!Items.ObserveHeardPickup(TEXT("items/armor1.wav"),Start,106,3,124));
+
+    // Who took it says when it's back; out of sight and earshot, the longest.
+    const auto Back=[&](int Taker,float Seen,float Heard) {
+        FQuakeBotPickups::FItemMemory Mixed;
+        FQuakeBotPickups::FObservedItem Item=Armor;
+        Item.RespawnDelay=25; Item.QuakeDelay=20;
+        Mixed.ObservePresent(Item,10);
+        if (Seen>0) Mixed.ObserveMissing(24,13,Seen,true);
+        if (Heard>0) assert(Mixed.ObserveHeardPickup(TEXT("items/armor1.wav"),Start,Heard,INDEX_NONE,0,FVector::ZeroVector,Taker));
+        FQuakeBotPickups::FObservedItem Out;
+        assert(Mixed.GetObservedItem(24,13,Out));
+        assert(!Mixed.BelievedPresent(24,13,Out.AvailableAt-.1f) && Mixed.BelievedPresent(24,13,Out.AvailableAt+.1f));
+        return Out.AvailableAt;
+    };
+    assert(Back(0,11,0)==36.f);
+    assert(Back(3,0,11)==31.f && Back(4,0,11)==33.f && Back(5,0,11)==36.f);
+    // Seen gone first, and the sound of it understood after
+    assert(Back(3,11.1f,11)==31.f && Back(4,11.1f,11)==33.f && Back(5,11.1f,11)==36.f);
+    // What Quake has nothing like is known by its own game's sound
+    FQuakeBotPickups::FItemMemory Native;
+    FQuakeBotPickups::FObservedItem Haste;
+    Haste.Entity=30; Haste.Generation=1; Haste.ClassName=TEXT("q3_pickup"); Haste.RespawnDelay=120;
+    Native.ObservePresent(Haste,1);
+    assert(!Native.ObserveHeardPickup(TEXT("items/armor1.wav"),Start,2,INDEX_NONE,0,FVector::ZeroVector,5));
+    assert(Native.ObserveHeardPickup(TEXT("items/haste.wav"),Start,2,INDEX_NONE,0,FVector::ZeroVector,5));
 }

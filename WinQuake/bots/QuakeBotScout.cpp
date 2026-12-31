@@ -19,14 +19,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #include "QuakeBotScout.h"
 #include "QuakeBotWalkProbe.h"
+#include "QuakeCUserMove.h"
 
 UE::Tasks::TTask<FQuakeBotScout::FResult> FQuakeBotScout::Begin(
     TUniquePtr<const FQuakeCHullTrace::FStaticSnapshot> Snapshot,TArray<FVector> FloorNodes,
     TArray<TPair<int32,int32>> ExistingLinks,int32 MaxProbes,FCancelRef Cancel,int64 Cursor,TOptional<FVector> Focus,TArray<uint8> ClearNodes)
 {
     return UE::Tasks::Launch(TEXT("QuakeBotScoutNavigation"),
-        [World=MoveTemp(Snapshot),Nodes=MoveTemp(FloorNodes),Links=MoveTemp(ExistingLinks),MaxProbes,Cancel,Cursor,Focus,Clear=MoveTemp(ClearNodes)]() mutable {
-        FResult Result;
+        [World=MoveTemp(Snapshot),Nodes=MoveTemp(FloorNodes),Links=MoveTemp(ExistingLinks),MaxProbes,Cancel,Cursor,Focus,Clear=MoveTemp(ClearNodes),Player=FQuakeCUserMove::GetGame()]() mutable {
+        const FQuakeCUserMove::FPlaying Playing(Player);
+        FResult Result; Result.Game=FQuakeCUserMove::GetGame();
         if (Cancel->IsCanceled()) { Result.bCanceled=true; return Result; }
         if (!World || Nodes.Num()>16384 || Links.Num()>1000000 || MaxProbes<1 || MaxProbes>2048 || Cursor<0 ||
             (!Clear.IsEmpty() && Clear.Num()!=Nodes.Num()) || (Focus.IsSet() && (Focus->ContainsNaN() || Focus->GetAbsMax()>1000000.0)))

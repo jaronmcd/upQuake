@@ -843,6 +843,11 @@ void SV_WriteServerinfo (sizebuf_t *msg, int viewentity)
 	{	// it's the server's to choose, whatever a client's own says
 		MSG_WriteByte (msg, svc_print);
 		MSG_WriteString (msg, va ("\nThe server plays %s gameplay\n", Gameplay_Title (sv_gameplay)));
+		if (sv_mixedgameplay)
+		{
+			MSG_WriteByte (msg, svc_print);
+			MSG_WriteString (msg, "The bots play games of their own\n");
+		}
 	}
 
 	MSG_WriteByte (msg, svc_serverinfo);
@@ -2192,7 +2197,8 @@ void SV_SpawnServer (char *server)
 #endif
 {
 	edict_t		*ent;
-	int			i, j, was;
+	int			i, j;
+	gameplay_t	was[MAX_SCOREBOARD];
 	qboolean	automatic, widen;
 	double		loadstart = CPU_Now ();
 
@@ -2292,12 +2298,13 @@ void SV_SpawnServer (char *server)
 	}
 	sv.models[1] = sv.worldmodel;
 
-	was = sv_gameplay;
+	for (i=0 ; i<svs.maxclients ; i++)
+		was[i] = svs.clients[i].bot ? Gameplay_OfBot (i) : sv_gameplay;
 	Gameplay_Choose ();
 	SV_Q2NewMap ();
 	SV_Q3NewMap ();
 	sv.protocol = SV_ChooseProtocol (sv.worldmodel, &automatic);
-	if (automatic && (sv_gameplay == GAMEPLAY_QUAKE2 || sv_gameplay == GAMEPLAY_QUAKE3))
+	if (automatic && (Gameplay_Runs (GAMEPLAY_QUAKE2) || Gameplay_Runs (GAMEPLAY_QUAKE3)))
 		sv.protocol = PROTOCOL_RMQ;		// a railgun's aim wants the finer angles
 	sv.protocolflags = 0;
 	if (sv.protocol == PROTOCOL_RMQ)
@@ -2346,9 +2353,9 @@ void SV_SpawnServer (char *server)
 	pr_global_struct->serverflags = svs.serverflags;
 
 // what's carried is of one game, and another's levels begin with its own
-	for (i=0 ; sv_gameplay != was && i<svs.maxclients ; i++)
+	for (i=0 ; i<svs.maxclients ; i++)
 	{
-		if (!svs.clients[i].active)
+		if (!svs.clients[i].active || was[i] == (svs.clients[i].bot ? Gameplay_OfBot (i) : sv_gameplay))
 			continue;
 		PR_ExecuteProgram (pr_global_struct->SetNewParms);
 		for (j=0 ; j<NUM_SPAWN_PARMS ; j++)

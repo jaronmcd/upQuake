@@ -55,9 +55,19 @@ class FQuakeCUserMove
 {
 public:
     // Whose player moves: 0 Quake's, 2 or 3 the other games', whose own
-    // numbers stand in for the server's settings. It's the server's for the
-    // whole map, and navigation's threads read it.
-    static void SetGame(int32 Game);
+    // numbers stand in for the server's settings. Bots of one match can differ,
+    // so it's each thread's own, and holds while one of these is in scope: a
+    // bot's thinking, or a worker's whole task.
+    class FPlaying
+    {
+    public:
+        explicit FPlaying(int32 Game);
+        ~FPlaying();
+        FPlaying(const FPlaying&)=delete;
+        FPlaying& operator=(const FPlaying&)=delete;
+    private:
+        int32 Before;
+    };
     static int32 GetGame();
     static double RunSpeed();
     // Outputs are unchanged when an input or result is invalid.

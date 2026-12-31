@@ -41,10 +41,17 @@ typedef enum {GAMEPLAY_QUAKE, GAMEPLAY_QUAKE2, GAMEPLAY_NATIVE,	// the last is Q
 	GAMEPLAY_QUAKE3} gameplay_t;
 
 extern cvar_t		gameplay;		// "authentic", "quake", "quake2" or "quake3"
-extern gameplay_t	sv_gameplay;	// what the map being played started with
+extern cvar_t		sv_botgameplay;	// a botmatch's bots': "same", "mixed", or a game for each in turn
+extern gameplay_t	sv_gameplay;	// what the map being played started with: whose its things look like, and what all but the bots play
+extern qboolean		sv_mixedgameplay;	// some of its bots play another
 
 void	Gameplay_Init (void);
 void	Gameplay_Choose (void);				// for the map just loaded
+gameplay_t	Gameplay_Of (struct edict_s *ent);		// whose game this client plays; the map's for anything else
+gameplay_t	Gameplay_OfBot (int clientnum);		// what a bot in that slot plays, there or not
+qboolean	Gameplay_Runs (gameplay_t which);	// anyone here may
+const char	*Gameplay_Short (gameplay_t which);	// "Q3"
+const char	*Gameplay_NextBots (const char *now, int dir);	// for the menus, sv_botgameplay's
 #define	GAMEPLAY_ASKED	-1
 void	Gameplay_Force (int which);			// a saved game's, whatever is asked for; GAMEPLAY_ASKED ends it
 qboolean	Gameplay_HaveQuake2 (void);	// and says why not
@@ -214,6 +221,11 @@ struct botarms_s;
 struct botitem_s;
 void	SV_Q2Arms (edict_t *ent, struct botarms_s *out);	// for bots (sv_bots.h)
 qboolean	SV_Q2ItemFor (edict_t *thing, edict_t *ent, struct botitem_s *out);
+int		SV_Q2ItemRespawn (edict_t *thing);		// to whoever plays it, in seconds; 0 if it's nothing to them
+const char	*SV_Q2ItemName (edict_t *thing);
+const char	*SV_Q2ItemSound (edict_t *thing);		// as they take it
+void	SV_Q2TestHit (edict_t *targ, edict_t *attacker, vec3_t dir, int damage, qboolean energy);
+void	SV_Q2TestGuard (edict_t *ent, qboolean on);
 void	SV_Q2Describe (void);					// what the player of this computer's game has
 void	SV_Q2BodyQueued (edict_t *ent, edict_t *body);
 qboolean	SV_Q3HurtAt (edict_t *targ, vec3_t point, vec3_t dir);	// the same of Quake III's; dir is 0 0 0 if it came from nowhere
@@ -253,6 +265,11 @@ qboolean	SV_Q3Give (edict_t *ent, const char *what, int count);
 qboolean	SV_Q3Loadout (edict_t *ent);
 qboolean	SV_Q3Shown (edict_t *ent, int *model, int *frame);
 void	SV_Q3Arms (edict_t *ent, struct botarms_s *out);
+int		SV_Q3ItemRespawn (edict_t *thing);
+const char	*SV_Q3ItemName (edict_t *thing);
+const char	*SV_Q3ItemSound (edict_t *thing);
+void	SV_Q3TestHit (edict_t *targ, edict_t *attacker, vec3_t dir, int damage);
+void	SV_Q3TestGuard (edict_t *ent, qboolean on);
 qboolean	SV_Q3ItemFor (edict_t *thing, edict_t *ent, struct botitem_s *out);
 void	SV_Q3Describe (void);
 void	SV_Q3BodyQueued (edict_t *ent, edict_t *body);

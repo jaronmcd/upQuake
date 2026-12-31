@@ -885,7 +885,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             // A pickup times the item it came from. Whether the new pickup
             // sounds should also draw attention is a separate question.
             const bool bPickup=Sound.Sample.StartsWith(TEXT("items/")) || Sound.Sample==TEXT("weapons/pkup.wav") ||
-                Sound.Sample==TEXT("weapons/lock4.wav");
+                Sound.Sample==TEXT("weapons/lock4.wav") || Sound.Sample==TEXT("misc/ar3_pkup.wav");
             // A bot hears what a player standing there would: the walls and
             // liquids between take as much off how far a sound carries as the
             // mixer takes off its level. Only a sound near enough to be heard
@@ -914,7 +914,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             }
             if (bPickup && (Sound.Entity==Entity || Hears()) &&
                 ItemMemory.ObserveHeardPickup(Sound.Sample,Sound.Origin,Sound.Time,Source ? Sound.Entity : INDEX_NONE,
-                    Source ? Source->Generation : 0,Source ? Source->Anchor-Source->Position : FVector::ZeroVector)) ++HeardPickups;
+                    Source ? Source->Generation : 0,Source ? Source->Anchor-Source->Position : FVector::ZeroVector,Sound.Entity)) ++HeardPickups;
             if (Sound.Sample.StartsWith(TEXT("items/"))) continue;
             if (Enemy!=INDEX_NONE || Sound.Time<=LastSeenTime || Sound.Time-LastHeardTime<1.f || !Hears()) continue;
             LastHeardOrigin=FVector(FMath::RoundToDouble(Sound.Origin.X/64.0)*64.0,
@@ -1862,6 +1862,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                             ProgressOrigin=GroundProgressOrigin=Origin; ProgressTime=Time; GroundProgressSince=Time;
                             WanderHeading=FVector::ZeroVector;
                             LastPlanError=FString::Printf(TEXT("nearby pickup %d; main goal retained"),NearbyItem);
+                            UE_LOG(LogTemp,Verbose,TEXT("Bot %d sets out for %s"),Entity,BotSV_ItemName(NearbyItem));
                         }
                     }
                 }
@@ -2340,6 +2341,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                         LongTermUntil=Time+20.f;
                     LongTermGoal=Goal; bHasLongTermGoal=true;
                     LongTermItem=CurrentItem; LongTermItemGeneration=CurrentItemGeneration;
+                    if (LongTermItem!=INDEX_NONE) UE_LOG(LogTemp,Verbose,TEXT("Bot %d sets out for %s"),Entity,BotSV_ItemName(LongTermItem));
                 }
             }
             if (!bHasRoute && !Buttons.IsActive() && !TriggerAction.IsActive() && !RocketJump.IsActive())

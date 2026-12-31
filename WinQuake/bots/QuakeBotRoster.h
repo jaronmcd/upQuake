@@ -21,12 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "CoreMinimal.h"
 #include "QuakeAutoTrainingCoverage.h"
-#include "QuakeBotNavigation.h"
-#include "QuakeBotTeleports.h"
-#include "QuakeBotPlatforms.h"
-#include "QuakeBotSharedNavigation.h"
-#include "QuakeBotScout.h"
-#include "QuakeBotNavMemory.h"
+#include "QuakeBotMapNavigation.h"
 #include "QuakeBotNavMemorySettings.h"
 
 class FQuakeBotBrain;
@@ -55,17 +50,16 @@ public:
     static bool ParseSkills(const FString& Text,int32 Count,TArray<float>& Out,FString& Error);
     bool Think(FString& Error);
     bool Stop(FString& Error);
-    void EnableAutoTrainingCoverage(const FQuakeAutoTrainingCoverage::FStats& Previous={});
+    void EnableAutoTrainingCoverage(const FQuakeAutoTrainingCoverage::FStats& Previous={}) { CoverageBefore=Previous; }	// before Start
     FQuakeAutoTrainingCoverage::FStats GetAutoTrainingCoverage() const;
     FQuakeAutoTrainingCoverage::FStats FinishAutoTrainingCoverage(TArray<FQuakeAutoTrainingCoverage::FLink>& OutLinks);
-    void DisableAutoTrainingCoverage();
     // Change only the highest occupied slot, between game-world frames. This
     // keeps the roster contiguous for presentation and level transitions.
     bool Add(FString& Error);
     bool RemoveLast(FString& Error);
     int32 Num() const { return Clients.Num(); }
     TArray<float> GetSkills() const;
-    bool IsGenerating() const { return GenerationState!=EGenerationState::None; }
+    bool IsGenerating() const { return bGenerating; }
     // No result for an absent or no-longer-owned bot slot.
     bool GetDebugLines(int32 Entity,TArray<FString>& Out) const;
     bool GetDebugSnapshot(int32 Entity,FQuakeBotDebugSnapshot& Out,bool bDetails = true) const;
@@ -79,7 +73,6 @@ public:
      * the next Start clears it. */
     bool GetRecord(int32 Index,int32& Kills,int32& Deaths,float& Seconds) const;
 #if WITH_DEV_AUTOMATION_TESTS
-    bool IsGenerationRunning() const { return GenerationState==EGenerationState::Running; }
     FString DescribeLastDecision(int32 Entity) const;
     float GetSkillOverride(int32 Entity) const;
     bool GetStyle(int32 Entity,FQuakeBotStyle& Out) const;
@@ -89,11 +82,6 @@ public:
 private:
     friend class FQuakeCGameWorld;
 
-    // Remembering: the saved routes are being walked again on a worker, and
-    // the bots join when it is done (see BeginMemory).
-    enum class EGenerationState : uint8 { None,Waiting,Running,Remembering };
-    void CancelNavigationTasks();
-    bool StartClients(int32 Count,TConstArrayView<float> Skills,FString& Error);
     bool FinishClients(int32 Count,TConstArrayView<float> Skills,FString& Error);
     // QuakeC gives an arriving player the first deathmatch point with nobody in
     // it, and falls back to the point it used last when they are all occupied,
@@ -130,44 +118,15 @@ private:
     TArray<bool> CareerAlive;
     float CareerTime=-1.f,NextProfileSave=0.f;
     uint64 BroadcastCursor=0;
-    // Each saved route is walked again, both ways where its return is needed,
-    // before it is taken back: on a well-trained map a thousand or more walks,
-    // tens of milliseconds. They test the map's fixed geometry only, so they
-    // run on a worker from a snapshot of it, and TakeMemory adds the routes
-    // that still walk in the frame it finishes, exactly as if walked there.
-    struct FRemembered
-    {
-        struct FCheck
-        {
-            bool bWalks=false,bReturns=false;
-            FBox Bounds=FBox(ForceInit),ReturnBounds=FBox(ForceInit);
-            EQuakeBotNavTraversal ReturnKind=EQuakeBotNavTraversal::Walk;
-        };
-        TArray<FQuakeBotNavMemory::FEntry> Entries;
-        TArray<FCheck> Checks;
-    };
-    bool BeginMemory();
-    void TakeMemory(FRemembered&& Remembered);
-    // Generated navigation's map and whether it was limited, told once the bots start.
-    TOptional<TPair<FString,bool>> GeneratedNotice;
-    void AnnounceGenerated();
-    void SaveMemory();
-    void CaptureAutoTrainingCoverage(FQuakeCServer& Server,const FQuakeCHullTrace& Trace);
-    void ObserveAutoTrainingCoverage(FQuakeCServer& Server,const FQuakeCHullTrace& Trace);
-    void VisitAutoTrainingGoals(const FVector& Position,const FQuakeCHullTrace& Trace,int32 IgnoredEntity);
-    void ScoutAutoTrainingCoverage(float Time);
-    void StartScout(TOptional<FVector> Focus={});
-    void AcceptScout(FQuakeBotScout::FResult&& Result);
-    bool CanScout(TOptional<FVector> Focus) const;
-    FString MovementHash() const;
+    FQuakeBotMapNavigation* NavigationFor(int32 Entity) const;
+    bool NavigationsReady() const;
+    bool AddBrain(int32 Index,float Skill,FString& Error);
     FQuakeCGameWorld& Game;
-    FQuakeBotNavigation Graph;
-    FQuakeBotNavigation::FWorldFit Fit;
-    FQuakeBotTeleports Teleports;
-    FQuakeBotPlatforms Platforms;
-    FQuakeBotSharedNavigation SharedNavigation;
-    struct FAutoTrainingCoverage;
-    TUniquePtr<FAutoTrainingCoverage> AutoTrainingCoverage;
+    FString MatchMap;
+    // One for each game a bot here may play. The brains hold references into
+    // theirs, so these outlive them.
+    TArray<TUniquePtr<FQuakeBotMapNavigation>> Navigations;
+    TOptional<FQuakeAutoTrainingCoverage::FStats> CoverageBefore;
     TArray<TUniquePtr<FQuakeBotBrain>> Clients;
     // The deathmatch points of the current map, the number of leading Clients
     // entries that hold a live QuakeC client, and when the wait for a free
@@ -175,32 +134,12 @@ private:
     TArray<FVector> SpawnSpots;
     int32 JoinedClients=0;
     float JoinWaitSince=-1.f;
-    EGenerationState GenerationState=EGenerationState::None;
-    FString GenerationMap;
+    // The navigations are being made or their saved routes walked again.
+    bool bGenerating=false;
     int32 GenerationCount=0;
-    float GenerationCaptureTime=0.f;
     TArray<float> GenerationSkills;
-    TSharedPtr<FQuakeBotGeneratedNav::FCancel,ESPMode::ThreadSafe> GenerationCancel;
-    UE::Tasks::TTask<FQuakeBotGeneratedNav::FResult> GenerationTask;
-    TSharedPtr<FQuakeBotScout::FCancel,ESPMode::ThreadSafe> ScoutCancel;
-    UE::Tasks::TTask<FQuakeBotScout::FResult> ScoutTask;
-    UE::Tasks::TTask<FRemembered> MemoryTask;
     FQuakeBotNavMemorySettings MemorySettings;
-    FQuakeBotNavMemory::FIdentity MemoryIdentity;
-    FString MemoryDirectory,MemoryStatus;
-    uint64 MemoryClearEpoch=0,SavedRevision=0;
-    int64 ScoutCursor=0;
-    int32 BaseNodeCount=0,ScoutBaseNodes=0,LoadedWalks=0;
-    // Importing saved knowledge does not spend this map session's discovery
-    // budget. All shared indices remain append-only, including loaded routes.
-    int32 RuntimeScoutWalks=0,GlobalScoutWalks=0,RuntimeScoutNodes=0;
-    float NextScoutTime=0.f,NextSaveTime=0.f;
-    bool bSurveyExhausted=false,bFocusedScout=false,bMemoryReady=false;
 #if WITH_DEV_AUTOMATION_TESTS
-    friend class FQuakeBotNavLearningTest;
-    friend class FQuakeBotWaterLearningTest;
-    friend class FQuakeBotScoutCapacityTest;
-    friend class FQuakeBotRosterReachabilityTest;
     TOptional<FQuakeBotNavMemorySettings> TestMemorySettings;
 #endif
     int32 PlanningTurn=0;

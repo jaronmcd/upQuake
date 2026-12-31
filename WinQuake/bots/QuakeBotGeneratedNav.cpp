@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotGeneratedNav.h"
+#include "QuakeBotPickups.h"
 #include "QuakeBotPlatforms.h"
 #include "QuakeBotWalkProbe.h"
 #include "QuakeCServer.h"
@@ -1013,7 +1014,7 @@ bool FQuakeBotGeneratedNav::CaptureInputs(FQuakeCServer& Server,FInputs& Out,FSt
         FMemory::Memcpy(&Solidity,&SolidWord,sizeof(Solidity));
         if (!FMath::IsFinite(Solidity)) { Error=TEXT("Invalid generated navigation entity solidity"); return false; }
         const FString Name=Server.GetRuntime().GetString(static_cast<int32>(NameWord));
-        const bool bPickup=Name.StartsWith(TEXT("item_")) || Name.StartsWith(TEXT("weapon_"));
+        const bool bPickup=FQuakeBotPickups::IsPickup(Name);
         if (bPickup || Name==TEXT("info_player_deathmatch") || Name==TEXT("info_player_start") || Name==TEXT("info_teleport_destination"))
         {
             FVector Position; if (!Vector(Entity,Origin,Position)) return false;
@@ -1070,7 +1071,7 @@ bool FQuakeBotGeneratedNav::ReadPad(FQuakeCServer& Server,int32 Entity,FPad& Out
     FMemory::Memcpy(V,Words,sizeof(V));
     for (float Value : V) if (!FMath::IsFinite(Value) || FMath::Abs(Value)>1000000.f) return true;
     Out.Velocity=FVector(V[3],V[4],V[5])*(V[1]*10.0); Out.Bounds=FBox(FVector(V[6],V[7],V[8]),FVector(V[9],V[10],V[11]));
-    Out.bFlight=BotSV_PadFlight()!=0;
+    Out.bFlight=BotSV_PadFlight(FQuakeCUserMove::GetGame())!=0;
     Out.Gravity=FQuakeCvars::Get().GetFloat(TEXT("sv_gravity"),800.f);
     // PUSH_ONCE goes when it's used.
     bPad=V[0]==1.f && V[2]>=0.f && V[2]<16777216.f && (static_cast<int32>(V[2])&1)==0 && Out.Gravity>1.0 && Out.Gravity<100000.0 &&
@@ -1153,7 +1154,8 @@ UE::Tasks::TTask<FQuakeBotGeneratedNav::FResult> FQuakeBotGeneratedNav::Begin(
     TArray<FQuakeCHullTrace::FCapturedMapBrush> Supports,TArray<FPad> Pads)
 {
     return UE::Tasks::Launch(TEXT("QuakeBotGenerateNavigation"),[Trace=MoveTemp(Snapshot),Inputs=MoveTemp(Seeds),Exclusions=MoveTemp(ExclusionBounds),
-        Triggers=MoveTemp(Teleports),Destinations=MoveTemp(Destinations),Platforms=MoveTemp(Platforms),Supports=MoveTemp(Supports),Pads=MoveTemp(Pads),MaxNodes,Cancel] {
+        Triggers=MoveTemp(Teleports),Destinations=MoveTemp(Destinations),Platforms=MoveTemp(Platforms),Supports=MoveTemp(Supports),Pads=MoveTemp(Pads),MaxNodes,Cancel,Player=FQuakeCUserMove::GetGame()] {
+        const FQuakeCUserMove::FPlaying Playing(Player);
         if (Cancel->IsCanceled()) { FResult Result; Result.bCanceled=true; return Result; }
         if (!Trace) { FResult Result; Result.Error=TEXT("Generated navigation requires a BSP snapshot"); return Result; }
         return Build(*Trace,Inputs,Exclusions,MaxNodes,Cancel,Triggers,Destinations,Platforms,Supports,Pads);

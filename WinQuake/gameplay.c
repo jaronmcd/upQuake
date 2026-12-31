@@ -29,9 +29,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gamedata.h"
 #include "map_quake2.h"
 #include "q2_art.h"
+#include "sv_bots.h"
 
 cvar_t		gameplay = {"gameplay", "authentic", true};
+cvar_t		sv_botgameplay = {"sv_botgameplay", "same", true};
 gameplay_t	sv_gameplay;
+qboolean	sv_mixedgameplay;
+static gameplay_t	botgames[MAX_SCOREBOARD];	// by client slot, whoever's in it
+static unsigned		running;					// a bit for each gameplay_t someone here may play
 
 static int			forced = GAMEPLAY_ASKED;
 static gamedata_t	*q2data;
@@ -731,7 +736,92 @@ const char *Gameplay_Lacks (const char *choice)
 	return lacks;
 }
 
-void Gameplay_Choose (void)
+/*
+What each bot of a botmatch plays.  "mixed" goes round the games that are
+here; else it's a game for each slot in turn, round again at its end.
+*/
+static void ChooseBots (void)
+{
+	static const struct {char *name; gameplay_t which;} names[] =
+		{{"quake", GAMEPLAY_QUAKE}, {"quake2", GAMEPLAY_QUAKE2}, {"quake3", GAMEPLAY_QUAKE3}};
+	gameplay_t	order[MAX_SCOREBOARD];
+	qboolean	mixed = !Q_strcasecmp (sv_botgameplay.string, "mixed");
+	char		*text = mixed ? "quake quake2 quake3" : sv_botgameplay.string;
+	int			i, count = 0;
+
+	sv_mixedgameplay = false;
+	running = 1u<<sv_gameplay;
+	for (i=0 ; i<MAX_SCOREBOARD ; i++)
+		botgames[i] = sv_gameplay;
+	if (sv_gameplay == GAMEPLAY_NATIVE || forced != GAMEPLAY_ASKED || !Bot_MatchWanted ())
+		return;
+	while (count < MAX_SCOREBOARD && (text = COM_Parse (text)) != NULL)
+	{
+		if (!Q_strcasecmp (com_token, "same"))
+		{
+			order[count++] = sv_gameplay;
+			continue;
+		}
+		for (i=0 ; i<3 && Q_strcasecmp (com_token, names[i].name) ; i++)
+			;
+		if (i == 3)
+		{
+			Con_Printf ("sv_botgameplay %s is none of same, mixed, quake, quake2 and quake3. The bots play as you do.\n", com_token);
+			return;
+		}
+		if (names[i].which == sv_gameplay || names[i].which == GAMEPLAY_QUAKE
+			|| (names[i].which == GAMEPLAY_QUAKE2 ? Gameplay_HaveQuake2 () : Gameplay_HaveQuake3 ()))
+			order[count++] = names[i].which;
+		else if (!mixed)
+			order[count++] = sv_gameplay;	// the others keep their places
+	}
+	for (i=1 ; count && i<MAX_SCOREBOARD ; i++)
+	{
+		botgames[i] = order[(i - 1) % count];	// the first is this computer's player
+		if (botgames[i] != sv_gameplay)
+			sv_mixedgameplay = true;
+		running |= 1u<<botgames[i];
+	}
+}
+
+gameplay_t Gameplay_OfBot (int clientnum)
+{
+	return clientnum >= 0 && clientnum < MAX_SCOREBOARD ? botgames[clientnum] : sv_gameplay;
+}
+
+gameplay_t Gameplay_Of (edict_t *ent)
+{
+	int		num;
+
+	if (!sv_mixedgameplay)
+		return sv_gameplay;
+	num = NUM_FOR_EDICT (ent) - 1;
+	return num >= 0 && num < svs.maxclients && svs.clients[num].bot ? botgames[num] : sv_gameplay;
+}
+
+qboolean Gameplay_Runs (gameplay_t which)
+{
+	return (running & 1u<<which) != 0;
+}
+
+const char *Gameplay_Short (gameplay_t which)
+{
+	return which == GAMEPLAY_QUAKE3 ? "Q3" : which == GAMEPLAY_QUAKE ? "Q1" : "Q2";
+}
+
+const char *Gameplay_NextBots (const char *now, int dir)
+{
+	static const char	*const choices[] = {"same", "mixed", "quake", "quake2", "quake3"};
+	int		i, count = sizeof(choices) / sizeof(choices[0]);
+
+	for (i=0 ; i<count && Q_strcasecmp ((char *)now, (char *)choices[i]) ; i++)
+		;
+	if (i == count)
+		return choices[0];		// a list of them
+	return choices[(i + dir + count) % count];
+}
+
+static void Choose (void)
 {
 	game_t	game;
 	char	*asked = gameplay.string;
@@ -763,8 +853,16 @@ void Gameplay_Choose (void)
 		Con_Printf ("Playing Quake's.\n");
 }
 
+void Gameplay_Choose (void)
+{
+	Choose ();
+	ChooseBots ();
+}
+
 static void Gameplay_f (void)
 {
+	int		i;
+
 	if (sv.active && sv_gameplay == GAMEPLAY_NATIVE)
 	{
 		Q2N_Describe ();
@@ -783,6 +881,9 @@ static void Gameplay_f (void)
 	}
 #endif
 	Con_Printf ("Playing %s gameplay\n", Gameplay_Title (sv_gameplay));
+	for (i=0 ; sv.active && sv_mixedgameplay && i<svs.maxclients ; i++)
+		if (svs.clients[i].active && svs.clients[i].bot)
+			Con_Printf ("%s plays %s\n", svs.clients[i].name, Gameplay_Title (botgames[i]));
 	SV_Q2Describe ();
 	SV_Q3Describe ();
 }
@@ -790,6 +891,7 @@ static void Gameplay_f (void)
 void Gameplay_Init (void)
 {
 	Cvar_RegisterVariable (&gameplay);
+	Cvar_RegisterVariable (&sv_botgameplay);
 	Cmd_AddCommand ("gameplay_info", Gameplay_f);
 	Q2N_Init ();
 }

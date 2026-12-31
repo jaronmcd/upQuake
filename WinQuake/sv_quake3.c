@@ -602,7 +602,7 @@ qboolean SV_Q3Missile (edict_t *ent)
 	vec3_t		to, up = {0, 0, 1};
 	trace_t		trace;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || !info->weapon)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3) || !info->weapon)
 		return false;
 	if (shots[info->weapon].loop && !info->loops)
 	{
@@ -647,7 +647,7 @@ qboolean SV_Q3Missile (edict_t *ent)
 // Something ran into one: it's not solid to them till it moves itself
 qboolean SV_Q3Impact (edict_t *ent, edict_t *other)
 {
-	return sv_gameplay == GAMEPLAY_QUAKE3 && (missiles[NUM_FOR_EDICT (ent)].weapon || missiles[NUM_FOR_EDICT (other)].weapon);
+	return Gameplay_Runs (GAMEPLAY_QUAKE3) && (missiles[NUM_FOR_EDICT (ent)].weapon || missiles[NUM_FOR_EDICT (other)].weapon);
 }
 
 static void Aim (edict_t *ent, vec3_t forward, vec3_t right, vec3_t up, vec3_t muzzle)
@@ -916,6 +916,20 @@ static void ToState (edict_t *ent, player_t *p)
 	p->s.maxhealth = ent->v.max_health > 0 ? ent->v.max_health : 100;
 }
 
+static int RespawnOf (const q3pitem_t *item)
+{
+	switch (item->kind)
+	{
+	case Q3I_WEAPON: return 5;
+	case Q3I_AMMO: return 40;
+	case Q3I_ARMOR: return 25;
+	case Q3I_HEALTH: return 35;
+	case Q3I_POWERUP: return 120;
+	case Q3I_HOLDABLE: return 60;
+	default: return 0;
+	}
+}
+
 // 0 if it's left where it is; else the seconds till it's back
 static int Take (edict_t *ent, player_t *p, int which, const q3pair_t *pair)
 {
@@ -939,30 +953,30 @@ static int Take (edict_t *ent, player_t *p, int which, const q3pair_t *pair)
 		AddAmmo (p, item->which, p->s.ammo[item->which] < count ? count - p->s.ammo[item->which] : 1);
 		if (item->which != Q3W_MACHINEGUN)
 			p->want = item->which;
-		return 5;
+		return RespawnOf (item);
 	case Q3I_AMMO:
 		AddAmmo (p, item->which, count);
-		return 40;
+		return RespawnOf (item);
 	case Q3I_ARMOR:
 		ent->v.armorvalue += count;
 		if (ent->v.armorvalue > p->s.maxhealth * 2)
 			ent->v.armorvalue = p->s.maxhealth * 2;
 		ent->v.armortype = PROTECTION;
-		return 25;
+		return RespawnOf (item);
 	case Q3I_HEALTH:
 		most = item->quantity == 5 || item->quantity == 100 ? p->s.maxhealth * 2 : p->s.maxhealth;
 		ent->v.health = ent->v.health + count > most ? most : ent->v.health + count;
-		return 35;
+		return RespawnOf (item);
 	case Q3I_POWERUP:
 		if (item->which <= Q3P_NONE || item->which >= NUM_Q3POWERUPS)
 			return 0;
 		if (!Has (p, item->which))
 			p->s.powerups[item->which] = Now () - Now () % 1000;
 		p->s.powerups[item->which] += count * 1000;
-		return 120;
+		return RespawnOf (item);
 	case Q3I_HOLDABLE:
 		p->s.holdable = which;
-		return 60;
+		return RespawnOf (item);
 	default:
 		return 0;
 	}
@@ -1021,7 +1035,7 @@ qboolean SV_Q3Touch (edict_t *thing, edict_t *ent)
 	player_t	*p;
 	ddef_t		*activator;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || !SV_Q3Plays (ent) || ent->v.health <= 0)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3) || !SV_Q3Plays (ent) || ent->v.health <= 0)
 		return false;
 	p = PlayerOf (ent);
 	if (f_backpack && thing->v.touch == f_backpack)
@@ -1038,6 +1052,7 @@ qboolean SV_Q3Touch (edict_t *thing, edict_t *ent)
 	if (!back)
 		return true;
 	Show (ent, p, itemof[num]);
+	Con_DPrintf ("%s took %s, a %s\n", PR_GetString (ent->v.netname), Quake3_Item (itemof[num])->classname, PR_GetString (thing->v.classname));
 	if (PickupSound (itemof[num]))
 		SVP_Sound (ent, 3, PickupSound (itemof[num]), 1);
 	thing->v.model = 0;
@@ -1073,6 +1088,40 @@ void SV_Q3Arms (edict_t *ent, botarms_t *out)
 		out->held = 1u<<Quake3_Item (p->s.holdable)->which;
 }
 
+// What a thing is to anyone who plays this: seconds till it's back, and its noise.  0 and NULL if it's nothing to them.
+int SV_Q3ItemRespawn (edict_t *thing)
+{
+	int		which = Gameplay_Runs (GAMEPLAY_QUAKE3) ? itemof[NUM_FOR_EDICT (thing)] : 0;
+
+	return which ? RespawnOf (Quake3_Item (which)) : 0;
+}
+
+const char *SV_Q3ItemName (edict_t *thing)
+{
+	int		which = Gameplay_Runs (GAMEPLAY_QUAKE3) ? itemof[NUM_FOR_EDICT (thing)] : 0;
+
+	return which ? Quake3_Item (which)->classname : "nothing";
+}
+
+const char *SV_Q3ItemSound (edict_t *thing)
+{
+	int		which = Gameplay_Runs (GAMEPLAY_QUAKE3) ? itemof[NUM_FOR_EDICT (thing)] : 0;
+
+	return which ? PickupSound (which) : NULL;
+}
+
+// For tests: a hit as one of its weapons makes it (sv_botglue.c)
+void SV_Q3TestHit (edict_t *targ, edict_t *attacker, vec3_t dir, int damage)
+{
+	Damage (targ, attacker, attacker, dir, targ->v.origin, damage, 0, MOD_MACHINEGUN);
+}
+
+// For tests: the battle suit on for a minute, or off
+void SV_Q3TestGuard (edict_t *ent, qboolean on)
+{
+	PlayerOf (ent)->s.powerups[Q3P_BATTLESUIT] = on ? Now () + 60000 : 0;
+}
+
 static int Room (const player_t *p, int weapon, int count)
 {
 	int		room = MOST_AMMO - p->s.ammo[weapon];
@@ -1087,7 +1136,7 @@ qboolean SV_Q3ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 	const q3pair_t	*pair;
 	player_t		*p;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || !SV_Q3Plays (ent) || !itemof[num])
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3) || !SV_Q3Plays (ent) || !itemof[num])
 		return false;
 	item = Quake3_Item (itemof[num]);
 	pair = pairof[num];
@@ -1095,12 +1144,12 @@ qboolean SV_Q3ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 	ToState (ent, p);
 	count = pair && pair->count ? pair->count : item->quantity;
 	out->which = item->which;
+	out->respawn = RespawnOf (item);
 	switch (item->kind)
 	{
 	case Q3I_WEAPON:
 		out->kind = BOTITEM_WEAPON;
 		out->weapons = 1u<<item->which;
-		out->respawn = 5;
 		out->gain = p->s.ammo[item->which] < count ? count - p->s.ammo[item->which] : Room (p, item->which, 1);
 		if (!HAS (p, item->which))
 			out->gain++;
@@ -1108,7 +1157,6 @@ qboolean SV_Q3ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 	case Q3I_AMMO:
 		out->kind = BOTITEM_AMMO;
 		out->weapons = 1u<<item->which;
-		out->respawn = 40;
 		out->gain = Room (p, item->which, count);
 		for (i=0 ; pair && i<2 ; i++)
 			if (pair->also[i].weapon)
@@ -1119,25 +1167,21 @@ qboolean SV_Q3ItemFor (edict_t *thing, edict_t *ent, botitem_t *out)
 		break;
 	case Q3I_ARMOR:
 		out->kind = BOTITEM_ARMOR;
-		out->respawn = 25;
 		most = p->s.maxhealth * 2 - p->s.armor;
 		out->gain = (count < most ? count : most) * PROTECTION;
 		break;
 	case Q3I_HEALTH:
 		out->kind = BOTITEM_HEALTH;
-		out->respawn = 35;
 		out->past = item->quantity == 5 || item->quantity == 100;
 		most = (out->past ? p->s.maxhealth * 2 : p->s.maxhealth) - p->s.health;
 		out->gain = count < most ? count : most;
 		break;
 	case Q3I_POWERUP:
 		out->kind = BOTITEM_POWERUP;
-		out->respawn = 120;
 		out->gain = 1;
 		break;
 	case Q3I_HOLDABLE:
 		out->kind = BOTITEM_HELD;
-		out->respawn = 60;
 		out->gain = !p->s.holdable;
 		break;
 	default:
@@ -1152,7 +1196,7 @@ void SV_Q3EdictKey (edict_t *ent, const char *name, qboolean own)
 {
 	int		num = NUM_FOR_EDICT (ent);
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3))
 		return;
 	if (!own)
 	{
@@ -1206,12 +1250,12 @@ void SV_Q3DressPickup (edict_t *ent)
 {
 	int		num = NUM_FOR_EDICT (ent);
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || ent->free)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3) || ent->free)
 		return;
 	if (!itemof[num] && (pairof[num] = Gameplay_Pair3 (PR_GetString (ent->v.classname), (int)ent->v.spawnflags)) != NULL)
 		itemof[num] = Quake3_ItemNamed (pairof[num]->quake3);
-	if (itemof[num])
-		Dress (ent);			// or it keeps Quake's look
+	if (itemof[num] && sv_gameplay == GAMEPLAY_QUAKE3)
+		Dress (ent);			// or it keeps the look it has
 }
 
 void SV_Q3EdictCleared (edict_t *ent)
@@ -1237,7 +1281,7 @@ qboolean SV_Q3Plays (edict_t *ent)
 	int			num;
 	client_t	*cl;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3)
+	if (Gameplay_Of (ent) != GAMEPLAY_QUAKE3)
 		return false;
 	num = NUM_FOR_EDICT (ent);
 	if (num < 1 || num > svs.maxclients)
@@ -1251,7 +1295,7 @@ qboolean SV_Q3Shown (edict_t *ent, int *model, int *frame)
 {
 	int		num, m, f;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || teamplay.value || !quakebody || (int)ent->v.modelindex != quakebody
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3) || teamplay.value || !quakebody || (int)ent->v.modelindex != quakebody
 		|| sv.protocol == PROTOCOL_VERSION)
 		return false;
 	num = NUM_FOR_EDICT (ent);
@@ -1796,7 +1840,7 @@ qboolean SV_Q3ClientPhysics (edict_t *ent)
 			if (ent->v.impulse > 0 && ent->v.impulse <= Q2IMP_LAST)
 				ent->v.impulse = 0;			// QuakeC knows other weapons by them
 		}
-		else if (sv_gameplay == GAMEPLAY_QUAKE3)
+		else if (Gameplay_Runs (GAMEPLAY_QUAKE3))
 		{
 			p->alive = false;
 			SetLoop (ent, NULL);
@@ -1859,12 +1903,12 @@ void SV_Q3SendStats (client_t *client, qboolean all)
 	player_t	*p;
 	int			i, now[NUM_Q3STATS], left;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3))
 		return;
 	p = PlayerOf (ent);
 	memset (now, 0, sizeof(now));
 #define	STAT(which)	now[(which) - STAT_Q3FIRST]
-	if (SV_Q3Plays (ent) || all)
+	if (SV_Q3Plays (ent) || (all && Gameplay_Of (ent) == GAMEPLAY_QUAKE3))
 	{
 		STAT (STAT_Q3MODE) = 1;
 		STAT (STAT_Q3WEAPON) = p->s.weapon;
@@ -1954,7 +1998,7 @@ void SV_Q3Precache (void)
 	char	*name;
 	int		i;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3))
 		return;
 	for (i=1 ; i<NUM_Q3WEAPONS ; i++)
 	{
@@ -2003,7 +2047,7 @@ void SV_Q3Leaving (void)
 		player_t		*p = &players[i];
 		const player_t	*now = loadedmap && !i ? &loaded->p : p;	// a loaded one may not be back yet
 
-		p->kept = sv_gameplay == GAMEPLAY_QUAKE3 && svs.clients[i].active
+		p->kept = svs.clients[i].active && Gameplay_Of (svs.clients[i].edict) == GAMEPLAY_QUAKE3
 			&& now->alive && svs.clients[i].edict->v.health > 0;
 		p->carry.weapons = now->s.weapons;
 		p->carry.weapon = now->s.weapon;
@@ -2109,7 +2153,7 @@ void SV_Q3Describe (void)
 	player_t	*p;
 	int			i;
 
-	if (sv_gameplay != GAMEPLAY_QUAKE3 || !sv.active)
+	if (!Gameplay_Runs (GAMEPLAY_QUAKE3) || !sv.active)
 		return;
 	for (i=0, p=players ; i<svs.maxclients ; i++, p++)
 		if (svs.clients[i].active && svs.clients[i].bot && p->alive)

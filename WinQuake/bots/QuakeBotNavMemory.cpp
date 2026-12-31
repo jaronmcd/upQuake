@@ -55,11 +55,11 @@ namespace
     }
     bool ValidIdentity(const FIdentity& Identity)
     { return ValidMap(Identity.MapName) && ValidHash(Identity.BspHash) && ValidHash(Identity.GraphHash) && ValidHash(Identity.MovementHash); }
-    FString PathFor(const FString& MapName,const FString& Directory)
+    FString PathFor(const FString& MapName,const FString& Directory,int32 Player=0)
     {
         // Prefix also keeps Windows device names such as CON from becoming a filename.
         return FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory.IsEmpty() ? FQuakeBotNavMemory::GetDirectory() : Directory,
-            TEXT("map-")+FileName(MapName)+TEXT(".qbnm")));
+            TEXT("map-")+FileName(MapName)+(Player ? FString::Printf(TEXT("@player%d"),Player) : FString())+TEXT(".qbnm")));
     }
     bool ValidVector(const FVector& V)
     { return !V.ContainsNaN() && V.GetAbsMax()<=1048576.0; }
@@ -120,8 +120,9 @@ FQuakeBotNavMemory::ELoadResult FQuakeBotNavMemory::Load(const FIdentity& Expect
 {
     Out.Reset(); Error.Reset();
     if (!ValidIdentity(Expected)) { Error=TEXT("Invalid navigation memory identity"); return ELoadResult::Error; }
-    const FString Path=PathFor(Expected.MapName,Directory);
     auto& Files=IFileManager::Get();
+    FString Path=PathFor(Expected.MapName,Directory,Expected.Player);
+    if (Expected.Player && !Files.FileExists(*Path)) Path=PathFor(Expected.MapName,Directory); // where every game's once were
     TUniquePtr<FArchive> File(Files.CreateFileReader(*Path,FILEREAD_Silent));
     if (!File)
     {
@@ -197,7 +198,7 @@ bool FQuakeBotNavMemory::Save(const FIdentity& Identity,TConstArrayView<FEntry> 
         U32(Bytes,Entry.Traversals); U32(Bytes,static_cast<uint32>(Entry.Kind));
     }
     FSHAHash Checksum=FSHA1::HashBuffer(Bytes.GetData(),Bytes.Num()); Bytes.Append(Checksum.Hash,HashSize);
-    if (QuakeAtomicFile::Write(PathFor(Identity.MapName,Directory),Bytes,Error)) return true;
+    if (QuakeAtomicFile::Write(PathFor(Identity.MapName,Directory,Identity.Player),Bytes,Error)) return true;
     Error=TEXT("Navigation memory: ")+Error; return false;
 }
 
@@ -205,8 +206,8 @@ bool FQuakeBotNavMemory::Clear(const FString& MapName,FString& Error,const FStri
 {
     Error.Reset();
     if (!ValidMap(MapName)) { Error=TEXT("Invalid navigation memory map name"); return false; }
-    const FString Path=PathFor(MapName,Directory);
-    if (!IFileManager::Get().Delete(*Path,false,false,true)) { Error=TEXT("Cannot clear navigation memory for this map"); return false; }
+    for (const int32 Player : {0,2,3})
+        if (!IFileManager::Get().Delete(*PathFor(MapName,Directory,Player),false,false,true)) { Error=TEXT("Cannot clear navigation memory for this map"); return false; }
     FScopeLock Lock(&ClearMutex);
     ClearEpochs.Add(MapName.ToLower(),++ClearSequence);
     return true;

@@ -520,6 +520,18 @@ static char *M_GameplayTitle (void)
 		: "as each map's own";
 }
 
+static char *M_BotGameplayTitle (void)
+{
+	char	*choice = sv_botgameplay.string;
+
+	return !Q_strcasecmp (choice, "same") ? "the same"
+		: !Q_strcasecmp (choice, "mixed") ? "mixed, each its own"
+		: !Q_strcasecmp (choice, "quake") ? "Quake"
+		: !Q_strcasecmp (choice, "quake2") ? Gameplay_Lacks ("quake2") ? "Quake II (missing)" : "Quake II"
+		: !Q_strcasecmp (choice, "quake3") ? Gameplay_Lacks ("quake3") ? "Quake III (missing)" : "Quake III"
+		: "a list of games";
+}
+
 static const struct
 {
 	const char	*folder, *title;
@@ -3537,7 +3549,7 @@ static void M_GameOptionsMessage (const char *a, const char *b, const char *c, c
 // the page's rows, in New Game's order
 enum {GO_BEGIN, GO_MAXPLAYERS, GO_GAMETYPE, GO_TEAMPLAY, GO_SKILL, GO_FRAGLIMIT,
 	GO_TIMELIMIT, GO_BOTS, GO_EPISODE, GO_LEVEL, GO_FOLDER, GO_SPECTATE, GO_TRAINING,
-	GO_GAMEPLAY};
+	GO_GAMEPLAY, GO_BOTGAMEPLAY};
 
 typedef struct
 {
@@ -3574,8 +3586,8 @@ static const gameoption_t ctf_options[] =
 static const gameoption_t botmatch_options[] =
 {
 	{GO_BEGIN, 40}, {GO_BOTS, 56}, {GO_SPECTATE, 64}, {GO_SKILL, 72},
-	{GO_FRAGLIMIT, 80}, {GO_TIMELIMIT, 88}, {GO_GAMEPLAY, 96}, {GO_LEVEL, 104},
-	{GO_FOLDER, 120}, {GO_TRAINING, 144}
+	{GO_FRAGLIMIT, 80}, {GO_TIMELIMIT, 88}, {GO_GAMEPLAY, 96}, {GO_BOTGAMEPLAY, 104},
+	{GO_LEVEL, 112}, {GO_FOLDER, 128}, {GO_TRAINING, 144}
 };
 
 static qboolean	startspectate;		// Bot Match watched, not played
@@ -3873,6 +3885,11 @@ static void M_DrawGameOption (int row, int y)
 		M_Print (160, y, M_GameplayTitle ());
 		break;
 
+	case GO_BOTGAMEPLAY:
+		M_Print (0, y, "        Bots play");
+		M_Print (160, y, M_BotGameplayTitle ());
+		break;
+
 	case GO_TRAINING:
 		M_DrawTextBox (152, y - 8, 12, 1);
 		M_Print (160, y, "bot training");
@@ -4064,6 +4081,10 @@ void M_NetStart_Change (int dir)
 
 	case GO_GAMEPLAY:
 		Cvar_Set ("gameplay", (char *)Gameplay_Next (gameplay.string, dir));
+		break;
+
+	case GO_BOTGAMEPLAY:
+		Cvar_Set ("sv_botgameplay", (char *)Gameplay_NextBots (sv_botgameplay.string, dir));
 		break;
 
 	case GO_FOLDER:

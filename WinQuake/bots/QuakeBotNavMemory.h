@@ -31,6 +31,7 @@ public:
     struct FIdentity
     {
         FString MapName;
+        int32 Player=0; // Whose movement: each game but Quake has a file of its own.
         FString BspHash,GraphHash,MovementHash; // Forty hexadecimal SHA1 digits each.
     };
     struct FEntry

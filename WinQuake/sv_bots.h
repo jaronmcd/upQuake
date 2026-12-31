@@ -107,7 +107,7 @@ int			BotSV_PointContents (const float p[3]);		// currents read as water, as SV_
 const struct cworld_s	*BotSV_Collision (void);	// the map's, to be held (collide.h); null with none to trace
 int			BotSV_LineFreeOfHazards (const float start[3], const float end[3]);
 int			BotSV_BurningNear (const float mins[3], const float maxs[3]);	// a slime or lava leaf meets the box
-int			BotSV_PadFlight (void);			// players thrown by a jump pad steer as in Quake III
+int			BotSV_PadFlight (int game);		// that game's players thrown by a jump pad steer as in Quake III
 int			BotSV_LightPoint (const float p[3], int *light);	// 0 if no lit face lies below
 float		BotSV_SoundReach (const float eye[3], const float source[3], float *walls);	// as the mixer hears it: 1 all, less through walls and liquids
 const char	*BotSV_FaceOnLine (const float start[3], const float end[3]);	// its texture's name; null for none
@@ -177,9 +177,14 @@ typedef struct botitem_s
 	float		respawn;		// seconds till it's back
 } botitem_t;
 
-int			BotSV_Gameplay (void);			// 0, 2 or 3, for the map being played
+int			BotSV_BotGame (int entity);		// 0, 2 or 3: what a bot in that slot plays on this map, there or not
 void		BotSV_Arms (int entity, botarms_t *out);
+int			BotSV_PlayerGame (int entity);	// the same of any player there is, this computer's too
+unsigned	BotSV_GamesInPlay (void);		// a bit for each that somebody there plays: 1<<0, 1<<2 and 1<<3
 int			BotSV_ItemFor (int item, int entity, botitem_t *out);	// what it is to them; 0 if it's Quake's
+float		BotSV_ItemRespawn (int item, int game);	// seconds till it's back when one of that game's players takes it; 0 if QuakeC says
+const char	*BotSV_ItemName (int item);		// its class in Quake III's game or II's if it's from there, else Quake's: for logs
+int			BotSV_ItemSounds (int item, const char *sample);	// Quake II's or III's players make this noise, as the bots hear it, taking it
 int			BotPR_EntityGlobal (const char *name);	// the entity a global (self, other) holds
 int			BotPR_EntityNumber (int value);	// the entity an entity field's value refers to, or 0
 int			BotPR_EntityValue (int entity);	// the value an entity field holds to refer to it
@@ -212,6 +217,7 @@ int			Bot_WantsTriggerReceipts (int entity);
 // whether a botmatch keeps this client slot for one of its bots
 int			Bot_ReservesSlot (int entity);
 int			Bot_MatchActive (void);			// a botmatch is being played
+int			Bot_MatchWanted (void);			// or its map is only now being loaded
 int			Bot_GetDebugSnapshot (int entity, int details, botdebug_t *out);
 const char	*Bot_LevelChange (const char *map);	// the level QuakeC's changelevel goes to: in bot training, training's
 int			Bot_TrainingActive (void);		// bot training (bottrain) is running

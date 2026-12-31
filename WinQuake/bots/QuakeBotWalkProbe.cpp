@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "QuakeBotWalkProbe.h"
+#include "QuakeBotPickups.h"
 #include "QuakeCPlayerWalk.h"
 #include "QuakeBotWallSlide.h"
 #include "QuakeCUserMove.h"
@@ -546,7 +547,7 @@ bool FQuakeBotWalkProbe::CaptureUnsafeTriggerBounds(FQuakeCServer& Server,TArray
         // Stock dropped backpacks have no item classname. Use the same
         // positive callback identity as pickup selection so the navigator
         // can actually approach them while unknown triggers stay excluded.
-        const bool bPickup=Name.StartsWith(TEXT("item_")) || Name.StartsWith(TEXT("weapon_")) ||
+        const bool bPickup=FQuakeBotPickups::IsPickup(Name) ||
             (BackpackTouch>0 && TouchWord==static_cast<uint32>(BackpackTouch));
         if (bPickup) continue;
         // A trigger the caller has already judged safe to cross: crossing one

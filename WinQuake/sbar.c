@@ -1344,6 +1344,8 @@ void Sbar_DeathmatchOverlay (void)
 
 	// draw name
 		Draw_String (x+64, y, s->name);
+		if (sv.active && sv_mixedgameplay && k < svs.maxclients)
+			Draw_String (x-40, y, (char *)Gameplay_Short (Gameplay_Of (EDICT_NUM(k+1))));
 
 		y += 10;
 	}

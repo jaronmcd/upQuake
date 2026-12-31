@@ -43,6 +43,7 @@ public:
         // centers minus Z24, including submerged points without a floor.
         TArray<FVector> AddedNodes;
         FString Error;
+        int32 Game=0; // whose movement it was walked with
         bool bCanceled=false,bExhausted=false;
         int32 Probed=0,Examined=0;
         int64 NextCursor=0;

@@ -1186,7 +1186,7 @@ bool FQuakeCGameWorld::StageScriptedClientCommand(int32 Entity, const FQuakeCPla
     { Error = TEXT("Cannot stage invalid input or replace input during a client frame"); return false; }
     const float Angles[3] = {float(Command.ViewAngles.X), float(Command.ViewAngles.Y), float(Command.ViewAngles.Z)};
     float Forward = Command.ForwardMove, Side = Command.SideMove, Up = Command.UpMove;
-    if (const int32 Game = FQuakeCUserMove::GetGame())
+    if (const int32 Game = BotSV_BotGame(Entity))
     {
         const uint32* Words = BotSV_LiveEdictFields(Entity); FQuakeCDefinition Water;
         const bool bSwims = Words && GServer.GetProgram().FindField(TEXT("waterlevel"), Water) && WordFloat(Words[Water.Offset]) >= 2.f;
@@ -1881,8 +1881,8 @@ namespace
             if (!GRoster->GetDebugSnapshot(Index + 2, Snapshot)) { Print(FString::Printf(TEXT("  %2d  waiting\n"), Index + 2)); continue; }
             int32 Kills = 0, Deaths = 0; float Seconds = 0.f;
             GRoster->GetRecord(Index, Kills, Deaths, Seconds);
-            Print(FString::Printf(TEXT("  %2d %-12s %3.0f frags %3.0f health  %d/%d  arrived %d, stuck %d, failed plans %d, confined %d  %s, %s  intercepts %d, contests %d, heard shots %d\n"),
-                Index + 2, *Snapshot.Name, Snapshot.Frags, Snapshot.Health, Kills, Deaths, Snapshot.GoalArrivals, Snapshot.StuckRoutes,
+            Print(FString::Printf(TEXT("  %2d %-12s Q%d %3.0f frags %3.0f health  %d/%d  arrived %d, stuck %d, failed plans %d, confined %d  %s, %s  intercepts %d, contests %d, heard shots %d\n"),
+                Index + 2, *Snapshot.Name, FMath::Max(BotSV_BotGame(Index + 2), 1), Snapshot.Frags, Snapshot.Health, Kills, Deaths, Snapshot.GoalArrivals, Snapshot.StuckRoutes,
                 Snapshot.FailedPlans, Snapshot.ConfinementFrames, *Snapshot.Activity, *Snapshot.Intent,
                 Snapshot.LearnedIntercepts, Snapshot.ContestedPlans, Snapshot.RecognizedShots));
         }
@@ -1913,7 +1913,6 @@ extern "C" void Bot_Shutdown(void)
 extern "C" void Bot_Frame(void)
 {
     CoreLogFlush();
-    FQuakeCUserMove::SetGame(BotSV_Gameplay());
     if (!GRoster) return;
     if (GGame.bShutdownRequested || !BotSV_Active())
     {
@@ -1937,7 +1936,6 @@ extern "C" void Bot_Frame(void)
 
 extern "C" void Bot_MapSpawned(void)
 {
-    FQuakeCUserMove::SetGame(BotSV_Gameplay());
     if (!GMatch.bActive) { DropCarriedBots(1); return; }
     StartRoster();
     if (TrainingAuto() && GRoster)
@@ -2145,6 +2143,9 @@ extern "C" int Bot_ReservesSlot(int entity)
 {
     return GRoster && GMatch.bActive && entity >= 2 && entity <= GMatch.Bots + 1;
 }
+
+// Before its bots are there too: from the command, over each of its maps' loading.
+extern "C" int Bot_MatchWanted(void) { return GMatch.bActive; }
 
 extern "C" int Bot_MatchActive(void)
 {

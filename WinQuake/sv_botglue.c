@@ -231,9 +231,9 @@ const struct cworld_s *BotSV_Collision (void)
 	return SV_Collision ();
 }
 
-int BotSV_PadFlight (void)
+int BotSV_PadFlight (int game)
 {
-	return BotSV_Gameplay () || (sv.worldmodel && sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3);
+	return game || (sv.worldmodel && sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3);
 }
 
 int BotSV_SubmodelOf (int e)
@@ -870,17 +870,25 @@ void SV_BotReadMove (client_t *client)
 	}
 }
 
-int BotSV_Gameplay (void)
+static int GameNumber (gameplay_t which)
 {
-	return sv_gameplay == GAMEPLAY_QUAKE2 ? 2 : sv_gameplay == GAMEPLAY_QUAKE3 ? 3 : 0;
+	return which == GAMEPLAY_QUAKE2 ? 2 : which == GAMEPLAY_QUAKE3 ? 3 : 0;
+}
+
+int BotSV_BotGame (int entity)
+{
+	return GameNumber (Gameplay_OfBot (entity - 1));
 }
 
 void BotSV_Arms (int entity, botarms_t *out)
 {
 	memset (out, 0, sizeof(*out));
-	out->game = BotSV_Gameplay ();
 	if (!ClientOf (entity))
+	{
+		out->game = GameNumber (sv_gameplay);
 		return;
+	}
+	out->game = GameNumber (Gameplay_Of (EDICT_NUM(entity)));
 	if (out->game == 2)
 		SV_Q2Arms (EDICT_NUM(entity), out);
 	else if (out->game == 3)
@@ -896,6 +904,52 @@ int BotSV_ItemFor (int item, int entity, botitem_t *out)
 		return false;
 	thing = EDICT_NUM(item);
 	return !thing->free && (SV_Q2ItemFor (thing, EDICT_NUM(entity), out) || SV_Q3ItemFor (thing, EDICT_NUM(entity), out));
+}
+
+int BotSV_PlayerGame (int entity)
+{
+	return ClientOf (entity) ? GameNumber (Gameplay_Of (EDICT_NUM(entity))) : 0;
+}
+
+unsigned BotSV_GamesInPlay (void)
+{
+	unsigned	games = 0;
+	int			i;
+
+	for (i=0 ; i<svs.maxclients ; i++)
+		if (svs.clients[i].active && svs.clients[i].spawned && svs.clients[i].spectate == SPECTATE_OFF)
+			games |= 1u<<BotSV_PlayerGame (i + 1);
+	return games;
+}
+
+float BotSV_ItemRespawn (int item, int game)
+{
+	if (item <= svs.maxclients || item >= sv.num_edicts || EDICT_NUM(item)->free)
+		return 0;
+	return game == 2 ? SV_Q2ItemRespawn (EDICT_NUM(item)) : game == 3 ? SV_Q3ItemRespawn (EDICT_NUM(item)) : 0;
+}
+
+const char *BotSV_ItemName (int item)
+{
+	edict_t		*thing;
+	const char	*name;
+
+	if (item <= svs.maxclients || item >= sv.num_edicts || EDICT_NUM(item)->free)
+		return "nothing";
+	thing = EDICT_NUM(item);
+	name = PR_GetString (thing->v.classname);
+	return !strcmp (name, "q3_pickup") ? SV_Q3ItemName (thing) : !strcmp (name, "q2_pickup") ? SV_Q2ItemName (thing) : name;
+}
+
+int BotSV_ItemSounds (int item, const char *sample)
+{
+	const char	*two, *three;
+
+	if (item <= svs.maxclients || item >= sv.num_edicts || EDICT_NUM(item)->free)
+		return false;
+	two = SV_Q2ItemSound (EDICT_NUM(item));
+	three = SV_Q3ItemSound (EDICT_NUM(item));
+	return (two && !strcmp (SV_Q2HeardAs (two), sample)) || (three && !strcmp (SV_Q3HeardAs (three), sample));
 }
 
 /*
@@ -1270,6 +1324,108 @@ static void SV_BotPlace_f (void)
 	SV_LinkEdict (e, true);
 }
 
+static void ClearTime (edict_t *ent, char *field, float to)
+{
+	eval_t	*val = GetEdictFieldValue (ent, field);
+
+	if (val)
+		val->_float = to;
+}
+
+/*
+==================
+SV_BotHit_f
+
+Developer test: "sv_bothit <attacker> <target> <damage> [energy] [quad]
+[guard] [kill]" is a hit by one player on another (by entity, as above; the
+same one twice hurts itself), as a weapon of the attacker's game makes it,
+and says what became of it.  The target has 1000 health and 100 of its own
+game's lightest armor, or with "kill" 1 and none.  "energy" is Quake II's
+kind of shot, "quad" has Quake's timer for it running, and "guard" is the
+target's power shield or battle suit.
+==================
+*/
+static void SV_BotHit_f (void)
+{
+	static const float	lightest[4] = {0.3f, 0, 0.3f, 0.66f};
+	edict_t		*ent[2];
+	int			n[2], game[2], i, damage, self;
+	float		health, armor, frags;
+	qboolean	energy = false, quad = false, guard = false, kill = false;
+	vec3_t		dir = {1, 0, 0};
+	dfunction_t	*func;
+	botarms_t	arms;
+
+	if (!sv.active || Cmd_Argc () < 4)
+	{
+		Con_Printf ("sv_bothit <attacker> <target> <damage> [energy] [quad] [guard] [kill], in a local game\n");
+		return;
+	}
+	for (i=0 ; i<2 ; i++)
+	{
+		n[i] = Q_atoi (Cmd_Argv (i+1));
+		if (n[i] < 1 || n[i] > svs.maxclients || !svs.clients[n[i]-1].active || !svs.clients[n[i]-1].spawned)
+		{
+			Con_Printf ("sv_bothit: no player is entity %i\n", n[i]);
+			return;
+		}
+		ent[i] = EDICT_NUM (n[i]);
+		game[i] = BotSV_PlayerGame (n[i]);
+	}
+	BotSV_Arms (n[1], &arms);			// it has none till its first move of a life
+	if (ent[1]->v.health <= 0 || !ent[1]->v.takedamage || ent[1]->v.movetype != MOVETYPE_WALK || (game[1] && !arms.weapon))
+	{
+		Con_Printf ("sv_bothit: entity %i can't be hurt now\n", n[1]);
+		return;
+	}
+	damage = Q_atoi (Cmd_Argv (3));
+	for (i=4 ; i<Cmd_Argc () ; i++)
+	{
+		energy |= !strcmp (Cmd_Argv (i), "energy");
+		quad |= !strcmp (Cmd_Argv (i), "quad");
+		guard |= !strcmp (Cmd_Argv (i), "guard");
+		kill |= !strcmp (Cmd_Argv (i), "kill");
+	}
+	ent[1]->v.health = health = kill ? 1 : 1000;
+	ent[1]->v.armorvalue = armor = kill ? 0 : 100;
+	ent[1]->v.armortype = kill ? 0 : lightest[game[1]];
+	VectorCopy (vec3_origin, ent[1]->v.velocity);
+	ClearTime (ent[1], "invincible_finished", 0);
+	ClearTime (ent[1], "super_damage_finished", 0);
+	ClearTime (ent[0], "super_damage_finished", quad ? sv.time + 30 : 0);
+	if (game[1] == 2)
+		SV_Q2TestGuard (ent[1], guard);
+	else if (game[1] == 3)
+		SV_Q3TestGuard (ent[1], guard);
+	frags = ent[0]->v.frags;
+
+	if (game[0] == 2)
+		SV_Q2TestHit (ent[1], ent[0], dir, damage, energy);
+	else if (game[0] == 3)
+		SV_Q3TestHit (ent[1], ent[0], dir, damage);
+	else if ((func = ED_FindFunction ("T_Damage")) != NULL)
+	{
+		pr_global_struct->time = sv.time;
+		self = pr_global_struct->self;
+		G_INT(OFS_PARM0) = EDICT_TO_PROG(ent[1]);
+		G_INT(OFS_PARM1) = G_INT(OFS_PARM2) = EDICT_TO_PROG(ent[0]);
+		G_FLOAT(OFS_PARM3) = damage;
+		PR_ExecuteProgram (func - pr_functions);
+		pr_global_struct->self = self;
+	}
+	Con_Printf ("HIT Q%i on Q%i%s for %i%s%s%s%s: %g health, %g armor, %.0f pushed, %g frags\n", game[0] ? game[0] : 1,
+		game[1] ? game[1] : 1, ent[0] == ent[1] ? " itself" : "", damage, energy ? " energy" : "", quad ? " quad" : "",
+		guard ? " guard" : "", kill ? " kill" : "", health - ent[1]->v.health, armor - ent[1]->v.armorvalue,
+		Length (ent[1]->v.velocity), ent[0]->v.frags - frags);
+	ClearTime (ent[0], "super_damage_finished", 0);
+	if (game[1] == 2)
+		SV_Q2TestGuard (ent[1], false);
+	else if (game[1] == 3)
+		SV_Q3TestGuard (ent[1], false);
+	if (ent[1]->v.health > 100)
+		ent[1]->v.health = 100;
+}
+
 // the console's commands for the bots, all handed to them whole
 static void SV_BotCommand_f (void)
 {
@@ -1314,5 +1470,6 @@ void SV_BotInit (void)
 	for (i=0 ; i<(int)(sizeof(commands)/sizeof(commands[0])) ; i++)
 		Cmd_AddCommand ((char *)commands[i], SV_BotCommand_f);
 	Cmd_AddCommand ("sv_botplace", SV_BotPlace_f);
+	Cmd_AddCommand ("sv_bothit", SV_BotHit_f);
 	Bot_Init (com_argc, (const char **)com_argv);
 }
