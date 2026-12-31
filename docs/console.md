@@ -302,6 +302,12 @@ fades out and the incoming shadow fades in. The light itself stays on
 for the duration of the effect. This works on Quake II and Quake III maps
 too. On Quake III's, `r_maplights` sets how bright the flashes are.
 
+With enhanced lighting, `r_liquids` and `r_dynshadows` on, bridges and other
+solid overhangs shade lava and its banks. The hottest streaks keep most of
+their glow. The engine checks for overhead cover when the map loads, so
+the shade stays visible when you look away from the bridge. Moving objects
+don't affect this calculation.
+
 On every game's maps, contact shadows gently darken visible corners and
 places where objects meet the floor or a wall. They use the current view's depth buffer, so
 objects outside the view have no effect. The Full preset sets them to

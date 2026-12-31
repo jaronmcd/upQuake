@@ -65,6 +65,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // and to what the server sends (SV_FatPVS).
 
 #include <ctype.h>
+#include <SDL.h>
 
 #include "quakedef.h"
 
@@ -2301,6 +2302,199 @@ static qboolean OpenTop (vec3_t p, float *top)
 	return PointContents (q) == CONTENTS_EMPTY;
 }
 
+// The ambient light from above a pool, shared by the lava and its banks.
+// Trace once on loading the map, so a deck out of sight still shades the
+// pool. Keep the height of the underside so it can't shade its own top.
+#define COVER_HEIGHT 384
+#define COVER_BANK 96
+static GLuint covertex;
+static vec3_t coverfrom, coverto, coverper;
+
+GLuint R_LavaCover (vec3_t from, vec3_t per)
+{
+	extern cvar_t r_dynshadows;
+
+	if (!coverper[0] || !ENHANCED (r_dynshadows) || !ENHANCED (r_liquids) ||
+		r_fullbright.value || (!E_Active () && !R_ForeignLit ()) || R_CullBox (coverfrom, coverto))
+		return 0;
+	VectorCopy (coverfrom, from);
+	VectorCopy (coverper, per);
+	return covertex;
+}
+
+// A bank may begin a little above the liquid. Start above it in that
+// case, but never trace down through a roof from an unrelated floor.
+static float CoverHeight (float x, float y, float level)
+{
+	vec3_t	start = {x, y, level + 2}, end = {x, y, level + COVER_HEIGHT};
+	trace_t	tr;
+	msurface_t *face;
+
+	for ( ; start[2] < level + COVER_BANK ; start[2] += 32)
+	{
+		memset (&tr, 0, sizeof(tr));
+		tr.fraction = 1;
+		tr.allsolid = true;
+		CL_TraceWorld (start, end, &tr);
+		if (tr.startsolid || tr.allsolid)
+			continue;
+		if (tr.fraction == 1 || tr.plane.normal[2] > -0.5f)
+			return 0;
+		if (cl.worldmodel->quake3 ? CL_WallKind (start, end) == WALL_SKY :
+			((face = R_FaceOnLine (start, end)) && (face->flags & SURF_DRAWSKY)))
+			return 0;
+		return tr.endpos[2] - level;
+	}
+	return 0;
+}
+
+// Fade across the banks of individual faces, leaving gaps between
+// separate arms of a winding pool. Keep the local level even where two
+// pools at slightly different heights share a layer.
+static void CoverBank (const float *box, const int *size, const float *step, byte *bank, float *levels)
+{
+	int		k, x, y, lo[2], hi[2], i, value;
+	float	px, py, dx, dy;
+
+	for (k=0 ; k<2 ; k++)
+	{
+		lo[k] = fmaxf (1, (box[k] - COVER_BANK - coverfrom[k]) / step[k]);
+		hi[k] = (int)((box[k+2] + COVER_BANK - coverfrom[k]) / step[k]);
+	}
+	for (y=lo[1] ; y<=hi[1] && y<size[1]-1 ; y++)
+		for (x=lo[0] ; x<=hi[0] && x<size[0]-1 ; x++)
+		{
+			px = coverfrom[0] + (x + 0.5f)*step[0];
+			py = coverfrom[1] + (y + 0.5f)*step[1];
+			dx = fmaxf (0, fmaxf (box[0] - px, px - box[2]));
+			dy = fmaxf (0, fmaxf (box[1] - py, py - box[3]));
+			value = 255 * fminf (1, 2 * (1 - sqrtf (dx*dx + dy*dy) / COVER_BANK));
+			i = y*size[0] + x;
+			if (value > bank[i])
+			{
+				bank[i] = value;
+				levels[i] = box[4];
+			}
+		}
+}
+
+// Soften edges across two cells without blurring vertically through the deck.
+static void SoftenCover (byte *field, byte *scratch, const int *size)
+{
+	int k, x, y, z, i, d, stride = size[0]*size[1];
+
+	for (z=1 ; z<size[2]-1 ; z++)
+		for (k=0 ; k<2 ; k++)
+		{
+			d = k ? size[0] : 1;
+			memcpy (scratch, field + z*stride, stride);
+			for (y=1 ; y<size[1]-1 ; y++)
+				for (x=1 ; x<size[0]-1 ; x++)
+				{
+					i = y*size[0] + x;
+					field[z*stride+i] = (scratch[i-d] + 2*scratch[i] + scratch[i+d] + 2) / 4;
+				}
+		}
+}
+
+static void LavaCover (int count, const float *boxes, const int *kind, const byte *hang)
+{
+	PFNGLTEXIMAGE3DPROC upload;
+	vec3_t	mins = {1e6, 1e6, 1e6}, maxs = {-1e6, -1e6, -1e6}, step = {8, 8, 16};
+	const float	*box;
+	float	*levels, level, px, py, height, z, shade;
+	int		i, k, j, size[3], stride, value;
+	byte	*field, *bank;
+	qboolean any = false;
+
+	for (i=0, box=boxes ; i<count ; i++, box+=5)
+		if (kind[i] == LIQUID_LAVA && !hang[i])
+		{
+			for (k=0 ; k<2 ; k++)
+			{
+				mins[k] = fminf (mins[k], box[k]);
+				maxs[k] = fmaxf (maxs[k], box[k+2]);
+			}
+			mins[2] = fminf (mins[2], box[4]);
+			maxs[2] = fmaxf (maxs[2], box[4]);
+		}
+	if (maxs[0] <= mins[0])
+		return;
+	upload = SDL_GL_GetProcAddress ("glTexImage3D");
+	if (!upload)
+		return;
+	// A bounded volume even for very large maps. A clear border keeps
+	// the clamped texture from casting shade past its bounds.
+	for (k=0 ; k<3 ; k++)
+	{
+		float pad = k == 2 ? 32 : COVER_BANK;
+		float span = maxs[k] - mins[k] + pad + (k == 2 ? COVER_HEIGHT : pad);
+		int limit = k == 2 ? 64 : 256;
+		step[k] = fmaxf (step[k], span / (limit - 4));
+		size[k] = ((int)ceilf (span / step[k]) + 6) & ~3;	// border and GL row alignment
+		coverfrom[k] = mins[k] - pad - step[k];
+		coverto[k] = coverfrom[k] + size[k]*step[k];
+	}
+	stride = size[0]*size[1];
+	field = calloc (stride, size[2]);
+	bank = malloc (stride);
+	levels = malloc (stride * sizeof(float));
+	if (!field || !bank || !levels)
+		Sys_Error ("LavaCover: out of memory");
+	for (k=1 ; k<size[2]-1 ; k++)
+	{
+		memset (bank, 0, stride);
+		for (i=0, box=boxes ; i<count ; i++, box+=5)
+			if (kind[i] == LIQUID_LAVA && !hang[i] && (int)((box[4] - coverfrom[2]) / step[2]) == k)
+				CoverBank (box, size, step, bank, levels);
+
+		// Trace once per occupied cell, stopping the shade at the underside.
+		for (i=0 ; i<stride ; i++)
+		{
+			if (!bank[i])
+				continue;
+			level = levels[i];
+			px = coverfrom[0] + (i % size[0] + 0.5f)*step[0];
+			py = coverfrom[1] + (i / size[0] + 0.5f)*step[1];
+			height = CoverHeight (px, py, level);
+			if (height <= 0)
+				continue;
+			shade = bank[i] * fminf (1, (COVER_HEIGHT - height) / (COVER_HEIGHT / 2));
+			for (j=k > 1 ? k-1 : 1 ; j<size[2]-1 ; j++)
+			{
+				z = coverfrom[2] + (j + 0.5f)*step[2] - level;
+				if (z >= height)
+					break;
+				value = (int)(shade * fminf (1, (height - z) / step[2]) + 0.5f);
+				if (value > field[j*stride+i])
+				{
+					field[j*stride+i] = value;
+					any = true;
+				}
+			}
+		}
+	}
+	free (levels);
+	if (any)
+	{
+		SoftenCover (field, bank, size);
+		for (k=0 ; k<3 ; k++)
+			coverper[k] = 1 / (size[k] * step[k]);
+		if (!covertex)
+			covertex = texture_extension_number++;
+		glBindTexture (GL_TEXTURE_3D, covertex);
+		upload (GL_TEXTURE_3D, 0, GL_R8, size[0], size[1], size[2], 0, GL_RED, GL_UNSIGNED_BYTE, field);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+		glBindTexture (GL_TEXTURE_3D, 0);
+	}
+	free (bank);
+	free (field);
+}
+
 static void FindBodies (void)
 {
 	model_t		*m;
@@ -2310,6 +2504,7 @@ static void FindBodies (void)
 	byte		*hang, *top;
 	vec3_t		p;
 
+	VectorCopy (vec3_origin, coverper);
 	free (bodies);
 	free (surfbody);
 	free (surfhang);
@@ -2368,6 +2563,7 @@ static void FindBodies (void)
 		hang[i] = kind[i] != LIQUID_TELEPORT && Underside (mid + i*2, box[i*5+4]);
 		up[i] = i;
 	}
+	LavaCover (count, box, kind, hang);
 
 	for (i=0 ; i<count ; i++)
 		for (j=i+1 ; j<count ; j++)

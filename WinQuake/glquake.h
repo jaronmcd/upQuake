@@ -675,6 +675,7 @@ extern cvar_t	r_liquids, r_caustics, r_waterpixels, r_waterwaves, r_wetrim, r_sh
 extern msurface_t	*waterchain;	// the world's liquid surfaces in view (gl_rsurf.c)
 void R_LiquidsInit (void);
 void R_LiquidsNewMap (void);
+GLuint R_LavaCover (vec3_t from, vec3_t per);
 void R_DrawLiquids (void);
 void R_DrawWaterExit (void);
 void R_DrawTranslucentBrushLiquids (void);

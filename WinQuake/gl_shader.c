@@ -3604,6 +3604,16 @@ static const char *liquid_vertex_source =
 	"	return color * transmission * (1.0 + 0.32 * amount * (hue - level));\n" \
 	"}\n"
 
+#define LAVA_COVER \
+	"uniform sampler3D coverField;\n" \
+	"uniform vec3 coverFrom, coverPer;\n" \
+	"float Cover (vec3 p)\n" \
+	"{\n" \
+	"	if (coverPer.x == 0.0) return 0.0;\n" \
+	"	vec3 uv = (p - coverFrom) * coverPer;\n" \
+	"	return texture3D (coverField, uv).r;\n" \
+	"}\n"
+
 // A liquid's surface.  gl_Color is the light it's in.  Water and slime are
 // clear, with a film of Quake's own texture on top; what's under them fades
 // into their murk the further it is.  murk is the liquid's colour (by that
@@ -3621,6 +3631,7 @@ static const char *liquid_vertex_source =
 // paint is added over that.
 static const char *liquid_fragment_source =
 	LIQUID_COMMON
+	LAVA_COVER
 	WATER_TINT
 	"uniform sampler2D tex;\n"
 	"uniform vec3 eye, fog;\n"
@@ -3759,6 +3770,12 @@ static const char *liquid_fragment_source =
 	"	vec3 surf = texture2D (tex, w / 64.0).rgb;\n"
 	"	vec3 glimmer = film.rgb * max (1.0 + film.a * (surf - paint.a), 0.0);\n"
 	"	surf = (film.a > 0.0 ? murk.rgb * glimmer : surf * film.rgb * gl_Color.rgb) * (1.0 + clamp (dot (slope, vec2 (1.6, 1.1)), -0.5, 0.6));\n"
+	// Hot seams give off most of their own light. The cooler crust reflects more.
+	"	if (liquidContents == " GLSL_STRING (CONTENTS_LAVA) " && under < 0.5)\n"
+	"	{\n"
+	"		float reflected = mix (0.32, 0.08, smoothstep (0.1, 0.85, surf.g));\n"
+	"		surf *= 1.0 - reflected * Cover (vec3 (wpos.xy, plainz));\n"
+	"	}\n"
 
 	"	if (layers > 0.0)\n"		// a teleporter with no view in it
 	"		surf = pow (pow (surf, vec3 (2.2)) + Layers (st, time) * gl_Color.rgb, vec3 (1.0 / 2.2));\n"
@@ -4438,6 +4455,30 @@ static PFNGLUNIFORM4FVPROC		qglUniform4fv;
 
 static PFNGLUNIFORMMATRIX3FVPROC	qglUniformMatrix3fv;
 
+typedef struct {GLint from, per;} coveruniforms_t;
+static coveruniforms_t liquidcover, contactcover;
+
+static void CoverUniforms (GLuint program, coveruniforms_t *u)
+{
+	u->from = qglGetUniformLocation (program, "coverFrom");
+	u->per = qglGetUniformLocation (program, "coverPer");
+	qglUniform1i (qglGetUniformLocation (program, "coverField"), CAUSTIC_OPEN_UNIT);
+}
+
+static void BindCover (const coveruniforms_t *u, GLuint tex, vec3_t from, vec3_t per)
+{
+	if (!tex)
+	{
+		qglUniform3f (u->per, 0, 0, 0);
+		return;
+	}
+	qglUniform3fv (u->from, 1, from);
+	qglUniform3fv (u->per, 1, per);
+	qglActiveTexture (GL_TEXTURE0 + CAUSTIC_OPEN_UNIT);
+	glBindTexture (GL_TEXTURE_3D, tex);
+	qglActiveTexture (GL_TEXTURE0);
+}
+
 static glliquidprogram_t	liquid_program, underwater_program, caustics_program, teleport_program;
 
 // false (unless it must work) if it won't compile or link
@@ -4482,6 +4523,8 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	qglUniform1i (qglGetUniformLocation (prog->program, "bloodfield"), LIQUID_BLOOD_UNIT);
 	qglUniform1i (qglGetUniformLocation (prog->program, "bloodgrain"), LIQUID_BLOOD_UNIT + 1);
 	qglUniform1i (qglGetUniformLocation (prog->program, "openwater"), CAUSTIC_OPEN_UNIT);
+	if (prog == &liquid_program)
+		CoverUniforms (prog->program, &liquidcover);
 	qglUniform1i (qglGetUniformLocation (prog->program, "shst"), SHADOW_UNIT);		// the lights' cubes and the sun's map, where GLSL_SetShadows binds them
 	qglUniform1i (qglGetUniformLocation (prog->program, "shdy"), SHADOW_UNIT + SHADOW_SLOTS);
 	qglUniform1i (qglGetUniformLocation (prog->program, "sunst"), SUN_UNIT);
@@ -4710,8 +4753,11 @@ void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye,
 	glliquidprogram_t	*p = &liquid_program;
 	float				foampos[LIQUID_DRAW_RINGS][4], foamshape[LIQUID_DRAW_RINGS][4];
 	int					foamcount;
+	vec3_t				from, per;
+	GLuint				cover = R_LavaCover (from, per);
 
 	GLSL_UseLiquidProgram (p, viewport, depthrange, time);
+	BindCover (&liquidcover, cover, from, per);
 	qglUniform3f (p->u_eye, eye[0], eye[1], eye[2]);
 	qglUniform1f (p->u_under, under ? 1.0 : 0.0);
 	qglUniform3f (p->u_fog, fog[0], fog[1], fog[2]);
@@ -5530,11 +5576,13 @@ void GLSL_UseSpread (float *viewport, float *depthrange)
 static cvar_t r_contactshadows = {"r_contactshadows", "1", true};
 static glprogram_t contact_program;
 static GLuint contact_depth;
-static GLint contact_viewport, contact_range, contact_settings;
+static GLint contact_viewport, contact_range, contact_settings, contact_eye, contact_axes;
 static int contact_width, contact_height;
 
 static const char *contact_fragment_source =
 	LIQUID_COMMON
+	LAVA_COVER
+	"uniform vec3 eye, axes[3];\n"
 	"uniform vec3 settings; // focal length in pixels, sample spacing, strength\n"
 	"float Pair (vec2 uv, vec2 stepUV, float z, float span)\n"
 	"{\n"
@@ -5563,10 +5611,17 @@ static const char *contact_fragment_source =
 	"{\n"
 	"	vec2 uv = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
 	"	float z = EyeDepth (texture2D (scenedepth, uv).r);\n"
-	"	if (z <= 0.0 || z >= min (depthrange.w, 16.0 * settings.x / settings.y)) discard;\n"
-	"	float shade = Ring (uv, z, settings.y, vec2 (1.0, 0.0)) + Ring (uv, z, 3.0 * settings.y, vec2 (0.92388, 0.38268))\n"
+	"	if (z <= 0.0 || z >= depthrange.w) discard;\n"
+	"	bool nearEnough = z < 16.0 * settings.x / settings.y;\n"
+	"	if (!nearEnough && coverPer.x == 0.0) discard;\n"
+	"	vec2 at = uv * 2.0 - 1.0;\n"
+	"	float cover = Cover (eye + z * (axes[0] + at.x * axes[1] + at.y * axes[2]));\n"
+	"	float shade = 0.0;\n"
+	"	if (settings.z > 0.0 && nearEnough)\n"
+	"		shade = Ring (uv, z, settings.y, vec2 (1.0, 0.0)) + Ring (uv, z, 3.0 * settings.y, vec2 (0.92388, 0.38268))\n"
 	"				+ Ring (uv, z, 6.0 * settings.y, vec2 (1.0, 0.0));\n"
-	"	gl_FragColor = vec4 (0.0, 0.0, 0.0, min (0.32, shade * 0.024 * settings.z));\n"
+	"	shade = min (0.32, shade * 0.024 * settings.z);\n"
+	"	gl_FragColor = vec4 (0.0, 0.0, 0.0, mix (shade, 1.0, 0.22 * cover));\n"
 	"}\n";
 
 /*
@@ -6019,6 +6074,9 @@ static void GLSL_InitContacts (void)
 	contact_viewport = qglGetUniformLocation (p, "viewport");
 	contact_range = qglGetUniformLocation (p, "depthrange");
 	contact_settings = qglGetUniformLocation (p, "settings");
+	contact_eye = qglGetUniformLocation (p, "eye");
+	contact_axes = qglGetUniformLocation (p, "axes[0]");
+	CoverUniforms (p, &contactcover);
 	qglUseProgram (0);
 	current_program = 0;
 	contact_depth = texture_extension_number++;
@@ -6028,8 +6086,10 @@ void GLSL_DrawContacts (void)
 {
 	GLint vp[4];
 	float focal, strength = fminf (2, fmaxf (0, r_contactshadows.value));
+	vec3_t from, per, axes[3];
+	GLuint cover = R_LavaCover (from, per);
 
-	if (!contact_program.program || !strength || (!E_Active () && !R_ForeignLit ()) || r_fullbright.value || mirror || envmap)
+	if (!contact_program.program || (!strength && !cover) || (!E_Active () && !R_ForeignLit ()) || r_fullbright.value || mirror || envmap)
 		return;
 	glGetIntegerv (GL_VIEWPORT, vp);
 	if (vp[2] <= 0 || vp[3] <= 0)
@@ -6057,6 +6117,15 @@ void GLSL_DrawContacts (void)
 	qglUniform4f (contact_viewport, vp[0], vp[1], vp[2], vp[3]);
 	qglUniform4f (contact_range, gldepthmin, gldepthmax, R_NEAR_CLIP, r_farclip);
 	qglUniform3f (contact_settings, focal, fmaxf (1, floorf (vp[2] / 400.0f + 0.5f)), strength);
+	BindCover (&contactcover, cover, from, per);
+	if (cover)
+	{
+		VectorCopy (vpn, axes[0]);
+		VectorScale (vright, tan (r_refdef.fov_x * M_PI / 360.0), axes[1]);
+		VectorScale (vup, tan (r_refdef.fov_y * M_PI / 360.0), axes[2]);
+		qglUniform3fv (contact_axes, 3, axes[0]);
+		qglUniform3fv (contact_eye, 1, r_origin);
+	}
 	glBegin (GL_QUADS);
 	glVertex2f (-1, -1);
 	glVertex2f (1, -1);

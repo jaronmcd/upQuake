@@ -26,6 +26,7 @@ SHAFTS = ("r_enhanced 1\nr_sunshafts 0", "r_sunshafts 1", "r_enhanced 0", "r_sun
 POOLS = ("r_enhanced 1", "r_enhanced 0")
 MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_waterlight",) + POOLS
 SURFACE = ("r_liquids",) + POOLS
+COVER = ("r_dynshadows",) + POOLS
 FLARES = ("r_lightflares",) + POOLS
 PORTALS = ("r_enhanced 1\nr_reflections 0", "r_reflections 2", "r_reflections 1", "r_enhanced 0")
 # in two runs, the water first drawn once its light has come, and before: by then it's the same
@@ -56,6 +57,7 @@ VIEWS = {
 	"q3ctf2's surface": ("q3:q3ctf2", (200, -100, 150, 25, 120), SURFACE),
 	"q3dm12's surface from below": ("q3:q3dm12", (224, -1450, -330, -30, 90), SURFACE),
 	"q3dm7's lava": ("q3:q3dm7", (64, -960, -330, 25, 60), SURFACE),
+	"q3dm7's bridge over lava": ("q3:q3dm7", (110, -789, -276, 25, 0), COVER),
 	"q3dm15's lava": ("q3:q3dm15", (-64, -2112, -234, 25, 60), SURFACE),
 	"lightning along q3dm7's hall": ("q3:q3dm7", (1260, -760, -100, 0, 270), BOLT),
 	"q3dm7's lamps": ("q3:q3dm7", (1260, -760, -100, -10, 270), FLARES),
@@ -130,6 +132,25 @@ def check (what, settings, pictures):
 	if len (pictures) != 4:
 		return f"{len (pictures)} pictures of 4"
 	a, b, c, d = map (flash_smoke.pixels, pictures)
+	if settings is COVER:
+		# Looking along the pool with the deck above the frame. Compare the
+		# red channel below the deck and on either side in the same animation frame.
+		def red (image, x, top, bottom):
+			total = 0
+			for row in range (flash_smoke.SHOWN-bottom, flash_smoke.SHOWN-top):
+				start = (row * lighting.SIZE[0] + x) * 3
+				total += sum (image[start+2:start+30*3:3])
+			return total
+		for x, top, bottom, low, high in (
+			(230, 190, 240, 0.97, 1.03), (310, 190, 240, 0.6, 0.9), (400, 190, 240, 0.97, 1.03),
+			(310, 149, 155, 0.7, 0.97),		# stone at the far edge of the pool
+		):
+			before, after = (red (image, x, top, bottom) for image in (a, b))
+			if not low * before < after < high * before:
+				return f"unexpected brightness at ({x}, {top}): {before} to {after}"
+		if sum (changed (c, d, 1)) > 0.002 * len (c):
+			return "the bridge shadow changed the original look"
+		return None
 	if settings is BOLT:
 		more, less = changed (b, d)		# (by its light the pattern on the bottom is sharper too, so a little darker between its lines)
 		return None if sum (changed (a, c, 1)) < 0.002 * len (a) and sum (changed (b, d, 1)) > 5000 and more > 300 and more > 3 * less else f"no pulse: {more} samples brighter, {less} darker"
@@ -181,6 +202,8 @@ def look (exe, args, clock, view):
 		return [lighting.run (exe, args, (name, "enhanced"), late (name, at, first), clock)[1][0] for first in (0, 1)]
 	if settings is MISTLIGHT:
 		runs = [(f"r_poolmist {on}\nr_lamppulse 0\nr_enhanced 1\n{settings[0]}", settings[1]) for on in (0, 2)]
+	elif settings is COVER:
+		runs = [(f"viewsize 120\nr_lamppulse 0\nr_drawentities 0\n{settings[0]} {on}\n{settings[1]}", settings[2]) for on in (0, 1)]
 	elif settings[1:] == POOLS:
 		runs = [(f"{settings[0]} {on}\n{settings[1]}", settings[2]) for on in (0, 1)]
 	elif settings in (FLASH, BOLT):
