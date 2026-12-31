@@ -53,6 +53,9 @@ Mistakes of id's that mattered here
 - Com_Milliseconds and the clock past 24 days.
 
 Fitted to upQuake
+- On changing maps, cl_cgame.c ignores updates to the local server's settings
+  still on their way from the previous map. Otherwise its old server id can
+  make the client ask for the new map over and over.
 - Paths come from the program, and only the user's folder is written to (files.c).
   baseq3 and loose files are found however their names are spelled, as the launcher
   finds them.

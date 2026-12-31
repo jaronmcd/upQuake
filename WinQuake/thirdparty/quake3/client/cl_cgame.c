@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2026-12-30.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -211,6 +211,13 @@ void CL_ConfigstringModified( void ) {
 	}
 	// get everything after "cs <num>"
 	s = Cmd_ArgsFrom(2);
+
+	// A systeminfo update queued just before a map change can arrive after
+	// the new gamestate. Don't put the local server back on the old map's id.
+	if ( index == CS_SYSTEMINFO && com_sv_running->integer &&
+		 atoi( Info_ValueForKey( s, "sv_serverid" ) ) != Cvar_VariableIntegerValue( "sv_serverid" ) ) {
+		return;
+	}
 
 	old = cl.gameState.stringData + cl.gameState.stringOffsets[ index ];
 	if ( !strcmp( old, s ) ) {
