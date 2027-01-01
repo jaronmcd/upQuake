@@ -46,6 +46,18 @@ struct FQuakeBotOpponent
         int32 Visits;
     };
     TArray<FLeg> Legs;
+    // Where it's been the last second and a half in sight, oldest first
+    struct FSpot { FVector At; float Time; };
+    TArray<FSpot> Trail;
+
+    // Which way it's been getting, taken over that long: someone strafing
+    // goes fast and gets nowhere. Nothing when it's been seen too briefly.
+    FVector Going() const
+    {
+        if (Trail.Num()<2 || Trail.Last().Time-Trail[0].Time<.35f) return FVector::ZeroVector;
+        const FVector Off=Trail.Last().At-Trail[0].At;
+        return FVector(Off.X,Off.Y,0)/double(Trail.Last().Time-Trail[0].Time);
+    }
 
     void Observe(const FVector& Here,const FVector& Observer,float Time,float Turn)
     {
@@ -55,6 +67,7 @@ struct FQuakeBotOpponent
         if (Delta<0.f || FVector::Dist(Position,Here)>Delta*700.+64.) ForgetGear();
         if (Delta<=0.f || Delta>.3f || FVector::Dist(Position,Here)>Delta*600.+16.)
         {
+            Trail.Reset();
             Anchor=Here; RunStart=Time;
         }
         else
@@ -83,6 +96,8 @@ struct FQuakeBotOpponent
                 Anchor=Here; RunStart=Time;
             }
         }
+        Trail.Add({Here,Time});
+        while (Time-Trail[0].Time>1.5f || Trail.Num()>20) Trail.RemoveAt(0);
         Position=Here; Seen=Time;
     }
 

@@ -1097,6 +1097,29 @@ void SV_Q3Arms (edict_t *ent, botarms_t *out)
 		out->held = 1u<<Quake3_Item (p->s.holdable)->which;
 }
 
+int SV_Q3HurtingGun (void)
+{
+	static const byte	gunof[NUM_MODS] = {[MOD_GAUNTLET] = Q3W_GAUNTLET, [MOD_MACHINEGUN] = Q3W_MACHINEGUN, [MOD_SHOTGUN] = Q3W_SHOTGUN,
+		[MOD_GRENADE] = Q3W_GRENADELAUNCHER, [MOD_GRENADE_SPLASH] = Q3W_GRENADELAUNCHER, [MOD_ROCKET] = Q3W_ROCKETLAUNCHER,
+		[MOD_ROCKET_SPLASH] = Q3W_ROCKETLAUNCHER, [MOD_PLASMA] = Q3W_PLASMAGUN, [MOD_PLASMA_SPLASH] = Q3W_PLASMAGUN,
+		[MOD_RAILGUN] = Q3W_RAILGUN, [MOD_LIGHTNING] = Q3W_LIGHTNING, [MOD_BFG] = Q3W_BFG, [MOD_BFG_SPLASH] = Q3W_BFG};
+
+	return obituary.active ? gunof[obituary.mod] : 0;
+}
+
+int SV_Q3MissileFor (edict_t *m, botmissile_t *out)
+{
+	const missile_t	*info = &missiles[NUM_FOR_EDICT (m)];
+
+	if (!info->weapon)
+		return false;
+	out->gun = info->weapon;
+	out->damage = info->damage;
+	out->splash = info->splash;
+	out->radius = info->radius;
+	return true;
+}
+
 // What's drawn over them just now (Layer in gl_q3model.c), and that they fly.  Nothing shows on someone
 // invisible, and regeneration only flashes, for the first tenth of each second.
 int SV_Q3SeenPowers (edict_t *ent)

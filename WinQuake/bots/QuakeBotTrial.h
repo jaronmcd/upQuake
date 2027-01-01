@@ -51,6 +51,12 @@ struct FQuakeBotTrial
         static const int32 Half = HalfFrom(TEXT("QuakeBotStyleHalf="));
         return Half != 0 && InHalf(Entity, Half);
     }
+    // And judging guns, dodging several missiles and forecasts, -QuakeBotFightTrial=a|b.
+    static bool FightsByEstimate(int32 Entity)
+    {
+        static const int32 Half = HalfFrom(TEXT("QuakeBotFightTrial="));
+        return Half == 0 || InHalf(Entity, Half);
+    }
     static bool InHalf(int32 Entity, int32 Half)
     {
         const int32 Slot = Entity - 2;

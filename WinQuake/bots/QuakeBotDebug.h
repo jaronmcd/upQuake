@@ -48,7 +48,7 @@ struct FQuakeBotDebugSnapshot
     int32 RequestedReversals=0, FilteredReversals=0;
     float SteeringResponse=.5f, SteeringDamping=.5f, Panic=0.f;
     int32 Transitions=0, StuckRoutes=0, FailedPlans=0, ConfinementFrames=0, HeardPickups=0;
-    int32 LearnedIntercepts=0,ContestedPlans=0,RecognizedShots=0;
+    int32 LearnedIntercepts=0,ContestedPlans=0,RecognizedShots=0,Forecasts=0,Shots=0,Hits=0;
     // A bot may hold still while camping, riding a platform or timing a
     // pickup. Every player stands still through a level's intermission.
     bool bCamping = false, bUsingDevice = false, bWaitingForItem = false, bIntermission = false;

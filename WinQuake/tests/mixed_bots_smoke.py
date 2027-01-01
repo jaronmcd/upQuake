@@ -540,8 +540,8 @@ def check_rocket_jumps (output):
 
 
 def strafe_jumps (game, level, frame):
-	"""One bot with nobody to fight, running its routes"""
-	return (f"developer 1\nskill 3\ngameplay quake\nsv_botgameplay quake{game}\nfraglimit 0\ntimelimit 0\nbotmatch 1 {level} spectate\n"
+	"""One bot with nobody to fight, running its routes.  It forgets any it has learned, which keep it to fewer straight runs."""
+	return (f"developer 1\nskill 3\nsv_botmemory 0\ngameplay quake\nsv_botgameplay quake{game}\nfraglimit 0\ntimelimit 0\nbotmatch 1 {level} spectate\n"
 		+ wait (JOINED) + f"host_maxfps 0\nhost_framerate {frame}\nr_norefresh 1\nalias w50 \"" + "wait;" * 50 + "\"\n" + "w50\n" * int (150 / frame / 50) + "botstatus\n")
 
 
@@ -890,11 +890,13 @@ def main ():
 	games = [game for game in games if args.only in game[0]]
 
 	def play (game):
-		_, commands, check, until = game
+		name, commands, check, until = game
 		if until == "vanish":
 			return vanish (exe, args, packs["id1"], *commands)
 		if until == "":
-			return player.run (exe, args, packs["id1"], commands, {}, ())
+			# Someone held in place teaches a bot that a machine gun never misses. Whether it waits with a BFG
+			# is what's asked here, so it chooses guns without that.
+			return player.run (exe, args, packs["id1"], commands, {}, (), ["-QuakeBotFightTrial=b"] if "BFG" in name else ())
 		return quake3_smoke.run (exe, args, packs["id1"], commands, lambda output, _: None, until)
 
 	failed = False

@@ -358,7 +358,7 @@ def check_served (output):
 	return None
 
 
-def run (exe, args, packs, commands, saves, keep):
+def run (exe, args, packs, commands, saves, keep, options=()):
 	with tempfile.TemporaryDirectory (prefix="upquake-quake3-") as temp:
 		base = Path (temp)
 		folder = base / "id1"
@@ -372,7 +372,7 @@ def run (exe, args, packs, commands, saves, keep):
 		if not (smoke.WINDOWS or smoke.MACOS):
 			env["SDL_VIDEODRIVER"] = smoke.RENDERERS["glquake"]
 		command = [str (exe), "-basedir", temp, "-quake2dir", str (args.quake2.resolve ()), "-quake3dir", str (args.quake3.resolve ()),
-			"-userdir", str (base / "user"), "-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270", "+exec", "smoke.cfg"]
+			"-userdir", str (base / "user"), "-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270", *options, "+exec", "smoke.cfg"]
 		commands = "debugmode 0\nhost_maxfps 72\n" + commands + "echo FINISHED\ntoggleconsole\nquit\n"
 		problem, output = smoke.run_script (command, base, folder, env, commands, args.timeout)
 		output = re.sub (r" +$", "", output, flags=re.M)		# "echo" leaves one

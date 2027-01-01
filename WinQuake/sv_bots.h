@@ -191,6 +191,14 @@ typedef struct botitem_s
 	float		respawn;		// seconds till it's back
 } botitem_t;
 
+// Something fired that's still on its way.  Anyone who sees it knows what it is and what that does.
+typedef struct botmissile_s
+{
+	int			gun;			// its firer's number for the weapon; of Quake's, as Bot_Hit has it
+	float		damage, splash, radius;	// to who it strikes, and near it, and how near
+} botmissile_t;
+int			BotSV_Missile (int e, botmissile_t *out);	// 0 if it isn't one
+
 #define	BOTPOWER_GLOW		1			// a quad, or one that can't be hurt: they look the same
 #define	BOTPOWER_SUIT		2			// Quake III's battle suit
 #define	BOTPOWER_REGEN		4			// a tenth of every second
@@ -235,6 +243,9 @@ const char	*Bot_LevelFailed (const char *map);	// nor load it, with the last one
 void		Bot_HeardSound (int entity, const char *sample, float volume, float attenuation, const float origin[3]);
 void		Bot_MuzzleFlash (int entity);
 void		Bot_PowerArmor (int entity, int shield);	// it sparks, taking a hit
+// one player's shot hurts another, for that much before armor.  gun is as botarms_t numbers them, and
+// Quake's are 0 the axe to 7 the lightning gun, as impulses less one
+void		Bot_Hit (int attacker, int target, int gun, float damage);
 void		Bot_Broadcast (const char *text);
 int			Bot_WantsTriggerReceipts (int entity);
 // whether a botmatch keeps this client slot for one of its bots

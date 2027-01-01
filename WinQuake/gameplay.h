@@ -218,8 +218,11 @@ qboolean	SV_Q2Loadout (edict_t *ent);
 qboolean	SV_Q2HurtAt (vec3_t point);		// where one of its weapons is hitting; false if T_Damage isn't one's doing
 qboolean	SV_Q2Shown (edict_t *ent, int *model, int *frame);	// how a body of theirs looks, if not as QuakeC has it
 struct botarms_s;
+struct botmissile_s;
 struct botitem_s;
 void	SV_Q2Arms (edict_t *ent, struct botarms_s *out);	// for bots (sv_bots.h)
+int		SV_Q2HurtingGun (void);		// whose shot is hurting someone just now, 0 for none of Quake II's
+int		SV_Q2MissileFor (edict_t *m, struct botmissile_s *out);	// 0 if it isn't one of Quake II's
 qboolean	SV_Q2ItemFor (edict_t *thing, edict_t *ent, struct botitem_s *out);
 int		SV_Q2ItemRespawn (edict_t *thing);		// to whoever plays it, in seconds; 0 if it's nothing to them
 const char	*SV_Q2ItemName (edict_t *thing);
@@ -265,6 +268,8 @@ qboolean	SV_Q3Give (edict_t *ent, const char *what, int count);
 qboolean	SV_Q3Loadout (edict_t *ent);
 qboolean	SV_Q3Shown (edict_t *ent, int *model, int *frame);
 void	SV_Q3Arms (edict_t *ent, struct botarms_s *out);
+int		SV_Q3HurtingGun (void);
+int		SV_Q3MissileFor (edict_t *m, struct botmissile_s *out);
 int		SV_Q3SeenPowers (edict_t *ent);
 int		SV_Q3ItemRespawn (edict_t *thing);
 const char	*SV_Q3ItemName (edict_t *thing);

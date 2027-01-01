@@ -1007,6 +1007,11 @@ A pickup gives each player their own game's equivalent for now.
    ammunition left. Weigh several incoming projectiles at once. Predict
    where opponents are going from what was seen or heard. Keep human
    reaction times and senses.
+
+   **First fighting pass.** All four are in for the three games' bots,
+   mostly from skill 2 up ([how they work](bot-habits.md#judging-a-fight)).
+   [Tests](../WinQuake/tests/bot_gunnery.cpp) in `make check` cover them.
+   Items 4 to 6 wait until later.
 4. **Share weapons between games,** as below. Keep movement, weapon and
    defense separate, so a bot moving as in Quake II can use a Quake III
    weapon on a Quake opponent.

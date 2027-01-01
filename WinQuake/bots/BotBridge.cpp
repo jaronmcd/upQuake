@@ -1085,7 +1085,7 @@ bool FQuakeCMapWorld::GetCvar(const TCHAR* Name, float& Value, FString& Error) c
 
 void FQuakeCMapWorld::Reset()
 {
-    Records.Reset(); SourceProperties.Reset(); Sounds.Reset();
+    Records.Reset(); SourceProperties.Reset(); Sounds.Reset(); Hits.Reset();
     for (FFlash& Flash : Flashes) Flash = FFlash();
     for (FSparks& One : Sparks) One = FSparks();
     PartialLine.Reset(); Lines.Reset();
@@ -1134,6 +1134,13 @@ void FQuakeCMapWorld::PowerArmor(int32 Entity,bool bShield)
 {
     if (Entity<=0 || Entity>=static_cast<int32>(UE_ARRAY_COUNT(Sparks)) || !BotSV_EdictInUse(Entity)) return;
     Sparks[Entity]={BotSV_EdictGeneration(Entity),GServer.GetTime(),bShield};
+}
+
+void FQuakeCMapWorld::Hit(int32 Attacker,int32 Target,int32 Gun,float Damage)
+{
+    // Every bot looks each frame, so only a frame's worth need be kept.
+    if (Hits.Num()>=256) Hits.RemoveAt(0,1,EAllowShrinking::No);
+    Hits.Add({++HitSequence,Attacker,Target,Gun,Damage,GServer.GetTime()});
 }
 
 bool FQuakeCMapWorld::GetPowerArmorSparks(int32 Entity,float& When,bool& bShield) const
@@ -2119,11 +2126,11 @@ namespace
             if (!GRoster->GetDebugSnapshot(Index + 2, Snapshot)) { Print(FString::Printf(TEXT("  %2d  waiting\n"), Index + 2)); continue; }
             int32 Kills = 0, Deaths = 0; float Seconds = 0.f;
             GRoster->GetRecord(Index, Kills, Deaths, Seconds);
-            Print(FString::Printf(TEXT("  %2d %-12s Q%d %3.0f frags %3.0f health  %d/%d  arrived %d, stuck %d, failed plans %d, confined %d  %s, %s  intercepts %d, contests %d, heard shots %d, steering %.2f/%.2f reversals %d/%d panic %.2f\n"),
+            Print(FString::Printf(TEXT("  %2d %-12s Q%d %3.0f frags %3.0f health  %d/%d  arrived %d, stuck %d, failed plans %d, confined %d  %s, %s  intercepts %d, contests %d, heard shots %d, forecasts %d, shots %d/%d hit, steering %.2f/%.2f reversals %d/%d panic %.2f\n"),
                 Index + 2, *Snapshot.Name, FMath::Max(BotSV_BotGame(Index + 2), 1), Snapshot.Frags, Snapshot.Health, Kills, Deaths, Snapshot.GoalArrivals, Snapshot.StuckRoutes,
                 Snapshot.FailedPlans, Snapshot.ConfinementFrames, *Snapshot.Activity, *Snapshot.Intent,
                 Snapshot.LearnedIntercepts, Snapshot.ContestedPlans, Snapshot.RecognizedShots,
-                Snapshot.SteeringResponse, Snapshot.SteeringDamping, Snapshot.RequestedReversals, Snapshot.FilteredReversals, Snapshot.Panic));
+                Snapshot.Forecasts, Snapshot.Hits, Snapshot.Shots, Snapshot.SteeringResponse, Snapshot.SteeringDamping, Snapshot.RequestedReversals, Snapshot.FilteredReversals, Snapshot.Panic));
         }
     }
 }
@@ -2414,6 +2421,11 @@ extern "C" void Bot_MuzzleFlash(int entity)
 extern "C" void Bot_PowerArmor(int entity, int shield)
 {
     if (GRoster) GMap.PowerArmor(entity, shield!=0);
+}
+
+extern "C" void Bot_Hit(int attacker, int target, int gun, float damage)
+{
+    if (GRoster) GMap.Hit(attacker, target, gun, damage);
 }
 
 extern "C" void Bot_Broadcast(const char* text)

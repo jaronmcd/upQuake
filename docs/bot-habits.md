@@ -362,6 +362,40 @@ With `developer 1`, the console prints `catches the landing of` and `to push
 it over the drop`. Run `make -C WinQuake check` for the arcs, the timing and
 where the rocket goes; the mixed bot tests watch them on `q3dm17`.
 
+## Judging a fight
+
+At skill 2 and above, bots of all three games weigh what each gun would do
+in the next two seconds, along with what they already liked about it:
+
+- **Accuracy.** A bot counts what it fires and what lands, for each gun at
+  four distances and three heights. It starts from what skill 3 bots
+  usually land. A few misses change little. This is forgotten at the end
+  of the level, and a Quad's extra damage isn't counted as better aim.
+- **Time and ammunition.** Changing guns costs Quake II's and III's bots
+  the time it takes, and a gun with two rounds left is worth two rounds.
+  If the target is about to run behind something, a bot seldom changes.
+- **Who it can see.** Only targets in view are judged, by how they're
+  already moving.
+
+Dodging weighs every missile the bot has noticed: one at skill 0, up to
+three at skill 1 and up to six from skill 2. It tries eight ways to run and
+picks the one where all of them together would do least, so it doesn't step
+out of one rocket's way into another's. If running on as it was is nearly as
+good, it does that.
+
+When someone goes out of sight, the bot follows the map's walkways a
+second's run ahead from where it last saw them, the way they had been
+getting along. Strafing from side to side doesn't count as going anywhere.
+Someone it only heard is looked for where the sound was. Guessing further
+ahead, or toward items due back, was tried and missed by more.
+
+To compare bots with and without all of this, start a match with
+`-QuakeBotFightTrial=a` or `b`. That half of the bots uses it and the other
+half doesn't, and dodges only the most pressing missile. Repeat with the
+other letter, as the halves start in different places. In `botstatus`,
+`forecasts` counts chases that began with such a guess, and `shots` shows
+how many landed out of how many were fired.
+
 ## Learning opponents during a match
 
 At skill 2 and above, bots use sightings to learn where individual

@@ -54,6 +54,8 @@ namespace QuakeBotWater
 #include "QuakeBotPressure.h"
 #include "QuakeBotTactics.h"
 #include "QuakeBotOpponent.h"
+#include "QuakeBotGunnery.h"
+#include "QuakeBotForecast.h"
 #include "QuakeBotPickups.h"
 #include "QuakeBotViewMotor.h"
 #include "QuakeBotBlindFire.h"
@@ -170,6 +172,15 @@ private:
     TArray<FQuakeBotOpponent> Opponents;
     int32 NoticedCues=0,NoticedOn=INDEX_NONE;   // told of in a developer's console
     float TurnRate=0.f;
+    // How it's been shooting, and how long its target should stay in sight
+    FQuakeBotGunnery Gunnery;
+    uint64 LastHitSequence=0;
+    float NextWindowCheck=-1.f;
+    double SightWindow=FQuakeBotGunnery::Longest;
+    int32 WindowEnemy=INDEX_NONE;
+    int32 Forecasts=0;
+    // Where whoever it was watching has got to, out of sight (FQuakeBotForecast)
+    bool Foresee(const FVector& Here,const FVector& Velocity,FVector& Out) const;
     float Momentum=0.f,PreviousScore=0.f;
     float NextFeint=0.f,FeintStart=-100.f;
     FQuakeBotStyle Style;

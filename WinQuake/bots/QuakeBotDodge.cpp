@@ -19,12 +19,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #include "QuakeBotDodge.h"
 #include "QuakeBotCombatMovement.h"
+#include "QuakeBotEvasion.h"
 #include "QuakeBotSenses.h"
 #include "QuakeBotSkill.h"
+#include "QuakeBotTrial.h"
 #include "QuakeCServer.h"
 #include "QuakeCHullTrace.h"
 #include "QuakeCvars.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "../sv_bots.h"
 
 namespace
 {
@@ -39,7 +42,7 @@ namespace
     }
     bool Vector(FQuakeCServer& Server,int32 Entity,const TCHAR* Name,FVector& Out,FString& Error)
     { float V[3]; if (!Read(Server,Entity,Name,V,3,Error)) return false; Out=FVector(V[0],V[1],V[2]); return true; }
-    struct FThreat { FVector Point=FVector::ZeroVector,Velocity=FVector::ZeroVector; double Time=.8,Distance=0; bool bGrenade=false; };
+    struct FThreat { FQuakeBotEvasion::FMissile Missile; double Time=.8,Distance=0; };
 
     // Forecast only from a presently visible projectile's position and velocity.
     // Grenades stop at their first predicted bounce: subsequent unseen bounces
@@ -72,8 +75,10 @@ namespace
             (bGrenade && Closing<=0 && Velocity.SizeSquared()>80.0*80.0 && Toward.SizeSquared()>96.0*96.0)) return true;
         const double Gravity=bGrenade ? FQuakeCvars::Get().GetFloat(TEXT("sv_gravity")) : 0.0;
         if (!FMath::IsFinite(Gravity) || Gravity<0 || Gravity>4000) return true;
+        botmissile_t Kind{};
+        if (!BotSV_Missile(Projectile,&Kind)) return true;
         double BestDistance=TNumericLimits<double>::Max(),BestTime=0;
-        FVector BestPoint=Position,Previous=Position;
+        double Stops=FQuakeBotEvasion::Horizon*2.0; FVector Previous=Position;
         constexpr double Horizon=.8;
         // Rockets have an exact straight forecast and need only one sweep.
         // Grenade chords are at most one unit off an 800-unit gravity arc.
@@ -89,18 +94,19 @@ namespace
             const double Along=Segment.SizeSquared()>0 ? FMath::Clamp(FVector::DotProduct(Origin-Previous,Segment)/Segment.SizeSquared(),0.0,1.0) : 0;
             const FVector Closest=Previous+Segment*Along;
             const double Distance=FVector::DistSquared(Origin,Closest);
-            if (Distance<BestDistance) { BestDistance=Distance; BestPoint=Closest; BestTime=(Time-Step)+Step*Hit.Fraction*Along; }
+            if (Distance<BestDistance) { BestDistance=Distance; BestTime=(Time-Step)+Step*Hit.Fraction*Along; }
             Previous=Hit.EndPosition;
-            if (Hit.Fraction<1.f) break;
+            if (Hit.Fraction<1.f) { Stops=Time-Step+Step*Hit.Fraction; break; }
         }
-        if (BestDistance>144.0*144.0 || (!bGrenade && BestTime<=0)) return true;
-        Out.Point=BestPoint; Out.Velocity=Velocity; Out.Distance=FMath::Sqrt(BestDistance);
-        Out.Time=FMath::Clamp(BestTime,.08,Horizon); Out.bGrenade=bGrenade; bThreat=true; return true;
+        // Far enough past that no step could take the bot into its blast
+        if (BestDistance>224.0*224.0 || (!bGrenade && BestTime<=0)) return true;
+        Out.Missile={Position,Velocity,Gravity,Stops,Kind.damage,Kind.splash,Kind.radius,bGrenade};
+        Out.Distance=FMath::Sqrt(BestDistance); Out.Time=FMath::Clamp(BestTime,.08,Horizon); bThreat=true; return true;
     }
 }
 
 bool FQuakeBotDodge::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,const FVector& Origin,
-    const FVector& ViewOffset,const FVector& ViewAngles,float Time,float Skill,FVector& OutWorldMove,bool& bDodge,FString& Error)
+    const FVector& ViewOffset,const FVector& ViewAngles,const FVector& Wish,float Time,float Skill,FVector& OutWorldMove,bool& bDodge,FString& Error)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotDodgeMove);
     Error.Reset(); OutWorldMove=FVector::ZeroVector; bDodge=bDodging=false;
@@ -123,12 +129,10 @@ bool FQuakeBotDodge::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
     if (Health<=0 || Dead!=0 || Water!=0 || Move!=3 || !(int32(Flags)&512) || (int32(Flags)&2048) ||
         TeleportUntil>Time || FixAngle!=0.f) { Reset(); return true; }
     const FQuakeBotSkill Profile=FQuakeBotSkill::FromValue(Skill);
-    FThreat Threat; bool bThreat=false;
     if (Time>=NextScan)
     {
         NextScan=Time+.075f;
         TArray<FObservation> Observed;
-        double Best=TNumericLimits<double>::Max(); int32 Selected=INDEX_NONE; uint64 SelectedGeneration=0; float SelectedFirst=Time;
         FQuakeCDefinition ClassField; if (!Server.GetProgram().FindField(TEXT("classname"),ClassField)) return false;
         for (int32 Other=Server.GetMaxClients()+1; Other<Host.GetEntityCount(); ++Other)
         {
@@ -142,51 +146,38 @@ bool FQuakeBotDodge::Update(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,
             if (!bIncoming) continue;
             const uint64 OtherGeneration=Host.GetEntityGeneration(Other);
             const auto* Previous=Seen.FindByPredicate([&](const FObservation& O) { return O.Entity==Other && O.Generation==OtherGeneration && Time-O.LastSeen<=.2f; });
-            const float Since=Previous ? Previous->FirstSeen : Time;
             // Keep observation memory bounded even under artificial projectile spam.
-            if (Observed.Num()<32) Observed.Add({Other,OtherGeneration,Since,Time});
-            const double Urgency=Candidate.Time+Candidate.Distance/500.0;
-            if (Urgency<Best)
-            { Best=Urgency; Selected=Other; SelectedGeneration=OtherGeneration; SelectedFirst=Since; Threat=Candidate; }
+            if (Observed.Num()<32) Observed.Add({Other,OtherGeneration,Previous ? Previous->FirstSeen : Time,Time,Candidate.Time+Candidate.Distance/500.0});
         }
-        Seen=MoveTemp(Observed); Projectile=Selected; ProjectileGeneration=SelectedGeneration; FirstSeen=SelectedFirst;
-        bThreat=Selected!=INDEX_NONE;
+        Observed.Sort([](const FObservation& A,const FObservation& B) { return A.Urgency<B.Urgency; });
+        Seen=MoveTemp(Observed);
     }
-    else if (Projectile!=INDEX_NONE && Host.IsAlive(Projectile) && Host.GetEntityGeneration(Projectile)==ProjectileGeneration)
+    // All it's had time to take in, the soonest first, where they are now.
+    // More than these at once is more than anyone keeps track of.
+    TArray<FQuakeBotEvasion::FMissile> Missiles; Projectile=INDEX_NONE;
+    for (FObservation& One : Seen)
     {
-        if (!Inspect(Server,Trace,Entity,Projectile,Origin,Origin+ViewOffset,ViewAngles,Profile.FieldOfView,Threat,bThreat,Error)) return false;
+        if (Missiles.Num()>=(FQuakeBotTrial::FightsByEstimate(Entity) ? MostAtOnce(Skill) : 1)) break;
+        if (Time-One.FirstSeen+1.e-5f<Profile.Reaction || !Host.IsAlive(One.Entity) || Host.GetEntityGeneration(One.Entity)!=One.Generation) continue;
+        FThreat Threat; bool bThreat=false;
+        if (!Inspect(Server,Trace,Entity,One.Entity,Origin,Origin+ViewOffset,ViewAngles,Profile.FieldOfView,Threat,bThreat,Error)) return false;
+        if (!bThreat) continue;
+        if (Projectile==INDEX_NONE) Projectile=One.Entity;
+        One.LastSeen=Time; Missiles.Add(Threat.Missile);
     }
-    if (!bThreat)
-    {
-        Seen.RemoveAll([&](const FObservation& O) { return O.Entity==Projectile; });
-        Projectile=INDEX_NONE; LastDirection=FVector::ZeroVector; return true;
-    }
-    if (Time-FirstSeen+1.e-5f<Profile.Reaction) return true;
+    if (Missiles.IsEmpty()) { LastDirection=FVector::ZeroVector; return true; }
     FVector Velocity; if (!Vector(Server,Entity,TEXT("velocity"),Velocity,Error)) return false;
-    const FVector Along=Threat.Velocity.GetSafeNormal2D();
-    const FVector Side=Along.IsNearlyZero() ? FVector(1,0,0) : FVector(Along.Y,-Along.X,0);
-    FVector Away=(Origin-Threat.Point).GetSafeNormal2D();
-    if (Away.IsNearlyZero()) Away=Along;
-    const FVector Choices[]={Side,-Side,Away,(Away+Side).GetSafeNormal2D(),(Away-Side).GetSafeNormal2D()};
-    const double Travel=FMath::Clamp(320.0*Threat.Time,24.0,96.0),Initial=FVector::DistSquared(Origin,Threat.Point);
-    double BestScore=Initial+16.0*16.0; FVector BestDirection=FVector::ZeroVector;
-    // Running along a rocket's line merely delays the impact. Rockets always
-    // use lateral escape; a grenade's nearby blast also permits moving away.
-    const int32 ChoiceCount=Threat.bGrenade ? UE_ARRAY_COUNT(Choices) : 2;
-    FQuakeBotCombatMovement::FProbeBatch Batch;
-    for (int32 I=0; I<ChoiceCount; ++I)
-    {
-        const FVector& Direction=Choices[I];
-        if (Direction.IsNearlyZero()) continue;
-        const double Clearance=FVector::DistSquared(Origin+Direction*Travel,Threat.Point);
-        if (Clearance<=Initial+16.0*16.0) continue;
+    FQuakeBotCombatMovement::FProbeBatch Batch; bool bFailed=false;
+    const FVector Way=FQuakeBotEvasion::Choose(Origin,Velocity,Wish,LastDirection,320.0,Missiles,[&](const FVector& Direction) {
         bool bSafe=false;
-        if (!FQuakeBotCombatMovement::CanWalk(Server,Trace,Entity,Origin,Direction,96.f,bSafe,Error,&Batch)) return false;
-        if (!bSafe) continue;
-        const double Score=Clearance+FVector::DotProduct(Direction,LastDirection)*256.0+FVector::DotProduct(Direction,Velocity)*2.0;
-        if (Score>BestScore) { BestScore=Score; BestDirection=Direction; }
+        if (bFailed || !FQuakeBotCombatMovement::CanWalk(Server,Trace,Entity,Origin,Direction,96.f,bSafe,Error,&Batch)) { bFailed=true; return false; }
+        return bSafe;
+    });
+    if (bFailed) return false;
+    LastDirection=Way;
+    if (!Way.IsNearlyZero())
+    {
+        OutWorldMove=Way*320.0; bDodge=bDodging=true;
     }
-    if (!BestDirection.IsNearlyZero())
-    { LastDirection=BestDirection; OutWorldMove=BestDirection*320.0; bDodge=bDodging=true; }
     return true;
 }

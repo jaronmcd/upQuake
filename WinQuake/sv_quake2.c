@@ -2038,6 +2038,30 @@ void SV_Q2Arms (edict_t *ent, botarms_t *out)
 	}
 }
 
+static const byte	gunof[NUM_MODS] = {[MOD_BLASTER] = Q2W_BLASTER, [MOD_SHOTGUN] = Q2W_SHOTGUN, [MOD_SSHOTGUN] = Q2W_SUPERSHOTGUN,
+	[MOD_MACHINEGUN] = Q2W_MACHINEGUN, [MOD_CHAINGUN] = Q2W_CHAINGUN, [MOD_GRENADE] = Q2W_GRENADELAUNCHER, [MOD_G_SPLASH] = Q2W_GRENADELAUNCHER,
+	[MOD_ROCKET] = Q2W_ROCKETLAUNCHER, [MOD_R_SPLASH] = Q2W_ROCKETLAUNCHER, [MOD_HYPERBLASTER] = Q2W_HYPERBLASTER, [MOD_RAILGUN] = Q2W_RAILGUN,
+	[MOD_HANDGRENADE] = Q2W_GRENADES, [MOD_HG_SPLASH] = Q2W_GRENADES, [MOD_HELD_GRENADE] = Q2W_GRENADES,
+	[MOD_BFG_LASER] = Q2W_BFG, [MOD_BFG_BLAST] = Q2W_BFG, [MOD_BFG_EFFECT] = Q2W_BFG};
+
+int SV_Q2HurtingGun (void)
+{
+	return obituary.active ? gunof[obituary.mod] : 0;
+}
+
+int SV_Q2MissileFor (edict_t *m, botmissile_t *out)
+{
+	const missile_t		*info = &missiles[NUM_FOR_EDICT (m)];
+
+	if (info->hit == MOD_NONE)
+		return false;
+	out->gun = gunof[info->hit];
+	out->damage = info->damage;
+	out->splash = info->splashdamage;
+	out->radius = info->radius;
+	return true;
+}
+
 static unsigned Feeds (const carried_t *c, q2ammo_t ammo, int count, int *gain, botitem_t *out)
 {
 	unsigned	fed = 0;

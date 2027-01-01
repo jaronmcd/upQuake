@@ -169,7 +169,7 @@ int32 FQuakeBotArms::Choose(double Distance,double Height,float Gravity,float Ag
 {
     int32 Best=0; OutUtility=0;
     const auto Judge=[&](int32 Which) {
-        return Gun(Which).Like==Grenades && !bThrow ? 0.0 : Utility(Which,Distance,Height,Gravity,Aggression,RocketScale);
+        return Gun(Which).Like==Grenades && !bThrow ? 0.0 : Utility(Which,Distance,Height,Gravity,Aggression,RocketScale)*Scale(Which);
     };
     if (bHolding && (Has.charging || CoolingRail()))
     {
@@ -184,7 +184,8 @@ int32 FQuakeBotArms::Choose(double Distance,double Height,float Gravity,float Ag
     if (!bHolding || !Has.weapon || Has.weapon==Best) return Best;
     // Theirs take most of a second to change, longer than Quake's.
     const double Held=Judge(Has.weapon);
-    if (Held>0 && OutUtility<=Held*1.18+6.0) { OutUtility=Held; return Has.weapon; }
+    // The time that takes is in the chances, once those are judged.
+    if (Held>0 && OutUtility<=(bJudged ? Held*1.12+4.0 : Held*1.18+6.0)) { OutUtility=Held; return Has.weapon; }
     return Best;
 }
 

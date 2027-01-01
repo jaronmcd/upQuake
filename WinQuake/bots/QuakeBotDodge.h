@@ -24,25 +24,27 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 class FQuakeCServer;
 class FQuakeCHullTrace;
 
-/** Observed-projectile avoidance. Produces only a bounded horizontal wish move;
+/** Observed-projectile avoidance, from all of them at once (FQuakeBotEvasion). Produces only a bounded horizontal wish move;
  * callers retain attack/aim and decide whether normal walking owns movement. */
 class FQuakeBotDodge
 {
 public:
     bool Update(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,const FVector& Origin,
-        const FVector& ViewOffset,const FVector& ViewAngles,float Time,float Skill,FVector& OutWorldMove,
+        const FVector& ViewOffset,const FVector& ViewAngles,const FVector& Wish,float Time,float Skill,FVector& OutWorldMove,
         bool& bDodge,FString& Error);
     void Reset() { *this=FQuakeBotDodge(); }
     bool IsDodging() const { return bDodging; }
     int32 GetProjectile() const { return Projectile; }
 private:
-    struct FObservation { int32 Entity=0; uint64 Generation=0; float FirstSeen=0,LastSeen=0; };
+    struct FObservation { int32 Entity=0; uint64 Generation=0; float FirstSeen=0,LastSeen=0; double Urgency=0; };
+    // How many it can keep track of
+    static int32 MostAtOnce(float Skill) { return Skill<1.f ? 1 : Skill<2.f ? 3 : 6; }
     TArray<FObservation> Seen;
     const FQuakeCServer* Owner=nullptr;
     const FQuakeCHullTrace* World=nullptr;
-    uint64 Generation=0,Revision=0,ProjectileGeneration=0;
+    uint64 Generation=0,Revision=0;
     int32 Client=0,Projectile=INDEX_NONE;
-    float LastTime=-1.f,NextScan=0.f,FirstSeen=0.f;
+    float LastTime=-1.f,NextScan=0.f;
     FVector LastDirection=FVector::ZeroVector;
     bool bDodging=false;
 };

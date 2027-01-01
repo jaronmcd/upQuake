@@ -55,6 +55,11 @@ struct FQuakeBotArms
     // They stand where a blast could throw them to their death, or any push along the shot
     bool bFoeAtDrop=false,bFoeBeforeDrop=false;
 
+    // What to make of each in the time there is (FQuakeBotGunnery::Judge), or none
+    bool bJudged=false;
+    float Chance[16]={};
+    double Scale(int32 Which) const { return bJudged && Which>=0 && Which<16 ? Chance[Which] : 1.0; }
+
     static FQuakeBotArms Of(int32 Entity) { FQuakeBotArms Arms; BotSV_Arms(Entity,&Arms.Has); return Arms; }
     bool IsQuakes() const { return Has.game==0; }
     const FGun& Gun(int32 Which) const;

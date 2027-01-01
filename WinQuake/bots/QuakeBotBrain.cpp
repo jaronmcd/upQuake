@@ -399,6 +399,7 @@ bool FQuakeBotBrain::GetDebugSnapshot(FQuakeBotDebugSnapshot& Out, bool bDetails
     Out.FailedPlans=FailedPlans; Out.ConfinementFrames=ConfinementFrames;
     Out.HeardPickups=HeardPickups;
     Out.LearnedIntercepts=LearnedIntercepts; Out.ContestedPlans=ContestedPlans; Out.RecognizedShots=RecognizedShots;
+    Out.Forecasts=Forecasts; Out.Shots=Gunnery.GetShots(); Out.Hits=Gunnery.GetHits();
     Out.bCamping=bCamping || bCampRoute; Out.bUsingDevice=Buttons.IsActive() || TriggerAction.IsActive();
     Out.bWaitingForItem=AwaitedItem!=INDEX_NONE;
     {
@@ -499,6 +500,33 @@ bool FQuakeBotBrain::LookForDrop(FQuakeCServer& Server,const FQuakeCHullTrace& T
         if (Cost<Best) { Best=Cost; FoeDrop=Way; }
     }
     return true;
+}
+
+bool FQuakeBotBrain::Foresee(const FVector& Here,const FVector& Velocity,FVector& Out) const
+{
+    // How they'd been getting along, or failing that how they were going at the last
+    FVector Way=Opponents.IsValidIndex(ObservedEnemy) ? Opponents[ObservedEnemy].Going() : FVector::ZeroVector;
+    if (Way.Size2D()<100.0) Way=Velocity.GetSafeNormal2D()*(Velocity.Size2D()>=100.0 ? 320.0 : 0.0);
+    if (Way.IsNearlyZero()) return false;
+    const auto& Nodes=Graph.GetNodes(); const auto& Links=Graph.GetLinks();
+    const FVector Up(0,0,24);
+    int32 From=INDEX_NONE; double Nearest=FMath::Square(200.0);
+    for (int32 I=0; I<Nodes.Num(); ++I)
+    {
+        if (!Fit.NodeClear.IsValidIndex(I) || !Fit.NodeClear[I]) continue;
+        const FVector Off=Nodes[I].Origin+Up-Here;
+        if (FMath::Abs(Off.Z)<60.0 && Off.SizeSquared()<Nearest) { Nearest=Off.SizeSquared(); From=I; }
+    }
+    // A second's run. Longer guesses missed by more, however long they'd been gone.
+    return FQuakeBotForecast::Along(From,Here,Way,FMath::Min(Way.Size2D(),320.0),[&](int32 At,TArray<FQuakeBotForecast::FStep>& To) {
+        for (int32 I=Nodes[At].FirstLink; I<Nodes[At].FirstLink+Nodes[At].LinkCount; ++I)
+        {
+            if (!Links.IsValidIndex(I) || !Nodes.IsValidIndex(Links[I].Target) || Links[I].Type==2) continue;
+            if (Links[I].Type==0 && !(Fit.WalkLinkClear.IsValidIndex(I) && Fit.WalkLinkClear[I]) &&
+                !(Fit.TolerantWalkCandidate.IsValidIndex(I) && Fit.TolerantWalkCandidate[I])) continue;
+            To.Add({Links[I].Target,Nodes[Links[I].Target].Origin+Up});
+        }
+    },Out);
 }
 
 void FQuakeBotBrain::ScoreRounds(const FQuakeCHullTrace& Trace,TConstArrayView<FQuakeBotPickups::FCandidate> Stops,
@@ -1334,6 +1362,35 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     TacticalContext.Inventory.Items=static_cast<uint32>(TacticalItems); TacticalContext.Inventory.WaterLevel=AirWater;
     TacticalContext.Inventory.Gravity=Gravity; TacticalContext.Inventory.Arms=Arms;
     TacticalContext.bVisibleEnemy=Enemy!=INDEX_NONE;
+    // What it has to fire, by botarms_t's numbers or Quake's own 0 to 7
+    const int32 Plays=Arms.Has.game;
+    uint32 Guns=0; int32 Rounds[16]={},GunInHand=INDEX_NONE;
+    if (Plays!=0)
+    {
+        Guns=Arms.Has.have; GunInHand=Arms.Has.weapon;
+        for (int32 I=0; I<16; ++I) Rounds[I]=Arms.Has.shots[I];
+    }
+    else
+    {
+        float Held=0.f; if (!TacticalNumber(TEXT("weapon"),Held)) return false;
+        const auto& Has=TacticalContext.Inventory;
+        const float Fed[]={-1.f,Has.Shells,Has.Shells,Has.Nails,Has.Nails,Has.Rockets,Has.Rockets,Has.Cells};
+        for (int32 I=0; I<8; ++I)
+        {
+            const uint32 Bit=I==0 ? 4096u : 1u<<(I-1);
+            if (Has.Items&Bit) Guns|=1u<<I;
+            if (Held==float(Bit)) GunInHand=I;
+            Rounds[I]=static_cast<int32>(Fed[I]);
+        }
+    }
+    Gunnery.Count(Plays,GunInHand,GunInHand>=0 && GunInHand<16 ? Rounds[GunInHand] : -1,bLastAttack,LastThinkTime>=0.f ? Time-Delta : Time,Time);
+    if (CachedEnemy!=INDEX_NONE) Gunnery.Target((Enemy!=INDEX_NONE ? EnemyOrigin : LastSeenOrigin)-Origin,Time);
+    for (const auto& Hit : Map->GetHits())
+    {
+        if (Hit.Sequence<=LastHitSequence) continue;
+        LastHitSequence=Hit.Sequence;
+        if (Hit.Attacker==Entity) Gunnery.Hit(Plays,Hit.Gun,Hit.Damage,Hit.Time);
+    }
     const bool bRecentDamage=Time>=Damage.Time && Time-Damage.Time<=3.f;
     UseImpulse=0;
     if (Arms.Has.held!=0 && Time>=NextUseTime)
@@ -1555,6 +1612,28 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             else FoeDrop=FVector::ZeroVector;
             Inventory.Arms.bFoeAtDrop=Arms.bFoeAtDrop=!FoeDrop.IsNearlyZero() && FVector::DotProduct((EnemyOrigin-Origin).GetSafeNormal2D(),FoeDrop)>=-.4;
             Inventory.Arms.bFoeBeforeDrop=Arms.bFoeBeforeDrop=Arms.bFoeAtDrop && FQuakeBotPressure::Pushes(EnemyOrigin-Origin,FoeDrop);
+        }
+        // What each gun could do before they're out of sight
+        if (SkillValue>=2.f && FQuakeBotTrial::FightsByEstimate(Entity))
+        {
+            if (Time>=NextWindowCheck || WindowEnemy!=Enemy || Time<NextWindowCheck-1.f)
+            {
+                NextWindowCheck=Time+.15f; WindowEnemy=Enemy;
+                bool bTraceFailed=false;
+                const FVector Up=EnemyEye-EnemyOrigin;
+                SightWindow=FQuakeBotGunnery::Window(EnemyOrigin,ObservedEnemyVelocity,TurnRate,[&](const FVector& From,const FVector& To) {
+                    FQuakeCTraceResult Line; FString TraceError;
+                    if (!Trace->TraceLine(From,To,1,Enemy,Line,TraceError)) { bTraceFailed=true; return 0.0; }
+                    return Line.bStartSolid || Line.bAllSolid ? 0.0 : double(Line.Fraction);
+                },[&](const FVector& At) {
+                    FQuakeCTraceResult Line; FString TraceError;
+                    if (!Trace->TraceLine(Origin+View,At+Up,1,Entity,Line,TraceError)) { bTraceFailed=true; return true; }
+                    return !Line.bStartSolid && !Line.bAllSolid && Line.Fraction>=1.f;
+                });
+                if (bTraceFailed) SightWindow=FQuakeBotGunnery::Longest;
+            }
+            Gunnery.Judge(Plays,Guns,Rounds,GunInHand,Arms.Has.refire*.001,FMath::Sqrt(Best),EnemyOrigin.Z-Origin.Z,SightWindow,Inventory.Arms.Chance);
+            Inventory.Arms.bJudged=true;
         }
         bool bWaitToCatch=false,bPushShot=false,bCatchShot=false;
         // A launcher with no throw to make is no choice this frame: holding it would only hold
@@ -2302,13 +2381,16 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     const FVector Drift=FVector(ObservedEnemyVelocity.X,ObservedEnemyVelocity.Y,0);
                     // Cap the guess: a long extrapolation is fiction, and the
                     // nearest cleared node to it is checked for a route anyway.
-                    const FTraffic* Leg=Drift.Size2D()>140 && Age<=2. && LastSeenTime!=LastHeardTime ?
+                    const bool bForeseen=SkillValue>=2.f && LastSeenTime!=LastHeardTime && Age<=4. && FQuakeBotTrial::FightsByEstimate(Entity) &&
+                        Host.GetEntityGeneration(ObservedEnemy)==ObservedEnemyGeneration && Foresee(LastSeenOrigin,Drift,Target);
+                    if (bForeseen) ++Forecasts;
+                    const FTraffic* Leg=!bForeseen && Drift.Size2D()>140 && Age<=2. && LastSeenTime!=LastHeardTime ?
                         Traffic(TacticalMap,LastSeenOrigin,Drift) : nullptr;
-                    Learned=SkillValue>=2.f && LastSeenTime!=LastHeardTime && Opponents.IsValidIndex(ObservedEnemy) &&
+                    Learned=!bForeseen && SkillValue>=2.f && LastSeenTime!=LastHeardTime && Opponents.IsValidIndex(ObservedEnemy) &&
                         Host.GetEntityGeneration(ObservedEnemy)==ObservedEnemyGeneration &&
                         Opponents[ObservedEnemy].Intercept(LastSeenOrigin,Drift,Time,Target);
                     if (!Learned && Leg) Target=Leg->End;
-                    else if (!Learned && !Drift.IsNearlyZero())
+                    else if (!Learned && !bForeseen && !Drift.IsNearlyZero())
                         Target+=Drift.GetSafeNormal()*FMath::Min(Drift.Size2D()*FMath::Max(Age,1.0),1024.0);
                 }
                 int32 Goal=INDEX_NONE; double Nearest=TNumericLimits<double>::Max();
@@ -3075,7 +3157,10 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         (!bRecoveryControls || Recovery.AllowsCombatAim()))
     {
         FVector DodgeMove; bool bDodge=false;
-        if (!Dodge.Update(*Server,*Trace,Entity,Origin,View,Command.ViewAngles,Time,SkillValue,DodgeMove,bDodge,Error)) return false;
+        const double Facing=FMath::DegreesToRadians(Command.ViewAngles.Y);
+        const FVector Meant=(FVector(FMath::Cos(Facing),FMath::Sin(Facing),0)*Command.ForwardMove+
+            FVector(FMath::Sin(Facing),-FMath::Cos(Facing),0)*Command.SideMove).GetClampedToMaxSize(320.0);
+        if (!Dodge.Update(*Server,*Trace,Entity,Origin,View,Command.ViewAngles,Meant,Time,SkillValue,DodgeMove,bDodge,Error)) return false;
         if (bDodge)
         {
             FQuakeBotCombatMovement::ApplyWorldMove(DodgeMove,Command);
@@ -3204,7 +3289,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                         FVector Cutoff;
                         if (!bHeard && SkillValue>=2.f && Opponents.IsValidIndex(ObservedEnemy) &&
                             Host.GetEntityGeneration(ObservedEnemy)==ObservedEnemyGeneration &&
-                            Opponents[ObservedEnemy].Intercept(LastSeenOrigin,Velocity,Time,Cutoff))
+                            ((FQuakeBotTrial::FightsByEstimate(Entity) && Foresee(LastSeenOrigin,Velocity,Cutoff)) ||
+                            Opponents[ObservedEnemy].Intercept(LastSeenOrigin,Velocity,Time,Cutoff)))
                             for (auto& Place : Found)
                                 if (FVector::Dist(Place.Origin,Cutoff)<112.) Place.Weight*=1.6;
                         if (!FQuakeBotBlindFire::Choose(*Trace,Entity,Origin,CurrentAngles.Y,FQuakeBotBlindFire::MaxTurn,Found,

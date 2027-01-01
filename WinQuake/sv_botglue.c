@@ -928,6 +928,64 @@ void BotSV_Arms (int entity, botarms_t *out)
 		SV_Q3Arms (EDICT_NUM(entity), out);
 }
 
+int BotSV_Missile (int e, botmissile_t *out)
+{
+	edict_t		*m;
+	const char	*name;
+
+	memset (out, 0, sizeof(*out));
+	if (e <= svs.maxclients || e >= sv.num_edicts || EDICT_NUM(e)->free)
+		return false;
+	m = EDICT_NUM(e);
+	if ((Gameplay_Runs (GAMEPLAY_QUAKE2) && SV_Q2MissileFor (m, out)) || (Gameplay_Runs (GAMEPLAY_QUAKE3) && SV_Q3MissileFor (m, out)))
+		return true;
+	name = PR_GetString (m->v.classname);
+	if (!strcmp (name, "missile"))
+	{
+		out->gun = 6;
+		out->damage = 110;
+	}
+	else if (!strcmp (name, "grenade"))
+	{
+		out->gun = 5;
+		out->damage = 120;
+	}
+	else
+		return false;
+	out->splash = 120;
+	out->radius = 160;		// T_RadiusDamage's 40 past the damage
+	return true;
+}
+
+/*
+Before T_Damage and armor: a bot learns what its shots do.  A missile tells which
+gun it came from, as its owner may have another out by now.
+*/
+void SV_BotHit (edict_t *targ, edict_t *inflictor, edict_t *attacker, float damage)
+{
+	int				from = NUM_FOR_EDICT(attacker), to = NUM_FOR_EDICT(targ), bits, gun;
+	botarms_t		arms;
+	botmissile_t	missile;
+
+	if (from == to || !ClientOf (from) || !ClientOf (to) || !svs.clients[from-1].bot || damage <= 0 || targ->v.health <= 0)
+		return;
+	BotSV_Arms (from, &arms);
+	if (arms.game)
+		gun = arms.game == 2 ? SV_Q2HurtingGun () : SV_Q3HurtingGun ();
+	else if (BotSV_Missile (NUM_FOR_EDICT(inflictor), &missile))
+		gun = missile.gun;
+	else if (!strcmp (PR_GetString (inflictor->v.classname), "spike"))
+		gun = damage > 9 ? 4 : 3;
+	else
+	{
+		bits = (int)attacker->v.weapon;
+		for (gun=0 ; gun<7 && !(bits & 1<<gun) ; gun++)
+			;
+		gun = bits >= IT_SHOTGUN && bits <= IT_LIGHTNING ? gun + 1 : 0;
+	}
+	Bot_Hit (from, to, gun, damage);
+}
+
 int BotSV_SeenPowers (int entity)
 {
 	edict_t	*ent;

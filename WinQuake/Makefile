@@ -300,6 +300,9 @@ check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 		-o $(BUILDDIR)/tests/bot_opponent$(EXE) bots/tools/test_opponent.cpp bots/QuakeBotPickups.cpp bots/core/CorePlatform.cpp
 	$(BUILDDIR)/tests/bot_opponent$(EXE)
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
+		-o $(BUILDDIR)/tests/bot_gunnery$(EXE) tests/bot_gunnery.cpp bots/QuakeBotGunnery.cpp bots/QuakeBotEvasion.cpp bots/core/CorePlatform.cpp
+	$(BUILDDIR)/tests/bot_gunnery$(EXE)
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
 		-o $(BUILDDIR)/tests/bot_control$(EXE) tests/bot_control.cpp bots/QuakeBotPost.cpp bots/core/CorePlatform.cpp
 	$(BUILDDIR)/tests/bot_control$(EXE)
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \

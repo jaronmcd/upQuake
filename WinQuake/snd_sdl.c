@@ -33,29 +33,30 @@ static SDL_AudioDeviceID	snd_device;
 
 static void SNDDMA_Callback (void *userdata, Uint8 *stream, int len)
 {
-	int		bufbytes, pos, chunk;
+	volatile dma_t	*dma = &sn;		// not shm, which S_Shutdown clears while this may be running
+	int				bufbytes, pos, chunk;
 
-	if (!shm || !shm->buffer)
+	if (!dma->buffer)
 	{
 		memset (stream, 0, len);
 		return;
 	}
 
-	bufbytes = shm->samples * (shm->samplebits / 8);
-	pos = shm->samplepos * (shm->samplebits / 8);
+	bufbytes = dma->samples * (dma->samplebits / 8);
+	pos = dma->samplepos * (dma->samplebits / 8);
 
 	while (len > 0)
 	{
 		chunk = bufbytes - pos;
 		if (chunk > len)
 			chunk = len;
-		memcpy (stream, shm->buffer + pos, chunk);
+		memcpy (stream, dma->buffer + pos, chunk);
 		stream += chunk;
 		len -= chunk;
 		pos = (pos + chunk) % bufbytes;
 	}
 
-	shm->samplepos = pos / (shm->samplebits / 8);
+	dma->samplepos = pos / (dma->samplebits / 8);
 }
 
 qboolean SNDDMA_Init (void)

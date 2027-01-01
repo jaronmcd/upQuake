@@ -351,6 +351,10 @@ int PR_EnterFunction (dfunction_t *f)
 		SV_Q3Spawned (PROG_TO_EDICT (pr_global_struct->self));
 	}
 
+	if (sv.active && pr_hookfunctions[PRHOOK_T_DAMAGE]
+		&& f == pr_functions + pr_hookfunctions[PRHOOK_T_DAMAGE] && f->numparms >= 4)
+		SV_BotHit (G_EDICT (OFS_PARM0), G_EDICT (OFS_PARM1), G_EDICT (OFS_PARM2), G_FLOAT (OFS_PARM3));
+
 	if ((Gameplay_Runs (GAMEPLAY_QUAKE2) || Gameplay_Runs (GAMEPLAY_QUAKE3)) && sv.active)
 	{
 		int		fnum = f - pr_functions;

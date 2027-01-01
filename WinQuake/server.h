@@ -369,6 +369,7 @@ void SV_Ghost (edict_t *ent);		// a spectator: unseen, untouched, flying
 void SV_NewEdictGeneration (edict_t *ent);
 void SV_BotReadMove (client_t *client);
 void SV_BotFinishFrame (client_t *client);
+void SV_BotHit (edict_t *targ, edict_t *inflictor, edict_t *attacker, float damage);
 void SV_BotRecordFrame (client_t *client);
 void SV_BotStopDemos (void);
 void SV_BotTouch (edict_t *ent, edict_t *trigger, unsigned entgen, unsigned triggergen, const vec3_t before);

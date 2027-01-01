@@ -124,14 +124,15 @@ FQuakeBotWeapons::FChoice FQuakeBotWeapons::Choose(const FInventory& Inventory,d
     double BestUtility=0;
     for (const FChoice& Choice : Choices)
     {
-        const double Score=Utility(Inventory,Choice.Weapon,Distance,EnemyHeight,Aggression,RocketScale);
+        const double Score=Utility(Inventory,Choice.Weapon,Distance,EnemyHeight,Aggression,RocketScale)*Inventory.Arms.Scale(Choice.Impulse-1);
         if (Score>BestUtility)
         {
             BestUtility=Score;
             Best=Choice;
         }
     }
-    const double CurrentUtility=Utility(Inventory,CurrentWeapon,Distance,EnemyHeight,Aggression,RocketScale);
+    double CurrentUtility=Utility(Inventory,CurrentWeapon,Distance,EnemyHeight,Aggression,RocketScale);
+    for (const FChoice& Choice : Choices) if (Choice.Weapon==CurrentWeapon) CurrentUtility*=Inventory.Arms.Scale(Choice.Impulse-1);
     if (CurrentUtility>0 && BestUtility<=CurrentUtility*1.12+4.0)
     {
         for (const FChoice& Choice : Choices)

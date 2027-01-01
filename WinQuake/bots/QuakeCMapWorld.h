@@ -61,6 +61,9 @@ public:
     bool HasRecentPlayerMuzzleFlash(int32 Entity,const FVector& CurrentOrigin) const;
     // A player's power armor sparked taking a hit, at When: anyone looking saw it.
     bool GetPowerArmorSparks(int32 Entity,float& When,bool& bShield) const;
+    // What the bots' shots did, oldest first, and by whom. Each is the business of who fired it.
+    struct FHit { uint64 Sequence=0; int32 Attacker=0,Target=0,Gun=0; float Damage=0.f,Time=0.f; };
+    const TArray<FHit>& GetHits() const { return Hits; }
     bool GetCvar(const FString& Name, float& Value, FString& Error) const;
     bool GetCvar(const TCHAR* Name, float& Value, FString& Error) const;
 
@@ -69,9 +72,12 @@ public:
     void HeardSound(int32 Entity, const FString& Sample, float Volume, float Attenuation, const FVector& Origin);
     void MuzzleFlash(int32 Entity);
     void PowerArmor(int32 Entity,bool bShield);
+    void Hit(int32 Attacker,int32 Target,int32 Gun,float Damage);
     void Broadcast(const FString& Text);
 
 private:
+    TArray<FHit> Hits;
+    uint64 HitSequence=0;
     TArray<FQuakeCFullMapSpawnRecord> Records;
     TArray<TMap<FString,FString>> SourceProperties;
     TArray<FQuakeCHeardSound> Sounds;
