@@ -27,6 +27,7 @@ or do in the world comes through here.  See sv_bots.h.
 #include "quakedef.h"
 #include "sv_bots.h"
 #include "gameplay.h"
+#include <SDL.h>
 
 #define BOT_MAX_ARGS	80
 
@@ -71,6 +72,24 @@ int BotSV_MaxClients (void) { return svs.maxclients; }
 double BotSV_Time (void) { return sv.time; }
 const char *BotSV_MapName (void) { return sv.name; }
 const char *BotSV_GameDir (void) { return com_gamedir; }
+
+const char *BotSV_BrainDir (void)
+{
+	static char		name[MAX_OSPATH];
+	static qboolean	tried;
+	char			*folder;
+
+	if (!tried)
+	{
+		tried = true;
+		folder = SDL_GetBasePath ();
+		if (!folder || snprintf (name, sizeof(name), "%sbrain", folder) >= (int)sizeof(name))
+			name[0] = 0;
+		SDL_free (folder);
+	}
+	return name;
+}
+
 const char *BotSV_WriteDir (void) { return com_writedir; }
 const char *BotSV_BaseDir (void) { return host_parms.basedir; }
 const char *BotSV_EntityString (void) { return sv.worldmodel ? sv.worldmodel->entities : ""; }

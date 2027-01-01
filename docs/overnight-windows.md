@@ -79,7 +79,8 @@ another number, add `--jobs 12`. Training ends when a pass finds under 3% more
 routes, or when there's no time for another.
 
 Your own settings, saves and bots in `%APPDATA%\upQuake` are only read: training
-starts from a copy of what your bots know.
+starts from a copy of what your bots know and also uses the routes that ship
+with upQuake.
 
 ## 3. In the morning
 
@@ -120,15 +121,21 @@ Add the Windows version and the NVIDIA driver's version.
 `BotNavigationMemory` files over the ones there. They started from yours, so
 nothing is lost unless you've played since the night began.
 
-**For everyone, not built yet:**
+**For everyone:** add them to the routes that come with upQuake, then build,
+try a bot match and commit `WinQuake/bots/brain`:
 
-- The game reads routes only from the player's own folder. It needs a way to
-  load routes that come with upQuake.
-- Routes from two machines can't be combined; one file replaces the other.
-- Nobody has checked that routes learned on Windows load on Linux. The game
-  walks each route again before trusting it, and logs
-  `Bot memory <map>: loaded N/M successful routes`, so the files brought back
-  will show it.
+```powershell
+python WinQuake\bots\tools\teach_brain.py C:\upquake-night
+```
+
+It combines the training and soak routes with the bundled routes, so nights
+from several machines add up. Each level keeps up to 1,024 of the most used
+routes per player ruleset. Routes are checked against the level, movement
+settings and Quake's `progs.dat` before loading.
+
+Nobody has checked yet that routes learned on Windows load on Linux. The game
+walks each route again before trusting it, and logs
+`Bot memory <map>: loaded N/M successful routes`, which will show it.
 
 **What this teaches is routes.** The Mash Up part also develops each bot's four
 style settings, in a `BotProfiles` folder beside the routes. Aim, tactics and

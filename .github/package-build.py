@@ -50,6 +50,14 @@ def main():
         if macos:
             for executable in [*executables, *libraries]:
                 subprocess.run(["lipo", executable, "-verify_arch", "arm64"], check=True)
+        brain = package / "brain"
+        brain.mkdir()
+        files = subprocess.check_output(
+            ["git", "ls-tree", "-r", "-z", "--name-only", commit, "--", "WinQuake/bots/brain"], cwd=ROOT,
+        )
+        for path in (Path(os.fsdecode(file)) for file in files.split(b"\0") if file):
+            if path.suffix == ".qbnm":
+                shutil.copy2(ROOT / path, brain)
         shutil.copy2(ROOT / "LICENSE", package)
         (package / "licenses").mkdir()
         shutil.copy2(ROOT / "WinQuake/thirdparty/JoltPhysics/LICENSE", package / "licenses/Jolt.txt")
@@ -93,7 +101,8 @@ def main():
             "are only read.\n"
             "README.md says where settings and saves are kept.\n\n"
             f"Keep the {extension} files beside glquake{suffix}: they play Quake II's campaign\n"
-            "and Quake III Arena.\n"
+            "and Quake III Arena. Keep the brain folder beside the executables so bots\n"
+            "can use the bundled routes.\n"
             f"Use quake{suffix} for the software renderer. The matching engine source\n"
             "and README.md are in source.tar.gz.\n",
             encoding="utf-8",

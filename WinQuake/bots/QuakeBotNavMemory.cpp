@@ -172,6 +172,19 @@ FQuakeBotNavMemory::ELoadResult FQuakeBotNavMemory::Load(const FIdentity& Expect
     Out=MoveTemp(Loaded); return ELoadResult::Loaded;
 }
 
+int32 FQuakeBotNavMemory::AddBrain(const FIdentity& Identity,TArray<FEntry>& Entries,const FString& Brain)
+{
+    TArray<FEntry> Known; FString Error;
+    if (Brain.IsEmpty() || Load(Identity,Known,Error,Brain)!=ELoadResult::Loaded) return 0;
+    const int32 Own=Entries.Num();
+    for (const FEntry& Entry : Known)
+    {
+        if (Entries.Num()>=MaxEntries) break;
+        if (UniqueEntry(Entries,Entry)) Entries.Add(Entry);
+    }
+    return Entries.Num()-Own;
+}
+
 bool FQuakeBotNavMemory::Save(const FIdentity& Identity,TConstArrayView<FEntry> Entries,FString& Error,const FString& Directory)
 {
     Error.Reset();

@@ -2383,7 +2383,7 @@ extern "C" void Bot_Command(int argc, const char** argv)
         FString Error;
         if (!FQuakeBotNavMemory::Clear(Args[1], Error))
         { Print((Error.IsEmpty() ? FString(TEXT("Unable to clear saved bot navigation")) : Error) + TEXT("\n")); return; }
-        Print(FString::Printf(TEXT("Cleared saved bot navigation for %s.\n"), *Args[1]));
+        Print(FString::Printf(TEXT("Cleared your saved bot navigation for %s.\n"), *Args[1]));
     }
     else if (Name == TEXT("native_botprofile_reset"))
     {

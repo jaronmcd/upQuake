@@ -158,6 +158,9 @@ Q3_UI_OBJS     := $(call q3objs,q3ui,$(Q3_UI))
 Q3_PLAYER_OBJS := $(call q3objs,q3player,game/bg_misc.c game/bg_pmove.c game/bg_slidemove.c $(Q3_SHARED)) $(BUILDDIR)/q3player/q3player.o
 Q3_OBJS        := $(Q3_PLAYER_OBJS) $(Q3_ARENA_OBJS) $(Q3_QAGAME_OBJS) $(Q3_CGAME_OBJS) $(Q3_UI_OBJS)
 
+# The routes bots already know, which the program reads from beside it
+BRAIN := $(patsubst bots/brain/%,$(BUILDDIR)/brain/%,$(wildcard bots/brain/*.qbnm))
+
 SW_OBJS := $(SW_SRCS:%.c=$(BUILDDIR)/sw/%.o)
 GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/%.o)
 JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
@@ -167,8 +170,8 @@ BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 
 all: glquake quake
 
-quake: $(BUILDDIR)/quake$(EXE) $(WIN_DLLS)
-glquake: $(BUILDDIR)/glquake$(EXE) $(BUILDDIR)/q2game$(LIB) $(Q3_LIBS:%=$(BUILDDIR)/%$(LIB)) $(WIN_DLLS)
+quake: $(BUILDDIR)/quake$(EXE) $(WIN_DLLS) $(BRAIN)
+glquake: $(BUILDDIR)/glquake$(EXE) $(BUILDDIR)/q2game$(LIB) $(Q3_LIBS:%=$(BUILDDIR)/%$(LIB)) $(WIN_DLLS) $(BRAIN)
 
 $(BUILDDIR)/quake$(EXE): $(SW_OBJS) $(BOT_OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $(SW_OBJS) $(BOT_OBJS) $(LDLIBS) $(BOT_LIBS)
@@ -233,6 +236,10 @@ $(BUILDDIR)/q3ui/%.o: $(Q3_DIR)/%.c
 
 $(BUILDDIR)/%.dll: $(SDL_BINDIR)/%.dll | $(BUILDDIR)/gl
 	cp $< $@
+
+$(BUILDDIR)/brain/%.qbnm: bots/brain/%.qbnm
+	@mkdir -p $(dir $@)
+	@cp $< $@
 
 $(BUILDDIR)/sw/%.o: %.c | $(BUILDDIR)/sw
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -301,6 +308,10 @@ check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
 		-o $(BUILDDIR)/tests/bot_rotation$(EXE) tests/bot_rotation.cpp bots/QuakeBotRotation.cpp bots/core/CorePlatform.cpp
 	$(BUILDDIR)/tests/bot_rotation$(EXE)
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
+		-o $(BUILDDIR)/tests/bot_brain$(EXE) tests/bot_brain.cpp bots/QuakeBotNavMemory.cpp bots/QuakeAtomicFile.cpp $(wildcard bots/core/*.cpp)
+	$(BUILDDIR)/tests/bot_brain$(EXE) $(BUILDDIR)/tests/brain
+	$(PYTHON) bots/tools/teach_brain.py --check
 	$(CHECK_CC) -c -o $(BUILDDIR)/tests/bot_swim_q2.o q2_pmove.c
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_swim$(EXE) \
 		tests/bot_swim.cpp bots/QuakeCUserMove.cpp $(BUILDDIR)/tests/bot_swim_q2.o $(Q3_PLAYER_OBJS)

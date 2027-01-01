@@ -42,6 +42,10 @@ limit. Use `changelevel` to take the bots to another map instead.
 Bot matches need a map with a deathmatch start. Omit the bot count to use
 `sv_bots`, initially `8`. Set `sv_botmemory` to `0` to ignore learned routes,
 `1` to use existing routes, or `2` to use and save them. The default is `2`.
+The `brain` folder beside the program contains routes for stock arenas from
+classic Quake, Quake II and Quake III Arena. The game adds compatible routes
+to your own when the map and movement settings match. `native_botmemory_clear`
+forgets your saved routes for a map.
 
 See [Bot habits](bot-habits.md) for how recorded players influence combat movement, weapon choices and item timing.
 

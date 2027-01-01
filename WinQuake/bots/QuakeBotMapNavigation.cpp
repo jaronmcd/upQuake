@@ -464,7 +464,10 @@ bool FQuakeBotMapNavigation::BeginMemory()
     if (MemoryIdentity.MovementHash.IsEmpty()) { MemoryStatus=TEXT("identity unavailable"); return false; }
     TArray<FQuakeBotNavMemory::FEntry> Entries; FString Error;
     const auto Result=FQuakeBotNavMemory::Load(MemoryIdentity,Entries,Error,MemoryDirectory);
-    if (Result!=FQuakeBotNavMemory::ELoadResult::Loaded)
+    // A folder of the match's own is a test's, which starts from what's there.
+    const int32 Brain=MemoryDirectory.IsEmpty() ? FQuakeBotNavMemory::AddBrain(MemoryIdentity,Entries,FString(BotSV_BrainDir())) : 0;
+    if (Brain) UE_LOG(LogTemp,Display,TEXT("Bot memory %s: %d routes came with the program"),*MemoryIdentity.MapName,Brain);
+    if (Result!=FQuakeBotNavMemory::ELoadResult::Loaded && !Brain)
     {
         bMemoryReady=true;
         MemoryStatus=Result==FQuakeBotNavMemory::ELoadResult::Missing ? TEXT("no saved routes") :

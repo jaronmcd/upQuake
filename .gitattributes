@@ -1,6 +1,9 @@
 # cmd.exe misreads batch files with Unix line endings
 *.cmd	text eol=crlf
 
+# What bots know of the levels
+*.qbnm	binary
+
 # Legacy game materials are outside the modern source release.
 /QW/client/*.ico export-ignore
 /QW/progs/*.dat export-ignore

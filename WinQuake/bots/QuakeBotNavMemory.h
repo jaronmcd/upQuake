@@ -47,6 +47,9 @@ public:
     static FString HashBytes(TConstArrayView<uint8> Bytes);
     // An explicit directory isolates tests from the player's saved knowledge.
     static ELoadResult Load(const FIdentity& Identity,TArray<FEntry>& Out,FString& Error,const FString& Directory=FString());
+    // Adds the routes that come with the program, in Brain, to a player's own.
+    // Theirs come first, and stay as they are. Returns how many were added.
+    static int32 AddBrain(const FIdentity& Identity,TArray<FEntry>& Entries,const FString& Brain);
     static bool Save(const FIdentity& Identity,TConstArrayView<FEntry> Entries,FString& Error,const FString& Directory=FString());
     // A missing map file is already clear. Other maps are never changed.
     static bool Clear(const FString& MapName,FString& Error,const FString& Directory=FString());
