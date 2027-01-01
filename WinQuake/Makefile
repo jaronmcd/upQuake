@@ -12,6 +12,7 @@
 #   make quake        just the software renderer
 #   make DEBUG=1      unoptimized build with full debug info
 #   make check        tests that need no game data
+#   make check-light  how bright Quake III's enhanced light is shown
 #   make check-sound  quitting while sound plays
 #   make check-threads  the collision tests under a thread sanitizer (not on Windows)
 #   make clean
@@ -167,7 +168,7 @@ GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/
 JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
 BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 
-.PHONY: all quake glquake check check-launcher check-sound check-threads clean
+.PHONY: all quake glquake check check-launcher check-light check-sound check-threads clean
 
 all: glquake quake
 
@@ -348,6 +349,12 @@ check-launcher: | $(BUILDDIR)/tests
 check-sound: | $(BUILDDIR)/tests
 	$(CHECK_CC) -Wno-unused-parameter $(SDL_CFLAGS) -o $(BUILDDIR)/tests/sound_quit$(EXE) tests/sound_quit.c $(SDL_LIBS) -lm
 	$(BUILDDIR)/tests/sound_quit$(EXE)
+
+# And how bright Quake III's enhanced light is shown, which needs SDL's headers but no window
+check-light: | $(BUILDDIR)/tests
+	$(CHECK_CC) -O1 -Wno-unused -Wno-unused-parameter -Dstricmp=strcasecmp -DGLQUAKE $(SDL_CFLAGS) $(CHECK_STRIP) \
+		-o $(BUILDDIR)/tests/quake3_tone$(EXE) tests/quake3_tone.c -lm
+	$(BUILDDIR)/tests/quake3_tone$(EXE)
 
 $(BUILDDIR)/tests:
 	mkdir -p $@

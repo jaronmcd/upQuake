@@ -852,6 +852,7 @@ int R_ShadowLampMask (const vec3_t mid, float reach);	// a bit for each slot who
 void R_ShadeQuake2 (msurface_t **surfs, int num, entity_t *e);
 void GLSL_SetLamps (float *viewinverse, float facesize, glshadowslot_t *slots, glsunshadow_t *sun);	// after GLSL_SetShadows, whose units they're on
 qboolean GLSL_BeginLamps (float shown);		// false when there's nothing to take off; shown: of the light drawn, what 255 is
+void GLSL_LampShown (float shown);
 void GLSL_LampSurface (int mask, qboolean grey);	// the light it's drawn with is on unit 0 and in its color; grey: in the first's alpha
 void GLSL_LampGrid (GLuint tex, const float *from, const float *step, const int *size);	// likewise: Quake III's surfaces', the light from all round by place, its alpha 0 in walls
 void GLSL_LampModel (const float *ambient);	// before the first: they're a model's, and in its light this is from all round

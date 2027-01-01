@@ -276,6 +276,31 @@ def check_match (output, _):
 	return None
 
 
+TONED = ("q3dm7", "q3dm15", "q3dm6")
+
+def tones ():
+	return "".join (f"map q3:{level}\n" + wait (60) + "".join (f"r_bakedquake3 {mix}\nr_lightinfo 0\n" + wait (5) + "r_lightinfo 0\n" for mix in ("0.4", "0"))
+		for level in TONED)
+
+
+def check_tones (output, _):
+	"""The enhanced light has its dark as dark as the map's own, and its bright as bright: it isn't washed out"""
+	found = [list (map (int, line)) for line in re.findall (r"^darkest tenth.* own (\d+) (\d+) (\d+); as drawn (\d+) (\d+) (\d+)", output, re.M)]
+	if len (found) != 4 * len (TONED):
+		return f"told of {len (found)} lights"
+	for line in found[1::2]:		# the first is from before the mix it's asked for
+		if any (abs (own - drawn) > 4 + own * 0.06 for own, drawn in zip (line, line[3:])):
+			return f"it's {line[3:]} where the map's own light is {line[:3]}"
+	if sum (line[5] > 255 for line in found[1::2]) < 4:		# on q3dm7 and q3dm6, at both mixes
+		return "its brightest stop at a wall's own color"
+	black = [tuple (map (float, line)) for line in re.findall (r"^where the map's own is under \d+: mean (\S+); as drawn (\S+)", output, re.M)]
+	if len (black) != len (found):
+		return f"told of {len (black)} blacks"
+	for own, drawn in black[1::4]:		# at the mix of 0.4: at 0 there's none of the map's own to hold them
+		if drawn > own + 2.5:
+			return f"where the map's own light is black, at {own}, it's {drawn}"
+
+
 def main ():
 	parser = argparse.ArgumentParser (description=__doc__)
 	parser.add_argument ("--data", type=Path, required=True, help="Quake installation, with id1/pak0.pak")
@@ -289,6 +314,7 @@ def main ():
 		parser.error ("no id1/pak0.pak there")
 	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
 	games = [("maps around", rotate (), check_rotate, None), ("maps around with bots", around (), check_around, None), ("the void", void (), check_void, None),
+		("enhanced light as dark as the map's own", tones (), check_tones, None),
 		("matches to a frag limit", match ("q3:q3dm17", "fraglimit 3\ntimelimit 0\n"), check_match, THREE),
 		("matches to a time limit", match ("q3:q3dm6", "fraglimit 0\ntimelimit 1\n"), check_match, THREE)]
 	for level in ("q3dm17", "q3dm6"):

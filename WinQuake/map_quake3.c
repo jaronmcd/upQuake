@@ -403,15 +403,17 @@ WHAT'S DRAWN
 
 /*
 Quake III writes light at a quarter of what it's shown at, for its brightest
-to go past a wall's own color.  Color that would go past white keeps its hue.
+to go past a wall's own color: as far as twice that, on the walls.  Color that
+would go past what out can hold keeps its hue.  shift: 255 in out is a wall's
+own color with LIGHT_SHIFT, twice that with one less
 */
-static void Brighten (const byte in[3], byte out[3])
+static void Brighten (const byte in[3], byte out[3], int shift)
 {
 	int		i, rgb[3], most = 0;
 
 	for (i=0 ; i<3 ; i++)
 	{
-		rgb[i] = in[i] << LIGHT_SHIFT;
+		rgb[i] = in[i] << shift;
 		if (rgb[i] > most)
 			most = rgb[i];
 	}
@@ -438,7 +440,7 @@ static int ReadVert (const convert_t *c, int i, q3vert_t *v)
 		if (Finite (in + 20 + j*4, 1))
 			v->light[j] = Float (in + 20 + j*4);
 	}
-	Brighten (in + 40, v->color);
+	Brighten (in + 40, v->color, LIGHT_SHIFT);
 	v->color[3] = in[43];
 	return 1;
 }
@@ -975,12 +977,12 @@ static int PutLight (convert_t *c)
 	if (!scene->lightmaps || !scene->grid)
 		return Fail (c, "not enough memory");
 	for (i=0 ; i<texels ; i++)
-		Brighten (c->lump[L_LIGHTMAPS] + i*3, scene->lightmaps + i*3);
+		Brighten (c->lump[L_LIGHTMAPS] + i*3, scene->lightmaps + i*3, LIGHT_SHIFT - 1);
 	for (j=0 ; j<c->count[L_LIGHTGRID] ; j++)
 	{
 		in = Record (c, L_LIGHTGRID, j);
-		Brighten (in, scene->grid + j*8);
-		Brighten (in + 3, scene->grid + j*8 + 3);
+		Brighten (in, scene->grid + j*8, LIGHT_SHIFT);
+		Brighten (in + 3, scene->grid + j*8 + 3, LIGHT_SHIFT);
 		memcpy (scene->grid + j*8 + 6, in + 6, 2);
 	}
 	// PutEntities has said how far apart

@@ -42,6 +42,7 @@ quakedef.h nor a renderer.
 
 #define	Q3_TRANSLATION	1			// goes up when a map comes out different to walk around: bots forget what they learned
 #define	Q3_LIGHTMAP		128			// texels each way
+#define	Q3_LIGHTMAP_SHOWS	2		// how far past a wall's own color its light can go, as in Quake III
 #define	Q3_GRAVITY		800			// sv_gravity's own, which its pads were set for too
 
 typedef struct
@@ -134,7 +135,7 @@ typedef struct q3scene_s
 	int			numleafsurfaces;
 	q3shader_t	*shaders;
 	int			numshaders;
-	unsigned char	*lightmaps;		// three bytes a texel, a page after another
+	unsigned char	*lightmaps;		// three bytes a texel, a page after another: 255 is Q3_LIGHTMAP_SHOWS times a wall's own color
 	int			numlightmaps;
 	unsigned char	*grid;			// light by place: three bytes all round, three from one way, that way's pitch and yaw
 	int			gridsize[3];		// 0 for none

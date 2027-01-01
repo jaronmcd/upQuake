@@ -45,6 +45,9 @@ jobs:
       - name: Check quitting while sound plays
         run: make -C WinQuake check-sound CC=gcc-14
 
+      - name: Check how bright enhanced light is shown
+        run: make -C WinQuake check-light CC=gcc-14
+
       - name: Check dedicated startup and shutdown
         run: python3 .github/check-dedicated.py WinQuake/build/quake WinQuake/build/glquake
 

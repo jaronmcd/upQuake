@@ -1942,9 +1942,12 @@ static curveCorner_t *CurveCorners( int surface, const q3relit_t *relit ) {
 	return relight.curves[surface];
 }
 
-// The new light was brightened for a screen that shows it as it is
-static void AsShown( const byte *in, byte *out ) {
-	int		shift = r_mapOverBrightBits->integer - tr.overbrightBits - 2;
+// The new light was brightened by this many bits: LIGHT_BITS, or a page's, which goes twice as far, PAGE_BITS
+#define LIGHT_BITS	2
+#define PAGE_BITS	1
+
+static void AsShown( const byte *in, int bits, byte *out ) {
+	int		shift = r_mapOverBrightBits->integer - tr.overbrightBits - bits;
 	int		i, most, c[3];
 
 	for ( i = 0, most = 255 ; i < 3 ; i++ ) {
@@ -1956,11 +1959,11 @@ static void AsShown( const byte *in, byte *out ) {
 	}
 }
 
-static void Between( const byte *own, const byte *in, byte *out ) {
+static void Between( const byte *own, const byte *in, int bits, byte *out ) {
 	byte	lit[3];
 	int		i;
 
-	AsShown( in, lit );
+	AsShown( in, bits, lit );
 	for ( i = 0 ; i < 3 ; i++ ) {
 		out[i] = own[i] + ( lit[i] - own[i] ) * relight.step / RELIGHT_STEPS;
 	}
@@ -1981,7 +1984,7 @@ static void ShowCorners( int surface, const q3relit_t *relit, const byte *in ) {
 	own = relight.corners + relight.first[surface] * 3;
 	if ( *s_worldData.surfaces[surface].data != SF_GRID ) {
 		for ( i = 0 ; i < num && num == relit->num[surface] ; i++, own += 3, in += 3, to += stride ) {
-			Between( own, in, to );
+			Between( own, in, LIGHT_BITS, to );
 		}
 		return;
 	}
@@ -1995,7 +1998,7 @@ static void ShowCorners( int surface, const q3relit_t *relit, const byte *in ) {
 		for ( k = 0 ; k < 3 ; k++ ) {
 			lit[k] = sum[k] + 0.5f;
 		}
-		Between( own, lit, to );
+		Between( own, lit, LIGHT_BITS, to );
 	}
 }
 
@@ -2010,7 +2013,7 @@ static void ShowRelight( const q3relit_t *relit ) {
 	in = relit->light;
 	for ( i = 0 ; i < relight.pages && i < relit->pages && i < MAX_LIGHTMAPS ; i++ ) {
 		for ( j = 0 ; j < LIGHTMAP_SIZE * LIGHTMAP_SIZE ; j++, own += 3, in += 3 ) {
-			Between( own, in, &image[j * 4] );
+			Between( own, in, PAGE_BITS, &image[j * 4] );
 			image[j * 4 + 3] = 255;
 		}
 		if ( tr.lightmaps[i] ) {
@@ -2028,8 +2031,8 @@ static void ShowRelight( const q3relit_t *relit ) {
 			own = relight.grid + i;
 			in = relit->grid + i;
 			to = s_worldData.lightGridData + i;
-			Between( own, in, to );
-			Between( own + 3, in + 3, to + 3 );
+			Between( own, in, LIGHT_BITS, to );
+			Between( own + 3, in + 3, LIGHT_BITS, to + 3 );
 			to[6] = relight.step * 2 > RELIGHT_STEPS ? in[6] : own[6];
 			to[7] = relight.step * 2 > RELIGHT_STEPS ? in[7] : own[7];
 		}
@@ -2051,7 +2054,7 @@ static void PatchLight( int surface, int page, int s, int t, int width, int heig
 		return;
 	}
 	for ( i = 0 ; i < width * height ; i++, light += 3 ) {
-		AsShown( light, &image[i * 4] );
+		AsShown( light, PAGE_BITS, &image[i * 4] );
 		image[i * 4 + 3] = 255;
 	}
 	if ( qglActiveTextureARB ) {
@@ -2071,8 +2074,8 @@ static void PatchGrid( int place, const byte *light ) {
 		return;
 	}
 	to = s_worldData.lightGridData + place * 8;
-	AsShown( light, to );
-	AsShown( light + 3, to + 3 );
+	AsShown( light, LIGHT_BITS, to );
+	AsShown( light + 3, LIGHT_BITS, to + 3 );
 	to[6] = light[6];
 	to[7] = light[7];
 }

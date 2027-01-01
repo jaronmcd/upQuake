@@ -308,9 +308,15 @@ calculation, so they match the walls.
 
 `r_bakedquake3` sets how much of the original lighting to keep. Use `0` for
 the new lighting alone or `1` for the map's own lighting (default `0.4`).
-It applies to models too.
+It applies to models too. At any setting, as much of the map is as dark or as
+bright as its makers had it, and where the map's own light is black the new
+hardly adds to it unless this is `0`, so shadows stay
+deep and highlights bright. As in Quake III, strong light can take a wall to
+twice its own color, with the enhanced look on or off.
 On these maps, `r_lightinfo 0` waits for the new lighting, finishes the
-fade and compares the two. This can pause play for several seconds.
+fade and compares the two, with how dark the
+darkest tenth of each is and how bright the brightest. There 255 is a wall's
+own color, and 510 the most its light can show. This can pause play for several seconds.
 
 Some of their lamps blink, flicker or fade in and out: warning lights, jump
 pads, torches. With the new lighting, the light they cast on walls, players

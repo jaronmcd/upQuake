@@ -76,6 +76,11 @@ See the GNU General Public License for more details.
 #define	PULSE_CHANGE	1.0f		// ...and how far off what's shown may be
 #define	PULSE_TIME		1.0			// seconds for it to begin, once the new light's come in
 #define	PULSE_TEXELS	24000		// how many are worked out again a frame, at most
+#define	LIGHT_MOST		4.5948f		// twice a wall's own color (Q3_LIGHTMAP_SHOWS), which its light can go to, as light is
+#define	TONE_STEPS		2048		// of how bright light's shown, for bringing it to what the map has
+#define	TONE_LEAST		0.1f		// how far any may be brought down, and up
+#define	TONE_MOST		2.5f
+#define	DARK_HOLD		0.02f		// how little of the new light gets into the map's own black: less is less
 #define	CURVE_STEPS		4096
 #define	CURVE_FINE		4			// steps for each of 255
 
@@ -112,6 +117,7 @@ static struct
 	byte			*shown;				// ...and mixed, as it's drawn
 	int				count;
 	float			mix, gain;
+	float			tone[TONE_STEPS], gridtone[TONE_STEPS];	// how bright light that bright, mixed, is shown
 	float			(*gridall)[3], (*gridone)[3], (*gridway)[3];	// each place's of the grid: from all round, from one way, and that way
 	byte			*gridlit;			// whether it has any
 	int				numgrid;
@@ -372,7 +378,7 @@ static void AskPlace (near_t *list, int num, int owner, vec3_t point, vec3_t nor
 				gives[bake.groups[scene->numlamps]*3 + k] += DotProduct (scene->sundir, normal) * scene->sun[k];
 	}
 	for (k=0 ; k<3 ; k++)
-		gives[bake.numgroups*3 + k] = own[k];
+		gives[bake.numgroups*3 + k] = own[k] * Q3_LIGHTMAP_SHOWS;
 }
 
 static const byte *Own (int at);
@@ -454,7 +460,7 @@ static void Wanted (const float *gives, float *want)
 	int			i, k;
 
 	memcpy (want, own, sizeof(vec3_t));
-	if (Most (own) < 250)
+	if (Most (own) < 250 * Q3_LIGHTMAP_SHOWS)
 		return;
 	for (i=0 ; i<bake.numgroups ; i++)
 		for (k=0 ; k<3 ; k++)
@@ -676,7 +682,8 @@ static void LightAt (const mapstrike_t *hit, float *out, float (*pulses)[3])
 	{	// it keeps the map's own
 		const byte	*own = Own ((from - bake.direct) / 3);
 
-		VectorCopy (own, out);
+		for (k=0 ; k<3 ; k++)
+			out[k] = own[k] * Q3_LIGHTMAP_SHOWS;
 		return;
 	}
 	for (j=0 ; j<bake.numpulses ; j++)
@@ -928,6 +935,18 @@ static const byte *Own (int at)
 	return at < texels ? scene->lightmaps + (size_t)at*3 : scene->verts[at - texels].color;
 }
 
+// how many times a surface's own color 255 is there: its corners' light goes no further than that
+static int Shows (int at)
+{
+	return at < bake.scene->numlightmaps * PAGE_TEXELS ? Q3_LIGHTMAP_SHOWS : 1;
+}
+
+// ...and that as light is
+static float Full (int at)
+{
+	return Shows (at) > 1 ? LIGHT_MOST : 1;
+}
+
 static void OwnLight (float *own)
 {
 	int		i;
@@ -963,18 +982,30 @@ static void Curve (const float *light, float gain, float *out)
 	}
 }
 
-static byte Shown (float light)
+// what the map's own is, as light is
+static void OwnLit (int at, float *out)
 {
-	return shown[(int)(sqrtf (bound (0, light, 1)) * (CURVE_STEPS - 1) + 0.5f)];
+	const byte	*from = Own (at);
+	float		full = Full (at);
+	int			k;
+
+	for (k=0 ; k<3 ; k++)
+		out[k] = owns[from[k]] * full;
 }
 
-// a place's new light, near all of its own color only ever closer to it, in the same hue
-static void Bend (const float *light, float gain, float *out)
+// full: what 255 is
+static byte Shown (float light, float full)
+{
+	return shown[(int)(sqrtf (bound (0, light / full, 1)) * (CURVE_STEPS - 1) + 0.5f)];
+}
+
+// a place's new light, near as much as it can show only ever closer to it, in the same hue
+static void Bend (const float *light, float gain, float full, float *out)
 {
 	float	most, less;
 
 	Curve (light, gain, out);
-	most = Most (out);
+	most = Most (out) / full;
 	if (most <= 0.7f)
 		return;
 	less = (0.7f + 0.3f * (1 - expf ((0.7f - most) / 0.3f))) / most;
@@ -986,35 +1017,138 @@ static void NewLight (int at, float gain, float *out)
 	vec3_t	light;
 
 	VectorAdd ((bake.direct + at*3), (bake.bounced + at*3), light);
-	Bend (light, gain, out);
+	Bend (light, gain, Full (at), out);
+}
+
+/*
+Light that bounces and has soft edges reaches where the map's own didn't, so
+at the same brightness over all, the dark places are brighter and there's
+less between them and the lit ones: it looks washed out.  The map's makers
+chose how dark the dark is.  So the new light says where it's brighter than
+elsewhere, and the map's own how bright that is: as much of the map's as dark
+as it was, and as bright.
+*/
+static int ToneStep (float grey)
+{	// by its square root, near to how bright it looks
+	return sqrtf (bound (0, grey / LIGHT_MOST, 1)) * (TONE_STEPS - 1) + 0.5f;
+}
+
+static void MakeTone (const double *ours, const double *own, float *tone)
+{
+	double	sum = 0, below = 0, want;
+	float	to, least;
+	int		i, at = 0;
+
+	for (i=0 ; i<TONE_STEPS ; i++)
+	{
+		least = i / (float)(TONE_STEPS - 1);
+		tone[i] = i ? tone[i-1] : 0;
+		if (ours[i] <= 0)
+			continue;
+		want = sum + ours[i] / 2;			// the middle of those
+		sum += ours[i];
+		while (at < TONE_STEPS - 1 && below + own[at] < want)
+			below += own[at++];
+		to = (at + (own[at] > 0 ? bound (0, (want - below) / own[at], 1) - 0.5 : 0)) / (TONE_STEPS - 1);
+		to = max (to, 0);
+		tone[i] = max (to * to, TONE_LEAST * least * least) * LIGHT_MOST;
+	}
+}
+
+// What light is taken times, and what there's then to be added of no color:
+// the map's own has a little where what's worked out has none.  full: as much as can be shown
+static float Tone (const float *tone, const float *light, float full, float *more)
+{
+	float	grey = Grey (light), want = tone[ToneStep (grey)], most = Most (light), by = TONE_MOST;
+
+	if (want < grey * by)
+		by = want / grey;
+	*more = max (want - grey * by, 0);		// rounding can leave that a hair below none, which has no root
+	if (most * by + *more > full)			// no more than can be shown, in the same hue
+	{
+		*more = 0;
+		by = min (by, full / most);
+	}
+	return by;
+}
+
+// What the map's own is, by how bright it's shown.  Each of its 256 levels is all the steps to the next
+static void CountOwn (double *own, float grey, float spread)
+{
+	int		i, first = ToneStep (powf (max (sqrtf (grey) - spread, 0), 2)), last = ToneStep (powf (sqrtf (grey) + spread, 2));
+
+	for (i=first ; i<=last ; i++)
+		own[i] += 1.0 / (last - first + 1);
+}
+
+/*
+One color of the new light with the map's own.  An even mix would leave most of
+the new where the map has a black shadow, and grey it.  So the darker the map's
+own is next to the new, the less of the new there is, but for a mix of 0, which
+is the new alone.  Where the map's own is brighter it's an even mix
+*/
+static float Blend (float own, float light, float mix)
+{
+	float	holds = mix * mix, much = 1 - mix;
+
+	if (own < light)
+		much *= (holds * own / light + DARK_HOLD) / (holds + DARK_HOLD);
+	return own + (light - own) * much;
 }
 
 // ...mixed with the map's own
-static void MixLight (int at, const float *light, float mix, byte *out)
+static void Mixed (int at, const float *light, float mix, float *out)
 {
-	const byte	*from = Own (at);
-	vec3_t		ours;
-	int			k;
+	vec3_t	own;
+	int		k;
 
-	Bend (light, bake.gain, ours);
+	OwnLit (at, own);
+	Bend (light, bake.gain, Full (at), out);
 	for (k=0 ; k<3 ; k++)
-		out[k] = Shown (owns[from[k]] * mix + ours[k] * (1 - mix));
+		out[k] = Blend (own[k], out[k], mix);
+}
+
+// steady: what it has over time, which says how it's shown.  By the light of
+// the moment, a lamp that dims would have some of that made up for
+static void MixLight (int at, const float *light, const float *steady, float mix, byte *out)
+{
+	vec3_t	both;
+	float	by, more, most, full = Full (at);
+	int		k;
+
+	Mixed (at, steady, mix, both);
+	by = Tone (bake.tone, both, full, &more);
+	if (light != steady)
+	{
+		Mixed (at, light, mix, both);
+		most = (Most (both) * by + more) / full;
+		if (most > 1)
+		{
+			by /= most;
+			more /= most;
+		}
+	}
+	for (k=0 ; k<3 ; k++)
+		out[k] = Shown (both[k] * by + more, full);
 }
 
 // The map's lamps, as its makers wrote them, can come to more light than they
-// saw or less: the light they saved says how much there should be
-static void MatchLight (const float *own)
+// saw or less: the light they saved says how much there should be.  It's by
+// light up to a wall's own color: the few places past that would outweigh all
+// the rest, and how bright they're shown is for MakeTone to say
+static void MatchLight (void)
 {
 	double	saved = 0, ours;
 	vec3_t	light;
-	int		i, k, pass;
+	int		i, pass;
 
 	bake.gain = 1;
 	for (i=0 ; i<bake.count ; i++)
 		if (bake.covered[i] && !(bake.covered[i] & BESIDE))
 		{
-			for (k=0 ; k<3 ; k++)
-				light[k] = own[Own (i)[k]];
+			OwnLit (i, light);
+			if (Most (light) > 1)
+				VectorScale (light, 1 / Most (light), light);
 			saved += Grey (light);
 		}
 	for (pass=0 ; pass<4 ; pass++)		// what's bright gives way, so it takes a few
@@ -1022,7 +1156,8 @@ static void MatchLight (const float *own)
 		for (i=0, ours=0 ; i<bake.count ; i++)
 			if (bake.covered[i] && !(bake.covered[i] & BESIDE))
 			{
-				NewLight (i, bake.gain, light);
+				VectorAdd ((bake.direct + i*3), (bake.bounced + i*3), light);
+				Bend (light, bake.gain, 1, light);
 				ours += Grey (light);
 			}
 		if (ours <= 0)
@@ -1077,17 +1212,31 @@ static void OwnWay (const byte *own, float *way)
 	way[2] = cosf (pitch);
 }
 
-/*
-The grid's: what's from all round, and that with what's from one way, are each
-mixed as a wall's light is, and the one way has the difference.  levels is
-how bright the lamps that pulse are, NULL for as they are over time
-*/
+// A place of the grid's light from all round, and that with what's from one way, each mixed as a wall's is
+static void PlaceLight (int i, float mix, const float *all, const float *one, float *round, float *both)
+{
+	const byte	*own = bake.scene->grid + (size_t)i*8;
+	vec3_t		sum;
+	int			k;
+
+	VectorAdd (all, one, sum);
+	Curve (sum, bake.gridgain, both);
+	Curve (all, bake.gridgain, round);
+	for (k=0 ; k<3 ; k++)
+	{
+		round[k] = Blend (owns[own[k]], round[k], mix);
+		both[k] = Blend (powf ((own[k] + own[3+k]) / 255.0f, 2.2f), both[k], mix);
+	}
+}
+
+// ...as it's drawn, the one way having the difference.  levels is how bright
+// the lamps that pulse are, NULL for as they are over time
 static void MixPlace (int i, float mix, const float *levels)
 {
 	const byte	*own = bake.scene->grid + (size_t)i*8;
 	byte		*to = bake.relit.grid + (size_t)i*8;
-	vec3_t		all, one, both, way, ours;
-	float		a, b, pitch, yaw;
+	vec3_t		all, one, both, way, round;
+	float		a, b, by, more, pitch, yaw;
 	int			j, k;
 
 	memcpy (to, own, 8);
@@ -1095,6 +1244,8 @@ static void MixPlace (int i, float mix, const float *levels)
 		return;
 	VectorCopy (bake.gridall[i], all);
 	VectorCopy (bake.gridone[i], one);
+	PlaceLight (i, mix, all, one, round, both);
+	by = Tone (bake.gridtone, both, LIGHT_MOST, &more);		// by its steady light, as a wall's.  Both ways' together go that far
 	for (j=0 ; levels && j<bake.numpulses ; j++)
 		if (bake.gridkinds[i] & 1<<j)
 			for (k=0 ; k<3 ; k++)
@@ -1102,15 +1253,12 @@ static void MixPlace (int i, float mix, const float *levels)
 				all[k] = max (all[k] + bake.pulseall[j][i][k] * (levels[j] - 1), 0);
 				one[k] = max (one[k] + bake.pulseone[j][i][k] * (levels[j] - 1), 0);
 			}
-	VectorAdd (all, one, both);
-	Curve (both, bake.gridgain, ours);
-	VectorCopy (ours, both);
-	Curve (all, bake.gridgain, ours);
-	VectorCopy (ours, all);
+	if (levels)
+		PlaceLight (i, mix, all, one, round, both);
 	for (k=0 ; k<3 ; k++)
 	{
-		a = powf (powf (own[k] / 255.0f, 2.2f) * mix + all[k] * (1 - mix), 1 / 2.2f) * 255;
-		b = powf (powf ((own[k] + own[3+k]) / 255.0f, 2.2f) * mix + both[k] * (1 - mix), 1 / 2.2f) * 255;
+		a = powf (round[k] * by + more, 1 / 2.2f) * 255;
+		b = powf (both[k] * by + more, 1 / 2.2f) * 255;
 		to[k] = min (a, 255) + 0.5f;
 		to[3+k] = bound (0, b - a, 255) + 0.5f;
 	}
@@ -1129,12 +1277,48 @@ static void MixPlace (int i, float mix, const float *levels)
 	to[7] = yaw * 255 / (2 * M_PI) + 0.5f;
 }
 
+static void MakeTones (float mix)
+{
+	double		ours[TONE_STEPS], own[TONE_STEPS];
+	const byte	*from;
+	vec3_t		light, all;
+	int			i, k;
+
+	memset (ours, 0, sizeof(ours));
+	memset (own, 0, sizeof(own));
+	for (i=0 ; i<bake.count ; i++)
+		if (bake.covered[i] && !(bake.covered[i] & BESIDE))
+		{
+			VectorAdd ((bake.direct + i*3), (bake.bounced + i*3), light);
+			Mixed (i, light, mix, light);
+			ours[ToneStep (Grey (light))]++;
+			OwnLit (i, light);
+			CountOwn (own, Grey (light), 0.002f);
+		}
+	MakeTone (ours, own, bake.tone);
+
+	memset (ours, 0, sizeof(ours));
+	memset (own, 0, sizeof(own));
+	for (i=0, from=bake.scene->grid ; i<bake.numgrid ; i++, from+=8)
+		if (bake.gridlit[i])
+		{
+			PlaceLight (i, mix, bake.gridall[i], bake.gridone[i], all, light);
+			ours[ToneStep (Grey (light))]++;
+			for (k=0 ; k<3 ; k++)
+				light[k] = powf ((from[k] + from[3+k]) / 255.0f, 2.2f);
+			CountOwn (own, Grey (light), 0.002f);
+		}
+	MakeTone (ours, own, bake.gridtone);
+}
+
 static void Mix (float mix)
 {
 	vec3_t		light;
 	int			i;
 
 	bake.mix = mix;
+	if (mix < 1)
+		MakeTones (mix);
 	for (i=0 ; i<bake.numgrid ; i++)
 		MixPlace (i, mix, NULL);
 	memset (bake.gridshown, 0, bake.numgrid * sizeof(*bake.gridshown));
@@ -1144,7 +1328,7 @@ static void Mix (float mix)
 		else
 		{
 			VectorAdd ((bake.direct + i*3), (bake.bounced + i*3), light);
-			MixLight (i, light, mix, bake.shown + i*3);
+			MixLight (i, light, light, mix, bake.shown + i*3);
 		}
 }
 
@@ -1172,7 +1356,7 @@ static void GatherPulses (void)
 	const bounceface_t	*f;
 	pulsed_t	*p;
 	vec3_t		light, less, all, left;
-	float		most, *out;
+	float		most, full, *out;
 	size_t		need;
 	int			i, j, k, s, t, at, width;
 
@@ -1204,10 +1388,11 @@ static void GatherPulses (void)
 						continue;
 					VectorAdd ((bake.direct + (size_t)at*3), (bake.bounced + (size_t)at*3), light);
 					VectorSubtract (light, out, less);
-					Bend (light, bake.gain, all);
-					Bend (less, bake.gain, left);
+					full = Full (at);
+					Bend (light, bake.gain, full, all);
+					Bend (less, bake.gain, full, left);
 					for (k=0 ; k<3 ; k++)
-						most = max (most, Shown (all[k]) - Shown (left[k]));
+						most = max (most, (Shown (all[k], full) - Shown (left[k], full)) * Shows (at));
 				}
 			if (most < PULSE_FAINT)
 				continue;
@@ -1277,7 +1462,7 @@ void R_Quake3BakeShow (const int *surfaces, int num)
 	const bounceface_t	*f;
 	const float	*from;
 	pulsed_t	*p;
-	vec3_t		light;
+	vec3_t		light, steady;
 	float		off, by[MAX_PULSES];
 	byte		*out;
 	qboolean	still;
@@ -1310,10 +1495,11 @@ void R_Quake3BakeShow (const int *surfaces, int num)
 					continue;
 				}
 				VectorAdd ((bake.direct + (size_t)at*3), (bake.bounced + (size_t)at*3), light);
+				VectorCopy (light, steady);
 				for (j=0 ; j<p->num ; j++)
 					for (k=0 ; k<3 ; k++)
 						light[k] += from[(size_t)j * f->width * f->height * 3 + k] * (by[j] - 1);
-				MixLight (at, light, bake.mix, out);
+				MixLight (at, light, steady, bake.mix, out);
 			}
 		memcpy (p->levels, by, p->num * sizeof(by[0]));
 		R_Quake3PatchLight (i, f->s, f->t, f->width, f->height, bake.patch);
@@ -1423,7 +1609,7 @@ static int BakeThread (void *data)
 	}
 	if (!Cancelled ())
 	{
-		MatchLight (owns);
+		MatchLight ();
 		MatchGrid (owns);
 		Mix (bake.mix);
 		GatherPulses ();
@@ -1752,6 +1938,42 @@ static void GridInfo (void)
 	free (turned);
 }
 
+#define	INFO_BLACK		16		// of 255
+
+// How dark the dark of it's shown, and how bright the bright, by the map's own light and as it's drawn
+static void ToneInfo (void)
+{
+	int			counts[2][255*Q3_LIGHTMAP_SHOWS+1] = {{0}}, at[2][3] = {{0}}, i, j, k, num = 0, sum, blacks = 0;
+	double		black[2] = {0}, grey[2];
+	static const float	parts[3] = {0.1f, 0.5f, 0.9f};
+	const byte	*from;
+
+	for (i=0 ; i<bake.count ; i++)
+		if (bake.covered[i] && !(bake.covered[i] & BESIDE))
+		{
+			for (j=0 ; j<2 ; j++)
+			{
+				from = j ? bake.shown + i*3 : Own (i);
+				grey[j] = Grey ((vec3_t){from[0], from[1], from[2]}) * Shows (i);
+				counts[j][min ((int)grey[j], 255*Q3_LIGHTMAP_SHOWS)]++;
+			}
+			if (grey[0] < INFO_BLACK)
+			{
+				black[0] += grey[0];
+				black[1] += grey[1];
+				blacks++;
+			}
+			num++;
+		}
+	for (j=0 ; j<2 ; j++)
+		for (k=0 ; k<3 ; k++)
+			for (i=sum=0 ; i<=255*Q3_LIGHTMAP_SHOWS && (sum += counts[j][i]) < parts[k] * num ; i++)
+				at[j][k] = i + 1;
+	Con_Printf ("darkest tenth, middle and brightest tenth, of 255: the map's own %i %i %i; as drawn %i %i %i\n",
+		at[0][0], at[0][1], at[0][2], at[1][0], at[1][1], at[1][2]);
+	Con_Printf ("where the map's own is under %i: mean %.1f; as drawn %.1f\n", INFO_BLACK, black[0] / max (blacks, 1), black[1] / max (blacks, 1));
+}
+
 /*
 ================
 R_Quake3BakeInfo
@@ -1765,8 +1987,7 @@ void R_Quake3BakeInfo (void)
 {
 	const q3scene_t	*scene = cl.worldmodel->quake3;
 	double		sums[2][3];
-	float		*apart;
-	const float	*own = owns;
+	float		*apart, by, more;
 	vec3_t		saved, light;
 	int			i, k, kind, num, left = 0;
 
@@ -1790,6 +2011,7 @@ void R_Quake3BakeInfo (void)
 				bake.fit[bake.groups[k]][0], bake.fit[bake.groups[k]][1], bake.fit[bake.groups[k]][2]);
 	}
 	Con_DPrintf ("all round: %.0f %.0f %.0f\n", bake.fit[0][0] * ALL_ROUND, bake.fit[0][1] * ALL_ROUND, bake.fit[0][2] * ALL_ROUND);
+	MakeTones (0);			// as it's shown with none of the map's own in it
 	for (kind=0 ; kind<KINDS ; kind++)
 	{
 		memset (sums, 0, sizeof(sums));
@@ -1798,9 +2020,11 @@ void R_Quake3BakeInfo (void)
 			if (bake.covered[i] != kind + 1)
 				continue;
 			NewLight (i, bake.gain, light);
+			by = Tone (bake.tone, light, Full (i), &more);
+			OwnLit (i, saved);
 			for (k=0 ; k<3 ; k++)
 			{
-				saved[k] = own[Own (i)[k]];
+				light[k] = light[k] * by + more;
 				sums[0][k] += saved[k];
 				sums[1][k] += light[k];
 			}
@@ -1814,5 +2038,7 @@ void R_Quake3BakeInfo (void)
 			apart[num / 2], apart[num * 9 / 10]);
 	}
 	free (apart);
+	MakeTones (bake.mix);
+	ToneInfo ();
 	GridInfo ();
 }

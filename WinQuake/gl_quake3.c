@@ -70,6 +70,7 @@ typedef struct
 	GLuint	frames[Q3_FRAMES];
 	int		moves;				// its place on the surface isn't a turn, a slide or a stretch of the whole
 	int		lit;				// it's told by where it's seen from, or mixes the corners' light with something else
+	int		how;				// it's drawn for light that goes past a wall's own color (PlanLight)
 } drawstage_t;
 
 typedef struct
@@ -79,6 +80,7 @@ typedef struct
 	int			bends;			// its corners move
 	int			ready;
 	int			paint;			// the stage a passing light shows up: -1 for none
+	int			twice;			// the stage after which what's there is doubled, for its light: -1 for none (PlanLight)
 } drawshader_t;
 
 // pictures already read: a map's go with it, and those of what's in any map stay
@@ -442,7 +444,7 @@ static void MakeBounceProgram (void)
 		"	vec3 a = had, b = more;\n"
 		"	if (paged > 0.5)\n"
 		"	{\n"
-		"		a = texture2D (light, more.xy).rgb;\n"
+		"		a = texture2D (light, more.xy).rgb * 2.0;\n"		// Q3_LIGHTMAP_SHOWS
 		"		b = texture2D (bounced, more.xy).rgb;\n"
 		"	}\n"
 		"	b = pow (pow (a, vec3 (2.2)) + max (b, vec3 (0.0)), vec3 (1.0 / 2.2)) - a;\n"
@@ -480,6 +482,84 @@ static void MakeBounceProgram (void)
 	qglUseProgram (0);
 }
 
+/*
+Light goes to twice a wall's own color, and its pages hold half of it.  So
+somewhere in its shader it's to be doubled, as late as can be: till then
+what's drawn is at half, and nothing of it is lost at white.  Where the light
+is multiplied by a picture, or a picture by it, blending can double as it
+does that.  Where nothing does only that, what's there is doubled once it's
+lit, by drawing over it.  Light that neither will do for is doubled as it's
+read, and stops at a wall's own color.
+*/
+enum {LIGHT_PLAIN, LIGHT_HALF, LIGHT_DOUBLES, LIGHT_CLIPS};
+
+static qboolean Multiplies (const q3stage_t *g)
+{
+	return g->blends && ((g->src == Q3B_DST_COLOR && g->dst == Q3B_ZERO) || (g->src == Q3B_ZERO && g->dst == Q3B_SRC_COLOR));
+}
+
+// of what's there at half, it makes half of what it would
+static qboolean KeepsHalf (const q3stage_t *g)
+{
+	return g->blends && (g->src == Q3B_ZERO || g->src == Q3B_DST_COLOR) && g->dst != Q3B_ONE_MINUS_DST_COLOR;
+}
+
+// ...and would if its own color were at half too
+static qboolean CanHalve (const q3stage_t *g)
+{
+	return g->blends && (g->src == Q3B_ONE || g->src == Q3B_SRC_ALPHA || g->src == Q3B_ONE_MINUS_SRC_ALPHA)
+		&& (g->dst == Q3B_ONE || g->dst == Q3B_SRC_ALPHA || g->dst == Q3B_ONE_MINUS_SRC_ALPHA)
+		&& (g->rgbgen == Q3RGB_IDENTITY || g->rgbgen == Q3RGB_WAVE || g->rgbgen == Q3RGB_CONST);
+}
+
+static void PlanLight (const q3shader_t *s, drawshader_t *d)
+{
+	const q3stage_t	*g = s->stages;
+	qboolean	covered = false;
+	GLint		alpha = 0;
+	int			i, j, light = -1, last = -1, doubles = -1;
+
+	d->twice = -1;
+	for (i=0 ; i<s->numstages ; i++)
+	{
+		d->stages[i].how = g[i].map == Q3MAP_LIGHTMAP ? LIGHT_CLIPS : LIGHT_PLAIN;
+		if (g[i].map == Q3MAP_LIGHTMAP)
+			light = i;
+	}
+	if (light < 0 || undrawn)
+		return;
+	for (i=0 ; i<light ; i++)
+		covered |= !g[i].blends;
+	if (g[light].blends)
+	{	// over pictures.  What's seen through isn't this surface's to brighten
+		glGetIntegerv (GL_ALPHA_BITS, &alpha);
+		if (covered && (Multiplies (&g[light]) || (g[light].src == Q3B_DST_COLOR && g[light].dst == Q3B_ONE_MINUS_DST_ALPHA && !alpha)))
+			d->stages[light].how = LIGHT_DOUBLES;		// (with no alpha there that's nothing, as it was for Quake III)
+		return;
+	}
+	for (i=light+1 ; i<s->numstages && doubles<0 ; i++)
+	{
+		if (!d->stages[i].frames[0] && g[i].map == Q3MAP_IMAGE)
+			continue;			// it isn't drawn
+		if (Multiplies (&g[i]))
+			doubles = i;
+		else if (KeepsHalf (&g[i]))
+			last = i;
+		else if (!CanHalve (&g[i]))
+			break;
+	}
+	if (doubles < 0 && last < 0)
+		return;
+	d->stages[light].how = LIGHT_PLAIN;
+	if (doubles >= 0)
+		d->stages[doubles].how = LIGHT_DOUBLES;
+	else
+		d->twice = last;
+	for (j=light+1 ; j<(doubles >= 0 ? doubles : last) ; j++)
+		if (CanHalve (&g[j]))
+			d->stages[j].how = LIGHT_HALF;
+}
+
 static void PrepareShader (const q3shader_t *s, drawshader_t *d, pictures_t *from)
 {
 	static const char	*sides[6] = {"_rt", "_lf", "_bk", "_ft", "_up", "_dn"};
@@ -503,6 +583,7 @@ static void PrepareShader (const q3shader_t *s, drawshader_t *d, pictures_t *fro
 			&& s->sort <= Q3SORT_DECAL && (!g->blends || (g->src == Q3B_DST_COLOR && g->dst == Q3B_ZERO)))
 			d->paint = i;
 	}
+	PlanLight (s, d);
 	if (s->farbox[0])
 		for (i=0 ; i<6 ; i++)
 			d->farbox[i] = FindPicture (from, va ("%s%s", s->farbox, sides[i]), true, true);
@@ -1088,7 +1169,8 @@ static GLuint StagePicture (const q3stage_t *g, const drawstage_t *d, int lightm
 }
 
 // What's the same all over the stage: how it goes over what's there, and what color it is
-static void StageState (const q3shader_t *s, const q3stage_t *g, GLint depthfunc)
+// how: LIGHT_PLAIN and the rest
+static void StageState (const q3shader_t *s, const q3stage_t *g, int how, GLint depthfunc)
 {
 	float	rgb[3] = {1, 1, 1}, alpha = 1;
 	int		i;
@@ -1096,7 +1178,10 @@ static void StageState (const q3shader_t *s, const q3stage_t *g, GLint depthfunc
 	if (g->blends)
 	{
 		glEnable (GL_BLEND);
-		glBlendFunc (factors[g->src], factors[g->dst]);
+		if (how == LIGHT_DOUBLES)
+			glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);		// twice the one times the other
+		else
+			glBlendFunc (factors[g->src], factors[g->dst]);
 	}
 	else
 		glDisable (GL_BLEND);
@@ -1115,6 +1200,8 @@ static void StageState (const q3shader_t *s, const q3stage_t *g, GLint depthfunc
 			rgb[i] = Unit (Q3Shader_Wave (&g->rgbwave, shadertime));
 		else if (g->rgbgen == Q3RGB_CONST)
 			rgb[i] = Unit (g->color[i]);
+	if (how == LIGHT_HALF)
+		VectorScale (rgb, 1.0f / Q3_LIGHTMAP_SHOWS, rgb);
 	if (g->alphagen == Q3A_WAVE)
 		alpha = Unit (Q3Shader_Wave (&g->alphawave, shadertime));
 	else if (g->alphagen == Q3A_CONST)
@@ -1391,6 +1478,7 @@ static GLint BeginStages (void)
 	glGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
 	glEnable (GL_TEXTURE_2D);
 	glShadeModel (GL_SMOOTH);
+	glTexEnvi (GL_TEXTURE_ENV, GL_RGB_SCALE, Q3_LIGHTMAP_SHOWS);		// only where it's GL_COMBINE, which otherwise does the same
 	glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	glEnableClientState (GL_VERTEX_ARRAY);
 	glEnableClientState (GL_TEXTURE_COORD_ARRAY);
@@ -1447,11 +1535,14 @@ static void DrawRun (const int *list, int num, const view_t *view, GLint depthfu
 	const q3surface_t	*f = &scene->surfaces[list[0]];
 	const q3shader_t	*s = &scene->shaders[f->shader];
 	const drawshader_t	*d = &shaders[f->shader];
+	static const q3stage_t	twice = {.map = Q3MAP_WHITE, .blends = 1, .src = Q3B_DST_COLOR, .dst = Q3B_ONE};
+	static const drawstage_t	still;
 	const q3stage_t		*g;
+	const drawstage_t	*ds;
 	const q3surface_t	*one;
 	GLuint				texture;
 	qboolean			gathered = false, onlive, colors;
-	int					i, j, verts, indexes, vertroom, bentroom;
+	int					i, j, n, how, doubled, verts, indexes, vertroom, bentroom;
 
 	if (s->cull == Q3CULL_NONE)
 		glDisable (GL_CULL_FACE);
@@ -1480,14 +1571,25 @@ static void DrawRun (const int *list, int num, const view_t *view, GLint depthfu
 
 	if (s->portal)
 		DrawPortal (list, num);
-	for (j=0, g=s->stages ; j<s->numstages ; j++, g++)
+	doubled = f->lightmap >= 0 ? d->twice : -1;
+	for (n=0 ; n<s->numstages + (doubled >= 0) ; n++)
 	{
-		texture = StagePicture (g, &d->stages[j], f->lightmap);
+		j = doubled >= 0 && n > doubled ? n - 1 : n;
+		g = &s->stages[j];
+		ds = &d->stages[j];
+		if (doubled >= 0 && n == doubled + 1)
+		{
+			g = &twice;
+			ds = &still;
+		}
+		texture = StagePicture (g, ds, f->lightmap);
 		if (!texture)
 			continue;			// its picture's missing
 		GL_Bind (texture);
-		StageState (s, g, depthfunc);
-		onlive = d->bends || d->stages[j].moves || d->stages[j].lit || (stagefog && g->blends);
+		how = f->lightmap >= 0 ? ds->how : LIGHT_PLAIN;
+		StageState (s, g, how, depthfunc);
+		glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, how == LIGHT_CLIPS ? GL_COMBINE : GL_MODULATE);
+		onlive = d->bends || ds->moves || ds->lit || (stagefog && g->blends);
 		if (!onlive)
 		{
 			colors = g->rgbgen == Q3RGB_VERTEX;
@@ -1546,6 +1648,7 @@ static void DrawRun (const int *list, int num, const view_t *view, GLint depthfu
 		glDrawElements (GL_TRIANGLES, indexes, GL_UNSIGNED_INT, liveindexes);
 		glDisableClientState (GL_COLOR_ARRAY);
 	}
+	glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	if (s->offset)
 		glDisable (GL_POLYGON_OFFSET_FILL);
 }
@@ -1604,6 +1707,7 @@ static void ShadeSurfaces (const entity_t *e)
 		}
 		else
 			glEnableClientState (GL_COLOR_ARRAY);
+		GLSL_LampShown (f->lightmap >= 0 ? 255 * Q3_LIGHTMAP_SHOWS : 255);
 		GLSL_LampSurface (mask, false);
 		glDrawElements (GL_TRIANGLES, f->numindexes, GL_UNSIGNED_INT, (void *)(f->firstindex * sizeof(unsigned)));
 	}
@@ -2102,7 +2206,7 @@ void R_Quake3DrawMesh (const q3skin_t *skin, const q3vert_t *verts, int num, con
 		if (!texture)
 			continue;
 		GL_Bind (texture);
-		StageState (s, g, depthfunc);
+		StageState (s, g, LIGHT_PLAIN, depthfunc);
 		if (skin->flat)
 			glDisable (GL_ALPHA_TEST);
 		LiveStage (g, num, look->origin);
@@ -2162,7 +2266,7 @@ static void DrawClouds (const q3shader_t *s, const drawshader_t *d, GLint depthf
 		if (!texture)
 			continue;
 		GL_Bind (texture);
-		StageState (s, g, depthfunc);
+		StageState (s, g, LIGHT_PLAIN, depthfunc);
 		glDepthMask (0);
 		for (i=0 ; i<CLOUD_UP ; i++)
 		{

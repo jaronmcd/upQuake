@@ -551,7 +551,10 @@ Ragdolls and living rigs can proceed in parallel.
    The [enhanced bake](../WinQuake/gl_quake3bake.c) now runs in the
    background for walls, curves and vertex-lit map geometry. It preserves
    the original lightmap layout so existing shader stages can use the new
-   light. When the source images for glowing materials are missing, the
+   light. It also keeps the original's spread from dark to bright, or bounced
+   light and soft shadows fill in the dark and look washed out. Light on walls
+   goes to twice their own color, as in id's renderer; on map models lit by
+   their corners it stops at their own. When the source images for glowing materials are missing, the
    bake estimates their strength and hue from the saved lightmaps.
    `r_bakedquake3` sets how much original light stays in the mix. Glowing
    surfaces and surfaces with overlapping lightmap regions keep their

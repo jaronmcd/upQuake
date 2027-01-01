@@ -519,7 +519,7 @@ static void CheckRoom (void)
 	assert (s->liquids[0].maxs[2] == 20 && s->liquids[0].planes[6][3] == 19.5f);
 	assert (s->liquids[0].mins[0] == 100 && s->liquids[0].maxs[0] == 200 && s->liquids[0].maxs[1] == 50 && s->liquids[0].maxs[2] == 20 && s->liquids[0].planes[5][3] == 20);
 	assert (s->leafs[1][1] == 6 && s->leafs[2][1] == 6);		// all but the flare, in both
-	assert (s->lightmaps[0] == 255 && s->lightmaps[1] == 127);		// four times what's written, the hue kept
+	assert (s->lightmaps[0] == 200 && s->lightmaps[1] == 100 && s->lightmaps[2] == 20);		// four times what's written, 255 being twice a wall's own color
 
 	// the curve: cut the way it bends and left whole along it, within its box
 	assert (s->surfaces[1].numverts == 9 * 2 || s->surfaces[1].numverts == 9 * 3);

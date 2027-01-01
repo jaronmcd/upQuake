@@ -6026,6 +6026,12 @@ void GLSL_LampModel (const float *ambient)
 	qglUniform4f (lamp_least, ambient[0] * lamp_scale, ambient[1] * lamp_scale, ambient[2] * lamp_scale, 1);
 }
 
+// what's drawn next has its light written by another measure than GLSL_BeginLamps was told
+void GLSL_LampShown (float scale)
+{
+	lamp_scale = scale;
+}
+
 void GLSL_LampSurface (int mask, qboolean grey)
 {
 	if (lamp_program.u_shmask >= 0)

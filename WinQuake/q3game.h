@@ -39,7 +39,7 @@ One game to a process, from one thread, which has the GL context.
 
 #include "q3bodies.h"
 
-#define	Q3GAME_VERSION		5		// goes up with any change below
+#define	Q3GAME_VERSION		6		// goes up with any change below
 #define	Q3GAME_ENTRY		"Q3Game_Open"
 
 typedef enum
@@ -73,7 +73,8 @@ typedef struct
 } q3sound_t;
 
 // A map's light worked out anew, three bytes of color at a time, brightened as
-// with r_mapOverBrightBits 2.  The host's, till the next Relight
+// with r_mapOverBrightBits 2, but the pages as with 1: they can go twice as
+// bright.  The host's, till the next Relight
 typedef struct q3relit_s
 {
 	int					pages;				// of 128 by 128, as the map's own
