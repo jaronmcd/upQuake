@@ -42,6 +42,9 @@ jobs:
       - name: Check the launcher
         run: make -C WinQuake check-launcher CC=gcc-14
 
+      - name: Check quitting while sound plays
+        run: make -C WinQuake check-sound CC=gcc-14
+
       - name: Check dedicated startup and shutdown
         run: python3 .github/check-dedicated.py WinQuake/build/quake WinQuake/build/glquake
 

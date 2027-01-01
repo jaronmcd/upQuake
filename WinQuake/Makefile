@@ -12,6 +12,7 @@
 #   make quake        just the software renderer
 #   make DEBUG=1      unoptimized build with full debug info
 #   make check        tests that need no game data
+#   make check-sound  quitting while sound plays
 #   make check-threads  the collision tests under a thread sanitizer (not on Windows)
 #   make clean
 #
@@ -166,7 +167,7 @@ GL_OBJS := $(GL_SRCS:%.c=$(BUILDDIR)/gl/%.o) $(GL_CXX_SRCS:%.cpp=$(BUILDDIR)/gl/
 JOLT_OBJS := $(JOLT_SRCS:%.cpp=$(BUILDDIR)/jolt/%.o)
 BOT_OBJS  := $(BOT_SRCS:%.cpp=$(BUILDDIR)/%.o)
 
-.PHONY: all quake glquake check check-launcher check-threads clean
+.PHONY: all quake glquake check check-launcher check-sound check-threads clean
 
 all: glquake quake
 
@@ -342,6 +343,11 @@ check-threads: | $(BUILDDIR)/tests
 check-launcher: | $(BUILDDIR)/tests
 	$(CHECK_CC) $(SDL_CFLAGS) -o $(BUILDDIR)/tests/launcher$(EXE) tests/launcher.c launcher.c gamedata.c archive.c mapinspect.c $(SDL_LIBS)
 	$(PYTHON) tests/launcher.py $(BUILDDIR)/tests/launcher$(EXE)
+
+# And quitting while sound plays, which needs SDL but no speakers
+check-sound: | $(BUILDDIR)/tests
+	$(CHECK_CC) -Wno-unused-parameter $(SDL_CFLAGS) -o $(BUILDDIR)/tests/sound_quit$(EXE) tests/sound_quit.c $(SDL_LIBS) -lm
+	$(BUILDDIR)/tests/sound_quit$(EXE)
 
 $(BUILDDIR)/tests:
 	mkdir -p $@
