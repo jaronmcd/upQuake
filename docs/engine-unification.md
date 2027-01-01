@@ -1036,6 +1036,12 @@ bots shoot out individual fixtures to darken part of the arena. Prove it
 in a local match on `dm3` first. The rest of mixed deathmatch can proceed
 independently.
 
+### Mash Up map rotation
+
+Implement [Mash Up](mash-up.md) first. Each round ends at its own time
+or frag limit and advances automatically to a shuffled arena from the
+installed games.
+
 ### One match across three games' levels
 
 In **Bot Match**, let the host build an ordered or shuffled playlist
