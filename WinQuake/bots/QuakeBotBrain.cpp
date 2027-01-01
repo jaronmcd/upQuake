@@ -29,6 +29,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "QuakeCWorldSounds.h"
 #include "QuakeBotSenses.h"
 #include "QuakeBotCamp.h"
+#include "QuakeBotPost.h"
+#include "QuakeBotRounds.h"
 #include "QuakeBotWeapons.h"
 #include "QuakeBotGoals.h"
 #include "QuakeBotSharedNavigation.h"
@@ -471,6 +473,51 @@ FString FQuakeBotBrain::DescribeLastDecision() const
 }
 #endif
 
+void FQuakeBotBrain::ScoreRounds(const FQuakeCHullTrace& Trace,TConstArrayView<FQuakeBotPickups::FCandidate> Stops,
+    TArray<FQuakeBotPickups::FCandidate>& Candidates,float Time)
+{
+    if (Stops.Num()<2) return;
+    // Work out the ways between them that aren't known yet, a few a plan.
+    TArray<FQuakeBotNavigator::FGoalQuote,TInlineAllocator<6>> Quotes;
+    const auto Known=[&](const FVector& From,const FVector& To) {
+        return Legs.FindByPredicate([&](const FLeg& Leg) { return Leg.From.Equals(From,.1) && Leg.To.Equals(To,.1); });
+    };
+    for (int32 A=0; A<Stops.Num(); ++A)
+        for (int32 B=0; B<Stops.Num() && Quotes.Num()<6; ++B)
+        {
+            if (A==B || Known(Stops[A].Position,Stops[B].Position)) continue;
+            FQuakeBotNavigator::FGoalQuote Quote; Quote.Origin=Stops[A].Position+FVector(0,0,24); Quote.Target=Stops[B].Position;
+            Quote.bPickupApproach=true; Quotes.Add(MoveTemp(Quote));
+        }
+    if (!Quotes.IsEmpty()) Navigator.QuoteGoalsNear(Quotes,Trace);
+    if (Legs.Num()>=400) Legs.Reset();
+    for (const auto& Quote : Quotes)
+        Legs.Add({Quote.Origin-FVector(0,0,24),Quote.Target,!Quote.bFound ? -1.0 :
+            Quote.bHasTravelEstimate && Quote.TravelSeconds<1000.0 ? Quote.TravelSeconds : Quote.Cost/FQuakeBotRounds::Speed});
+    TArray<FQuakeBotRounds::FStop> Round;
+    for (const auto& Stop : Stops) Round.Add({Stop.Weight,Stop.bPredicted ? FMath::Max(0.0,double(Stop.AvailableAt-Time)) : 0.0});
+    const auto Way=[&](int32 A,int32 B) {
+        const FLeg* Leg=Known(Stops[A].Position,Stops[B].Position);
+        return Leg ? Leg->Seconds : -1.0;
+    };
+    for (auto& Candidate : Candidates)
+    {
+        if (!Candidate.bMajor || !Candidate.bVerifiedRoute || Candidate.Score<=0) continue;
+        const int32 First=Stops.IndexOfByPredicate([&](const auto& Stop) { return Stop.Entity==Candidate.Entity; });
+        if (First==INDEX_NONE) continue;
+        int32 Next=INDEX_NONE;
+        const double Score=FQuakeBotRounds::Best(First,Candidate.Travel,Candidate.Surcharge,Round,Way,Next);
+        if (Next==INDEX_NONE || Score<=Candidate.Score) continue;
+        Candidate.Score=Score; Candidate.RoundNext=Stops[Next].Entity;
+        Candidate.bWorthwhile=Score>=FQuakeBotGoals::MinimumScore();
+    }
+    Candidates.Sort([](const auto& A,const auto& B) {
+        if (A.bWorthwhile!=B.bWorthwhile) return A.bWorthwhile;
+        if (A.bVerifiedRoute!=B.bVerifiedRoute) return A.bVerifiedRoute;
+        return A.Score>B.Score;
+    });
+}
+
 bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotThink);
@@ -548,14 +595,14 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     }
     // A camp is held on its node: brake onto it instead of coasting on from
     // the arrival at walking speed, whichever way the bot is looking.
-    auto HoldAt=[&](FQuakeCPlayerCommand& Out,const FVector& Post) {
+    auto HoldAt=[&](FQuakeCPlayerCommand& Out,const FVector& Post,double Pace=160.0) {
         FQuakeCDefinition VelocityField; FVector Velocity=FVector::ZeroVector;
         if (!Program.FindField(TEXT("velocity"),VelocityField) || !Vector(Entity,VelocityField,Velocity))
         { if (Error.IsEmpty()) Error=TEXT("Invalid bot velocity"); return false; }
         const FVector Desired=FVector(Post.X-Origin.X,Post.Y-Origin.Y,0)*5.0-FVector(Velocity.X,Velocity.Y,0)*.75;
         Out.ForwardMove=Out.SideMove=0.f;
         if (Desired.SizeSquared2D()<=1.0) return true;
-        const FVector Move=Desired.GetSafeNormal2D()*FMath::Min(Desired.Size2D(),160.0); const double Yaw=FMath::DegreesToRadians(Out.ViewAngles.Y);
+        const FVector Move=Desired.GetSafeNormal2D()*FMath::Min(Desired.Size2D(),Pace); const double Yaw=FMath::DegreesToRadians(Out.ViewAngles.Y);
         Out.ForwardMove=static_cast<float>(Move.X*FMath::Cos(Yaw)+Move.Y*FMath::Sin(Yaw));
         Out.SideMove=static_cast<float>(Move.X*FMath::Sin(Yaw)-Move.Y*FMath::Cos(Yaw));
         return true;
@@ -563,7 +610,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     auto HoldPost=[&](FQuakeCPlayerCommand& Out) { return HoldAt(Out,CampTarget); };
     const bool bTimeReversed=LastThinkTime>=0.f && Time<LastThinkTime;
     const float Delta=LastThinkTime>=0.f && !bTimeReversed ? Time-LastThinkTime : 1.f/72.f;
-    if (bTimeReversed) { Opponents.Reset(); LastHeardSequence=0; NextUseTime=0.f; }
+    if (bTimeReversed) { Opponents.Reset(); Legs.Reset(); LastHeardSequence=0; NextUseTime=0.f; }
     LastThinkTime=Time;
     const bool bWasDodging=bLastDodge; bLastDodge=false; bLedgeStop=false;
     // A command starts from where the bot is looking: a path that leaves the
@@ -892,6 +939,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
     if (bConfined) ++ConfinementFrames;
     const bool bPreserveInteraction=Buttons.IsActive() || TriggerAction.IsActive() ||
         HasPreciseRouteInput() || (bHasRoute && bAirborne);
+    // Who controls a map's items as Quake II's and III's players do
+    const bool bControls=SkillValue>=2.f && !Arms.IsQuakes();
     if (const auto* Sounds=Map->GetPlayerSoundEvents())
     {
         for (const FQuakeCHeardSound& Sound : *Sounds)
@@ -925,9 +974,15 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     History.MatchesSound(Sound.Origin,Sound.Time) && Hears()) Source=&History;
             }
             if (Source && Source->Hear(Sound.Sample,Sound.Time)) ++RecognizedShots;
+            int32 Taken=INDEX_NONE;
             if (bPickup && (Sound.Entity==Entity || Hears()) &&
                 ItemMemory.ObserveHeardPickup(Sound.Sample,Sound.Origin,Sound.Time,Source ? Sound.Entity : INDEX_NONE,
-                    Source ? Source->Generation : 0,Source ? Source->Anchor-Source->Position : FVector::ZeroVector,Sound.Entity)) ++HeardPickups;
+                    Source ? Source->Generation : 0,Source ? Source->Anchor-Source->Position : FVector::ZeroVector,Sound.Entity,&Taken))
+            {
+                ++HeardPickups;
+                // It got what it came for: that's to come back to, not to leave be.
+                if (bControls && Sound.Entity==Entity) AvoidedItems.Clear(Taken);
+            }
             if (Sound.Sample.StartsWith(TEXT("items/"))) continue;
             if (Enemy!=INDEX_NONE || Sound.Time<=LastSeenTime || Sound.Time-LastHeardTime<1.f || !Hears()) continue;
             LastHeardOrigin=FVector(FMath::RoundToDouble(Sound.Origin.X/64.0)*64.0,
@@ -1788,7 +1843,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 AwaitedItem,AwaitedGeneration,&ItemMemory,bPresent,Error)) return false;
             const bool bRetimed=ItemMemory.GetExpectedAvailability(AwaitedItem,AwaitedGeneration,Time,AvailableAt) && AvailableAt>AwaitedAt+5.f;
             if (bRetimed || Time>=AwaitUntil || bHasRoute || bCamping || bInteraction || bRecoveryControls ||
-                FVector::DistSquared2D(Origin,AwaitSpot)>FMath::Square(160.0))
+                FVector::DistSquared2D(Origin,AwaitSpot)>FMath::Square(160.0+(bPosted ? FVector::Dist2D(PostStand,AwaitSpot) : 0.0)))
             { AwaitedItem=INDEX_NONE; NextPlanTime=FMath::Min(NextPlanTime,Time); }
             else if (bPresent) AwaitedAt=FMath::Min(AwaitedAt,Time);
         }
@@ -2233,10 +2288,16 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             using FCandidate=FQuakeBotPickups::FCandidate;
             TArray<FCandidate> SparePickups,Candidates;
             FQuakeBotGoals::FInventory Inventory;
+            // Quake III's players run a round of the big items.
+            const bool bRounds=bControls && Arms.Has.game==3;
+            // Quake II's hold the room till one's back, once they're fit to.
+            const bool bHolds=bControls && Arms.Has.game==2 && !bConfined && !TacticalDecision.bRetreat && Health>=75.f &&
+                TacticalDecision.Confidence>=50.f;
             if (!bHasRoute)
             {
                 if (!FQuakeBotPickups::Gather(*Server,*Trace,Entity,Origin,View,CurrentAngles,Profile.FieldOfView,Time,
-                    AvoidedItems,Tour,Candidates,Error,TNumericLimits<double>::Max(),&Inventory,&ItemMemory,GetAggression(),Style.Habits.TimingScale)) return false;
+                    AvoidedItems,Tour,Candidates,Error,TNumericLimits<double>::Max(),&Inventory,&ItemMemory,GetAggression(),Style.Habits.TimingScale,
+                    bRounds ? 30.f : bHolds ? FQuakeBotPost::Longest : FQuakeBotPickups::Soon)) return false;
                 // Break close choices in favor of a major pickup on a
                 // recorded run. Only score items already known to this bot.
                 if (const FTraffic* Leg=Traffic(TacticalMap,Origin,FVector::ZeroVector))
@@ -2262,7 +2323,33 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     }
                     if (Changed) Candidates.Sort([](const FCandidate& A,const FCandidate& B) { return A.Score>B.Score; });
                 }
-                FQuakeBotPickups::RankRoutes(Navigator,*Trace,Origin,Tour,Time,Candidates);
+                const double WaitPrice=bHolds ? .25*FQuakeBotStyle::Scale(Style.Patience,1.5f,.5f) : 1.0;
+                if (bHolds)
+                {
+                    Candidates.RemoveAll([&](const FCandidate& Item) { return Item.bPredicted && !Item.bMajor && Item.AvailableAt>Time+FQuakeBotPickups::Soon; });
+                    for (FCandidate& Item : Candidates)
+                    {
+                        if (!Item.bPredicted || !Item.bMajor) continue;
+                        // What they hold is kept from everyone else, whether or not they need it.
+                        botitem_t What{};
+                        if (BotSV_ItemFor(Item.Entity,Entity,&What) &&
+                            (What.kind==BOTITEM_ARMOR || What.kind==BOTITEM_HEALTH || What.kind==BOTITEM_POWERUP || What.kind==BOTITEM_HELD))
+                            Item.Weight+=50.;
+                        // As RankRoutes will have it, which only looks at the likeliest
+                        const double Way=FVector::Dist(Origin,Item.Position+FVector(0,0,24));
+                        Item.Score=FQuakeBotGoals::Score(Item.Weight,Way+WaitPrice*FMath::Max(0.0,double(Item.AvailableAt-Time)*320.0-Way));
+                        Item.bWorthwhile=Item.Score>=FQuakeBotGoals::MinimumScore();
+                    }
+                    Candidates.Sort([](const FCandidate& A,const FCandidate& B) { return A.Score>B.Score; });
+                }
+                TArray<FCandidate> Stops;
+                if (bRounds)
+                {
+                    for (const FCandidate& Item : Candidates) if (Item.bMajor && Stops.Num()<8) Stops.Add(Item);
+                    Candidates.RemoveAll([&](const FCandidate& Item) { return Item.bPredicted && Item.AvailableAt>Time+FQuakeBotPickups::Soon; });
+                }
+                FQuakeBotPickups::RankRoutes(Navigator,*Trace,Origin,Tour,Time,Candidates,WaitPrice);
+                if (bRounds && !bConfined && !TacticalDecision.bRetreat && Health>=50.f) ScoreRounds(*Trace,Stops,Candidates,Time);
             }
             // Players hunt along the armour, megahealth, powerups and weapons
             // they control: one of those with a route comes before a search.
@@ -2371,8 +2458,13 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                     if (bWalk)
                     {
                         if (Candidate.bContestedRoute) ++ContestedPlans;
+                        if (Candidate.RoundNext!=INDEX_NONE)
+                        {
+                            const FString First=BotSV_ItemName(Candidate.Entity);
+                            UE_LOG(LogTemp,Verbose,TEXT("Bot %d goes round %s, then %s"),Entity,*First,BotSV_ItemName(Candidate.RoundNext));
+                        }
                         bHasRoute=true; GoalSource=Candidate.bPredicted ? TEXT("item-timed") : TEXT("item-goal");
-                        CurrentItem=Candidate.Entity; CurrentItemGeneration=Candidate.Generation; bCurrentItemTimed=Candidate.bPredicted; break;
+                        CurrentItem=Candidate.Entity; CurrentItemGeneration=Candidate.Generation; bCurrentItemTimed=Candidate.bPredicted; bCurrentItemHeld=Candidate.bPredicted && Candidate.bMajor && bHolds; break;
                     }
                 }
                 if (bTriedRocket) NextRocketJumpTime=Time+8.f;
@@ -2569,15 +2661,46 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 // Come to an item before it is back, the bot waits for it there.
                 float AvailableAt=0.f; FQuakeBotPickups::FObservedItem Known;
                 if (bArrived && CurrentItem!=INDEX_NONE && bCurrentItemTimed &&
-                    ItemMemory.GetExpectedAvailability(CurrentItem,CurrentItemGeneration,Time,AvailableAt) && AvailableAt>Time && AvailableAt<=Time+15.f &&
+                    ItemMemory.GetExpectedAvailability(CurrentItem,CurrentItemGeneration,Time,AvailableAt) && AvailableAt>Time && AvailableAt<=Time+(bCurrentItemHeld ? FQuakeBotPost::Longest : FQuakeBotPickups::Soon) &&
                     ItemMemory.GetObservedItem(CurrentItem,CurrentItemGeneration,Known))
                 {
                     AwaitedItem=CurrentItem; AwaitedGeneration=CurrentItemGeneration; AwaitedAt=AvailableAt;
                     AwaitUntil=AvailableAt+3.f; AwaitSpot=Known.Position+FVector(0,0,24);
                     AwaitBack=-LastWishMove.GetSafeNormal2D();
                     if (AwaitBack.IsNearlyZero()) AwaitBack=(Origin-AwaitSpot).GetSafeNormal2D();
+                    // Quake II's players hold the way in, if there's time to
+                    // get there and back.
+                    bPosted=false;
+                    if (bCurrentItemHeld && Health>=50.f && AirWater==0.f && AvailableAt-Time>=4.f)
+                    {
+                        FVector Hint=FVector::ZeroVector; FQuakeBotPost::FResult Post;
+                        Contest(AwaitedItem,AwaitedGeneration,AwaitSpot,Hint);
+                        if (!FQuakeBotPost::Plan(Graph.GetNodes(),Graph.GetLinks(),Fit.NodeClear,Origin,Hint,(AvailableAt-Time-2.f)*110.0,
+                            [&](const FVector& From,const FVector& To,bool& bSees) {
+                                FQuakeCTraceResult Line;
+                                if (!Trace->TraceLine(From,To,1,Entity,Line,Error)) return false;
+                                bSees=!Line.bStartSolid && !Line.bAllSolid && Line.Fraction>=1.f;
+                                return true;
+                            },[&](const FVector& From,const FVector& To,bool& bWalks) {
+                                bool bBack=false,bLiquid=false,bLiquidBack=false,bTrigger=false; bWalks=false;
+                                if (!FQuakeBotWalkProbe::Simulate(*Trace,From,To,bWalks,Error,Entity,nullptr,&bLiquid)) return false;
+                                if (!bWalks || bLiquid) { bWalks=false; return true; }
+                                if (!FQuakeBotWalkProbe::Simulate(*Trace,To,From,bBack,Error,Entity,nullptr,&bLiquidBack) ||
+                                    !FQuakeBotWalkProbe::HasNearbyTrigger(*Server,From,To,bTrigger,Error)) return false;
+                                bWalks=bBack && !bLiquidBack && !bTrigger;
+                                return true;
+                            },Post)) return false;
+                        if (Post.bFound)
+                        {
+                            bPosted=true; PostStand=Post.Stand; PostWatch=Post.Watch;
+                            UE_LOG(LogTemp,Verbose,TEXT("Bot %d holds %d ways in for %s from %s, %.1f seconds"),Entity,Post.Entrances,
+                                BotSV_ItemName(AwaitedItem),*PostStand.ToString(),AvailableAt-Time);
+                        }
+                    }
                 }
-                else if (!PendingDoor && CurrentItem!=INDEX_NONE && !Navigator.IsRouteLost()) AvoidedItems.Mark(CurrentItem,CurrentItemGeneration,Time);
+                else if (!PendingDoor && CurrentItem!=INDEX_NONE && !Navigator.IsRouteLost() &&
+                    !(bControls && bArrived && ItemMemory.GetExpectedAvailability(CurrentItem,CurrentItemGeneration,Time,AvailableAt)))
+                    AvoidedItems.Mark(CurrentItem,CurrentItemGeneration,Time);
                 // Thrown off its route, the bot plans again from where it is.
                 if (Navigator.IsRouteLost()) NextPlanTime=FMath::Min(NextPlanTime,Time);
                 // A route from the water refused before it took the bot
@@ -2607,9 +2730,18 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             bIdleScanning=true;
             Command.ViewAngles=FVector(0,CurrentAngles.Y,0);
             const double Pace=Time<AwaitedAt-1.5f ? 32.0*(1.0-FMath::Cos(Time*3.0)) : 0.0;
-            if (!HoldAt(Command,AwaitSpot+AwaitBack*Pace)) return false;
+            // From its post in time to be on it as it's back
+            const bool bOnPost=bPosted && Time<AwaitedAt-.4f-FVector::Dist2D(Origin,AwaitSpot)/260.0;
+            if (bOnPost)
+            {
+                if (!HoldAt(Command,PostStand,320.0)) return false;
+                const FVector To=PostWatch-(Origin+View);
+                OrdinaryLookIntent=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(To.Y,To.X)),0);
+                bHasOrdinaryLookIntent=true; LookIntentSource=TEXT("hold-way-in");
+            }
+            else if (!HoldAt(Command,AwaitSpot+AwaitBack*Pace,bPosted ? 320.0 : 160.0)) return false;
             FVector Approach=FVector::ZeroVector;
-            if (SkillValue>=2.f && AwaitedAt-Time<3.f && Contest(AwaitedItem,AwaitedGeneration,AwaitSpot,Approach)>0.f &&
+            if (!bOnPost && SkillValue>=2.f && AwaitedAt-Time<3.f && Contest(AwaitedItem,AwaitedGeneration,AwaitSpot,Approach)>0.f &&
                 !Approach.IsNearlyZero())
             {
                 OrdinaryLookIntent=FVector(0,FMath::RadiansToDegrees(FMath::Atan2(Approach.Y,Approach.X)),0);

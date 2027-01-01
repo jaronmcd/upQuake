@@ -13,8 +13,9 @@ and fights; that they stay who they are from map to map; what a hit by a
 player of one game does to a player of another, including a rocket whose
 owner dies or switches weapons before impact; that a wounded bot gets off
 a shelf on The Edge; that Quake II's and III's rocket jump onto what they
-meant to; that they take what only their game has; and that a
-match without sv_botgameplay is as it was.
+meant to; that they notice what an opponent shows and control a map's
+items as their own game's players do; that they take what only their game
+has; and that a match without sv_botgameplay is as it was.
 Needs all three games' installations."""
 
 import argparse
@@ -36,9 +37,9 @@ DEATH = r"^(.+?) (?:was|ate|almost dodged|chewed|rides|accepts|eats)\b(.*)$"
 LOOK = "gameplay_info\nbotstatus\n"
 
 
-def fight (level, mine, bots, minutes=3, drawn=False):
+def fight (level, mine, bots, minutes=3, drawn=False, skill=1):
 	"""host_framerate makes a frame as long however fast they come, so they needn't wait for the clock once the bots are in"""
-	text = (f"developer 1\ngameplay {mine}\nsv_botgameplay \"{bots}\"\nfraglimit 0\ntimelimit 0\nbotmatch 6 {level}\n" + wait (1500)
+	text = (f"developer 1\nskill {skill}\ngameplay {mine}\nsv_botgameplay \"{bots}\"\nfraglimit 0\ntimelimit 0\nbotmatch 6 {level}\n" + wait (1500)
 		+ f"r_norefresh {int (not drawn)}\nhost_maxfps 0\nhost_framerate 0.03\n+left\n+forward\n+attack\n")
 	for i in range (minutes * 5):
 		text += wait (400) + f"echo LOOK {i}\n" + LOOK
@@ -446,8 +447,49 @@ def check_cue (output, what):
 	return None if any (what.partition (" under")[0] in one for one in found) else f"noticed {found or 'nothing'}"
 
 
+# By the armor on q2dm8, with guns enough not to want another: (who plays what at what skill, and whether they hold)
+HOLDS = {
+	"holds the way in till it's back": ("quake2", 3, True),
+	"doesn't at skill 1": ("quake2", 1, False),
+	"doesn't as Quake's bot": ("quake", 3, False),
+}
+
+def hold (what):
+	"""A bot alone takes the armor and has the 20 seconds till it's back to itself. Three matches, as it may
+	have been off elsewhere first, or round there so often that it moves on."""
+	bot, skill, _ = HOLDS[what]
+	return f"developer 1\nskill {skill}\ngameplay quake\nsv_botgameplay {bot}\nfraglimit 0\ntimelimit 0\nr_norefresh 1\n" + (
+		"host_framerate 0\nhost_maxfps 72\nbotmatch 1 q2:q2dm8 spectate\n" + wait (1500) + "host_maxfps 0\nhost_framerate 0.02\necho HOLD\n"
+		+ ("sv_botgive 2 a\n" if bot == "quake2" else "") + "sv_botplace 2 296 1240 -216\n" + wait (1250) + "echo HELD\n") * 3
+
+
+def check_hold (output, what):
+	tries = re.findall (r"^HOLD\n(.*?)^HELD$", output, re.M | re.S)
+	if len (tries) != 3 or "sv_bot" in "".join (tries):
+		return "couldn't put it there"
+	if not HOLDS[what][2]:
+		return "it held a way in" if re.search (r"^Bot \d+ holds ", output, re.M) else None
+	took = r"^\S+ took item_armor_combat, .*?"
+	if any (re.search (took + r"^Bot 2 holds [1-6] ways in for item_armor2 from .*?" + took, one, re.M | re.S) for one in tries):
+		return None
+	return f"it took the armor {len (re.findall (took, output, re.M))} times and never held the way in and was there as it came back"
+
+
+def rounds (bot):
+	"""Three minutes of a full match on a map with several big items"""
+	return fight ("q3:q3dm7", "quake", bot, skill=3)
+
+
+def check_rounds (output, bot):
+	if "FINISHED" not in output:
+		return "the commands didn't all run"
+	went = re.findall (r"^Bot \d+ goes round (\S+), then (\S+)$", output, re.M)
+	if bot != "quake3":
+		return f"{len (went)} rounds" if went else None
+	return None if len (went) >= 3 and all (one and then for one, then in went) else f"only {len (went)} rounds"
+
+
 OWN = (
-	("q3:q3dm11", "quake3", TITLES[2], "sets out for", ("item_haste", "holdable_medkit")),
 	("q2:q2dm5", "quake2", TITLES[1], "times", ("item_pack", "item_health_small", "item_armor_shard")),		# worth too little to set out for
 )
 
@@ -457,6 +499,33 @@ def check_own (output, level, mine, order, does, kinds):
 	# not whether they took them: they also walk over things by chance
 	known = set (re.findall (rf"^Bot \d+ {does} (\S+)$", output, re.M))
 	return problem or (None if known & set (kinds) else f"no bot {does} {' or '.join (kinds)}")
+
+
+# What only Quake III has on q3dm11, which aren't there in another's game, and places near each
+PRIZES = {
+	"holdable_medkit": ("224 -128 136", "384 32 136", "160 -128 136"),
+	"item_haste": ("-2176 -2208 72", "-2496 -2208 72", "-2336 -2048 72"),
+}
+
+def prizes ():
+	"""A bot alone, with every gun, is put near each time after time: haste only comes up a while into a match"""
+	text = ("developer 1\nskill 3\ngameplay quake3\nsv_botgameplay quake3\nfraglimit 0\ntimelimit 0\nbotmatch 1 q3:q3dm11 spectate\n" + wait (1500)
+		+ "host_maxfps 0\nhost_framerate 0.02\nr_norefresh 1\necho PRIZES\n")
+	for i in range (12):
+		for places in PRIZES.values ():
+			text += f"sv_botgive 2 a\nsv_botplace 2 {places[i % len (places)]}\n" + wait (300)
+	return text
+
+
+def check_prizes (output):
+	test = output.partition ("PRIZES\n")[2]
+	if "FINISHED" not in test or "sv_bot" in test:
+		return "couldn't put it there"
+	for name in PRIZES:
+		# on its own before the test too, as it can't want what it has
+		if not re.search (rf"^Bot 2 sets out for {name}$.*?^\S+ took {name}, ", output, re.M | re.S):
+			return f"it didn't go and get {name}"
+	return None
 
 
 def proof ():
@@ -498,7 +567,7 @@ def main ():
 	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
 	games = [(f"{bots} bots on {level}, playing {mine}", fight (level, mine, bots, drawn=level in ("dm6", "q3:q3dm7")),
 			# in the open of q3dm17 bots of any one game fight far more than they arrive
-			lambda output, title=title, order=order, level=level: problem_of (output, level, title, order, far=level != "q3:q3dm17"))
+			lambda output, title=title, order=order, level=level: problem_of (output, level, title, order, far=level not in ("q3:q3dm17", "q3:q3dm11")))
 		for level, mine, title, bots, order in (
 			("dm4", "quake", TITLES[0], "mixed", None),
 			("dm6", "quake3", TITLES[2], "mixed", None),
@@ -506,6 +575,7 @@ def main ():
 			("q2:q2dm1", "quake", TITLES[0], "mixed", None),
 			("q3:q3dm17", "quake", TITLES[0], "mixed", None),
 			("q3:q3dm7", "quake3", TITLES[2], "mixed", None),
+			("q3:q3dm11", "quake3", TITLES[2], "same", TITLES[2:]),
 			("dm4", "quake2", TITLES[1], "quake3", TITLES[2:]),
 			("dm4", "quake", TITLES[0], "same quake3", (TITLES[0], TITLES[2])))]
 	games += [("maps of each game in one match", tour (), check_tour), ("hits between games", hits (), check_hits)]
@@ -513,6 +583,10 @@ def main ():
 	games += [(f"what only {title} players have, on {level}", fight (level, mine, "same"),
 			lambda output, level=level, title=title, does=does, kinds=kinds: check_own (output, level, title, (title,), does, kinds))
 		for level, mine, title, does, kinds in OWN]
+	games += [("what only Quake III's players have, on q3:q3dm11", prizes (), check_prizes)]
+	games += [(f"item control: a bot {what}", hold (what), lambda output, what=what: check_hold (output, what)) for what in HOLDS]
+	games += [(f"item control: {'rounds' if bot == 'quake3' else 'no rounds'} by {bot} bots", rounds (bot), lambda output, bot=bot: check_rounds (output, bot))
+		for bot in ("quake3", "quake2", "quake")]
 	games += [("Quake III retreat on the q2dm1 shelf", shelf (), check_shelf)]
 	games += [(f"Q{game} rocket jumps on q2dm1", rocket_jumps (game), check_rocket_jumps) for game in LEDGES]
 	games += [(f"Q{game} strafe jumps on {level.split (':')[-1]} at {1 / frame:.0f} frames a second", strafe_jumps (game, level, frame),

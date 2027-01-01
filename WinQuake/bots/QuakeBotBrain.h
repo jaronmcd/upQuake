@@ -248,9 +248,19 @@ private:
     // times one: until AwaitUntil, pacing between its spot and AwaitBack
     // units back the way the bot came.
     int32 AwaitedItem=INDEX_NONE;
+    // Off it meanwhile, watching a way in (QuakeBotPost.h)
+    bool bPosted=false;
+    FVector PostStand=FVector::ZeroVector,PostWatch=FVector::ZeroVector;
+    // Seconds between the big items of the map, by route; negative if there's none.
+    struct FLeg { FVector From,To; double Seconds; };
+    TArray<FLeg> Legs;
+    // Raise the big items' scores by the round each begins (QuakeBotRounds.h).
+    void ScoreRounds(const FQuakeCHullTrace& Trace,TConstArrayView<FQuakeBotPickups::FCandidate> Stops,TArray<FQuakeBotPickups::FCandidate>& Candidates,float Time);
     uint64 AwaitedGeneration=0;
     // CurrentItem was gone when the bot set out for it, due back by then.
     bool bCurrentItemTimed=false;
+    // And it's one to hold the way in for (QuakeBotPost.h).
+    bool bCurrentItemHeld=false;
     float AwaitedAt=0.f,AwaitUntil=-1.f;
     FVector AwaitSpot=FVector::ZeroVector,AwaitBack=FVector::ZeroVector;
     FVector ObservedEnemyOrigin=FVector::ZeroVector,ObservedEnemyVelocity=FVector::ZeroVector;

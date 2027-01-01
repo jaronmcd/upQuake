@@ -35,6 +35,8 @@ struct FQuakeBotPickups
     static bool IsPickup(const FString& Class)
     { return Class.StartsWith(TEXT("item_")) || Class.StartsWith(TEXT("weapon_")) || IsNative(Class); }
 
+    // How long before it's back an item is worth setting out for
+    static constexpr float Soon=15.f;
     struct FObservedItem
     {
         int32 Entity=INDEX_NONE;
@@ -63,7 +65,7 @@ struct FQuakeBotPickups
         // for the taker's game, which the sound tells. False when the sound
         // is no pickup or no remembered item matches.
         bool ObserveHeardPickup(const FString& Sample,const FVector& Origin,float Time,
-            int32 Rival=INDEX_NONE,uint64 RivalGeneration=0,const FVector& Approach=FVector::ZeroVector,int32 Taker=INDEX_NONE);
+            int32 Rival=INDEX_NONE,uint64 RivalGeneration=0,const FVector& Approach=FVector::ZeroVector,int32 Taker=INDEX_NONE,int32* OutItem=nullptr);
         bool Contested(int32 Entity,uint64 Generation,float Time,FVector* Watch=nullptr) const;
         static bool PickupSoundMatches(const FString& Sample,const FString& ClassName);
         bool GetExpectedAvailability(int32 Entity,uint64 Generation,float Time,float& OutAvailableAt) const;
@@ -71,7 +73,7 @@ struct FQuakeBotPickups
         // Out of sight, a timed item is believed there unless it was seen gone
         // or heard taken and its respawn has not come yet.
         bool BelievedPresent(int32 Entity,uint64 Generation,float Time) const;
-        void GetPredictions(float Time,TArray<FObservedItem>& Out) const;
+        void GetPredictions(float Time,TArray<FObservedItem>& Out,float Ahead=Soon) const;
     private:
         friend struct FQuakeBotPickups;
         struct FEntry
@@ -104,13 +106,16 @@ struct FQuakeBotPickups
         // players route between.
         bool bMajor=false,bContestedRoute=false,bVisibleShard=false;
         float AvailableAt=0.f;
+        double Travel=0,Surcharge=0;	// seconds by a verified route, and what going back over old ground adds to it
+        int32 RoundNext=INDEX_NONE;	// what it goes on to, on a round
     };
     static double ShardBonus(const FVector& Origin,const FCandidate& Item,TConstArrayView<FCandidate> Candidates);
     static bool Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Client,
         const FVector& Origin,const FVector& View,const FVector& Angles,float FieldOfView,float Time,
         FQuakeBotGoals::FAvoidedItems& Avoided,const FQuakeBotGoals::FTourMemory& Tour,
         TArray<FCandidate>& Out,FString& Error,double Radius=TNumericLimits<double>::Max(),
-        FQuakeBotGoals::FInventory* OutInventory=nullptr,FItemMemory* Memory=nullptr,float Preference=.5f,float TimingScale=1.f);
+        FQuakeBotGoals::FInventory* OutInventory=nullptr,FItemMemory* Memory=nullptr,float Preference=.5f,float TimingScale=1.f,
+        float Ahead=Soon);
     // Whether the bot believes a map pickup is there. What it can see decides,
     // and is remembered; out of sight, a timed pickup is believed there unless
     // the bot saw it gone or heard it taken and its respawn has not come. A
@@ -119,6 +124,9 @@ struct FQuakeBotPickups
     static bool Believe(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Client,const FVector& Eye,
         const FVector& Angles,float FieldOfView,float Time,int32 Entity,uint64 Generation,FItemMemory* Memory,
         bool& bOutPresent,FString& Error);
+    // WaitPrice is what a second's wait at a big item costs, a second's walk
+    // being 1: less for someone who holds the room meanwhile, and to whom
+    // it's no matter that they have just been there.
     static void RankRoutes(const FQuakeBotNavigator& Navigator,const FQuakeCHullTrace& Trace,
-        const FVector& Origin,const FQuakeBotGoals::FTourMemory& Tour,float Time,TArray<FCandidate>& Candidates);
+        const FVector& Origin,const FQuakeBotGoals::FTourMemory& Tour,float Time,TArray<FCandidate>& Candidates,double WaitPrice=1.0);
 };

@@ -103,6 +103,7 @@ struct FQuakeBotGoals
     {
         void Mark(int32 Entity,uint64 Generation,float Time);
         bool Contains(int32 Entity,uint64 Generation,float Time);
+        void Clear(int32 Entity) { Entries.Remove(Entity); }
     private:
         struct FEntry { uint64 Generation=0; float RetryAt=0; };
         TMap<int32,FEntry> Entries;

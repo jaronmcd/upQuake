@@ -312,6 +312,29 @@ or Haste can encourage a chase, but critical health still prompts retreat.
 Run `make -C WinQuake check` for the combat and resource decisions.
 The focused opponent tests below cover pickup clocks and shard groups.
 
+## Controlling a map's items
+
+From skill 2, Quake II and III bots also control the big items: armor,
+megahealth, powerups and guns they lack. Quake's own bots don't change.
+
+**Quake III bots run rounds.** Before setting out, a bot weighs what else
+will be there, or nearly back, by the time it has taken the first item. It
+looks up to three items and 30 seconds ahead, and counts on each later one
+a little less, since someone else may get there first. A near item that
+leads nowhere can lose to a farther one that starts a good round.
+
+**Quake II bots hold the way in.** With 75 health and a fair gun, and
+nothing better to fetch, a bot can wait for an item due within 20 seconds.
+It steps off the item to a spot that sees an entrance to the room, watches
+that, and goes back in time to take the item as it returns. If it has seen
+someone come for the item before, it watches the side they came from.
+Patient characters do this more. Seeing an opponent ends the wait.
+
+Bots only know of a return if they saw the item gone or heard it taken.
+With `developer 1`, the console prints `goes round` and `holds`.
+[Unit tests](../WinQuake/tests/bot_control.cpp) in `make check` cover both
+choices, and the mixed bot tests watch them in a match.
+
 ## Learning opponents during a match
 
 At skill 2 and above, bots use sightings to learn where individual

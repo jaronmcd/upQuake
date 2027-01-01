@@ -292,6 +292,9 @@ check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
 		-o $(BUILDDIR)/tests/bot_opponent$(EXE) bots/tools/test_opponent.cpp bots/QuakeBotPickups.cpp bots/core/CorePlatform.cpp
 	$(BUILDDIR)/tests/bot_opponent$(EXE)
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
+		-o $(BUILDDIR)/tests/bot_control$(EXE) tests/bot_control.cpp bots/QuakeBotPost.cpp bots/core/CorePlatform.cpp
+	$(BUILDDIR)/tests/bot_control$(EXE)
 	$(CHECK_CC) -c -o $(BUILDDIR)/tests/bot_swim_q2.o q2_pmove.c
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_swim$(EXE) \
 		tests/bot_swim.cpp bots/QuakeCUserMove.cpp $(BUILDDIR)/tests/bot_swim_q2.o $(Q3_PLAYER_OBJS)

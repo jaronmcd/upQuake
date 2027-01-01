@@ -187,7 +187,7 @@ bool FQuakeBotPickups::FItemMemory::PickupSoundMatches(const FString& Sample,con
 }
 
 bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,const FVector& Origin,float Time,
-    int32 Rival,uint64 RivalGeneration,const FVector& Approach,int32 Taker)
+    int32 Rival,uint64 RivalGeneration,const FVector& Approach,int32 Taker,int32* OutItem)
 {
     if (Origin.ContainsNaN() || !FMath::IsFinite(Time)) return false;
     // The sound comes from the centre of the taker's box; the item lies at its
@@ -205,6 +205,7 @@ bool FQuakeBotPickups::FItemMemory::ObserveHeardPickup(const FString& Sample,con
         if (Distance<BestDistance) { Best=&Entry; BestDistance=Distance; }
     }
     if (!Best) return false;
+    if (OutItem) *OutItem=Best->Item.Entity;
     const float LastDelay=Best->TakenDelay>0.f ? Best->TakenDelay : Best->Item.RespawnDelay;
     if (Best->MissingSince<0.f || Time>Best->Item.AvailableAt || Time<=Best->MissingSince)
     {
@@ -296,13 +297,13 @@ bool FQuakeBotPickups::FItemMemory::GetObservedItem(int32 Entity,uint64 Generati
     Out=Entry->Item; return true;
 }
 
-void FQuakeBotPickups::FItemMemory::GetPredictions(float Time,TArray<FObservedItem>& Out) const
+void FQuakeBotPickups::FItemMemory::GetPredictions(float Time,TArray<FObservedItem>& Out,float Ahead) const
 {
     Out.Reset();
     for (const FEntry& Entry : Entries)
     {
         float Available=0.f;
-        if (GetExpectedAvailability(Entry.Item.Entity,Entry.Item.Generation,Time,Available) && Available<=Time+15.f)
+        if (GetExpectedAvailability(Entry.Item.Entity,Entry.Item.Generation,Time,Available) && Available<=Time+Ahead)
             Out.Add(Entry.Item);
     }
 }
@@ -310,7 +311,7 @@ void FQuakeBotPickups::FItemMemory::GetPredictions(float Time,TArray<FObservedIt
 bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Client,
     const FVector& Origin,const FVector& View,const FVector& Angles,float FieldOfView,float Time,
     FQuakeBotGoals::FAvoidedItems& Avoided,const FQuakeBotGoals::FTourMemory& Tour,
-    TArray<FCandidate>& Out,FString& Error,double Radius,FQuakeBotGoals::FInventory* OutInventory,FItemMemory* Memory,float Preference,float TimingScale)
+    TArray<FCandidate>& Out,FString& Error,double Radius,FQuakeBotGoals::FInventory* OutInventory,FItemMemory* Memory,float Preference,float TimingScale,float Ahead)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(QuakeBotGatherPickups);
     Out.Reset();
@@ -494,7 +495,7 @@ bool FQuakeBotPickups::Gather(FQuakeCServer& Server,const FQuakeCHullTrace& Trac
     }
     if (Memory && bTiming)
     {
-        TArray<FObservedItem> Predictions; Memory->GetPredictions(Time,Predictions);
+        TArray<FObservedItem> Predictions; Memory->GetPredictions(Time,Predictions,Ahead);
         for (const FObservedItem& Item : Predictions)
         {
             if (Avoided.Contains(Item.Entity,Item.Generation,Time) || Out.ContainsByPredicate([&](const auto& Candidate) { return Candidate.Entity==Item.Entity; })) continue;
@@ -540,7 +541,7 @@ double FQuakeBotPickups::ShardBonus(const FVector& Origin,const FCandidate& Item
 }
 
 void FQuakeBotPickups::RankRoutes(const FQuakeBotNavigator& Navigator,const FQuakeCHullTrace& Trace,
-    const FVector& Origin,const FQuakeBotGoals::FTourMemory& Tour,float Time,TArray<FCandidate>& Candidates)
+    const FVector& Origin,const FQuakeBotGoals::FTourMemory& Tour,float Time,TArray<FCandidate>& Candidates,double WaitPrice)
 {
     // Keep expensive path checks bounded. Unreachable prizes remain candidates
     // for the existing button, trigger, lift and rocket-jump planners.
@@ -567,8 +568,10 @@ void FQuakeBotPickups::RankRoutes(const FQuakeBotNavigator& Navigator,const FQua
             // route keeps its geometric Cost for movement and safety checks.
             // Lift waits and activation/flight time can justify a longer walk.
             double TravelCost=Quotes[I].bHasTravelEstimate ? TravelSeconds*320.0 : Quotes[I].Cost;
-            if (Candidate.bPredicted) TravelCost=FMath::Max(TravelCost,double(Candidate.AvailableAt-Time)*320.0);
-            Candidate.Score=FQuakeBotGoals::Score(Candidate.Weight,TravelCost+Tour.Surcharge(Origin,Candidate.Position,Time));
+            if (Candidate.bPredicted) TravelCost+=FMath::Max(0.0,double(Candidate.AvailableAt-Time)*320.0-TravelCost)*(Candidate.bMajor ? WaitPrice : 1.0);
+            const bool bHeld=Candidate.bPredicted && Candidate.bMajor && WaitPrice<1.0;
+            Candidate.Travel=TravelSeconds; Candidate.Surcharge=bHeld ? 0.0 : Tour.Surcharge(Origin,Candidate.Position,Time);
+            Candidate.Score=FQuakeBotGoals::Score(Candidate.Weight,TravelCost+Candidate.Surcharge);
             Candidate.bWorthwhile=Candidate.Score>=FQuakeBotGoals::MinimumScore();
         }
     }

@@ -988,8 +988,12 @@ A pickup gives each player their own game's equivalent for now.
    Tests run the climbs through id's movement code and check that rocket
    jumps on The Edge land where they were meant to. Quake III's bots now
    strafe jump along straight routes too, and Quake II's double jump off
-   boxes and steps to ledges they had no short way up to. Next is
-   map control.
+   boxes and steps to ledges they had no short way up to.
+
+   **First map control pass.** Quake III's bots run rounds of the big items
+   and Quake II's hold the way in to one that's nearly back
+   ([how](bot-habits.md#controlling-a-maps-items)). Next are catching
+   landings and pressure near the void.
 
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.
