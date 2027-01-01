@@ -298,6 +298,9 @@ check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
 		-o $(BUILDDIR)/tests/bot_pressure$(EXE) tests/bot_pressure.cpp bots/QuakeBotPressure.cpp bots/core/CorePlatform.cpp
 	$(BUILDDIR)/tests/bot_pressure$(EXE)
+	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) $(CHECK_STRIP) \
+		-o $(BUILDDIR)/tests/bot_rotation$(EXE) tests/bot_rotation.cpp bots/QuakeBotRotation.cpp bots/core/CorePlatform.cpp
+	$(BUILDDIR)/tests/bot_rotation$(EXE)
 	$(CHECK_CC) -c -o $(BUILDDIR)/tests/bot_swim_q2.o q2_pmove.c
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_swim$(EXE) \
 		tests/bot_swim.cpp bots/QuakeCUserMove.cpp $(BUILDDIR)/tests/bot_swim_q2.o $(Q3_PLAYER_OBJS)

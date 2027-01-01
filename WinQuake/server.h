@@ -364,6 +364,7 @@ void SV_SpectateButtons (client_t *cl, int bits);
 qboolean SV_SpectateClientdata (client_t *cl, sizebuf_t *msg);
 void SV_SpectateBeforePhysics (void);
 void SV_SpectateAfterPhysics (void);
+qboolean SV_SpectateIntermission (void);	// QuakeC has ended the level
 void SV_Ghost (edict_t *ent);		// a spectator: unseen, untouched, flying
 void SV_NewEdictGeneration (edict_t *ent);
 void SV_BotReadMove (client_t *client);
@@ -386,7 +387,10 @@ void Bot_PowerArmor (int entity, int shield);
 void Bot_Broadcast (const char *text);
 int Bot_WantsTriggerReceipts (int entity);
 int Bot_ReservesSlot (int entity);
+extern	cvar_t	sv_maprotation;
 const char *Bot_LevelChange (const char *map);
+void Bot_LevelRejected (const char *map);
+const char *Bot_LevelFailed (const char *map);
 int Bot_TrainingActive (void);
 void Bot_TrainingStop (void);
 void Bot_TrainingNote (const char *kind, const char *note);

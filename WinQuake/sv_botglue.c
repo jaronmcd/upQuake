@@ -37,6 +37,10 @@ cvar_t	sv_botprofiles = {"sv_botprofiles", "2", true};	// 0 plain, 1 characters,
 cvar_t	sv_botdebug = {"sv_botdebug", "0"};
 cvar_t	sv_botnavfiles = {"sv_botnavfiles", "1", true};	// 1 a map's .nav file where there is one (the game's, else the rerelease's installed beside it), 0 always made at load
 // bot training (bottrain)
+// where a bot match goes next: normal, as the level says; random, one game's
+// levels shuffled; mashup, those of every game installed
+cvar_t	sv_maprotation = {"sv_maprotation", "normal", true};
+cvar_t	sv_maprotationseed = {"sv_maprotationseed", "0"};				// the same order again; 0 is another each match
 cvar_t	sv_trainingfrags = {"sv_trainingfrags", "20", true};			// the score a round is played to
 cvar_t	sv_trainingcycle = {"sv_trainingcycle", "0", true};			// after it, 0 the same level again, 1 the next
 cvar_t	sv_trainingautoseconds = {"sv_trainingautoseconds", "480", true};	// auto: game seconds a level is given at most
@@ -616,6 +620,7 @@ void BotSV_ListArenas (void (*found) (const char *name, void *context), void *co
 }
 
 int BotSV_MapReady (const char *map) { return Host_MapReady (map); }
+int BotSV_Intermission (void) { return sv.active && SV_SpectateIntermission (); }
 
 int BotSV_MapRevision (const char *map)
 {
@@ -713,6 +718,9 @@ static client_t *ClientOf (int entity)
 int BotSV_ClientActive (int entity) { client_t *c = ClientOf (entity); return c && c->active; }
 int BotSV_ClientSpawned (int entity) { client_t *c = ClientOf (entity); return c && c->active && c->spawned; }
 int BotSV_ClientIsBot (int entity) { client_t *c = ClientOf (entity); return c && c->active && c->bot; }
+int BotSV_ClientPlaying (int entity) { client_t *c = ClientOf (entity); return c && c->active && c->spawned && !c->spectate; }
+const char *BotSV_ClientName (int entity) { client_t *c = ClientOf (entity); return c ? c->name : ""; }
+int BotSV_ClientFrags (int entity) { client_t *c = ClientOf (entity); return c && c->edict ? (int)c->edict->v.frags : 0; }
 int BotSV_ClientColors (int entity) { client_t *c = ClientOf (entity); return c && c->active ? c->colors : -1; }
 
 // tell every client who now holds a slot, as a player's own arrival and departure do
@@ -1580,6 +1588,8 @@ void SV_BotInit (void)
 	Cvar_RegisterVariable (&sv_botprofiles);
 	Cvar_RegisterVariable (&sv_botdebug);
 	Cvar_RegisterVariable (&sv_botnavfiles);
+	Cvar_RegisterVariable (&sv_maprotation);
+	Cvar_RegisterVariable (&sv_maprotationseed);
 	Cvar_RegisterVariable (&sv_trainingfrags);
 	Cvar_RegisterVariable (&sv_trainingcycle);
 	Cvar_RegisterVariable (&sv_trainingautoseconds);

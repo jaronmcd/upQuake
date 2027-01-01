@@ -1038,9 +1038,11 @@ independently.
 
 ### Mash Up map rotation
 
-Implement [Mash Up](mash-up.md) first. Each round ends at its own time
-or frag limit and advances automatically to a shuffled arena from the
-installed games.
+[Mash Up](mash-up.md) is in. Each round ends at its own time or frag limit
+and advances automatically to a shuffled arena from the installed games. Set
+**Map rotation** in Bot Match or
+[`sv_maprotation`](console.md#map-rotation). Scores start again with each
+round. One score across them is the playlist below.
 
 ### One match across three games' levels
 

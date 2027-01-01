@@ -40,6 +40,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "QuakeBotRoster.h"
 #include "QuakeBotCharacters.h"
 #include "QuakeBotMatch.h"
+#include "QuakeBotRotation.h"
 #include "QuakeBotNavMemory.h"
 #include "QuakeBotDebug.h"
 #include "QuakeBotTraining.h"
@@ -52,6 +53,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../sv_bots.h"
 #include "../collide.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -77,6 +79,12 @@ namespace
         int32 MixSeed = 0;
         FString Map;
         TArray<float> Skills;		// carried from level to level
+        // sv_maprotation: the levels a shuffled match goes round
+        FQuakeBotRotation Rotation;
+        int32 RotationMode = 0;		// what Rotation was made for
+        FString Next;				// chosen at the round's end, once
+        bool bRoundOver = false;
+        double RoundOverAt = 0.0;
     } GMatch;
     double GLastThink = -1.0;
 
@@ -1491,6 +1499,41 @@ namespace
         return true;
     }
 
+    struct FMatchMap { FString Name, Title; };
+
+    // Every level a botmatch can be played on, for Bot Match's list and for a
+    // shuffled rotation: those with a deathmatch start, and of the other games'
+    // those that can be played. Quake's first. What's installed stays as it is
+    // while the game runs (another game folder starts it again).
+    const TArray<FMatchMap>& MatchMaps()
+    {
+        static TArray<FMatchMap> Maps;
+        static bool bListed = false;
+        if (bListed) return Maps;
+        bListed = true;
+        TArray<FString> Names;
+        BotSV_ListFiles("maps/", ".bsp", [](const char* Path, void* Context) {
+            FString Map(Path + 5);
+            Map.LeftChopInline(4);
+            // b_*.bsp files are item models such as health boxes, not levels
+            if (Map.IsEmpty() || Map.StartsWith(TEXT("b_"), ESearchCase::IgnoreCase)) return;
+            // The botmatch command passes the name on as a single map argument.
+            for (const char* C = *Map; *C; ++C) if (*C <= ' ' || *C >= 127 || std::strchr("/\\\";{}()':*", *C)) return;
+            static_cast<TArray<FString>*>(Context)->Add(Map.ToLower());
+        }, &Names);
+        BotSV_ListArenas([](const char* Name, void* Context) { static_cast<TArray<FString>*>(Context)->Add(FString(Name)); }, &Names);
+        Names.Sort([](const FString& A, const FString& B) {
+            const int32 GameA = FQuakeBotRotation::GameOf(A), GameB = FQuakeBotRotation::GameOf(B);
+            return GameA != GameB ? GameA < GameB : std::strcmp(*A, *B) < 0;
+        });
+        for (int32 I = 0; I < Names.Num(); ++I)
+        {
+            FMatchMap Map{Names[I], FString()};
+            if ((I == 0 || Names[I] != Names[I - 1]) && MapHasDeathmatchStart(Map.Name, nullptr, &Map.Title)) Maps.Add(MoveTemp(Map));
+        }
+        return Maps;
+    }
+
     void StopTraining();
 
     FString PickMatchMap(const FString& Choice)
@@ -1500,8 +1543,169 @@ namespace
             [](const FString& Name) { return MapHasDeathmatchStart(Name); }, Random);
     }
 
-    void StartMatch(const FString& Map, int32 Bots, bool bSpectate)
+    /*
+    ==============================================================================
+
+    MAP ROTATION
+
+    sv_maprotation: normal goes where the level says, random shuffles the levels
+    of one game and mashup those of every game installed. Each is a round of its
+    own, over at the first limit reached.
+
+    ==============================================================================
+    */
+
+    enum { ROTATION_NORMAL, ROTATION_RANDOM, ROTATION_MASHUP };
+    const TCHAR* RotationName(int32 Mode) { return Mode == ROTATION_MASHUP ? TEXT("Mash Up") : TEXT("Random"); }
+
+    int32 RotationWanted(bool bSay = false)
     {
+        const FString Mode(BotSV_CvarString("sv_maprotation"));
+        if (Mode.Equals(TEXT("random"), ESearchCase::IgnoreCase)) return ROTATION_RANDOM;
+        if (Mode.Equals(TEXT("mashup"), ESearchCase::IgnoreCase)) return ROTATION_MASHUP;
+        if (bSay && !Mode.Equals(TEXT("normal"), ESearchCase::IgnoreCase))
+            Print(FString::Printf(TEXT("sv_maprotation %s is none of normal, random and mashup. Playing normal.\n"), *Mode));
+        return ROTATION_NORMAL;
+    }
+
+    FQuakeBotRotation MakeRotation(int32 Mode, int32 Game)
+    {
+        TArray<FString> Names;
+        for (const FMatchMap& Map : MatchMaps()) Names.Add(Map.Name);
+        int32 Seed = FMath::RoundToInt(BotSV_CvarValue("sv_maprotationseed"));
+        if (Seed == 0) Seed = static_cast<int32>((FPlatformTime::Cycles64() ^ FPlatformProcess::GetCurrentProcessId()) % 999983) + 1;
+        FQuakeBotRotation Rotation;
+        Rotation.Start(Names, Seed, Mode == ROTATION_MASHUP ? INDEX_NONE : Game);
+        FString Counts;
+        for (int32 I = 0; I < FQuakeBotRotation::Games; ++I)
+            if (Rotation.Num(I)) Counts += FString::Printf(TEXT("%s%s %d"), Counts.IsEmpty() ? TEXT("") : TEXT(", "), FQuakeBotRotation::GameName(I), Rotation.Num(I));
+        Print(FString::Printf(TEXT("%s rotation, seed %d: %d maps%s%s%s\n"), RotationName(Mode), Seed, Rotation.Num(),
+            Counts.IsEmpty() ? TEXT("") : TEXT(" ("), *Counts, Counts.IsEmpty() ? TEXT("") : TEXT(")")));
+        return Rotation;
+    }
+
+    // The next that's still there to be played. Each that isn't goes from the
+    // rotation, so this ends; empty once none is left.
+    FString ChooseReady(FQuakeBotRotation& Rotation)
+    {
+        FString Map = Rotation.Choose();
+        while (!Map.IsEmpty() && !BotSV_MapReady(*Map))
+        {
+            Print(FString::Printf(TEXT("Map rotation: %s can't be played, so it's passed over\n"), *Map));
+            Rotation.Reject(Map);
+            Map = Rotation.Choose();
+        }
+        return Map;
+    }
+
+    void ClearRotation()
+    {
+        GMatch.Rotation.Stop();
+        GMatch.RotationMode = ROTATION_NORMAL;
+        GMatch.Next.Reset();
+        GMatch.bRoundOver = false;
+    }
+
+    // Whether the match goes round a rotation now, which may have been chosen since the level began
+    bool RotationActive()
+    {
+        if (!GMatch.bActive || GTraining.Policy.IsActive()) return false;
+        const int32 Mode = RotationWanted();
+        if (Mode != GMatch.RotationMode)
+        {
+            ClearRotation();
+            GMatch.RotationMode = Mode;
+            if (Mode != ROTATION_NORMAL)
+            {
+                GMatch.Rotation = MakeRotation(Mode, FQuakeBotRotation::GameOf(FString(BotSV_MapName())));
+                GMatch.Rotation.Played(FString(BotSV_MapName()));
+            }
+        }
+        return Mode != ROTATION_NORMAL;
+    }
+
+    // How they stand, and why QuakeC ended the level if it was for a limit
+    FString RoundStandings(FString& Reason)
+    {
+        struct FScore { FString Name; int32 Frags; };
+        TArray<FScore> Scores;
+        int32 Most = 0;		// QuakeC counts a spectator's too, from before they watched
+        for (int32 Entity = 1; Entity <= BotSV_MaxClients(); ++Entity)
+            if (BotSV_ClientActive(Entity)) Most = FMath::Max(Most, BotSV_ClientFrags(Entity));
+        for (int32 Entity = 1; Entity <= BotSV_MaxClients(); ++Entity)
+            if (BotSV_ClientPlaying(Entity)) Scores.Add({FString(BotSV_ClientName(Entity)), BotSV_ClientFrags(Entity)});
+        std::stable_sort(Scores.begin(), Scores.end(), [](const FScore& A, const FScore& B) { return A.Frags > B.Frags; });
+        const float FragLimit = BotSV_CvarValue("fraglimit"), TimeLimit = BotSV_CvarValue("timelimit") * 60.f;
+        if (FragLimit > 0.f && Most >= FragLimit) Reason = TEXT("frag limit");
+        else if (TimeLimit > 0.f && BotSV_Time() >= TimeLimit) Reason = TEXT("time limit");
+        else Reason = TEXT("level exit");
+        FString Text;
+        for (const FScore& Score : Scores) Text += FString::Printf(TEXT("%s%s %d"), Text.IsEmpty() ? TEXT("") : TEXT(", "), *Score.Name, Score.Frags);
+        return Text;
+    }
+
+    // The round's over: what comes next is chosen once, and everyone's told.
+    void EndRound(const TCHAR* Why = nullptr)
+    {
+        if (GMatch.bRoundOver) return;
+        GMatch.bRoundOver = true;
+        GMatch.RoundOverAt = BotSV_Time();
+        FString Reason;
+        const FString Standings = RoundStandings(Reason);
+        if (Why) Reason = Why;
+        GMatch.Next = ChooseReady(GMatch.Rotation);
+        Print(FString::Printf(TEXT("%s round %d on %s over after %.0f seconds: %s. Next: %s\n"), RotationName(GMatch.RotationMode), GMatch.Rotation.GetRound(),
+            BotSV_MapName(), BotSV_Time(), *Reason, GMatch.Next.IsEmpty() ? TEXT("none") : *GMatch.Next));
+        if (BotSV_CvarValue("developer") != 0.f) BotStatus();
+        if (!Standings.IsEmpty()) Print(TEXT("Standings: ") + Standings + TEXT("\n"));
+        if (GMatch.Next.IsEmpty()) { BotSV_CenterPrint(TEXT("No map is left: the match is over")); return; }
+        const FMatchMap* Map = MatchMaps().FindByPredicate([](const FMatchMap& Each) { return Each.Name == GMatch.Next; });
+        BotSV_CenterPrint(*(TEXT("Next: ") + (Map && !Map->Title.IsEmpty() ? Map->Title.Left(40) + TEXT(" (") + GMatch.Next + TEXT(")") : GMatch.Next)));
+    }
+
+    // Every map has been refused, the one that's up with them if it was in the
+    // rotation, so there's nothing to go on to or back to, and the match ends.
+    void FinishMatch()
+    {
+        Print(TEXT("Map rotation: no map is left that can be played, so the match is over\n"));
+        ClearRotation();
+        GMatch.bActive = false;		// nothing asks for another level before it's gone
+        BotSV_InsertCommands("disconnect\n");
+    }
+
+    void GoToNext()
+    {
+        if (GMatch.Next.IsEmpty()) FinishMatch();
+        else BotSV_ChangeLevel(*GMatch.Next);
+    }
+
+    // The bots can't play here. Rather than leave an empty level up till a
+    // limit that may never come, the match goes on without it.
+    void SkipLevel()
+    {
+        if (!RotationActive()) return;
+        const FString Map(BotSV_MapName());
+        Print(FString::Printf(TEXT("Map rotation: the bots can't play %s, so it's passed over\n"), *Map));
+        GMatch.Rotation.Reject(Map);
+        GMatch.bRoundOver = false;
+        EndRound(TEXT("bots couldn't play"));
+        GoToNext();
+    }
+
+    void UpdateRotation()
+    {
+        if (!GMatch.bActive || !BotSV_Active() || GTraining.Policy.IsActive()) return;
+        if (!GMatch.bRoundOver) { if (BotSV_Intermission() && RotationActive()) EndRound(); }
+        // QuakeC waits for someone to press a button. With bots one does; with
+        // none, or in a mod they don't know, the next level comes anyway.
+        else if (BotSV_Time() > GMatch.RoundOverAt + 15.0) GoToNext();
+    }
+
+    void StartMatch(const FString& Map, int32 Bots, bool bSpectate, int32 RotationMode = ROTATION_NORMAL, FQuakeBotRotation Rotation = {})
+    {
+        ClearRotation();
+        GMatch.RotationMode = RotationMode;
+        GMatch.Rotation = MoveTemp(Rotation);
         if (bSpectate && BotSV_Dedicated()) Print(TEXT("A dedicated server has no player of its own to spectate\n"));
         else if (bSpectate) BotSV_SpectateOnJoin();
         GMatch.MixSeed = static_cast<int32>(FPlatformTime::Cycles64() ^ FPlatformProcess::GetCurrentProcessId());
@@ -1521,12 +1725,20 @@ namespace
         FString Choice; bool bSpectate = false;
         if (!ParseBotMatchArguments(Args, Bots, Choice, bSpectate))
         { Print(TEXT("botmatch [bots] [level] [spectate] : local native bots\n")); return; }
-        const FString Map = PickMatchMap(Choice);
-        if (Map.IsEmpty() && Choice.Contains(TEXT(":")) && !BotSV_MapReady(*Choice)) return;
-        if (Map.IsEmpty()) { Print(TEXT("No matching level has a deathmatch start\n")); return; }
+        const int32 Mode = RotationWanted(true);
+        // No more than a game leaves the first level to the rotation too.
+        const bool bGame = Choice == TEXT("q2:") || Choice == TEXT("q3:");
+        const bool bShuffled = Mode != ROTATION_NORMAL && (Choice.IsEmpty() || (bGame && Mode == ROTATION_RANDOM));
+        FString Map = bShuffled ? FString() : PickMatchMap(Choice);
+        if (!bShuffled && Map.IsEmpty() && Choice.Contains(TEXT(":")) && !BotSV_MapReady(*Choice)) return;
+        if (!bShuffled && Map.IsEmpty()) { Print(TEXT("No matching level has a deathmatch start\n")); return; }
         if (bSpectate && Bots == 0) { Print(TEXT("Add at least one bot to spectate\n")); return; }
+        FQuakeBotRotation Rotation;
+        if (Mode != ROTATION_NORMAL) Rotation = MakeRotation(Mode, FQuakeBotRotation::GameOf(bShuffled ? Choice : Map));
+        if (bShuffled) Map = ChooseReady(Rotation);
+        if (Map.IsEmpty()) { Print(TEXT("No map for this rotation is installed\n")); return; }
         StopTraining();
-        StartMatch(Map, Bots, bSpectate);
+        StartMatch(Map, Bots, bSpectate, Mode, MoveTemp(Rotation));
     }
 
     /*
@@ -1924,6 +2136,12 @@ extern "C" int Bot_MapHasDeathmatchStart(const char* Map, char* Title, int Title
     return bHasStart ? 1 : 0;
 }
 
+// Bot Match's levels, in order
+extern "C" void Bot_ListMatchMaps(void (*Found)(const char* Name, const char* Title, void* Context), void* Context)
+{
+    for (const FMatchMap& Map : MatchMaps()) Found(*Map.Name, *Map.Title, Context);
+}
+
 extern "C" void Bot_Init(int argc, const char** argv)
 {
     CoreSetEngine(BotSV_WriteDir(), argc, argv);
@@ -1940,6 +2158,7 @@ extern "C" void Bot_Shutdown(void)
 extern "C" void Bot_Frame(void)
 {
     CoreLogFlush();
+    UpdateRotation();
     if (!GRoster) return;
     if (GGame.bShutdownRequested || !BotSV_Active())
     {
@@ -1956,6 +2175,7 @@ extern "C" void Bot_Frame(void)
     {
         Print(FString::Printf(TEXT("Native bots failed: %s\n"), *Error));
         StopRoster(false);
+        SkipLevel();
     }
     else UpdateTraining();
     CoreLogFlush();
@@ -1964,7 +2184,16 @@ extern "C" void Bot_Frame(void)
 extern "C" void Bot_MapSpawned(void)
 {
     if (!GMatch.bActive) { DropCarriedBots(1); return; }
+    GMatch.bRoundOver = false;
+    GMatch.Next.Reset();
+    if (GMatch.RotationMode != ROTATION_NORMAL && !GTraining.Policy.IsActive())
+    {
+        GMatch.Rotation.Played(FString(BotSV_MapName()));
+        Print(FString::Printf(TEXT("%s round %d: %s (cycle %d, %d of %d maps left)\n"), RotationName(GMatch.RotationMode), GMatch.Rotation.GetRound(),
+            BotSV_MapName(), GMatch.Rotation.GetCycle(), GMatch.Rotation.Left(), GMatch.Rotation.Num()));
+    }
     StartRoster();
+    if (!GRoster && GMatch.Bots > 0) SkipLevel();
     if (TrainingAuto() && GRoster)
     {
         GTraining.Map = FString(BotSV_MapName()).ToLower(); GTraining.Next.Reset();
@@ -1991,6 +2220,7 @@ extern "C" void Bot_MapEnding(int transition)
     }
     StopRoster(transition != 0);
     ReleaseWorld();
+    if (!transition && !GMatch.bPendingMap) ClearRotation();
 }
 
 // Restore only after the last client is dropped. Shutdown still needs
@@ -2015,6 +2245,7 @@ extern "C" void Bot_MapCommand(void)
     if (GMatch.bPendingMap) { GMatch.bPendingMap = false; BotSV_SetMaxClients(FQuakeLimits::MaxPlayers); return; }
     Bot_ServerStopped(); // also cover a match whose map failed to start
     GMatch.bActive = false;
+    ClearRotation();
     StopTraining();
 }
 
@@ -2026,12 +2257,46 @@ extern "C" void Bot_MapRejected(void)
     Bot_MapCommand();
 }
 
-// The level QuakeC changes to, or in training the one training goes to:
-// QuakeC can ask before the winning score has been seen, so it's seen here.
+// A level change that couldn't be: a rotation goes on to another instead.
+extern "C" void Bot_LevelRejected(const char* map)
+{
+    if (!GMatch.bActive || GMatch.RotationMode == ROTATION_NORMAL || !GMatch.bRoundOver || !map || !GMatch.Next.Equals(FString(map), ESearchCase::IgnoreCase)) return;
+    Print(FString::Printf(TEXT("Map rotation: %s can't be played, so it's passed over\n"), map));
+    GMatch.Rotation.Reject(GMatch.Next);
+    GMatch.Next = ChooseReady(GMatch.Rotation);
+    if (!GMatch.Next.IsEmpty()) Print(FString::Printf(TEXT("Next: %s\n"), *GMatch.Next));
+    GoToNext();
+}
+
+// It looked as if it could be played and then wouldn't load, and the last
+// level's gone. What a rotation tries instead, or empty.
+extern "C" const char* Bot_LevelFailed(const char* map)
+{
+    static std::string Level;
+    if (!GMatch.bActive || GMatch.RotationMode == ROTATION_NORMAL || GTraining.Policy.IsActive() || !map) return "";
+    Print(FString::Printf(TEXT("Map rotation: %s can't be played, so it's passed over\n"), map));
+    GMatch.Rotation.Reject(FString(map));
+    const FString Next = ChooseReady(GMatch.Rotation);
+    if (Next.IsEmpty()) { FinishMatch(); return ""; }
+    Print(FString::Printf(TEXT("Next: %s\n"), *Next));
+    Level = TCHAR_TO_UTF8(*Next);
+    return Level.c_str();
+}
+
+// The level QuakeC changes to, or the rotation's next, or in training the one
+// training goes to: QuakeC can ask before the winning score has been seen, so
+// it's seen here. Empty for none: the match is over.
 extern "C" const char* Bot_LevelChange(const char* map)
 {
     static std::string Level;
     Level = map ? map : "";
+    if (RotationActive())
+    {
+        EndRound();		// with no intermission before it
+        if (GMatch.Next.IsEmpty()) { FinishMatch(); return ""; }
+        Level = TCHAR_TO_UTF8(*GMatch.Next);
+        return Level.c_str();
+    }
     if (!GTraining.Policy.IsActive() || !GRoster) return Level.c_str();
     const FString Current = FString(BotSV_MapName()).ToLower();
     FString Error;

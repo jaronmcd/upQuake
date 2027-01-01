@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27, 2026-12-28.
+2026-12-09, 2026-12-13, 2026-12-20, 2026-12-27, 2026-12-28, 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1878,7 +1878,8 @@ void PF_changelevel (void)
 	svs.changelevel_issued = true;
 	
 	s = (char *)Bot_LevelChange (Host_NextLevel (G_STRING(OFS_PARM0)));	// bot training goes where it chooses
-	Cbuf_AddText (va("changelevel %s\n",s));
+	if (*s)		// a rotation with no map left ends the match
+		Cbuf_AddText (va("changelevel %s\n",s));
 #endif
 }
 

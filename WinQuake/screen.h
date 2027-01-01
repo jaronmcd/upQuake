@@ -1,5 +1,6 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
+Modified by the upQuake developers on 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -34,6 +35,7 @@ void SCR_EndLoadingPlaque (void);
 
 int SCR_ModalMessage (char *text);
 
+extern	float		scr_centertime_off;
 extern	float		scr_con_current;
 extern	float		scr_conlines;		// lines of console to display
 

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13, 2026-12-17,
-2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30.
+2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30, 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -487,6 +487,8 @@ void CL_UpdateTEnts (void)
 	float		forward;
 
 	num_temp_entities = 0;
+	if (!cl.worldmodel)
+		return;		// the server has gone on to another level and its serverinfo is yet to come: these are the last one's
 #ifdef GLQUAKE
 	CL_Q2UpdateTEnts (CL_NewTempEntity);
 	CL_Q3BeamLights ();

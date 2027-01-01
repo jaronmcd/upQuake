@@ -2,7 +2,8 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27, 2026-12-28, 2026-12-29.
+2026-12-09, 2026-12-13, 2026-12-16, 2026-12-27, 2026-12-28, 2026-12-29,
+2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -1018,7 +1019,8 @@ static const arenas_t *Arenas (void)
 void Host_ListArenas (void (*found) (const char *name, void *context), void *context)
 {
 #ifdef GLQUAKE
-	const arenas_t	*arenas = cls.state == ca_dedicated ? NULL : Arenas ();
+	// nor by Quake II with no Quake beside it, which has only its campaign
+	const arenas_t	*arenas = cls.state == ca_dedicated || com_quake2alone ? NULL : Arenas ();
 	int				i;
 
 	for (i=0 ; arenas && i<arenas->num ; i++)
@@ -1260,10 +1262,22 @@ void Host_Changelevel_f (void)
 	if (!Host_MapReady (level))
 	{
 		svs.changelevel_issued = false;		// QuakeC may ask again, or for another
+		Bot_LevelRejected (level);
 		return;
 	}
 	SV_SaveSpawnparms ();
 	SV_SpawnServer (level);
+	while (!sv.active)
+	{	// each that fails goes from the rotation, so this ends
+		snprintf (level, sizeof(level), "%s", Bot_LevelFailed (level));
+		if (!level[0])
+		{	// nowhere to go, and nowhere to go back to: everyone leaves
+			sv.active = true;
+			Host_ShutdownServer (true);
+			return;
+		}
+		SV_SpawnServer (level);
+	}
 #endif
 }
 

@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-09, 2026-12-13,
-2026-12-27, 2026-12-28.
+2026-12-27, 2026-12-28, 2026-12-31.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -208,6 +208,30 @@ void SCR_DrawCenterString (void)
 			break;
 		start++;		// skip the \n
 	} while (1);
+}
+
+/*
+==============
+SCR_DrawIntermissionNote
+
+What's said once the scores are up, such as the level that's next, under them
+==============
+*/
+static void SCR_DrawIntermissionNote (void)
+{
+	int		i, l, x, y;
+
+	if (scr_centertime_off <= 0 || cl.gametype != GAME_DEATHMATCH)
+		return;
+	for (l=0 ; l<(int)sizeof(scr_centerstring)-1 && scr_centerstring[l] && scr_centerstring[l] != '\n' ; l++)
+		;
+	if (l > (int)vid.width / 8)
+		l = vid.width / 8;
+	x = (vid.width - l*8) / 2;
+	y = vid.height - 12;
+	Draw_Fill (x - 4, y - 2, l*8 + 8, 12, 0);
+	for (i=0 ; i<l ; i++)
+		Draw_Character (x + i*8, y, scr_centerstring[i]);
 }
 
 void SCR_CheckDrawCenterString (void)
@@ -956,6 +980,7 @@ void SCR_UpdateScreen (void)
 	else if (cl.intermission == 1 && key_dest == key_game)
 	{
 		Sbar_IntermissionOverlay ();
+		SCR_DrawIntermissionNote ();
 	}
 	else if (cl.intermission == 2 && key_dest == key_game)
 	{

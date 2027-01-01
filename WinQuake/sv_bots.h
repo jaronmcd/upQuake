@@ -72,6 +72,7 @@ int			BotSV_Active (void);			// a map is loaded and running
 int			BotSV_Dedicated (void);
 int			BotSV_MaxClients (void);
 double		BotSV_Time (void);
+int			BotSV_Intermission (void);		// QuakeC has ended the level, and everyone sees the scores
 const char	*BotSV_MapName (void);			// "dm4"
 const char	*BotSV_GameDir (void);			// the game's directory, in full: only read
 const char	*BotSV_WriteDir (void);			// the user's folder for it, for profiles, routes and training
@@ -139,6 +140,9 @@ void		BotSV_DPrint (const char *text);
 int			BotSV_ClientActive (int entity);
 int			BotSV_ClientSpawned (int entity);
 int			BotSV_ClientIsBot (int entity);
+int			BotSV_ClientPlaying (int entity);		// in the game, and not watching it
+const char	*BotSV_ClientName (int entity);
+int			BotSV_ClientFrags (int entity);
 int			BotSV_ClientColors (int entity);	// -1 for no client
 int			BotSV_ConnectBot (int entity, const char *name, int colors, char *error, int errorsize);
 void		BotSV_DropBot (int entity);
@@ -222,6 +226,9 @@ void		Bot_MapCommand (void);				// a map or saved game is starting by command, n
 void		Bot_MapRejected (void);			// that map can't be played, so whatever is running goes on
 void		Bot_Command (int argc, const char **argv);
 int			Bot_MapHasDeathmatchStart (const char *map, char *title, int titlesize);	// title is optional
+void		Bot_ListMatchMaps (void (*found) (const char *name, const char *title, void *context), void *context);	// every level a botmatch can be played on, Quake's first
+void		Bot_LevelRejected (const char *map);	// the level can't change to that one, so it hasn't
+const char	*Bot_LevelFailed (const char *map);	// nor load it, with the last one gone: which to try instead, or ""
 
 // what the server saw
 void		Bot_HeardSound (int entity, const char *sample, float volume, float attenuation, const float origin[3]);
@@ -238,7 +245,7 @@ int			Bot_GetDebugSnapshot (int entity, int details, botdebug_t *out);
 int			Bot_FindDoubleJump (int entity, int which, float start[3]);	// developer test: where the map's double jump of that number starts; 0 for none
 void		Bot_TryDoubleJump (int entity, int which);	// and has a bot put there make it
 int			Bot_TryRocketJump (int entity);		// developer test: from where it stands, to any floor it can; 0 for no such bot
-const char	*Bot_LevelChange (const char *map);	// the level QuakeC's changelevel goes to: in bot training, training's
+const char	*Bot_LevelChange (const char *map);	// the level QuakeC's changelevel goes to: in bot training, training's, in a rotation, its next, or "" when none is left
 int			Bot_TrainingActive (void);		// bot training (bottrain) is running
 void		Bot_TrainingStop (void);		// as bottrain stop, quietly
 void		Bot_TrainingNote (const char *kind, const char *note);	// for training's session trace

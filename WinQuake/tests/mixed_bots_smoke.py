@@ -22,10 +22,16 @@ Needs all three games' installations."""
 
 import argparse
 import concurrent.futures
+import os
 from pathlib import Path
 import re
+import struct
+import subprocess
+import tempfile
+import time
 
 import quake3_player_smoke as player
+import quake3_smoke
 from quake3_player_smoke import wait
 import smoke
 
@@ -167,6 +173,210 @@ def check_tour (output):
 		return problem
 	if re.search (r" plays Quake", same) or len (re.findall (r"^ *\d+ .+? +Q1 ", same, re.M)) != 6:
 		return "with sv_botgameplay same they weren't"
+	return None
+
+
+ROUND = r"^(Random|Mash Up) round (\d+): (\S+) \(cycle (\d+), (\d+) of (\d+) maps left\)"
+OVER = r"^(?:Random|Mash Up) round (\d+) on (\S+) over after (\d+) seconds: (.*?)\. Next: (\S+)"
+
+
+def rounds_of (output, count, why):
+	"""The levels a rotation went to, or what's wrong with how it did"""
+	began, over = re.findall (ROUND, output, re.M), re.findall (OVER, output, re.M)
+	levels = [level for _, _, level, *_ in began]
+	if len (began) < count or len (over) < count - 1:
+		return None, f"{len (began)} rounds began and {len (over)} ended, of {count}"
+	if [int (number) for _, number, *_ in began] != list (range (1, len (began) + 1)):
+		return None, "the rounds weren't counted one by one"
+	if len (set (levels[:int (began[0][5])])) != len (levels[:int (began[0][5])]):
+		return None, f"a level came twice: {levels}"
+	for i, (_, level, _, reason, following) in enumerate (over):
+		if level != levels[i] or i + 1 < len (levels) and following != levels[i+1]:
+			return None, f"round {i + 1} on {level} said {following} was next, of {levels}"
+		if reason != why:
+			return None, f"{level} ended for its {reason}, not the {why}"
+	loaded = re.findall (r"^SpawnServer: (\S+)", output, re.M)
+	if loaded[:len (levels)] != levels:		# the next may be loading
+		return None, f"{loaded} were loaded, not {levels}"
+	return levels, None
+
+
+# QuakeC's changelevel waits for all of a script's commands, so each of these
+# leaves the match to itself and runs till it has printed enough.
+ROTATING = "developer 1\nskill 3\nr_norefresh 1\n"
+FASTER = "host_maxfps 0\nhost_framerate 0.03\n"		# no time for bots to find their way round an arena
+
+
+def began (count):
+	return rf"(?:round \d+: \S+ \(cycle.*){{{count}}}"
+
+
+# Three times as fast as it's played: there are bots in every round, if only for some of it
+MASH_UP = (ROTATING + "gameplay quake\nsv_botgameplay mixed\nsv_maprotation mashup\nsv_maprotationseed 3\nfraglimit 0\ntimelimit 1.5\n"
+	"host_maxfps 100\nhost_framerate 0.03\nbotmatch 6 spectate\n")
+
+def check_mash_up (output):
+	levels, problem = rounds_of (output, 5, "time limit")
+	if problem:
+		return problem
+	if sorted (level[:3] if ":" in level else "" for level in levels[:3]) != ["", "q2:", "q3:"]:
+		return f"the first three weren't one of each game: {levels[:3]}"
+	rosters = [re.findall (r"^ *(\d+) (.+?) +Q(\d) +-?\d+ frags", part, re.M) for part in re.split (r"^Mash Up round \d+ on ", output, flags=re.M)[1:]]
+	if [len (roster) for roster in rosters] != [6] * 4 or any (roster != rosters[0] for roster in rosters):
+		return f"the roster didn't stay as it was: {rosters}"
+	games = [game for _, _, game in rosters[0]]
+	if sorted (games[:3]) != list ("123") or sorted (games[3:]) != list ("123"):
+		return f"unbalanced mix: {games}"
+	if any (not re.search (r"^player watches", part, re.M) for part in re.split (r"^Mash Up round \d+: ", output, flags=re.M)[1:5]):
+		return "the spectator didn't go on watching"
+	return None
+
+
+# Thirty seconds a round, watched by someone who touches nothing
+HALF_MINUTE = ROTATING + "sv_maprotation mashup\nsv_maprotationseed 2\nfraglimit 0\ntimelimit 0.5\nbotmatch 15 spectate\n" + FASTER
+
+def check_half_minute (output):
+	levels, problem = rounds_of (output, 4, "time limit")
+	late = [int (seconds) for _, _, seconds, *_ in re.findall (OVER, output, re.M) if not 30 <= int (seconds) <= 31]
+	return problem or (f"rounds of 30 seconds took {late}" if late else None)
+
+
+# A player who only stands there, on a map they chose, and then on others of its game
+FIRST_TO = ROTATING + "sv_maprotation random\nsv_maprotationseed 2\nfraglimit 2\ntimelimit 0\nbotmatch 8 dm4\n" + FASTER
+
+def check_first_to (output):
+	levels, problem = rounds_of (output, 3, "frag limit")
+	if problem:
+		return problem
+	if levels[0] != "dm4" or any (":" in level for level in levels):
+		return f"it began on dm4 and kept to Quake's, they said: {levels}"
+	return None
+
+
+# With no bots nobody presses anything
+ALONE = ROTATING + "sv_maprotation random\nfraglimit 0\ntimelimit 0.1\nbotmatch 0 q2:q2dm1\n" + FASTER
+
+def check_alone (output):
+	levels, problem = rounds_of (output, 3, "time limit")
+	if problem:
+		return problem
+	return None if all (level.startswith ("q2:") for level in levels) else f"they weren't all Quake II's: {levels}"
+
+
+def pak_maps (pak):
+	"""The levels in a pak, by name"""
+	with open (pak, "rb") as f:
+		_, at, size = struct.unpack ("<4sii", f.read (12))
+		f.seek (at)
+		for name, start, length in list (struct.iter_unpack ("<56sii", f.read (size))):
+			name = name.split (b"\0")[0].decode ("latin-1").lower ()
+			if name.startswith ("maps/") and name.endswith (".bsp"):
+				f.seek (start)
+				yield name, f.read (length)
+
+
+def write_pak (path, files):
+	at, listing = 12, b""
+	for name, data in files.items ():
+		listing += struct.pack ("<56sii", name.encode ("latin-1"), at, len (data))
+		at += len (data)
+	path.write_bytes (struct.pack ("<4sii", b"PACK", at, len (listing)) + b"".join (files.values ()) + listing)
+
+
+def vanish (exe, args, packs, when, which, then=""):
+	"""A rotation of two Quake II maps, which go once the round is that far: what it printed from then on.
+	Only the console's own log is written as it's said."""
+	with tempfile.TemporaryDirectory (prefix="upquake-rotation-") as temp:
+		base = Path (temp)
+		smoke.stage (base / "id1", packs)
+		quake2 = base / "quake2" / "baseq2"
+		quake2.mkdir (parents=True)
+		levels = {}
+		for i in range (3):
+			pak = args.quake2 / "baseq2" / f"pak{i}.pak"
+			if pak.exists ():
+				(quake2 / pak.name).symlink_to (pak.resolve ())
+				levels.update (pak_maps (pak))
+		# A later pak goes before an earlier: every level spoiled, then a good one in each of two that can be taken away
+		write_pak (quake2 / "pak3.pak", {name: b"none" for name in levels})
+		held = {"q2dm1": quake2 / "pak4.pak", "q2dm2": quake2 / "pak5.pak"}
+		for name, pak in held.items ():
+			write_pak (pak, {f"maps/{name}.bsp": levels[f"maps/{name}.bsp"]})
+		(base / "id1" / "smoke.cfg").write_text ("debugmode 0\ndeveloper 1\nr_norefresh 1\nsv_maprotation random\nfraglimit 0\ntimelimit 0.1\nbotmatch 0 q2:q2dm1\n" + then)
+		command = [str (exe), "-basedir", temp, "-quake2dir", str (base / "quake2"), "-userdir", str (base / "user"), "-condebug",
+			"-noudp", "-nojoy", "-window", "-novsync", "-width", "480", "-height", "270", "+exec", "smoke.cfg"]
+		env = dict (os.environ, SDL_AUDIODRIVER="dummy", SDL_VIDEODRIVER=smoke.RENDERERS["glquake"])
+		game = subprocess.Popen (command, cwd=base, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+		def said ():
+			return "".join (log.read_text (encoding="latin-1") for log in base.rglob ("qconsole.log"))
+
+		try:
+			end = time.monotonic () + 60
+			while not re.search (when, said (), re.M):
+				if game.poll () is not None or time.monotonic () > end:
+					return "it never got as far as its maps going", said ()
+				time.sleep (0.1)
+			before = len (said ())
+			for name in which:
+				held[name].unlink ()
+			time.sleep (40)		# longer than two rounds and the wait for a button after each
+			return None if game.poll () is None else f"exit status {game.returncode}", said ()[before:]
+		finally:
+			game.kill ()
+			game.wait ()
+
+
+REFUSED = r"^Map rotation: (\S+) can't be played, so it's passed over"
+ENDED = "no map is left that can be played, so the match is over"
+
+def check_exhausted (output):
+	if sorted (re.findall (REFUSED, output, re.M)) != ["q2:q2dm1", "q2:q2dm2"]:
+		return "each map wasn't refused once"
+	if output.count (ENDED) != 1 or re.search (ROUND, output, re.M) or len (re.findall (SPAWNED, output, re.M)) > 1:
+		return "the match didn't end there, once"
+	if "Sending clc_disconnect" not in output:
+		return "the player was left in it"
+	return None
+
+
+AGAIN = (wait (150) + "changelevel q2:q2dm2\n" + wait (30) + "echo AGAIN\nsv_maprotation normal\ntimelimit 0\nbotmatch 4 dm4\n" + wait (200) + "status\n")
+
+def check_again (output):
+	"""The match ended, and another can be started"""
+	ended, _, again = output.partition ("AGAIN")
+	if not re.search (r"^map: +dm4\n(?:.*\n)*?players: +5 active \(16 max\)", again, re.M):
+		return "there wasn't a match of five on dm4 after it"
+	return check_exhausted (ended)
+
+
+def check_one_left (output):
+	if re.findall (REFUSED, output, re.M) != ["q2:q2dm2"] or ENDED in output:
+		return "only q2dm2 should have been refused"
+	levels = [level for _, _, level, *_ in re.findall (ROUND, output, re.M)]
+	return None if len (levels) > 1 and set (levels) == {"q2:q2dm1"} else f"it didn't go on with q2dm1: {levels}"
+
+
+SPAWNED = r"^SpawnServer: (\S+)"
+NORMAL = ROTATING + "sv_maprotation normal\nfraglimit 0\ntimelimit 0.1\nbotmatch 4 dm4\n" + FASTER
+TRAINING = ROTATING + "sv_maprotation mashup\nsv_trainingfrags 1\nbottrain 6 dm3 cycle\n" + FASTER
+
+def check_leads (output, levels):
+	"""Each level leads where it did"""
+	if re.findall (SPAWNED, output, re.M)[:2] != levels:
+		return f"{levels[0]} didn't lead to {levels[1]}"
+	return "there was a rotation" if re.search (ROUND, output, re.M) else None
+
+
+# A level somebody types counts as played, and a map command is the end of it
+TYPED = ROTATING + "sv_maprotation mashup\nbotmatch 4 dm6\n" + wait (60) + "changelevel dm4\n" + wait (60) + "map e1m1\n" + wait (60) + "changelevel e1m2\n" + wait (60)
+
+def check_typed (output):
+	if re.findall (SPAWNED, output, re.M) != ["dm6", "dm4", "e1m1", "e1m2"]:
+		return "the levels weren't those asked for"
+	rounds = re.findall (ROUND, output, re.M)
+	if [(level, int (of) - int (left)) for _, _, level, _, left, of in rounds] != [("dm6", 1), ("dm4", 2)]:
+		return f"the rounds were {rounds}"
 	return None
 
 
@@ -662,11 +872,35 @@ def main ():
 	games += [(f"Q{game} rocket after {'death' if dies else 'switch'}", rocket (game, dies),
 			lambda output, game=game, dies=dies: check_rocket (output, game, dies))
 		for game in (1, 2, 3) for dies in (False, True)]
+	# these are followed till they've printed the last of it
+	rotations = [("Mash Up through each game's maps", MASH_UP, check_mash_up, began (5)),
+		("Mash Up at 30 seconds a round", HALF_MINUTE, check_half_minute, began (4)),
+		("Random to a frag limit, played", FIRST_TO, check_first_to, began (3)),
+		("Random with no bots", ALONE, check_alone, began (3)),
+		("a level's own next without a rotation", NORMAL, lambda output: check_leads (output, ["dm4", "dm5"]), r"(?:SpawnServer: .*){2}"),
+		("training goes its own way in a rotation", TRAINING, lambda output: check_leads (output, ["dm3", "dm4"]), r"(?:SpawnServer: .*){2}"),
+		("levels typed in a rotation", TYPED, check_typed, None),
+		("a rotation whose maps go before the round ends", (r"^Random round 1: ", ("q2dm1", "q2dm2")), check_exhausted, "vanish"),
+		("a rotation whose maps go once the next is chosen", (r"^Random round 1 on .* Next: q2:q2dm2", ("q2dm1", "q2dm2")), check_exhausted, "vanish"),
+		("a rotation whose maps go as it comes from another game", (r"^Random round 2 on dm4 .* Next: q2:q2dm2", ("q2dm1", "q2dm2"), wait (30) + "changelevel dm4\n"),
+			check_exhausted, "vanish"),
+		("another match after a rotation whose maps go", (r"^Random round 1: ", ("q2dm1", "q2dm2"), AGAIN), check_again, "vanish"),
+		("a rotation whose next map goes once it's chosen", (r"^Random round 1 on .* Next: q2:q2dm2", ("q2dm2",)), check_one_left, "vanish")]
+	games = rotations + [(*game, "") for game in games]
 	games = [game for game in games if args.only in game[0]]
+
+	def play (game):
+		_, commands, check, until = game
+		if until == "vanish":
+			return vanish (exe, args, packs["id1"], *commands)
+		if until == "":
+			return player.run (exe, args, packs["id1"], commands, {}, ())
+		return quake3_smoke.run (exe, args, packs["id1"], commands, lambda output, _: None, until)
+
 	failed = False
 	with concurrent.futures.ThreadPoolExecutor (args.jobs) as pool:
-		played = pool.map (lambda game: player.run (exe, args, packs["id1"], game[1], {}, ()), games)
-		for (name, _, check), (problem, output) in zip (games, played):
+		played = pool.map (play, games)
+		for (name, _, check, _), (problem, output) in zip (games, played):
 			problem = problem or check (output)
 			if args.log:
 				(args.log / (re.sub (r"\W+", "_", name) + ".log")).write_text (output, encoding="latin-1", errors="replace")

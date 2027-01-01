@@ -58,7 +58,7 @@ The level's end: everyone stands where QuakeC put them, and fire and jump
 are QuakeC's, to go on to the next level.
 ==================
 */
-static qboolean SV_SpectateIntermission (void)
+qboolean SV_SpectateIntermission (void)
 {
 	static ddef_t	*def;
 	static int		progs = -1;

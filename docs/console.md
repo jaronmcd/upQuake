@@ -27,6 +27,7 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `botmatch 4 dm4` | Start a local free-for-all on `dm4` with four bots. |
 | `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena (`glquake` only). You and the bots play as `gameplay` says. When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. Quake III's work the same way: `botmatch 4 q3:q3dm17`. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
+| `sv_maprotation mashup` | Choose how a bot match goes from map to map: `normal` (default), `random` or `mashup`. See [map rotation](#map-rotation). |
 | `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
 | `spectate 0` | Rejoin the match with the normal spawn loadout. |
 | `cd info` / `cd play 2` | Check which music tracks are available or play track 2. On a Quake II map these are Quake II's tracks. Use `cd stop` to stop playback. |
@@ -43,6 +44,54 @@ Bot matches need a map with a deathmatch start. Omit the bot count to use
 `1` to use existing routes, or `2` to use and save them. The default is `2`.
 
 See [Bot habits](bot-habits.md) for how recorded players influence combat movement, weapon choices and item timing.
+
+## Map rotation
+
+**Map rotation** in Multiplayer > Bot Match, or `sv_maprotation`, sets where a
+bot match goes when a round ends.
+
+| Setting | Next map |
+| --- | --- |
+| `normal` (default) | The one the level names, as before |
+| `random` | Any map of one game: the selected map's in the menu, the starting map's in the console |
+| `mashup` | Any map of any installed game |
+
+A shuffled rotation plays every map once before any comes back, and takes one
+from each game in turn while each has some left. Only maps with a deathmatch
+start that can be played here are included. The menu shows how many there are.
+In `glquake` that takes in Quake II's and Quake III's arenas. The same rotation
+works with any `gameplay` and `sv_botgameplay`, playing or spectating.
+
+Each map is a round of its own. It ends at `fraglimit` or `timelimit`, whichever
+comes first. The standings and the next map are shown for a few seconds, and
+the next round starts by itself with scores and clock at zero. The bots, skill
+and settings stay. With both limits at `0`, only a level's own exit ends a round,
+where it has one.
+
+`timelimit` is in minutes: `timelimit 0.5` is 30 seconds. The clock runs while
+bots find their way round a new arena. That usually takes under ten seconds, but
+it can take nearly 30 on a few (`q3:q3ctf2`), so give rounds 2 minutes or more
+if every one should be a fight.
+
+- `botmatch 15` starts on a map the rotation chooses. `botmatch 15 q3:q3dm17`
+  starts there, and that map counts as played.
+- `sv_maprotation` can be changed during a match. It counts from the round's end.
+- `changelevel dm4` plays `dm4` next and the rotation goes on from there. `map`
+  ends the match and the rotation.
+- A map that can't be loaded is passed over for the rest of the match. If none
+  is left, the match ends.
+- Bot training keeps its own order, whatever the rotation.
+- `sv_maprotationseed 7` gives the same order again with the same maps installed.
+  `0` (default) is another order each match.
+
+To leave a mixed match of 15 running through every game's maps:
+
+```
+glquake +sv_maprotation mashup +sv_botgameplay mixed +fraglimit 0 +timelimit 0.5 +botmatch 15 spectate
+```
+
+The console names the seed, the number of maps, each round's map, why it ended
+and what's next. `-condebug` keeps that in a file.
 
 ## Water appearance
 

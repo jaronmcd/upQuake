@@ -3520,12 +3520,14 @@ typedef struct
 {
 	char	name[BOTMAP_NAME_SIZE];
 	char	title[BOTMAP_TITLE_WIDTH + 1];
+	game_t	game;
 } botmap_t;
 
 static char	gamefolders[MAX_GAMEFOLDERS][32];	// the base folder's games, for Game folder
 static int	numgamefolders, gamefolder;			// and the one chosen
 static botmap_t	*botmaps;
 static char	botmatchmapname[BOTMAP_NAME_SIZE];
+static int	botmapsof[3];						// how many of each game's
 static int	numbotmaps, maxbotmaps, defaultbotmap, botmatchmap;
 static qboolean	botmapsloaded;
 
@@ -3555,7 +3557,7 @@ static void M_GameOptionsMessage (const char *a, const char *b, const char *c, c
 // the page's rows, in New Game's order
 enum {GO_BEGIN, GO_MAXPLAYERS, GO_GAMETYPE, GO_TEAMPLAY, GO_SKILL, GO_FRAGLIMIT,
 	GO_TIMELIMIT, GO_BOTS, GO_EPISODE, GO_LEVEL, GO_FOLDER, GO_SPECTATE, GO_TRAINING,
-	GO_GAMEPLAY, GO_BOTGAMEPLAY};
+	GO_GAMEPLAY, GO_BOTGAMEPLAY, GO_ROTATION};
 
 typedef struct
 {
@@ -3593,7 +3595,7 @@ static const gameoption_t botmatch_options[] =
 {
 	{GO_BEGIN, 40}, {GO_BOTS, 56}, {GO_SPECTATE, 64}, {GO_SKILL, 72},
 	{GO_FRAGLIMIT, 80}, {GO_TIMELIMIT, 88}, {GO_GAMEPLAY, 96}, {GO_BOTGAMEPLAY, 104},
-	{GO_LEVEL, 112}, {GO_FOLDER, 128}, {GO_TRAINING, 144}
+	{GO_ROTATION, 112}, {GO_LEVEL, 120}, {GO_FOLDER, 136}, {GO_TRAINING, 152}
 };
 
 static qboolean	startspectate;		// Bot Match watched, not played
@@ -3738,6 +3740,65 @@ static void M_DrawBotMap (int index, int y)
 }
 
 
+// Bot Match's way from map to map (sv_maprotation)
+typedef enum {ROTATE_NORMAL, ROTATE_RANDOM, ROTATE_MASHUP, NUM_ROTATIONS} rotation_t;
+static char	*rotationnames[NUM_ROTATIONS] = {"normal", "random", "mashup"};
+static char	*rotationtitles[NUM_ROTATIONS] = {"Normal", "Random", "Mash Up"};
+static char	*rotationgames[3] = {"Quake", "Quake II", "Quake III"};
+
+static rotation_t M_Rotation (void)
+{
+	int		i;
+
+	for (i=NUM_ROTATIONS-1 ; i>0 && Q_strcasecmp (sv_maprotation.string, rotationnames[i]) ; i--)
+		;
+	return i;
+}
+
+// the maps a shuffled rotation has to choose from, in place of the one chosen
+static void M_DrawRotationMaps (int y)
+{
+	char	games[64] = "";
+	int		i, count;
+
+	if (M_OtherGameFolder () || !numbotmaps)
+		M_DrawBotMap (botmatchmap, y);
+	else if (M_Rotation () == ROTATE_RANDOM)
+	{
+		i = botmaps[botmatchmap].game;
+		count = botmapsof[i];
+		M_Print (160, y, va ("%i %s map%s", count, rotationgames[i], count == 1 ? "" : "s"));
+	}
+	else
+	{
+		M_Print (160, y, va ("%i map%s", numbotmaps, numbotmaps == 1 ? "" : "s"));
+		for (i=0 ; i<3 ; i++)
+			if (botmapsof[i])
+				snprintf (games + strlen (games), sizeof(games) - strlen (games), "%s%s %i", games[0] ? ", " : "", rotationgames[i], botmapsof[i]);
+		M_PrintWhite (320 - 8 * (int)strlen (games), y + 8, games);	// clear of the plaque
+	}
+}
+
+// A time limit's choices, in minutes
+static const float timelimits[] = {0, 0.5, 1, 2, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60};
+#define	NUM_TIMELIMITS	((int)(sizeof(timelimits) / sizeof(timelimits[0])))
+
+// the next of them, from whatever it is, and round from one end to the other
+static float M_NextTimeLimit (float now, int dir)
+{
+	int		i;
+
+	if (dir > 0)
+	{
+		for (i=0 ; i<NUM_TIMELIMITS && timelimits[i] <= now ; i++)
+			;
+		return timelimits[i % NUM_TIMELIMITS];
+	}
+	for (i=NUM_TIMELIMITS-1 ; i>=0 && timelimits[i] >= now ; i--)
+		;
+	return timelimits[i < 0 ? NUM_TIMELIMITS-1 : i];
+}
+
 // one of the page's rows, on its line
 static void M_DrawGameOption (int row, int y)
 {
@@ -3818,7 +3879,12 @@ static void M_DrawGameOption (int row, int y)
 		if (timelimit.value == 0)
 			M_Print (160, y, "none");
 		else
-			M_Print (160, y, va("%i minutes", (int)timelimit.value));
+		{
+			if (timelimit.value < 1)
+				M_Print (160, y, va("%g seconds", timelimit.value * 60));
+			else
+				M_Print (160, y, va("%g minute%s", timelimit.value, timelimit.value == 1 ? "" : "s"));
+		}
 		break;
 
 	case GO_BOTS:
@@ -3844,8 +3910,11 @@ static void M_DrawGameOption (int row, int y)
 	case GO_LEVEL:
 		if (m_botmatchpage)
 		{
-			M_Print (0, y, "              Map");
-			M_DrawBotMap (botmatchmap, y);
+			M_Print (0, y, M_Rotation () == ROTATE_NORMAL ? "              Map" : "             Maps");
+			if (M_Rotation () == ROTATE_NORMAL)
+				M_DrawBotMap (botmatchmap, y);
+			else
+				M_DrawRotationMaps (y);
 			break;
 		}
 		M_Print (0, y, "           Level");
@@ -3896,6 +3965,11 @@ static void M_DrawGameOption (int row, int y)
 		M_Print (160, y, M_BotGameplayTitle ());
 		break;
 
+	case GO_ROTATION:
+		M_Print (0, y, "     Map rotation");
+		M_Print (160, y, rotationtitles[M_Rotation ()]);
+		break;
+
 	case GO_TRAINING:
 		M_DrawTextBox (152, y - 8, 12, 1);
 		M_Print (160, y, "bot training");
@@ -3944,15 +4018,18 @@ void M_GameOptions_Draw (void)
 		return;
 	if (M_OtherGameFolder ())
 	{
-		M_PrintWhite (16, 160, va("Quake starts again in %s", gamefolders[gamefolder]));
-		M_PrintWhite (16, 168, "with begin game, or Enter on it");
+		i = m_botmatchpage ? 176 : 160;		// below its last row
+		M_PrintWhite (16, i, va("Quake starts again in %s", gamefolders[gamefolder]));
+		M_PrintWhite (16, i + 8, "with begin game, or Enter on it");
 	}
+	else if (m_botmatchpage && fraglimit.value <= 0 && timelimit.value <= 0)
+		M_PrintWhite (16, 176, "No frag or time limit: rounds don't end");
 }
 
 
 void M_NetStart_Change (int dir)
 {
-	int count;
+	int count, i;
 
 	switch (gameoptions[gameoptions_cursor].row)
 	{
@@ -4008,11 +4085,7 @@ void M_NetStart_Change (int dir)
 		break;
 
 	case GO_TIMELIMIT:
-		Cvar_SetValue ("timelimit", timelimit.value + dir*5);
-		if (timelimit.value > 60)
-			Cvar_SetValue ("timelimit", 0);
-		if (timelimit.value < 0)
-			Cvar_SetValue ("timelimit", 60);
+		Cvar_SetValue ("timelimit", M_NextTimeLimit (timelimit.value, dir));
 		break;
 
 	case GO_BOTS:
@@ -4057,7 +4130,17 @@ void M_NetStart_Change (int dir)
 		{
 			if (numbotmaps && !M_OtherGameFolder ())
 			{
-				botmatchmap = M_Wrap (botmatchmap + dir, numbotmaps);
+				rotation_t	rotation = M_Rotation ();
+
+				if (rotation == ROTATE_MASHUP)
+					break;		// every game's
+				count = botmaps[botmatchmap].game;
+				for (i=0 ; i<numbotmaps ; i++)
+				{	// another map, or for a random one another game
+					botmatchmap = M_Wrap (botmatchmap + dir, numbotmaps);
+					if (rotation == ROTATE_NORMAL || (int)botmaps[botmatchmap].game != count)
+						break;
+				}
 				Q_strcpy (botmatchmapname, botmaps[botmatchmap].name);
 			}
 			break;
@@ -4093,6 +4176,10 @@ void M_NetStart_Change (int dir)
 		Cvar_Set ("sv_botgameplay", (char *)Gameplay_NextBots (sv_botgameplay.string, dir));
 		break;
 
+	case GO_ROTATION:
+		Cvar_Set ("sv_maprotation", rotationnames[M_Wrap (M_Rotation () + dir, NUM_ROTATIONS)]);
+		break;
+
 	case GO_FOLDER:
 		if (numgamefolders)
 			gamefolder = (gamefolder + dir + numgamefolders) % numgamefolders;
@@ -4125,6 +4212,18 @@ static void M_GameOptions_Start (void)
 	if (!map)
 	{
 		M_GameOptionsMessage ("", " No level in this game", " has a deathmatch start", "");
+		return;
+	}
+	if (m_botmatchpage && M_Rotation () != ROTATE_NORMAL)
+	{	// the rotation chooses the map, so none is named, only whose it is
+		static char	*games[3] = {"", " \"q2:\"", " \"q3:\""};
+
+		if (sv.active)
+			Cbuf_AddText ("disconnect\n");
+		Cvar_SetValue ("teamplay", 0);
+		Cbuf_AddText ("listen 0\nlisten 1\n");
+		Cbuf_AddText (va ("botmatch %i%s%s\n", startbots, M_Rotation () == ROTATE_RANDOM ? games[botmaps[botmatchmap].game] : "",
+			startspectate ? " spectate" : ""));
 		return;
 	}
 	status = strchr (map, ':') ? MAP_PLAYABLE : Host_InspectMap (map, &info);	// Quake II's are listed if they are
@@ -4264,9 +4363,10 @@ static int M_Bound (int lo, int x, int hi)
 	return x < lo ? lo : x > hi ? hi : x;
 }
 
-static void M_AddBotMap (const char *name, void *context)
+static void M_AddBotMap (const char *name, const char *title, void *context)
 {
 	botmap_t	*grown;
+	game_t		game;
 
 	if (strlen (name) >= BOTMAP_NAME_SIZE)
 		return;
@@ -4280,39 +4380,11 @@ static void M_AddBotMap (const char *name, void *context)
 			Sys_Error ("Couldn't allocate the Bot Match map list");
 		botmaps = grown;
 	}
-	Q_strcpy (botmaps[numbotmaps++].name, (char *)name);
-}
-
-static void M_FoundBotMap (const char *path, void *context)
-{
-	char	name[BOTMAP_NAME_SIZE];
-	int		i, len;
-	unsigned char	c;
-
-	path += 5;		// maps/
-	len = strlen (path) - 4;
-	// b_*.bsp files are item models such as health boxes, not levels
-	if (len <= 0 || len >= (int)sizeof(name)
-		|| !Q_strncasecmp ((char *)path, "b_", 2))
-		return;
-	for (i=0 ; i<len ; i++)
-	{
-		// The bot command passes the name on as a single map argument.
-		c = path[i];
-		if (c <= ' ' || c >= 127 || strchr ("/\\\";{}()':*", c))
-			return;
-		name[i] = c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
-	}
-	name[len] = 0;
-	M_AddBotMap (name, NULL);
-}
-
-static int M_CompareBotMaps (const void *first, const void *second)
-{
-	const char	*a = ((const botmap_t *)first)->name, *b = ((const botmap_t *)second)->name;
-	int			others = (strchr (a, ':') != NULL) - (strchr (b, ':') != NULL);
-
-	return others ? others : strcmp (a, b);		// Quake II's after Quake's own
+	Q_strcpy (botmaps[numbotmaps].name, (char *)name);
+	snprintf (botmaps[numbotmaps].title, sizeof(botmaps[0].title), "%s", title);
+	MapSource_Split (name, &game);
+	botmaps[numbotmaps++].game = game;
+	botmapsof[game]++;
 }
 
 // Prefer an expansion's own maps, or dm3 in the base game.
@@ -4344,25 +4416,12 @@ static int M_DefaultBotMap (void)
 
 static int M_FindBotMaps (const char *preferred)
 {
-	int		i, count;
-	botmap_t	*map;
+	int		i;
 
 	// Changing game folders restarts the engine with a fresh search path.
 	if (!botmapsloaded)
 	{
-		COM_ListFiles ("maps/", ".bsp", M_FoundBotMap, NULL);
-		Host_ListArenas (M_AddBotMap, NULL);
-		if (numbotmaps > 1)
-			qsort (botmaps, numbotmaps, sizeof(*botmaps), M_CompareBotMaps);
-		for (i = count = 0 ; i < numbotmaps ; i++)
-		{
-			map = &botmaps[i];
-			if (i && !strcmp (map->name, botmaps[i-1].name))
-				continue;
-			if (Bot_MapHasDeathmatchStart (map->name, map->title, sizeof(map->title)))
-				botmaps[count++] = *map;
-		}
-		numbotmaps = count;
+		Bot_ListMatchMaps (M_AddBotMap, NULL);
 		defaultbotmap = M_DefaultBotMap ();
 		botmapsloaded = true;
 	}
