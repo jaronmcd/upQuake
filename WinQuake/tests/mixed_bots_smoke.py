@@ -14,8 +14,10 @@ player of one game does to a player of another, including a rocket whose
 owner dies or switches weapons before impact; that a wounded bot gets off
 a shelf on The Edge; that Quake II's and III's rocket jump onto what they
 meant to; that they notice what an opponent shows and control a map's
-items as their own game's players do; that they take what only their game
-has; and that a match without sv_botgameplay is as it was.
+items as their own game's players do; that they fire at where
+someone in the air comes down, and push someone beside a drop over it; that
+they take what only their game has; and that a match without sv_botgameplay
+is as it was.
 Needs all three games' installations."""
 
 import argparse
@@ -447,6 +449,63 @@ def check_cue (output, what):
 	return None if any (what.partition (" under")[0] in one for one in found) else f"noticed {found or 'nothing'}"
 
 
+# (what the bot plays, at what skill, where the player is, whether the bot makes use of it)
+SPOTS = {
+	"Quake III bot catches a landing": ("quake3", 3, "flight", True),
+	"Quake II bot catches a landing": ("quake2", 3, "flight", True),
+	"Quake III bot pushes at a drop": ("quake3", 3, "edge", True),
+	"Quake II bot pushes at a drop": ("quake2", 3, "edge", True),
+	"no catches at skill 1": ("quake3", 1, "flight", False),
+	"no pushes at skill 1": ("quake3", 1, "edge", False),
+	"no catches by Quake's bot": ("quake", 3, "flight", False),
+	"no pushes by Quake's bot": ("quake", 3, "edge", False),
+	"no waiting with Quake III's BFG": ("quake3", 3, "flight", False),
+	"no waiting with Quake II's BFG": ("quake2", 3, "flight", False),
+	"no floor shots at a battle suit": ("quake3", 3, "flight", False),
+}
+
+def spot (what):
+	"""A player thrown across q3dm17 by a jump pad, or stood at the edge of its long walk, a dozen times each,
+	where a bot with a rocket launcher can see"""
+	bot, skill, where, _ = SPOTS[what]
+	text = (f"developer 1\nskill {skill}\ngameplay quake3\nsv_botgameplay {bot}\nfraglimit 0\ntimelimit 0\nbotmatch 1 q3:q3dm17\n" + wait (30)
+		+ ("sv_botplace 1 -850 0 940\nsv_botplace 2 850 560 360\nwait\n" * 15 + "sv_bothit 1 1 1\n") * 40		# apart while the bot joins, as in rocket
+		+ "host_maxfps 0\nhost_framerate 0.02\nr_norefresh 1\necho SPOT\n")
+	arm = {"quake2": "sv_botgive 2 7\nsv_botgive 2 r 20\n", "quake3": "sv_botgive 2 5\nsv_botgive 2 r 20\n", "quake": ""}[bot]
+	if "BFG" in what:
+		arm = {"quake2": "sv_botgive 2 0\nsv_botgive 2 c 200\n", "quake3": "sv_botgive 2 9\n"}[bot]
+	if "suit" in what:
+		arm += "sv_botgive 1 p 2\n"
+	for i in range (12):
+		text += "sv_botgive 1 h 900\n" + arm + ("sv_botgive 2 h 100\n" if arm else "")
+		if where == "flight":
+			text += "sv_botplace 1 2420 320 300 180\n" + wait (40) + f"{(at := f'sv_botplace 2 {480 + 20 * (i % 3)} {960 - 20 * (i % 4)} 354')} -50\nwait\n" * 3 + (at + "\nwait\n") * 50
+		else:
+			text += f"sv_botplace 1 {704 + 5 * (i % 3)} 535 358 90\nsv_botplace 2 {680 - 4 * (i % 3)} {190 + 20 * (i % 4)} 358 90\nwait\n" * 12
+		text += wait (60 if where == "flight" else 95) + ("gameplay_info\n" if "BFG" in what else "")
+	return text + "echo LEFT\nbotstatus\n"
+
+
+def check_spot (output, what):
+	test, _, status = output.partition ("SPOT\n")[2].partition ("LEFT\n")
+	if "FINISHED" not in status or not re.search (r"^ *2 \S+ +Q\d ", status, re.M):
+		return "they weren't both there to the end"
+	found = re.findall (r"^Bot 2 with gun \d+ catches the landing of entity 1" if SPOTS[what][2] == "flight" else r"^Bot 2 .* entity 1, to push it over the drop$", test, re.M)
+	if "BFG" in what and len (re.findall (r"^\S+: BFG", test, re.M)) < 6:
+		return "it seldom had the BFG in hand"
+	if "BFG" in what:		# it can also walk over the map's rocket launcher, and wait with that
+		gun = {"quake2": 10, "quake3": 9}[SPOTS[what][0]]
+		found = re.findall (rf"^Bot 2 with gun {gun} catches the landing", test, re.M)
+	if "suit" in what:
+		_, noticed, test = test.partition ("battle suit\n")		# it can't know before
+		if not noticed:
+			return "it never noticed the suit"
+		found = re.findall (r"^Bot 2 with gun \d+ catches the landing of entity 1", test, re.M)
+	if not SPOTS[what][3]:
+		return f"{len (found)} of them" if found else None
+	return None if found else "not once in a dozen"
+
+
 # By the armor on q2dm8, with guns enough not to want another: (who plays what at what skill, and whether they hold)
 HOLDS = {
 	"holds the way in till it's back": ("quake2", 3, True),
@@ -597,6 +656,7 @@ def main ():
 		for game, skill, level, frame in ((2, 3, "q2:q2dm1", .0139), (2, 3, "q2:q2dm6", .0333), (2, 2, "q2:q2dm1", .008),
 			(2, 1, "q2:q2dm1", .0139), (1, 3, "q2:q2dm1", .0139), (3, 3, "q2:q2dm1", .0139))]
 	games += [(f"opponent cues: {what}", cue (what), lambda output, what=what: check_cue (output, what)) for what in CUES]
+	games += [(f"position: {what}", spot (what), lambda output, what=what: check_spot (output, what)) for what in SPOTS]
 	games += [("double jumps as gravity changes", heavy_double_jumps (), check_heavy_double_jumps),
 		("double jump from a place that's taken", taken_double_jump (), check_taken_double_jump)]
 	games += [(f"Q{game} rocket after {'death' if dies else 'switch'}", rocket (game, dies),

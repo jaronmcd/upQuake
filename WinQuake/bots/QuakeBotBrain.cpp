@@ -473,6 +473,34 @@ FString FQuakeBotBrain::DescribeLastDecision() const
 }
 #endif
 
+bool FQuakeBotBrain::LookForDrop(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Enemy,const FVector& Standing,
+    const FVector& Shot,float Time,FString& Error)
+{
+    if (Time>=NextVoidCheck || Time<NextVoidCheck-10.f)
+    {
+        NextVoidCheck=Time+10.f;
+        if (!FQuakeBotCombatMovement::CaptureVoids(Server,Voids,Error)) return false;
+        CombatMovement.SetVoids(Voids);
+    }
+    if (Enemy==DropEnemy && Time<NextDropCheck && Time>=NextDropCheck-.2f) return true;
+    DropEnemy=Enemy; NextDropCheck=Time+.2f; FoeDrop=FVector::ZeroVector;
+    // The nearest, and of two as near the one the shot pushes them to
+    double Best=TNumericLimits<double>::Max();
+    const FVector Along=Shot.GetSafeNormal2D();
+    if (Along.IsNearlyZero()) return true;
+    for (int32 I=0; I<8; ++I)
+    {
+        const double Turn=I*PI/4.0;
+        const FVector Way(Along.X*FMath::Cos(Turn)-Along.Y*FMath::Sin(Turn),Along.X*FMath::Sin(Turn)+Along.Y*FMath::Cos(Turn),0);
+        double Room=FQuakeBotPressure::Reach;
+        if (!FQuakeBotCombatMovement::BurningRoom(Server,Trace,Enemy,Standing,Way,FQuakeBotPressure::Reach,Room,Error,Voids,16.0)) return false;
+        if (Room>=FQuakeBotPressure::Reach) continue;
+        const double Cost=Room-2.0*FVector::DotProduct(Along,Way);
+        if (Cost<Best) { Best=Cost; FoeDrop=Way; }
+    }
+    return true;
+}
+
 void FQuakeBotBrain::ScoreRounds(const FQuakeCHullTrace& Trace,TConstArrayView<FQuakeBotPickups::FCandidate> Stops,
     TArray<FQuakeBotPickups::FCandidate>& Candidates,float Time)
 {
@@ -1497,6 +1525,38 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             { if (Error.IsEmpty()) Error=TEXT("Invalid bot target velocity"); return false; }
             if (FQuakeBotAim::LeadLob(ThrowFrom,EnemyOrigin,EnemyVelocity,Gravity,Lob,Throw) && !ArcClear(Lob.Pitch,Lob.Yaw,bThrow)) return false;
         }
+        // Where a fight by a deadly drop, or with someone in the air, is won
+        const bool bPresses=SkillValue>=2.f && !Arms.IsQuakes();
+        FQuakeBotPressure::FLanding Landing; bool bFoeStands=false;
+        if (bPresses)
+        {
+            FQuakeCDefinition FoeFlagsField,FoeVelocityField; float FoeFlags=0.f; FVector FoeVelocity;
+            if (!Program.FindField(TEXT("flags"),FoeFlagsField) || !Number(Enemy,FoeFlagsField,FoeFlags) ||
+                !Program.FindField(TEXT("velocity"),FoeVelocityField) || !Vector(Enemy,FoeVelocityField,FoeVelocity))
+            { if (Error.IsEmpty()) Error=TEXT("Invalid bot target state"); return false; }
+            const int32 Bits=static_cast<int32>(FoeFlags);
+            bFoeStands=(Bits&512)!=0 && (Bits&(16|2|1))==0;
+            // Quake's players turn in the air, and one who's flying needn't come down.
+            if ((Bits&(512|16|2|1))==0 && Arms.TimesLandings() && BotSV_PlayerGame(Enemy)!=0 && !(Rival && (Rival->KnownPowers(Time)&BOTPOWER_FLIGHT)))
+            {
+                const auto [Mins,Maxs]=Trace->StandingHull(); bool bTraceFailed=false;
+                Landing=FQuakeBotPressure::Land(EnemyOrigin,FoeVelocity,Gravity,[&](const FVector& From,const FVector& To,FVector& Normal) {
+                    FQuakeCTraceResult Hit; FString TraceError;
+                    if (!Trace->TraceEntityHull(From,To,Mins,Maxs,1,Enemy,Hit,TraceError)) { bTraceFailed=true; return 0.0; }
+                    Normal=Hit.PlaneNormal;
+                    return Hit.bStartSolid || Hit.bAllSolid ? 0.0 : double(Hit.Fraction);
+                });
+                if (bTraceFailed) Landing={};
+            }
+            if (bFoeStands || Landing.bFound)
+            {
+                if (!LookForDrop(*Server,*Trace,Enemy,bFoeStands ? EnemyOrigin : Landing.Origin,EnemyOrigin-Origin,Time,Error)) return false;
+            }
+            else FoeDrop=FVector::ZeroVector;
+            Inventory.Arms.bFoeAtDrop=Arms.bFoeAtDrop=!FoeDrop.IsNearlyZero() && FVector::DotProduct((EnemyOrigin-Origin).GetSafeNormal2D(),FoeDrop)>=-.4;
+            Inventory.Arms.bFoeBeforeDrop=Arms.bFoeBeforeDrop=Arms.bFoeAtDrop && FQuakeBotPressure::Pushes(EnemyOrigin-Origin,FoeDrop);
+        }
+        bool bWaitToCatch=false,bPushShot=false,bCatchShot=false;
         // A launcher with no throw to make is no choice this frame: holding it would only hold
         // fire while another weapon could shoot.
         const FQuakeBotWeapons::FChoice Choice=FQuakeBotWeapons::Choose(Inventory,FMath::Sqrt(Best),EnemyOrigin.Z-Origin.Z,
@@ -1625,6 +1685,36 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
                 });
                 if (bTraceFailed) AimPoint=FQuakeBotAim::PredictTarget(Origin+View,EnemyEye,EnemyVelocity,MissileSpeed);
             }
+            if (CurrentWeapon==32u && bPresses)
+            {
+                const auto Seen=[&](const FVector& Point) {
+                    FQuakeCTraceResult Line; FString TraceError;
+                    return Trace->TraceLine(Origin+View,Point,1,Entity,Line,TraceError) && !Line.bStartSolid && !Line.bAllSolid && Line.Fraction>=1.f;
+                };
+                FVector Standing=EnemyOrigin;
+                bool bPlaced=bFoeStands;
+                if (bFoeStands) Standing=FQuakeBotAim::PredictTarget(Origin+View,EnemyOrigin,EnemyVelocity,MissileSpeed);
+                else if (Landing.bFound)
+                {
+                    // At the floor itself: one that's a little off still bursts there.
+                    const FVector Low=Landing.Origin-FVector(0,0,22);
+                    const auto Shot=FQuakeBotPressure::Time(Landing.Time,FVector::Dist(Origin+View,Low)/MissileSpeed);
+                    if (Shot!=FQuakeBotPressure::EShot::Ordinary && Seen(Low))
+                    {
+                        AimPoint=Low; Standing=Landing.Origin; bPlaced=true;
+                        bWaitToCatch=Shot==FQuakeBotPressure::EShot::Wait; bCatchShot=!bWaitToCatch;
+                    }
+                }
+                FVector Burst;
+                if (bPlaced && Arms.PushesBeside(Arms.Has.weapon) && Arms.bFoeAtDrop && FQuakeBotPressure::Burst(Standing,Standing-Origin,FoeDrop,Burst))
+                {
+                    // On a floor level with theirs, in the open
+                    FQuakeCTraceResult Floor;
+                    if (!Trace->TraceLine(Burst+FVector(0,0,24),Burst-FVector(0,0,12),1,Enemy,Floor,Error)) return false;
+                    if (!Floor.bStartSolid && !Floor.bAllSolid && Floor.Fraction<1.f && Seen(Floor.EndPosition+FVector(0,0,2)))
+                    { AimPoint=Floor.EndPosition; bPushShot=true; }
+                }
+            }
         }
         const FVector Direction=AimPoint-(Origin+View);
         const FVector Desired=CurrentWeapon==16u && bThrow ? FVector(Lob.Pitch,Lob.Yaw,0) :
@@ -1633,7 +1723,9 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         // One slug in a second and a half: wait for the crosshair. A running
         // chaingun can tolerate a small error without losing its spin.
         const double Window=CurrentWeapon==FQuakeBotArms::Rail ?
-            FMath::Max(1.0,FMath::RadiansToDegrees(FMath::Atan(18.0/FMath::Max(1.0,FMath::Sqrt(Best))))) : Arms.Has.spinning ? 8.0 : 0.0;
+            FMath::Max(1.0,FMath::RadiansToDegrees(FMath::Atan(18.0/FMath::Max(1.0,FMath::Sqrt(Best))))) :
+            bWaitToCatch || bCatchShot ? FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan(32.0/FMath::Max(1.0,Direction.Size()))),1.5,8.0) :
+            Arms.Has.spinning ? 8.0 : 0.0;
         double TrackYaw=0.;
         if (Arms.TrackingBeam() && Arms.ContactSeconds>=.1f)
         {
@@ -1644,6 +1736,7 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
         }
         if (!Aim.Update(Enemy,CurrentAngles,Desired,Time,Delta,SkillValue,Command.ViewAngles,Command.bAttack,Error,
             CurrentWeapon,Window,TrackYaw)) return false;
+        if (bWaitToCatch) Command.bAttack=false;
         if (!Arms.IsQuakes() && (!Arms.CanFire(Arms.Has.weapon) || Choice.Gun!=Arms.Has.weapon ||
             Arms.CoolingRail() || Arms.Has.charging)) Command.bAttack=false;
         if ((Arms.IsQuakes() ? static_cast<uint32>(Weapon)!=Choice.Weapon : Choice.Gun!=0 && Choice.Gun!=Arms.Has.weapon) && Time>=NextWeaponTime)
@@ -1686,6 +1779,12 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             FQuakeCTraceResult NearImpact;
             if (!Trace->TraceLine(Muzzle,Muzzle+Shot*Clear,0,Entity,NearImpact,Error)) return false;
             if (NearImpact.bStartSolid || NearImpact.bAllSolid || NearImpact.Fraction<1.f) Command.bAttack=false;
+        }
+        if (Command.bAttack && (bCatchShot || bPushShot) && Arms.Has.refire<=1000.f*Delta+1.f && Time>=CatchLoggedUntil)
+        {
+            CatchLoggedUntil=Time+.5f;
+            UE_LOG(LogTemp,Verbose,TEXT("Bot %d with gun %d %s entity %d%s"),Entity,Arms.Has.weapon,bCatchShot ? TEXT("catches the landing of") : TEXT("fires beside"),Enemy,
+                bPushShot ? TEXT(", to push it over the drop") : TEXT(""));
         }
         if (CurrentWeapon==16u && !bThrow) Command.bAttack=false;
         if (CurrentWeapon==16u && Command.bAttack)
@@ -1791,7 +1890,8 @@ bool FQuakeBotBrain::Think(FString& Error,bool bAllowPlanning)
             if (Time-FeintStart<.35f) Spacing*=1.4f;
             else if (Time-FeintStart<.8f) Spacing*=.88f;
             FVector SpacingMove;
-            if (!CombatMovement.Update(*Server,*Trace,Entity,Origin,EnemyOrigin,CurrentWeapon,
+            // Its distance from where they'll be, not from where they fly
+            if (!CombatMovement.Update(*Server,*Trace,Entity,Origin,bWaitToCatch || bCatchShot ? Landing.Origin : EnemyOrigin,CurrentWeapon,
                 Style.Pursues(),Time,SkillValue,SpacingMove,Error,Spacing)) return false;
             FQuakeBotCombatMovement::ApplyWorldMove(SpacingMove,Command);
             bool bHop=false;

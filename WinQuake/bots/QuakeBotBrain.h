@@ -51,6 +51,7 @@ namespace QuakeBotWater
 #include "QuakeBotGaze.h"
 #include "QuakeBotWallSlide.h"
 #include "QuakeBotLedgeGuard.h"
+#include "QuakeBotPressure.h"
 #include "QuakeBotTactics.h"
 #include "QuakeBotOpponent.h"
 #include "QuakeBotPickups.h"
@@ -220,6 +221,14 @@ private:
     float NextControlTime=0.f;
     FString ControlPurpose;
     bool bLastDodge=false;
+    // The map's voids, and the way over a deadly drop beside an opponent
+    // (FQuakeBotPressure). Each is looked at again now and then.
+    TArray<FBox> Voids;
+    float NextVoidCheck=-1.f,NextDropCheck=-1.f,CatchLoggedUntil=-1.f;
+    FVector FoeDrop=FVector::ZeroVector;
+    int32 DropEnemy=INDEX_NONE;
+    bool LookForDrop(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Enemy,const FVector& Standing,const FVector& Shot,
+        float Time,FString& Error);
     // The last move was a stop short of lava or slime (FQuakeBotLedgeGuard).
     bool bLedgeStop=false;
     // When the stops on a retreat's route began, and the last one seen.

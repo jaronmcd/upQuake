@@ -62,7 +62,13 @@ public:
     // goes over into lava or slime, up to Most: Most when a wall, a safe
     // drop or nothing burning is in the way.
     static bool BurningRoom(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,
-        const FVector& Origin,const FVector& Direction,double Most,double& OutRoom,FString& Error);
+        const FVector& Origin,const FVector& Direction,double Most,double& OutRoom,FString& Error,
+        TConstArrayView<FBox> Voids={},double Step=8.0);
+    // The voids under another game's map: its hurt triggers that kill at once. BurningRoom
+    // counts a drop into one as into lava.
+    static bool CaptureVoids(FQuakeCServer& Server,TArray<FBox>& Out,FString& Error);
+    // What this bot keeps back from in a fight, as it does from lava
+    void SetVoids(TConstArrayView<FBox> InVoids) { Voids=TArray<FBox>(InVoids); }
     // The floor a bot fighting keeps behind it, away from its opponent, before lava or slime.
     static constexpr double KnockRoom=128.0;
     // Whether a jump's flight, from the floor it leaves, is clear of triggers
@@ -94,6 +100,7 @@ public:
     const TCHAR* GetActivity() const;
     int32 GetBlockedMoves() const { return BlockedMoves; }
 private:
+    TArray<FBox> Voids;
     // How long the next side is held, and how it leans, as people strafe.
     FQuakeBotHabits Habits;
     float DrawHold(float Skill);

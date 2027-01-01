@@ -992,8 +992,13 @@ A pickup gives each player their own game's equivalent for now.
 
    **First map control pass.** Quake III's bots run rounds of the big items
    and Quake II's hold the way in to one that's nearly back
-   ([how](bot-habits.md#controlling-a-maps-items)). Next are catching
-   landings and pressure near the void.
+   ([how](bot-habits.md#controlling-a-maps-items)).
+
+   **Second map control pass.** Both games' bots time rockets to where
+   someone in the air comes down, push opponents beside a deadly drop over
+   it, and keep back from a void themselves
+   ([how](bot-habits.md#fighting-for-position)). Jump-pad flights were done
+   with the arenas' routes: bots plan over pads and steer in the air.
 
    Brainworks, JABot and the Quake III to Quake II bot backport are design
    references. Check each one's license before using any of its code.

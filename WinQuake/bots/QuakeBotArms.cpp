@@ -139,6 +139,8 @@ double FQuakeBotArms::Utility(int32 Which,double Distance,double Height,float Gr
     if (Has.game==2 && Has.power && Which==8 && Has.cells<=10) Worth*=.55;
     // A battle suit stops all of a blast and half of a direct hit.
     if (bFoeSuited) Worth*=Held.Like==Grenades ? .4 : Held.Like==Rockets ? .65 : 1.0;
+    if (bFoeAtDrop && PushesBeside(Which) && Distance<=900.0) Worth*=1.35;
+    else if (bFoeBeforeDrop && (Held.Like==Rail || Held.Like==Double || Held.Like==Lightning) && Distance<=900.0) Worth*=1.15;
     // A recent low-health cry makes a single slug attractive even with
     // few left. Don't abandon a running chaingun to draw it up close. A
     // power shield would take two thirds of it.

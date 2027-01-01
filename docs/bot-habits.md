@@ -335,6 +335,33 @@ With `developer 1`, the console prints `goes round` and `holds`.
 [Unit tests](../WinQuake/tests/bot_control.cpp) in `make check` cover both
 choices, and the mixed bot tests watch them in a match.
 
+## Fighting for position
+
+From skill 2, Quake II and III bots use where an opponent is, not only how
+far. Quake's own bots don't change.
+
+**They catch landings.** In those two games a player can hardly turn in the
+air, so a bot with a rocket launcher works out where someone comes down, as
+far as a three second jump pad flight. It holds its rocket, aimed at the
+floor there, and fires so that it arrives as they do. If there's time to
+reload before then, it fires one at them in the air first. Quake's players
+can turn in the air, so bots don't wait for them. Nor do they wait with
+either BFG, or for someone they've noticed in a Battle Suit: its wearer takes
+nothing from the blast, so the rocket goes at their body.
+
+**They push people over drops.** Beside a void, lava or slime, a rocket
+or a shot from Quake III's BFG goes on the floor on the other side of an opponent from the drop, so the
+blast throws them in. Where the shot already pushes them that way, the bot
+fires as usual and leans toward a gun that hits hard at once. A fall onto a
+floor below is no reason to do either.
+
+**They keep back from a void** behind them in a fight, as from lava: they
+don't back toward it, and don't hop where a hit could throw them in.
+
+With `developer 1`, the console prints `catches the landing of` and `to push
+it over the drop`. Run `make -C WinQuake check` for the arcs, the timing and
+where the rocket goes; the mixed bot tests watch them on `q3dm17`.
+
 ## Learning opponents during a match
 
 At skill 2 and above, bots use sightings to learn where individual

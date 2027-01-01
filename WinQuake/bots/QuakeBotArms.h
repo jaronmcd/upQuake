@@ -52,6 +52,8 @@ struct FQuakeBotArms
     // Evidence about the current visible opponent, supplied by the brain.
     float ContactSeconds=0.f,Weave=0.f;
     bool bSoundsWounded=false,bReloading=false,bFoeShielded=false,bFoeSuited=false;
+    // They stand where a blast could throw them to their death, or any push along the shot
+    bool bFoeAtDrop=false,bFoeBeforeDrop=false;
 
     static FQuakeBotArms Of(int32 Entity) { FQuakeBotArms Arms; BotSV_Arms(Entity,&Arms.Has); return Arms; }
     bool IsQuakes() const { return Has.game==0; }
@@ -64,6 +66,12 @@ struct FQuakeBotArms
     // The one to have in hand, 0 for none. bHolding keeps the one there unless another is clearly better.
     int32 Choose(double Distance,double EnemyHeight,float Gravity,float Aggression,float RocketScale,bool bThrow,bool bHolding,double& OutUtility) const;
     int32 Launcher() const { return Has.game==2 ? 7 : 5; }
+    // Whether to keep a shot for where someone in the air comes down. Only a rocket, whose
+    // reload that's timed by: Quake III's BFG fires five a second and Quake II's has to
+    // charge. Not at a battle suit, which its blast does nothing to.
+    bool TimesLandings() const { return !IsQuakes() && Has.weapon==Launcher() && !bFoeSuited; }
+    // Whether the blast of one on the floor beside someone is a way to push them
+    bool PushesBeside(int32 Which) const { return !bFoeSuited && !IsQuakes() && (Which==Launcher() || (Has.game==3 && Which==9)); }
     bool TrackingBeam() const { return Has.game==3 && Has.weapon==6; }
     bool CoolingRail() const { return Has.game==3 && Has.weapon==7 && Has.refire>0; }
     float Spacing() const;

@@ -297,21 +297,26 @@ bool FQuakeBotCombatMovement::CanDrop(FQuakeCServer& Server,const FQuakeCHullTra
 }
 
 bool FQuakeBotCombatMovement::BurningRoom(FQuakeCServer& Server,const FQuakeCHullTrace& Trace,int32 Entity,
-    const FVector& Origin,const FVector& Direction,double Most,double& OutRoom,FString& Error)
+    const FVector& Origin,const FVector& Direction,double Most,double& OutRoom,FString& Error,TConstArrayView<FBox> Voids,double Step)
 {
     OutRoom=Most; Error.Reset();
     const FVector Heading=Direction.GetSafeNormal2D();
-    if (!Trace.IsOwnedBy(Server) || Entity<1 || Origin.ContainsNaN() || Heading.ContainsNaN() || !FMath::IsFinite(Most) || Most<0.0 || Most>512.0)
+    if (!Trace.IsOwnedBy(Server) || Entity<1 || Origin.ContainsNaN() || Heading.ContainsNaN() || !FMath::IsFinite(Most) || Most<0.0 || Most>512.0 ||
+        !(Step>=4.0 && Step<=32.0))
     { Error=TEXT("Invalid burning room probe"); return false; }
     if (Heading.IsNearlyZero()) return true;
     // Most of the time nothing burns anywhere near, and nothing need be traced.
     bool bNear=false;
     const FVector Reach(Most+32.0,Most+32.0,0.0);
     if (!Trace.IsBurningNear(FBox(Origin-Reach-FVector(0,0,1024),Origin+Reach+FVector(0,0,64)),bNear,Error)) return false;
-    if (!bNear) return true;
+    // A void may be thousands of units down.
+    constexpr double Deep=8192.0;
+    const bool bVoid=Voids.ContainsByPredicate([&](const FBox& Void) {
+        return Void.Intersect(FBox(Origin-Reach-FVector(0,0,Deep),Origin+Reach)); });
+    if (!bNear && !bVoid) return true;
     const auto [Mins,Maxs]=Trace.StandingHull();
     FVector Last=Origin+FVector(0,0,2);
-    for (double Along=8.0; Along<=Most; Along+=8.0)
+    for (double Along=Step; Along<=Most; Along+=Step)
     {
         const FVector Point=Origin+FVector(0,0,2)+Heading*Along;
         FQuakeCTraceResult Sweep,Floor;
@@ -322,11 +327,39 @@ bool FQuakeBotCombatMovement::BurningRoom(FQuakeCServer& Server,const FQuakeCHul
         if (!Floor.bStartSolid && !Floor.bAllSolid && Floor.Fraction<1.f) { Last=Point; continue; }
         // Over the edge: what it comes down in, through any liquid to the floor under it.
         FQuakeCTraceResult Fall; int32 Contents=0;
-        if (!Trace.TraceEntityHull(Point,Point-FVector(0,0,1024),Mins,Maxs,0,Entity,Fall,Error)) return false;
+        if (!Trace.TraceEntityHull(Point,Point-FVector(0,0,bVoid ? Deep : 1024.0),Mins,Maxs,0,Entity,Fall,Error)) return false;
         if (Fall.bStartSolid || Fall.bAllSolid) return true;
+        if (bVoid)
+        {
+            FBox Column(ForceInit); Column+=Point+Maxs; Column+=Fall.EndPosition+Mins;
+            if (Voids.ContainsByPredicate([&](const FBox& Void) { return Void.Intersect(Column); })) { OutRoom=Along-Step; return true; }
+        }
         if (!Trace.PointContents(Fall.EndPosition-FVector(0,0,23),Contents,Error)) return false;
-        if (Contents==-4 || Contents==-5) OutRoom=Along-8.0;
+        if (Contents==-4 || Contents==-5) OutRoom=Along-Step;
         return true;
+    }
+    return true;
+}
+
+bool FQuakeBotCombatMovement::CaptureVoids(FQuakeCServer& Server,TArray<FBox>& Out,FString& Error)
+{
+    Out.Reset(); Error.Reset();
+    const auto& Program=Server.GetProgram(); auto& Host=Server.GetHost();
+    FQuakeCDefinition Class,Damage,Min,Max;
+    if (!Program.FindField(TEXT("classname"),Class) || !Program.FindField(TEXT("dmg"),Damage) ||
+        !Program.FindField(TEXT("absmin"),Min) || !Program.FindField(TEXT("absmax"),Max)) return true;
+    for (int32 Entity=Server.GetMaxClients()+1; Entity<Host.GetEntityCount(); ++Entity)
+    {
+        if (!Host.IsAlive(Entity)) continue;
+        uint32 Word=0,Hurts=0,Words[6]; float Deals=0,V[6];
+        if (!Host.ReadEntityField(Entity,Class.Offset,1,&Word,Error)) return false;
+        if (Word>MAX_int32 || Server.GetRuntime().GetString(static_cast<int32>(Word))!=TEXT("trigger_hurt")) continue;
+        // One is off for a moment after it has killed someone: it's there all the same.
+        if (!Host.ReadEntityField(Entity,Damage.Offset,1,&Hurts,Error) || !Host.ReadEntityField(Entity,Min.Offset,3,Words,Error) ||
+            !Host.ReadEntityField(Entity,Max.Offset,3,Words+3,Error)) return false;
+        FMemory::Memcpy(&Deals,&Hurts,sizeof(Deals)); FMemory::Memcpy(V,Words,sizeof(V));
+        const FVector A(V[0],V[1],V[2]),B(V[3],V[4],V[5]);
+        if (Deals>=300.f && !A.ContainsNaN() && !B.ContainsNaN()) Out.Add(FBox(A,B));
     }
     return true;
 }
@@ -539,6 +572,13 @@ bool FQuakeBotCombatMovement::Hop(FQuakeCServer& Server,const FQuakeCHullTrace& 
     bool bClear=false;
     if (!ClearOfHazards(Server,Trace,Entity,Path,bClear,Error)) return false;
     if (!bClear) return true;
+    if (!Voids.IsEmpty())
+    {
+        // Nor where a hit as it lands throws it into the void.
+        double Room=KnockRoom;
+        if (!BurningRoom(Server,Trace,Entity,Landing,Landing-Enemy,KnockRoom,Room,Error,Voids)) return false;
+        if (Room<KnockRoom) return true;
+    }
     bOutJump=true; ++Hops;
     HopHeldUntil=Time+HopPress;
     HopLanding=Landing;
@@ -617,7 +657,7 @@ bool FQuakeBotCombatMovement::Update(FQuakeCServer& Server,const FQuakeCHullTrac
     // away, leans toward the enemy the more, the less room there is, and
     // takes no side that leaves it less.
     double Behind=KnockRoom;
-    if (!BurningRoom(Server,Trace,Entity,Origin,-Toward,KnockRoom,Behind,Error)) return false;
+    if (!BurningRoom(Server,Trace,Entity,Origin,-Toward,KnockRoom,Behind,Error,Voids)) return false;
     const float Pressed=Behind<KnockRoom ? static_cast<float>(1.0-Behind/KnockRoom) : 0.f;
     if (Pressed>0.f && RangeDirection<0) RangeDirection=0;
     const auto Leaning=[&](float SideLean) { return Pressed>0.f ? FMath::Max(SideLean,Pressed) : SideLean; };
@@ -648,7 +688,7 @@ bool FQuakeBotCombatMovement::Update(FQuakeCServer& Server,const FQuakeCHullTrac
             : CanWalk(Server,Trace,Entity,Origin,Move,48.f,bSafe,Error,&Batch,bWade))) return false;
         if (!bSafe || Pressed<=0.f) return true;
         double After=KnockRoom;
-        if (!BurningRoom(Server,Trace,Entity,Origin+Move.GetSafeNormal2D()*48.0,-Toward,KnockRoom,After,Error)) return false;
+        if (!BurningRoom(Server,Trace,Entity,Origin+Move.GetSafeNormal2D()*48.0,-Toward,KnockRoom,After,Error,Voids)) return false;
         bSafe=After>=KnockRoom || After>=Behind-1.0;
         return true;
     };

@@ -248,6 +248,40 @@ static void Protection()
     assert(Fight().bRetreat);
 }
 
+static void Positions()
+{
+    // Only a rocket waits for a landing: neither BFG does, though both are
+    // otherwise fought with like a rocket launcher.
+    FQuakeBotArms A;
+    assert(!A.TimesLandings() && !A.PushesBeside(5) && !A.PushesBeside(7));
+    for (const int32 Game : {2,3})
+    {
+        A.Has.game=Game;
+        for (int32 Which=1; Which<=10; ++Which)
+        {
+            A.Has.weapon=Which; A.bFoeSuited=false;
+            const bool bRocket=Which==(Game==2 ? 7 : 5);
+            assert(A.TimesLandings()==bRocket);
+            assert(A.PushesBeside(Which)==(bRocket || (Game==3 && Which==9)));
+            // Their blasts do nothing to a battle suit.
+            A.bFoeSuited=true;
+            assert(!A.TimesLandings() && !A.PushesBeside(Which));
+        }
+    }
+    // By a drop a rocket is worth more, and Quake II's BFG no more than it was.
+    FInventory I;
+    I.Arms.Has.game=2; I.Arms.ContactSeconds=1.f;
+    Give(I,7,10); Give(I,10,2);
+    const auto Worth=[&](int32 Which) { return I.Arms.Utility(Which,500.,0.,800.f,.5f,1.f); };
+    const double Rocket=Worth(7),Ball=Worth(10);
+    I.Arms.bFoeAtDrop=true;
+    assert(Worth(7)>Rocket && Ball>0. && Worth(10)==Ball);
+    I.Arms.bFoeSuited=true;
+    const double Suited=Worth(7);
+    I.Arms.bFoeAtDrop=false;
+    assert(Worth(7)==Suited);
+}
+
 static void Sounds()
 {
     FQuakeBotOpponent O;
@@ -552,6 +586,7 @@ int main()
     Quake3();
     Resources();
     Protection();
+    Positions();
     Sounds();
     Cues();
     const FVector Direction(320,0,0),Across(0,300,0);
