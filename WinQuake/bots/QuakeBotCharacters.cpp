@@ -40,6 +40,7 @@ extern "C" {
 namespace
 {
 #include "QuakeBotHabits.inl"
+#include "QuakeBotLearnedStyles.inl"
 
     // Players who recorded the archive's NetQuake deathmatch demos from their
     // own view, in the order the plan lists them. Each seed is {Aggression,
@@ -247,6 +248,12 @@ void FQuakeBotCharacters::LoadArenaCharacters()
     {
         FString Name=FString::Printf(TEXT("Orbit%02d"),I);
         if (Find(Name)==INDEX_NONE) Characters[Count++]={Name,{}};
+    }
+    for (const auto& Learned : LearnedStyles)
+    {
+        const int32 Index=Find(Learned.Name); // One of Quake III's is absent without its data.
+        if (Index==INDEX_NONE) continue;
+        for (int32 Knob=0; Knob<FQuakeBotStyle::KnobCount; ++Knob) Characters[Index].Seed.SetKnob(Knob,Learned.Knobs[Knob]);
     }
 }
 

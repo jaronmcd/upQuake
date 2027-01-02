@@ -2,15 +2,16 @@
 
 One 12-hour session on the Windows machine (i9, GTX 1080) does two jobs:
 
-1. **Training, up to 1.5 hours.** Several games at once, as fast as they'll go,
-   teach the bots routes through the 44 Quake II and Quake III arenas, for all
+1. **Training, up to a quarter of the time.** Several games at once, as fast as they'll go,
+   teach the bots routes through the levels of Quake, Quake II and Quake III, for all
    three kinds of movement.
 2. **Mash Up, the rest of the night.** One game with full graphics plays Quake,
-   Quake II and Quake III maps in turn with 15 mixed bots and two-minute rounds.
+   Quake II and Quake III maps in turn with 15 mixed bots and 20-minute matches.
+   The bots' characters develop here.
    If it crashes or stops changing maps, its log is kept and it's started again.
 
 [`WinQuake/tests/overnight.py`](../WinQuake/tests/overnight.py) runs all of it.
-**It has been tried on Linux only**, so do the ten-minute trial below first.
+It has run a whole night on Windows. After changing anything, do the ten-minute trial below first.
 
 Training is work for the processor. The 1080 is used only in the Mash Up part.
 
@@ -55,7 +56,7 @@ $games = "--data", "C:\Games\Quake", "--quake2", "C:\Games\Quake 2", "--quake3",
 python WinQuake\tests\overnight.py @games --out C:\upquake-trial --trial
 ```
 
-It trains on two arenas and then plays one-minute Mash Up rounds. It worked if:
+It trains on three levels and then plays four-minute Mash Up matches. It worked if:
 
 - the report has no line with `PROBLEM`;
 - the training pass says it found more routes;
@@ -69,13 +70,21 @@ If it didn't, stop here and send back `C:\upquake-trial`.
 python WinQuake\tests\overnight.py @games --out C:\upquake-night
 ```
 
-`--out` must be a new folder each time. Ctrl+C stops it early and keeps
-everything so far.
+`--out` must be a new folder each time.
+
+**Stopping early loses nothing much.** What the bots have learned is copied to
+`learned` (routes) and `profiles` (characters) in that folder every minute. Press
+Ctrl+C, or make a file named `STOP` in the folder, and it saves and ends its games.
+
+Add `--fast` to play the matches as fast as they'll go, without drawing the
+levels. That's many more matches in a night, but nothing to watch, and it doesn't
+test the graphics. `--round-minutes` sets a match's length. Bots' characters are
+judged on three minutes of play at a time, so shorter rounds teach them nothing.
 
 It trains with eight games at once, or half the processor's threads if that's
 fewer. On the Linux machine (i9-13900H) a short pass over all 44 arenas took
 about 8 minutes that way, and 14 games did hardly more in all than 8. To try
-another number, add `--jobs 12`. Training ends when a pass finds under 3% more
+another number, add `--jobs 12`. Training ends when a pass finds under 1% more
 routes, or when there's no time for another.
 
 Your own settings, saves and bots in `%APPDATA%\upQuake` are only read: training
@@ -116,7 +125,10 @@ Add the Windows version and the NVIDIA driver's version.
 
 ## Using what they learned
 
-**On this PC, now:** with the game closed, make a copy of
+**Characters:** with the game closed, copy `profiles` from the night's folder to
+`%APPDATA%\upQuake\quake\id1\bots\BotProfiles`. The next night starts from those.
+
+**Routes, on this PC, now:** with the game closed, make a copy of
 `%APPDATA%\upQuake\quake\id1\bots\BotNavigationMemory`, then copy the night's
 `BotNavigationMemory` files over the ones there. They started from yours, so
 nothing is lost unless you've played since the night began.
@@ -136,6 +148,9 @@ settings and Quake's `progs.dat` before loading.
 Nobody has checked yet that routes learned on Windows load on Linux. The game
 walks each route again before trusting it, and logs
 `Bot memory <map>: loaded N/M successful routes`, which will show it.
+
+To give everyone a character's style too, put its `style` from `profiles` (in
+thousandths there) in `WinQuake/bots/QuakeBotLearnedStyles.inl` and build.
 
 **What this teaches is routes.** The Mash Up part also develops each bot's four
 style settings, in a `BotProfiles` folder beside the routes. Aim, tactics and

@@ -35,6 +35,10 @@ styles.
   values as data and runs its own AI. If the roster has fewer than 16
   usable entries, numbered Orbit bots fill the gaps.
 
+Fifteen characters start from aggression, patience, range and rocket values
+learned in an overnight run instead: see
+[`QuakeBotLearnedStyles.inl`](../WinQuake/bots/QuakeBotLearnedStyles.inl).
+
 To request particular characters, add
 `-QuakeBotCharacters=Thresh,RailJunkie,Xaero` to the command line.
 Each game takes matching names first. A character never fills another
