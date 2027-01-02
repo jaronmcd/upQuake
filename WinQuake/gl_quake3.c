@@ -1196,6 +1196,10 @@ void R_Quake3PatchLight (int surface, int s, int t, int width, int height, const
 	if (q->lightmap >= 0)
 	{
 		GL_Bind (lightpages[q->lightmap]);
+		// Pulsing lamps update water before DrawSurfaces. The last frame's
+		// volume uploads may have left four-byte alignment on, but these
+		// RGB rows are packed even when their width isn't a multiple of four.
+		glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
 		glTexSubImage2D (GL_TEXTURE_2D, 0, s, t, width, height, GL_RGB, GL_UNSIGNED_BYTE, light);
 		return;
 	}
@@ -2006,7 +2010,6 @@ static void DrawSurfaces (const entity_t *e, qboolean lights)
 	if (!numdrawn)
 		return;
 	GL_DisableMultitexture ();
-	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
 	R_Quake3BakeShow (drawn, numdrawn);
 	shadertime = cl.time;
 	entitycolor = NULL;

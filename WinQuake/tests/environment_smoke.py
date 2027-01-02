@@ -30,6 +30,7 @@ PIXELS = ("r_enhanced 1\nr_waterpixels 1\nr_lamppulse 0\nr_waterlight 0\nfreeze"
 RESOLUTION = (PIXELS[0] + "\nr_waterpixels 0", "r_waterpixels 1", "r_waterpixels 2", "r_waterpixels 4")
 WATERLIGHTMAP = ("r_enhanced 1\nr_lamppulse 0\nr_waterlight 1\nr_watertexture 0.3\nr_murk 1\nr_liquids 1\nr_caustics 1\nfreeze",
 	"r_watertexture 0", "r_liquids 0")
+WATERPULSE = ("r_enhanced 1\nr_lamppulse 0\nr_waterlight 1.5\nfreeze", "r_lamppulse 1", "r_lamppulse 0")
 # Freeze the view of the floor. Halving the focus strength as the swell
 # doubles keeps the fine ripples identical except for the surface warp.
 SWELL = ("r_enhanced 1\nr_waterwarp 0\nr_waterwaves 1\nr_caustics 1\nfreeze",
@@ -61,6 +62,7 @@ VIEWS = {
 	"q3dm12 water pixels": ("q3:q3dm12", (224, -1450, -190, 30, 90), PIXELS),
 	"q3dm12 water pixels at the drain": ("q3:q3dm12", (140, -463, -178, 22, 279), RESOLUTION),
 	"q3dm12 water lighting at the drain": ("q3:q3dm12", (244, -904, -158, 22, 98), WATERLIGHTMAP),
+	"q3dm12 water after a lamp pulse": ("q3:q3dm12", (276, -647, -234, 21, 119), WATERPULSE),
 	"q3dm12's caustics": ("q3:q3dm12", (224, -1450, -190, 30, 90), CAUSTICS),
 	"q3dm12's caustics under the ledge": ("q3:q3dm12", (212, -2095, -292, 78, 270), FOCUS),
 	"q3ctf2's caustics": ("q3:q3ctf2", (200, -100, 150, 25, 120), CAUSTICS),
@@ -118,7 +120,9 @@ def commands (name, at, settings, args):
 				text += "r_lightinfo 0\n"		# waits for the light worked out in the background
 			if "r_waterlight" in setting:
 				text += "r_waterlightinfo wait\n"
-			text += wait (40) + "screenshot\n"
+			# Restore the steady light immediately after the volume upload.
+			# Both water faces update their 17-wide RGB patches that frame.
+			text += wait (1 if settings is WATERPULSE and setting == settings[1] else 40) + "screenshot\n"
 	return text + "pause\necho FINISHED\ntoggleconsole\nquit\n"
 
 
@@ -128,6 +132,14 @@ def changed (a, b, by=4):
 
 
 def check (what, settings, pictures):
+	if settings is WATERPULSE:
+		if len (pictures) != 3:
+			return f"{len (pictures)} pictures of 3"
+		steady, pulse, restored = map (flash_smoke.pixels, pictures)
+		lit, left = sum (changed (steady, pulse)), sum (changed (steady, restored))
+		if lit < 100 or left > 0.002 * len (steady):
+			return f"{lit} samples changed during the pulse, {left} still different afterwards"
+		return None
 	if settings is FOCUS:
 		if len (pictures) != 2:
 			return f"{len (pictures)} pictures of 2"
