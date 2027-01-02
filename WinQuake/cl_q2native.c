@@ -278,15 +278,20 @@ static float crand (void)
 	return frand () * 2 - 1;
 }
 
-static void Light (const vec3_t org, int key, float radius, double lasts, float decay, float r, float g, float b)
+static void LightForKey (const vec3_t org, int key, float radius, double lasts, float decay, float r, float g, float b)
 {
-	dlight_t	*dl = CL_AllocDlight (key ? LIGHT_KEYS + key : 0);
+	dlight_t	*dl = CL_AllocDlight (key);
 
 	VectorCopy (org, dl->origin);
 	dl->radius = radius;
 	dl->die = cl.time + lasts;
 	dl->decay = decay;
 	VectorSet (dl->color, r, g, b);
+}
+
+static void Light (const vec3_t org, int key, float radius, double lasts, float decay, float r, float g, float b)
+{
+	LightForKey (org, key ? LIGHT_KEYS + key : 0, radius, lasts, decay, r, g, b);
 }
 
 // id's CL_ParticleEffect: some way along dir, and falling
@@ -462,8 +467,10 @@ qboolean CL_Q2ShotTrail (entity_t *ent, int key, vec3_t from)
 		return false;
 	if (kind == EF_Q2ROCKET)
 		R_LitterRocket (from, ent->origin);
+	// This is a cl_entities index. ReachCasters needs it unchanged to
+	// exclude the projectile from its own light's shadow map.
 	if (kind != EF_Q2GRENADE)
-		Light (ent->origin, key, 200, 0.01, 0, 1, 1, 0.2);
+		LightForKey (ent->origin, key, 200, 0.01, 0, 1, 1, 0.2);
 	if (ent->forcelink)
 		return true;
 	if (R_UpWeapons ())
