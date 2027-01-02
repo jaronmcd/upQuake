@@ -123,6 +123,7 @@ typedef enum {key_game, key_console, key_message, key_menu} keydest_t;
 #define KEY_CONFIG_HEADER "// upQuake key bindings v1"
 
 extern keydest_t	key_dest;
+extern int shift_down;
 extern char *keybindings[256];
 extern	int		key_repeats[256];
 extern	int		key_count;			// incremented every key event

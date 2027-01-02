@@ -154,6 +154,14 @@ static player_t *PlayerOf (const edict_t *ent)
 	return &players[NUM_FOR_EDICT ((edict_t *)ent) - 1];
 }
 
+// The local free camera borrows the weapon code without borrowing a player's inventory.
+static player_t camera;
+
+static player_t *WeaponPlayer (edict_t *ent)
+{
+	return camera.s.weapon && ent == svs.clients[0].edict ? &camera : PlayerOf (ent);
+}
+
 static qboolean Has (const player_t *p, q3powerup_t which)
 {
 	return p->s.powerups[which] > Now ();
@@ -171,7 +179,7 @@ static void StopLoop (edict_t *ent)
 
 static void SetLoop (edict_t *ent, const char *name)
 {
-	player_t	*p = PlayerOf (ent);
+	player_t	*p = WeaponPlayer (ent);
 
 	if (p->loop == name)
 		return;
@@ -602,7 +610,7 @@ qboolean SV_Q3Missile (edict_t *ent)
 	vec3_t		to, up = {0, 0, 1};
 	trace_t		trace;
 
-	if (!Gameplay_Runs (GAMEPLAY_QUAKE3) || !info->weapon)
+	if (!Gameplay_Weapons (GAMEPLAY_QUAKE3) || !info->weapon)
 		return false;
 	if (shots[info->weapon].loop && !info->loops)
 	{
@@ -647,7 +655,7 @@ qboolean SV_Q3Missile (edict_t *ent)
 // Something ran into one: it's not solid to them till it moves itself
 qboolean SV_Q3Impact (edict_t *ent, edict_t *other)
 {
-	return Gameplay_Runs (GAMEPLAY_QUAKE3) && (missiles[NUM_FOR_EDICT (ent)].weapon || missiles[NUM_FOR_EDICT (other)].weapon);
+	return Gameplay_Weapons (GAMEPLAY_QUAKE3) && (missiles[NUM_FOR_EDICT (ent)].weapon || missiles[NUM_FOR_EDICT (other)].weapon);
 }
 
 static void Aim (edict_t *ent, vec3_t forward, vec3_t right, vec3_t up, vec3_t muzzle)
@@ -656,7 +664,7 @@ static void Aim (edict_t *ent, vec3_t forward, vec3_t right, vec3_t up, vec3_t m
 
 	AngleVectors (ent->v.v_angle, forward, right, up);
 	VectorCopy (ent->v.origin, muzzle);
-	muzzle[2] += PlayerOf (ent)->s.viewheight;
+	muzzle[2] += WeaponPlayer (ent)->s.viewheight;
 	VectorMA (muzzle, 14, forward, muzzle);
 	for (i=0 ; i<3 ; i++)
 		muzzle[i] = (int)muzzle[i];
@@ -1944,18 +1952,73 @@ qboolean SV_Q3ClientPhysics (edict_t *ent)
 	return true;
 }
 
+// Run Arena's weapon clock and consume only the fire events. Its movement,
+// trigger touches and environmental effects never apply to the camera.
+void SV_Q3Camera (edict_t *ent, int weapon)
+{
+	player_t *p = &camera;
+	q3move_t move;
+	int i, before = p->s.eventsequence;
+
+	if (!weapon)
+	{
+		SetLoop (ent, NULL);
+		memset (p, 0, sizeof(*p));
+		return;
+	}
+	if (!p->s.weapon)
+	{
+		p->s.time = Now () - 1;
+		p->s.health = p->s.maxhealth = 100;
+		p->s.ground = Q3_NOBODY;
+		p->s.weapon = weapon;
+		p->s.weapons = 1 << weapon;
+		p->s.ammo[weapon] = -1;
+	}
+	VectorCopy (ent->v.origin, p->s.origin);
+	VectorCopy (vec3_origin, p->s.velocity);
+	p->s.viewheight = ent->v.view_ofs[2];
+	p->firing = ent->v.button0 != 0;
+	memset (&move, 0, sizeof(move));
+	move.state = &p->s;
+	move.time = Now ();
+	VectorCopy (ent->v.v_angle, move.angles);
+	move.weapon = weapon;
+	move.buttons = p->firing ? Q3B_ATTACK : 0;
+	move.context = ent;
+	move.trace = MoveTrace;
+	move.contents = MoveContents;
+	if (weapon == Q3W_GAUNTLET && p->firing && p->s.weapontime <= 0)
+		move.gauntlethit = FireGauntlet (ent, p);
+	Quake3_Rules ()->Move (&move);
+	p->s.viewheight = ent->v.view_ofs[2];
+	if (before < p->s.eventsequence - 2)
+		before = p->s.eventsequence - 2;
+	for (i=before ; i<p->s.eventsequence ; i++)
+		if (p->s.events[i & 1] == Q3E_FIRE_WEAPON)
+			Fire (ent, p);
+	SetLoop (ent, p->firing && weapons[weapon].firing ? weapons[weapon].firing : weapons[weapon].ready);
+	ent->v.weaponmodel = SVP_Name (bodies[weapon]);
+	ent->v.weaponframe = 0;
+}
+
 void SV_Q3SendStats (client_t *client, qboolean all)
 {
 	edict_t		*ent = client->edict;
 	player_t	*p;
 	int			i, now[NUM_Q3STATS], left;
 
-	if (!Gameplay_Runs (GAMEPLAY_QUAKE3))
+	if (!Gameplay_Weapons (GAMEPLAY_QUAKE3))
 		return;
 	p = PlayerOf (ent);
 	memset (now, 0, sizeof(now));
 #define	STAT(which)	now[(which) - STAT_Q3FIRST]
-	if (SV_Q3Plays (ent) || (all && Gameplay_Of (ent) == GAMEPLAY_QUAKE3))
+	if (client->specarmed && camera.s.weapon)
+	{
+		STAT (STAT_Q3TORSO) = camera.s.torsoanim;
+		STAT (STAT_Q3FIRING) = camera.firing;
+	}
+	else if (SV_Q3Plays (ent) || (all && Gameplay_Of (ent) == GAMEPLAY_QUAKE3))
 	{
 		STAT (STAT_Q3MODE) = 1;
 		STAT (STAT_Q3WEAPON) = p->s.weapon;
@@ -1999,6 +2062,7 @@ void SV_Q3NewMap (void)
 {
 	int		i;
 
+	memset (&camera, 0, sizeof(camera));
 	memset (missiles, 0, sizeof(missiles));
 	memset (itemof, 0, sizeof(itemof));
 	memset (pairof, 0, sizeof(pairof));
@@ -2045,7 +2109,7 @@ void SV_Q3Precache (void)
 	char	*name;
 	int		i;
 
-	if (!Gameplay_Runs (GAMEPLAY_QUAKE3))
+	if (!Gameplay_Weapons (GAMEPLAY_QUAKE3))
 		return;
 	for (i=1 ; i<NUM_Q3WEAPONS ; i++)
 	{

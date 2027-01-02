@@ -168,6 +168,9 @@ typedef struct client_s
 	float			speclost;			// how long since they were last alive
 	qboolean		specmanual;			// chosen by spectate_next or jump, so kept
 	int				specstep;			// players to step on by, from spectate_next or jump
+	const struct arsenal_s *specweapon;
+	double			specswitch;
+	qboolean		specresume;			// return armed after watching another camera
 	qboolean		specarmed;			// local botmatch free camera with weapons
 	qboolean		specfirereleased;	// fire let go since spectating began: the next press rejoins
 	qboolean		specrejoin;			// fire pressed: back in before the world moves
@@ -360,6 +363,8 @@ void SV_BotInit (void);
 
 // sv_spectate.c
 void SV_SpectateInit (void);
+void SV_SpectateBegin (client_t *cl);
+qboolean SV_SpectateWeaponPhysics (client_t *cl);
 void SV_SpectateButtons (client_t *cl, int bits);
 qboolean SV_SpectateClientdata (client_t *cl, sizebuf_t *msg);
 void SV_SpectateBeforePhysics (void);

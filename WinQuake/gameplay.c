@@ -37,6 +37,7 @@ cvar_t		sv_botgameplay = {"sv_botgameplay", "same", true};
 gameplay_t	sv_gameplay;
 qboolean	sv_mixedgameplay;
 static gameplay_t	botgames[MAX_SCOREBOARD];	// by client slot, whoever's in it
+static unsigned		weapons;					// includes the local camera, independent of the roster
 static unsigned		running;					// a bit for each gameplay_t someone here may play
 
 static int			forced = GAMEPLAY_ASKED;
@@ -861,6 +862,21 @@ void Gameplay_Choose (void)
 {
 	Choose ();
 	ChooseBots ();
+	weapons = running;
+	if (standard_quake && sv_gameplay != GAMEPLAY_NATIVE && cls.state != ca_dedicated
+		&& Bot_MatchWanted () && !Bot_TrainingActive ())
+	{
+		weapons |= 1u<<GAMEPLAY_QUAKE;
+		if (!LacksQuake2 ())
+			weapons |= 1u<<GAMEPLAY_QUAKE2;
+		if (!LacksQuake3 ())
+			weapons |= 1u<<GAMEPLAY_QUAKE3;
+	}
+}
+
+qboolean Gameplay_Weapons (gameplay_t which)
+{
+	return (weapons & 1u<<which) != 0;
 }
 
 static void Gameplay_f (void)

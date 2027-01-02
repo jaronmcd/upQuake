@@ -196,7 +196,7 @@ void CL_Q2NewMap (void)
 	int		i, kept = 0;
 
 	CL_Q2ClearBlasts ();
-	if (sv.active && Gameplay_Runs (GAMEPLAY_QUAKE2))
+	if (sv.active && Gameplay_Weapons (GAMEPLAY_QUAKE2))
 		CL_Q2PrecacheBlasts ();
 
 	// Retry missing pictures without losing the textures cached after them.

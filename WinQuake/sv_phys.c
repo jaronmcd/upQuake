@@ -1178,6 +1178,8 @@ void SV_Physics_Client (edict_t	*ent, int num)
 		Q2N_Physics (ent);
 		return;
 	}
+	if (SV_SpectateWeaponPhysics (&svs.clients[num-1]))
+		return;
 	if (SV_Q2ClientPhysics (ent) || SV_Q3ClientPhysics (ent))
 		return;		// they play Quake II's game, or Quake III's
 

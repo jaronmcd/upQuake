@@ -650,7 +650,7 @@ int BotSV_MapRevision (const char *map)
 }
 
 void BotSV_Print (const char *text) { Con_Printf ("%s", text); }
-void BotSV_SpectateOnJoin (void) { cl_spectatejoin = true; }
+void BotSV_SpectateOnJoin (int armed) { cl_spectatejoin = armed ? JOIN_ARMED : JOIN_SPECTATOR; }
 void BotSV_DPrint (const char *text) { Con_DPrintf ("%s", text); }
 
 void BotSV_CenterPrint (const char *text)
@@ -937,7 +937,7 @@ int BotSV_Missile (int e, botmissile_t *out)
 	if (e <= svs.maxclients || e >= sv.num_edicts || EDICT_NUM(e)->free)
 		return false;
 	m = EDICT_NUM(e);
-	if ((Gameplay_Runs (GAMEPLAY_QUAKE2) && SV_Q2MissileFor (m, out)) || (Gameplay_Runs (GAMEPLAY_QUAKE3) && SV_Q3MissileFor (m, out)))
+	if ((Gameplay_Weapons (GAMEPLAY_QUAKE2) && SV_Q2MissileFor (m, out)) || (Gameplay_Weapons (GAMEPLAY_QUAKE3) && SV_Q3MissileFor (m, out)))
 		return true;
 	name = PR_GetString (m->v.classname);
 	if (!strcmp (name, "missile"))

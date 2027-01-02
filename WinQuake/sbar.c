@@ -1053,6 +1053,19 @@ static void Sbar_DrawSpectating (void)
 
 	if (CL_ArmedSpectating ())
 	{
+		const arsenal_t *gun = svs.clients[0].specweapon;
+		if (gun)
+		{
+			if (realtime - svs.clients[0].specswitch < 3)
+			{
+				Arsenal_Strip (gun, line, sizeof(line));
+				Sbar_DrawString (8, -10, line);
+			}
+			snprintf (line, sizeof(line), "%d  %s %s  Unlimited", gun->slot, Gameplay_Short (gun->game), gun->name);
+			Sbar_DrawString (8, 4, line);
+			Sbar_DrawString (8, 12, "Wheel: slot  Shift+wheel: gun  F8: off");
+			return;
+		}
 		Sbar_DrawString (8, 4, "Armed camera  F8: disarm  F7: player");
 		Sbar_DrawString (8, 12, "Fire: shoot  Wheel/1-8: weapon");
 		return;

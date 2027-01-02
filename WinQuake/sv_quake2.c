@@ -196,6 +196,14 @@ static player_t *PlayerOf (const edict_t *ent)
 	return &players[NUM_FOR_EDICT ((edict_t *)ent) - 1];
 }
 
+// The local free camera borrows the weapon code without borrowing a player's inventory.
+static player_t camera;
+
+static player_t *WeaponPlayer (edict_t *ent)
+{
+	return camera.c.weapon && ent == svs.clients[0].edict ? &camera : PlayerOf (ent);
+}
+
 static qboolean HasQuad (edict_t *ent)
 {
 	return SVP_FieldTime (ent, "super_damage_finished") > sv.time;
@@ -232,7 +240,7 @@ static const q2pair_t *PairOf (edict_t *ent)
 
 static void WeaponSound (edict_t *ent, char *name)
 {
-	SVP_Sound (ent, 1, name, PlayerOf (ent)->silenced ? 0.2f : 1);
+	SVP_Sound (ent, 1, name, WeaponPlayer (ent)->silenced ? 0.2f : 1);
 }
 
 static void LateSound (player_t *p, char *name, double delay)
@@ -251,7 +259,7 @@ static void LateSound (player_t *p, char *name, double delay)
 // The sound that goes on while a weapon does what it's doing
 static void SetLoop (edict_t *ent, const char *name)
 {
-	player_t	*p = PlayerOf (ent);
+	player_t	*p = WeaponPlayer (ent);
 
 	if (p->loop == name)
 		return;
@@ -575,7 +583,7 @@ WHAT'S FIRED
 
 static void Flash (edict_t *ent)
 {
-	player_t	*p = PlayerOf (ent);
+	player_t	*p = WeaponPlayer (ent);
 	func_t		f = p->c.weapon == Q2W_ROCKETLAUNCHER || p->c.weapon == Q2W_GRENADELAUNCHER ? f_rocket : f_shot;
 
 	eval_t		*heard = GetEdictFieldValue (ent, "show_hostile");
@@ -583,7 +591,7 @@ static void Flash (edict_t *ent)
 	ent->v.effects = (int)ent->v.effects | EF_MUZZLEFLASH;
 	if (heard && !p->silenced)
 		heard->_float = sv.time + 1;		// it wakes Quake's monsters
-	if (sv.time >= p->nextbody && f)
+	if (p != &camera && sv.time >= p->nextbody && f)
 	{	// Quake's body plays its own shot
 		SVP_CallProgs (f, ent, sv.edicts);
 		p->nextbody = sv.time + 0.4;
@@ -594,7 +602,7 @@ static void ProjectSource (edict_t *ent, float ahead, float side, float up, vec3
 {
 	VectorMA (ent->v.origin, ahead, forward, start);
 	VectorMA (start, side, right, start);
-	start[2] += up + PlayerOf (ent)->pm.viewheight - 8;
+	start[2] += up + WeaponPlayer (ent)->pm.viewheight - 8;
 }
 
 static void FireLead (edict_t *ent, vec3_t start, vec3_t aim, int damage, int kick, int hspread, int vspread, mod_t mod)
@@ -884,7 +892,7 @@ qboolean SV_Q2Impact (edict_t *ent, edict_t *other)
 	vec3_t		way;
 	int			i;
 
-	if (!Gameplay_Runs (GAMEPLAY_QUAKE2))
+	if (!Gameplay_Weapons (GAMEPLAY_QUAKE2))
 		return false;
 	if (missiles[NUM_FOR_EDICT (ent)].hit == MOD_NONE)
 	{
@@ -1100,7 +1108,7 @@ static void FireBolt (edict_t *ent, const float offset[3], int damage, mod_t mod
 		damage *= 4;
 	AngleVectors (ent->v.v_angle, forward, right, up);
 	ProjectSource (ent, 24 + offset[0], 8 + offset[1], offset[2], forward, right, start);
-	Kick (PlayerOf (ent), -1);
+	Kick (WeaponPlayer (ent), -1);
 	m = Launch (ent, start, forward, 1000, "q2:models/objects/laser/tris.md2", mod, MOD_NONE, damage, 0, 0, 2);
 	if (mod != MOD_HYPERBLASTER)
 		m->v.effects = EF_DIMLIGHT;		// which has it trail sparks (cl_q2native.c); its light is the bolt's own
@@ -1159,7 +1167,7 @@ static void GunSound (edict_t *ent, double delay)
 		"q2:weapons/machgf4b.wav", "q2:weapons/machgf5b.wav"};
 
 	if (delay)
-		LateSound (PlayerOf (ent), shots[rand () % 5], delay);
+		LateSound (WeaponPlayer (ent), shots[rand () % 5], delay);
 	else
 		WeaponSound (ent, shots[rand () % 5]);
 }
@@ -2822,9 +2830,71 @@ static void Mirror (edict_t *ent, player_t *p)
 	ent->v.punchangle[2] = rint (p->kick[2] + back * p->recoil[1]);
 }
 
+static qboolean WeaponTick (edict_t *ent, player_t *p, qboolean attack)
+{
+	if (attack && !p->attack)
+		p->latched = true;
+	p->attack = attack != 0;
+	if (p->latched && !p->thunk)
+	{
+		p->thunk = true;
+		ThinkWeapon (ent, p);
+	}
+	if (sv.time >= p->nexttick)
+	{
+		p->nexttick += TICK;
+		if (p->nexttick <= sv.time)
+			p->nexttick = sv.time + TICK;
+		p->kick[0] = p->kick[1] = p->kick[2] = 0;
+		if (!p->thunk)
+			ThinkWeapon (ent, p);
+		p->thunk = false;
+		p->latched = false;
+		return true;
+	}
+	return false;
+}
+
+static void WeaponSounds (edict_t *ent, player_t *p)
+{
+	int i;
+
+	for (i=0 ; i<4 ; i++)
+		if (p->late[i].name && p->late[i].time <= sv.time)
+		{
+			SVP_Sound (ent, 5, p->late[i].name, p->silenced ? 0.2f : 1);
+			p->late[i].name = NULL;
+		}
+}
+
+void SV_Q2Camera (edict_t *ent, int weapon)
+{
+	player_t *p = &camera;
+	int i;
+
+	if (!weapon)
+	{
+		SetLoop (ent, NULL);
+		memset (p, 0, sizeof(*p));
+		return;
+	}
+	if (!p->c.weapon)
+	{
+		p->newweapon = weapon;
+		ChangeWeapon (ent, p);
+	}
+	p->pm.viewheight = ent->v.view_ofs[2];
+	for (i=1 ; i<NUM_Q2AMMO ; i++)
+		p->c.ammo[i] = 200;
+	WeaponTick (ent, p, ent->v.button0 != 0);
+	WeaponSounds (ent, p);
+	ent->v.weaponmodel = SVP_Name (SVP_LoadedIndex (sv.model_precache, MAX_MODELS, weapons[weapon].model) ? weapons[weapon].model : "");
+	ent->v.weaponframe = p->gunframe;
+}
+
 qboolean SV_Q2ClientPhysics (edict_t *ent)
 {
-	int			num = NUM_FOR_EDICT (ent), i;
+	int			num = NUM_FOR_EDICT (ent);
 	client_t	*cl = &svs.clients[num - 1];
 	player_t	*p = &players[num - 1];
 	eval_t		*jumpflag;
@@ -2885,24 +2955,8 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 
 	if (impulse && Impulse (ent, p, (int)impulse))
 		ent->v.impulse = 0;
-	if (attack && !p->attack)
-		p->latched = true;
-	p->attack = attack != 0;
-	if (p->latched && !p->thunk)
+	if (WeaponTick (ent, p, attack != 0))
 	{
-		p->thunk = true;
-		ThinkWeapon (ent, p);
-	}
-	if (sv.time >= p->nexttick)
-	{
-		p->nexttick += TICK;
-		if (p->nexttick <= sv.time)
-			p->nexttick = sv.time + TICK;
-		p->kick[0] = p->kick[1] = p->kick[2] = 0;
-		if (!p->thunk)
-			ThinkWeapon (ent, p);
-		p->thunk = false;
-		p->latched = false;
 		if (ent->v.health > 0)
 			WorldEffects (ent, p);
 		if (ent->v.health > 0)
@@ -2920,12 +2974,7 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 			SVP_Sound (ent, 3, "q2:items/airout.wav", 1);
 		p->fallspeed = ent->v.velocity[2];
 	}
-	for (i=0 ; i<4 ; i++)
-		if (p->late[i].name && p->late[i].time <= sv.time)
-		{
-			SVP_Sound (ent, 5, p->late[i].name, p->silenced ? 0.2f : 1);
-			p->late[i].name = NULL;
-		}
+	WeaponSounds (ent, p);
 	ent->v.button0 = attack;
 	ent->v.button2 = jump;
 	if (ent->v.health > 0)
@@ -2935,10 +2984,11 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 
 void SV_Q2Frame (void)
 {
-	if (!Gameplay_Runs (GAMEPLAY_QUAKE2) || sv.state != ss_active)
+	if (!Gameplay_Weapons (GAMEPLAY_QUAKE2) || sv.state != ss_active)
 		return;
 	RunMissiles ();
-	RunMega ();
+	if (Gameplay_Runs (GAMEPLAY_QUAKE2))
+		RunMega ();
 }
 
 void SV_Q2SendStats (client_t *client, qboolean all)
@@ -3000,6 +3050,7 @@ void SV_Q2NewMap (void)
 	MapSource_Split (sv.name, &game);
 	quakethings = game != GAME_QUAKE2;
 	SVP_NewMap ();
+	memset (&camera, 0, sizeof(camera));
 	memset (missiles, 0, sizeof(missiles));
 	memset (itemof, 0, sizeof(itemof));
 	memset (mega, 0, sizeof(mega));
@@ -3056,7 +3107,7 @@ void SV_Q2Precache (void)
 	};
 	int		i;
 
-	if (!Gameplay_Runs (GAMEPLAY_QUAKE2))
+	if (!Gameplay_Weapons (GAMEPLAY_QUAKE2))
 		return;
 	for (i=1 ; i<NUM_Q2WEAPONS ; i++)
 		SVP_Precache (sv.model_precache, MAX_MODELS, weapons[i].model);

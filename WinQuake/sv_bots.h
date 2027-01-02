@@ -152,7 +152,7 @@ int			BotSV_StartDemo (int entity, const char *path, float interval, char *error
 void		BotSV_StopDemo (int entity);
 void		BotSV_StageCommand (int entity, const float angles[3], int attack, int jump, int impulse,
 				float forward, float side, float up);
-void		BotSV_SpectateOnJoin (void);	// this machine's player spectates once in the game
+void		BotSV_SpectateOnJoin (int armed);	// this machine's player spectates once in the game
 void		BotSV_CenterPrint (const char *text);	// to every player
 void		BotSV_ChangeLevel (const char *map);	// as QuakeC's changelevel
 const char	*BotSV_SpectatorCamera (int *target);	// this machine's player's camera, and whom it watches

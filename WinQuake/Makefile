@@ -105,7 +105,7 @@ COMMON_SRCS := \
 	gamedata.c gameplay.c host.c host_cmd.c keys.c launcher.c liquid.c maplight.c map_quake2.c map_quake3.c mapinspect.c menu.c mathlib.c \
 	net_dgrm.c net_loop.c net_main.c net_vcr.c net_udp.c net_bsd.c \
 	pr_cmds.c pr_edict.c pr_exec.c q2_art.c q2_pmove.c q3_shader.c rerelease.c \
-	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_player.c sv_quake2.c sv_quake3.c sv_user.c sv_botglue.c sv_spectate.c \
+	sbar.c skybox.c sv_main.c sv_phys.c sv_move.c sv_player.c sv_quake2.c sv_quake3.c sv_user.c sv_botglue.c sv_spectate.c arsenal.c \
 	view.c wad.c world.c zone.c \
 	snd_dma.c snd_mem.c snd_mix.c snd_rocket.c snd_world.c \
 	snd_music.c snd_vorbis.c \

@@ -45,6 +45,21 @@ extern cvar_t		sv_botgameplay;	// a botmatch's bots': "same", "mixed", or a game
 extern gameplay_t	sv_gameplay;	// what the map being played started with: whose its things look like, and what all but the bots play
 extern qboolean		sv_mixedgameplay;	// some of its bots play another
 
+typedef struct arsenal_s {
+	int slot;
+	gameplay_t game;
+	int weapon;
+	char *id, *name, *variant;
+} arsenal_t;
+
+void Arsenal_Init (void);
+void Arsenal_List (void);
+const arsenal_t *Arsenal_Select (const arsenal_t *current, char *arg);
+void Arsenal_Strip (const arsenal_t *current, char *line, int size);
+qboolean Gameplay_Weapons (gameplay_t which);
+void SV_Q2Camera (edict_t *ent, int weapon);
+void SV_Q3Camera (edict_t *ent, int weapon);
+
 void	Gameplay_Init (void);
 void	Gameplay_Choose (void);				// for the map just loaded
 gameplay_t	Gameplay_Of (struct edict_s *ent);		// whose game this client plays; the map's for anything else

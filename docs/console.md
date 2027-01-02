@@ -28,13 +28,14 @@ whose names start with `r_`. An asterisk marks settings saved to `config.cfg`.
 | `botmatch 4 q2:q2dm1` | Start a match in a Quake II arena (`glquake` only). You and the bots play as `gameplay` says. When it ends, the next arena follows. Bots take a few seconds to find their way round a new one. Multiplayer > Bot Match lists the arenas after Quake's maps. Quake III's work the same way: `botmatch 4 q3:q3dm17`. |
 | `botmatch 4 dm4 spectate` | Watch the same match. |
 | `sv_maprotation mashup` | Choose how a bot match goes from map to map: `normal` (default), `random` or `mashup`. See [map rotation](#map-rotation). |
-| `spectate armed` | Fly freely in a local bot match with all weapons and replenishing ammunition. |
+| `botmatch 6 q3:q3dm12 armed` | Start a local bot match in the armed free camera. |
+| `spectate armed` | Arm the free camera in a running local bot match. |
+| `camweapon` | List available weapons and show which one is equipped. |
+| `camweapon q2:railgun` | Equip the Quake II railgun. Bind a variant with `bind r "camweapon q2:railgun"`. |
 | `spectate 0` | Rejoin the match with the normal spawn loadout. |
 | `cd info` / `cd play 2` | Check which music tracks are available or play track 2. On a Quake II map these are Quake II's tracks. Use `cd stop` to stop playback. |
 
 In **Follow** mode, move the mouse to orbit the player. After two seconds without mouse movement, the camera eases back behind the player, adjusting for walls. Switching players resets the angle. Use the wheel to switch players and Space or F6 to change cameras.
-
-In free camera, press **F8** to arm or disarm. Armed shots can kill bots and change the score. Fire shoots, the wheel cycles weapons, and the usual weapon keys select them directly. F7 flies to another player. F6 or Jump changes camera and disarms. Once disarmed, release Fire and press it again to rejoin. During training, F8 still marks issues and the armed camera is unavailable.
 
 After a local bot match, `map` restores the previous game mode and player
 limit. Use `changelevel` to take the bots to another map instead.
@@ -48,6 +49,33 @@ to your own when the map and movement settings match. `native_botmemory_clear`
 forgets your saved routes for a map.
 
 See [Bot habits](bot-habits.md) for how recorded players influence combat movement, weapon choices and item timing.
+
+### Armed free camera
+
+For the repeatable Linux weapons test, run `./test-weapons.sh` from
+`WinQuake`. It starts enhanced on `q3:q3dm12` with the Q1 shotgun, six bots
+in fixed Q1, Q2, Q3 order and one-minute rounds. Mash Up uses seed 7. The
+map sequence repeats with the same installed maps. The fights can still
+play out differently.
+
+The script uses your Steam games and copies your usual settings into a
+separate `weapon-test` profile on first launch. It sets Quake II gameplay,
+skill 1 and plain bots with learning off. It resets the shotgun preference
+on launch. Other weapon preferences persist in the test profile.
+
+Press **F8** in free flight to arm or disarm. Fire shoots with unlimited ammo and can kill bots and change the score. **F7** flies to another player. **F6** or Jump switches cameras. Returning to free flight restores the gun, including across rounds. To rejoin, use `spectate 0` or disarm, release Fire and press it again. During training, F8 still marks issues.
+
+In a base-game bot match, `glquake` offers all 28 weapons when all three games and the Q3 player library are available. It skips missing games. Mission packs keep their own weapon controls.
+
+| Input | Command | Action |
+| --- | --- | --- |
+| Wheel | `camweapon next` / `camweapon prev` | Switch families. |
+| Shift + wheel | `camweapon variantnext` / `camweapon variantprev` | Switch variants in the current family. |
+| 1–9 or 0 | `camweapon 7` for rockets | Select a family. Press again to cycle variants. |
+
+Slots 1–8 follow Quake's order with melee, shotguns, double shotguns, rapid fire, heavy rapid fire, grenades, rockets and energy weapons. **9** selects railguns and **0** selects BFGs. Slot 6 includes Q2 hand grenades. Slot 8 includes the lightning guns, blaster, hyperblaster and plasma gun.
+
+A direct pick or a variant change saves the preference for that family across restarts. For example, select `camweapon q3:rocket`, scroll to energy weapons, then scroll back to get the Arena launcher again.
 
 ## Map rotation
 

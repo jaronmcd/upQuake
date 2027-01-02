@@ -59,7 +59,7 @@ extern qboolean	sb_showscores;
 #define	BANNER_TIME		5		// seconds the training banner shows after the controls it describes are touched
 static double	bannersince = -BANNER_TIME;
 
-qboolean	cl_spectatejoin;		// spectate once in the game (botmatch ... spectate)
+spectatejoin_t	cl_spectatejoin;		// spectate once in the game (botmatch ... spectate)
 
 enum {CAM_EYES, CAM_FOLLOW, CAM_CINEMATIC, CAM_FREE, NUM_CAMERAS};
 static char	*cameras[NUM_CAMERAS] = {"eyes", "follow", "cinematic", "free"};
@@ -340,6 +340,19 @@ qboolean CL_SpectateKey (int key)
 	if (key == K_F8 && CL_FreeSpectating () && sv.active)
 	{
 		CL_SpectateAsk (CL_ArmedSpectating () ? "spectate free" : "spectate armed");
+		return true;
+	}
+	if (CL_ArmedSpectating () && standard_quake && ((key >= '0' && key <= '9')
+		|| key == K_MWHEELUP || key == K_MWHEELDOWN))
+	{
+		if (keybindings[key] && !Q_strncasecmp (keybindings[key], "camweapon ", 10))
+			return false;
+		if (key >= '0' && key <= '9')
+			Cbuf_AddText (va ("camweapon %c\n", key));
+		else if (shift_down)
+			Cbuf_AddText (key == K_MWHEELUP ? "camweapon variantnext\n" : "camweapon variantprev\n");
+		else
+			Cbuf_AddText (key == K_MWHEELUP ? "camweapon next\n" : "camweapon prev\n");
 		return true;
 	}
 	if (CL_ArmedSpectating () && (key == K_MWHEELUP || key == K_MWHEELDOWN))
@@ -750,9 +763,14 @@ void CL_SpectateFrame (void)
 	}
 	if (cl_spectatejoin)
 	{
-		cl_spectatejoin = false;
+		qboolean armed = cl_spectatejoin == JOIN_ARMED;
+		cl_spectatejoin = JOIN_PLAY;
 		if (!cl.stats[STAT_SPECTATE])
-			CL_SpectateWith (CL_CameraWanted (), false);
+		{
+			if (armed)
+				Cvar_Set ("cl_spectatecamera", va ("%i", CAM_FREE));
+			CL_SpectateWith (CL_CameraWanted (), armed);
+		}
 	}
 
 	// training: fire the next camera, jump the next player (flying free,

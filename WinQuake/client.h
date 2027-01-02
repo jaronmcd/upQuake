@@ -248,7 +248,8 @@ typedef struct
 //
 extern	cvar_t	cl_name;
 extern	cvar_t	cl_killcamtime;
-extern	qboolean	cl_spectatejoin;
+typedef enum {JOIN_PLAY, JOIN_SPECTATOR, JOIN_ARMED} spectatejoin_t;
+extern spectatejoin_t cl_spectatejoin;
 extern	cvar_t	r_lerpmove;
 extern	cvar_t	cl_color;
 

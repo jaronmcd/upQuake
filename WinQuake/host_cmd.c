@@ -2473,6 +2473,7 @@ void Host_Begin_f (void)
 	}
 
 	host_client->spawned = true;
+	SV_SpectateBegin (host_client);
 }
 
 //===========================================================================

@@ -1416,7 +1416,7 @@ namespace
     }
 
     // botmatch's arguments, and bottrain's: a name ending in * is a family of levels
-    bool ParseBotMatchArguments(const TArray<FString>& Args, int32& Bots, FString& Choice, bool& bSpectate, bool* OutFamily = nullptr)
+    bool ParseBotMatchArguments(const TArray<FString>& Args, int32& Bots, FString& Choice, bool& bSpectate, bool* OutFamily = nullptr, bool* OutArmed = nullptr)
     {
         if (OutFamily) *OutFamily = false;
         for (int32 I = 1; I < Args.Num(); ++I)
@@ -1428,6 +1428,7 @@ namespace
             }
             else if (Args[I].IsNumeric()) Bots = std::atoi(*Args[I]);
             else if (Args[I].Equals(TEXT("spectate"), ESearchCase::IgnoreCase)) bSpectate = true;
+            else if (OutArmed && Args[I].Equals(TEXT("armed"), ESearchCase::IgnoreCase)) *OutArmed = bSpectate = true;
             else Choice = Args[I];
         }
         if (Choice.EndsWith(TEXT("*")))
@@ -1708,13 +1709,13 @@ namespace
         else if (BotSV_Time() > GMatch.RoundOverAt + 15.0) GoToNext();
     }
 
-    void StartMatch(const FString& Map, int32 Bots, bool bSpectate, int32 RotationMode = ROTATION_NORMAL, FQuakeBotRotation Rotation = {})
+    void StartMatch(const FString& Map, int32 Bots, bool bSpectate, int32 RotationMode = ROTATION_NORMAL, FQuakeBotRotation Rotation = {}, bool bArmed = false)
     {
         ClearRotation();
         GMatch.RotationMode = RotationMode;
         GMatch.Rotation = MoveTemp(Rotation);
         if (bSpectate && BotSV_Dedicated()) Print(TEXT("A dedicated server has no player of its own to spectate\n"));
-        else if (bSpectate) BotSV_SpectateOnJoin();
+        else if (bSpectate) BotSV_SpectateOnJoin(bArmed);
         GMatch.MixSeed = static_cast<int32>(FPlatformTime::Cycles64() ^ FPlatformProcess::GetCurrentProcessId());
         FQuakeBotCharacters::Instance().ResetLineup(GMatch.MixSeed);
         GMatch.bActive = true; GMatch.bPendingMap = true; GMatch.Bots = Bots; GMatch.Map = Map; GMatch.Skills.Reset();
@@ -1729,9 +1730,9 @@ namespace
     {
         int32 Bots = FMath::RoundToInt(FQuakeCvars::Get().GetFloat(TEXT("sv_bots"), 8.f));
         if (BotSV_CvarValue("teamplay") != 0.f) { Print(TEXT("botmatch currently supports free-for-all only; set teamplay 0\n")); return; }
-        FString Choice; bool bSpectate = false;
-        if (!ParseBotMatchArguments(Args, Bots, Choice, bSpectate))
-        { Print(TEXT("botmatch [bots] [level] [spectate] : local native bots\n")); return; }
+        FString Choice; bool bSpectate = false, bArmed = false;
+        if (!ParseBotMatchArguments(Args, Bots, Choice, bSpectate, nullptr, &bArmed))
+        { Print(TEXT("botmatch [bots] [level] [spectate|armed] : local native bots\n")); return; }
         const int32 Mode = RotationWanted(true);
         // No more than a game leaves the first level to the rotation too.
         const bool bGame = Choice == TEXT("q2:") || Choice == TEXT("q3:");
@@ -1745,7 +1746,7 @@ namespace
         if (bShuffled) Map = ChooseReady(Rotation);
         if (Map.IsEmpty()) { Print(TEXT("No map for this rotation is installed\n")); return; }
         StopTraining();
-        StartMatch(Map, Bots, bSpectate, Mode, MoveTemp(Rotation));
+        StartMatch(Map, Bots, bSpectate, Mode, MoveTemp(Rotation), bArmed);
     }
 
     /*
@@ -2221,7 +2222,7 @@ extern "C" void Bot_MapEnding(int transition)
             {	// a new round, watched
                 ++GTraining.Rounds;
                 GTraining.Policy.ResetRound();
-                if (!BotSV_Dedicated()) BotSV_SpectateOnJoin();
+                if (!BotSV_Dedicated()) BotSV_SpectateOnJoin(false);
             }
         }
     }

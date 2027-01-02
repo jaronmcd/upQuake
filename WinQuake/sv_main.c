@@ -2304,7 +2304,7 @@ void SV_SpawnServer (char *server)
 	SV_Q2NewMap ();
 	SV_Q3NewMap ();
 	sv.protocol = SV_ChooseProtocol (sv.worldmodel, &automatic);
-	if (automatic && (Gameplay_Runs (GAMEPLAY_QUAKE2) || Gameplay_Runs (GAMEPLAY_QUAKE3)))
+	if (automatic && (Gameplay_Weapons (GAMEPLAY_QUAKE2) || Gameplay_Weapons (GAMEPLAY_QUAKE3)))
 		sv.protocol = PROTOCOL_RMQ;		// a railgun's aim wants the finer angles
 	sv.protocolflags = 0;
 	if (sv.protocol == PROTOCOL_RMQ)

@@ -1169,6 +1169,12 @@ race to it. Show the selected weapon and its ammo on every HUD.
 
 ### Weapon selection and remembered variants
 
+The [armed free camera](console.md#armed-free-camera) prototypes these
+controls in local bot matches. [arsenal.c](../WinQuake/arsenal.c) groups
+the 28 base weapons and remembers each family's preferred variant. The
+camera has unlimited ammo and can use any installed game's weapons.
+Player and bot inventories, ammo checks and shared pickups remain future work.
+
 Give each weapon family one slot in the wheel and remember each player's
 preferred variant separately for every family. A player can scroll from
 their Q1 rocket launcher to their Q3 lightning gun and back in two wheel

@@ -123,6 +123,40 @@ def problem_of (output, level, mine, order, need=True, far=True):
 	return None
 
 
+def camera_weapons ():
+	"""Only Quake players. Shoot across q3dm17 and change games while the rocket flies."""
+	hold = "sv_botplace 1 -850 0 940 0\nsv_botplace 2 850 0 960 0\nwait\n"
+	text = ("developer 1\nname Pilot\nsv_botmemory 0\ngameplay quake\nsv_botgameplay same\nfraglimit 0\ntimelimit 0\n"
+		"cl_spectatecamera 1\nbotmatch 1 q3:q3dm17 armed\n" + wait (50) + "r_norefresh 1\n" + wait (550)
+		+ "host_maxfps 0\nhost_framerate 0.03\n" + wait (8)
+		+ "camweapon\nsv_bothit 1 2 1020\n" + hold * 10)
+	for choice in ("7", "7", "variantnext", "variantprev", "q3:rocket", "next", "prev"):
+		text += f"camweapon {choice}\n" + hold * 3 + "edict 1\n"
+	text += ("+attack\n" + hold * 5 + "-attack\ncamweapon q2:railgun\n" + hold * 38 + "echo FLIGHT\nedict 1\nbotstatus\n"
+		+ hold * 40 + "echo LANDED\nbotstatus\nspectate_camera follow\n" + wait (10)
+		+ "spectate_camera free\n" + wait (8) + "edict 1\nchangelevel dm4\n" + wait (60)
+		+ "edict 1\ncamweapon 7\n" + wait (6) + "edict 1\nspectate free\n" + wait (8)
+		+ "echo DISARMED\nedict 1\nspectate 0\n" + wait (8) + "echo JOINED\nedict 1\n")
+	return text
+
+
+def check_camera_weapons (output):
+	models = re.findall (r"^weaponmodel +(\S+)", output, re.M)
+	q1, q2, q3 = "progs/v_rock2.mdl", "q2:models/weapons/v_rocket/tris.md2", "q3:body:5"
+	rail = "q2:models/weapons/v_rail/tris.md2"
+	if len (re.findall (r"^\d +q[123]:", output, re.M)) != 28:
+		return "missing camera weapons"
+	if models != [q1, q2, q3, q2, q3, "progs/v_light.mdl", q3, rail, rail, rail, q3, "progs/v_shot.mdl"]:
+		return f"unexpected camera weapons or spawn loadout: {models}"
+	if "weaponmodel" in output.partition ("DISARMED\n")[2].partition ("JOINED\n")[0]:
+		return "disarming left the view weapon up"
+	if not re.search (r"^ +2 .+ +Q1 .* 80 health ", output.partition ("FLIGHT\n")[2].partition ("LANDED\n")[0], re.M):
+		return "the target didn't survive to mid-flight"
+	if "ate Pilot's rocket" not in output.partition ("FLIGHT\n")[2].partition ("LANDED\n")[0]:
+		return "the camera's rocket didn't reach the bot"
+	return None
+
+
 def spectate ():
 	"""Space from free flight to first person, then wheel through the roster."""
 	return ("developer 1\nsv_botprofiles 0\nskill 3\ngameplay quake2\nsv_botgameplay mixed\nfraglimit 0\ntimelimit 0\n"
@@ -848,6 +882,7 @@ def main ():
 			("dm4", "quake2", TITLES[1], "quake3", TITLES[2:]),
 			("dm4", "quake", TITLES[0], "same quake3", (TITLES[0], TITLES[2])))]
 	games += [("maps of each game in one match", tour (), check_tour), ("hits between games", hits (), check_hits)]
+	games += [("armed spectator weapons", camera_weapons (), check_camera_weapons)]
 	games += [("first person spectator in a full mixed match", spectate (), check_spectate)]
 	games += [(f"what only {title} players have, on {level}", fight (level, mine, "same"),
 			lambda output, level=level, title=title, does=does, kinds=kinds: check_own (output, level, title, (title,), does, kinds))

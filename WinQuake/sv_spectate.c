@@ -27,7 +27,9 @@ QuakeC's own PutClientInServer, as a respawn does.  The next weapon (and
 the client's F7 and mouse wheel, spectate_next) watches the next player,
 the previous weapon the one before; flying free, they fly the ghost to that
 player's eyes, still free.  Flying free, the ghost flies where it looks.
-Jump and F6 change camera, on the client.
+Jump and F6 change camera, on the client. In armed free flight the local
+spectator shoots instead, and the wheel selects from the shared arsenal.
+Changing cameras suspends firing until the spectator returns to free flight.
 
 Watching, the ghost travels with the player watched, so the server sends
 what's around them, and the client is told whom by STAT_SPECTATE.  It
@@ -40,6 +42,7 @@ jump there is.
 
 #include "quakedef.h"
 #include "sv_bots.h"
+#include "gameplay.h"
 
 // a shot lasts at least this, unless its player is gone, and at most this
 // if there's anyone else to watch; between them, only a clearly better fight
@@ -138,6 +141,92 @@ static void SV_CameraGhost (client_t *cl)
 	}
 }
 
+static void SV_StopCameraWeapon (client_t *cl)
+{
+	edict_t *ent = cl->edict;
+
+	ent->v.nextthink = 0;	// cancel any pending QuakeC attack animation
+	ent->v.impulse = 0;
+	if (cl->specweapon && cl->specweapon->game == GAMEPLAY_QUAKE2)
+		SV_Q2Camera (ent, 0);
+	if (cl->specweapon && cl->specweapon->game == GAMEPLAY_QUAKE3)
+		SV_Q3Camera (ent, 0);
+}
+
+static void SV_EquipCamera (client_t *cl, const arsenal_t *gun)
+{
+	edict_t *ent = cl->edict;
+
+	cl->specweapon = gun;
+	cl->specswitch = realtime;
+	ent->v.weaponframe = 0;
+	ent->v.weaponmodel = 0;
+	if (!gun || gun->game == GAMEPLAY_QUAKE)
+	{
+		ent->v.weapon = gun ? gun->weapon : IT_SHOTGUN;
+		SV_CameraAmmo (ent);
+		SV_ClientFunction (ent, "W_SetCurrentAmmo");
+	}
+}
+
+static void SV_SelectCameraWeapon (client_t *cl, char *arg)
+{
+	const arsenal_t *gun = Arsenal_Select (cl->specweapon, arg);
+
+	if (!gun)
+	{
+		Con_Printf ("Camera weapon unavailable. Use camweapon to list weapons.\n");
+		return;
+	}
+	if (gun == cl->specweapon)
+		cl->specswitch = realtime;
+	else
+	{
+		SV_StopCameraWeapon (cl);
+		SV_EquipCamera (cl, gun);
+	}
+}
+
+static void SV_CamWeapon_f (void)
+{
+	if (cmd_source != src_command)
+		return;
+	if (!CL_ArmedSpectating () || !svs.clients[0].specweapon)
+	{
+		Con_Printf ("Use spectate armed in a local base-game botmatch first.\n");
+		return;
+	}
+	if (Cmd_Argc () == 1)
+	{
+		Arsenal_List ();
+		Con_Printf ("Equipped %s. Use camweapon <id|0-9|next|prev|variantnext|variantprev>\n", svs.clients[0].specweapon->id);
+	}
+	else
+	{
+		// Quake tokenizes an unquoted q2:rocket as three words.
+		char *arg = Cmd_Argv (1);
+		if (Cmd_Argc () == 4 && !strcmp (Cmd_Argv (2), ":"))
+			arg = va ("%s:%s", arg, Cmd_Argv (3));
+		SV_SelectCameraWeapon (svs.clients, arg);
+	}
+}
+
+qboolean SV_SpectateWeaponPhysics (client_t *cl)
+{
+	edict_t *ent = cl->edict;
+	const arsenal_t *gun = cl->specweapon;
+
+	if (!cl->specarmed || !cl->spawned || !gun || gun->game == GAMEPLAY_QUAKE || SV_SpectateIntermission ())
+		return false;
+	VectorMA (ent->v.origin, host_frametime, ent->v.velocity, ent->v.origin);
+	SV_LinkEdict (ent, false);
+	if (gun->game == GAMEPLAY_QUAKE2)
+		SV_Q2Camera (ent, gun->weapon);
+	else
+		SV_Q3Camera (ent, gun->weapon);
+	return true;
+}
+
 static void SV_ArmCamera (client_t *cl)
 {
 	edict_t *ent = cl->edict;
@@ -151,11 +240,21 @@ static void SV_ArmCamera (client_t *cl)
 	if (hipnotic)
 		weapons |= HIT_PROXIMITY_GUN | HIT_MJOLNIR | HIT_LASER_CANNON;
 	ent->v.items = (int)ent->v.items | weapons;
-	ent->v.weapon = IT_SHOTGUN;
-	SV_CameraAmmo (ent);
-	SV_ClientFunction (ent, "W_SetCurrentAmmo");
+	SV_EquipCamera (cl, standard_quake ? Arsenal_Select (cl->specweapon, NULL) : NULL);
 	cl->specarmed = true;
 	SV_ClientPrintf ("Armed camera: fire to shoot, wheel to switch, F8 to disarm. Spectate 0 to play.\n");
+}
+
+// changelevel keeps the client, but replaces its edict and all weapon state.
+void SV_SpectateBegin (client_t *cl)
+{
+	if (cl->specarmed)
+	{
+		if (Bot_MatchActive () && !Bot_TrainingActive () && ED_FindFunction ("W_SetCurrentAmmo"))
+			SV_ArmCamera (cl);
+		else
+			cl->specarmed = false;
+	}
 }
 
 /*
@@ -199,6 +298,8 @@ static void SV_StartSpectating (client_t *cl, int mode)
 	}
 	if (cl->specarmed)
 	{
+		SV_StopCameraWeapon (cl);
+		cl->specresume = mode != SPECTATE_FREE;
 		ent->v.button0 = ent->v.impulse = 0;
 		cl->specfirereleased = false;
 	}
@@ -219,8 +320,11 @@ static void SV_StopSpectating (client_t *cl)
 	edict_t	*ent = cl->edict;
 
 	if (cl->specarmed)
+	{
+		SV_StopCameraWeapon (cl);
 		ent->v.button0 = ent->v.impulse = 0;
-	cl->specarmed = false;
+	}
+	cl->specarmed = cl->specresume = false;
 	cl->spectate = SPECTATE_OFF;
 	cl->specrejoin = false;
 	pr_global_struct->time = sv.time;
@@ -314,8 +418,12 @@ void SV_Spectate_f (void)
 	else
 		SV_StartSpectating (host_client, mode);
 
-	if (armed)
-		SV_ArmCamera (host_client);
+	if (mode == SPECTATE_FREE)
+	{
+		if (armed || (host_client->specresume && !Bot_TrainingActive () && ED_FindFunction ("W_SetCurrentAmmo")))
+			SV_ArmCamera (host_client);
+		host_client->specresume = false;
+	}
 	if (mode == SPECTATE_FREE && Cmd_Argc () >= 5)
 	{	// from where the camera was
 		ent = host_client->edict;
@@ -447,10 +555,18 @@ void SV_SpectateButtons (client_t *cl, int bits)
 	if (cl->specarmed && !Bot_TrainingActive ())
 	{
 		cl->edict->v.button2 = 0;
-		if (impulse && !(impulse >= 1 && impulse <= 8) && impulse != 10 && impulse != 12
+		if (cl->specweapon && impulse)
+		{
+			cl->edict->v.impulse = 0;
+			if (impulse == 10 || impulse == 12)
+				SV_SelectCameraWeapon (cl, impulse == 10 ? "next" : "prev");
+			else if ((impulse >= 1 && impulse <= 9) || impulse == 15)
+				SV_SelectCameraWeapon (cl, va ("%d", impulse == 15 ? 0 : impulse));
+		}
+		else if (impulse && !(impulse >= 1 && impulse <= 8) && impulse != 10 && impulse != 12
 			&& !(hipnotic && impulse >= 225 && impulse <= 226))
 			cl->edict->v.impulse = 0;
-		return;	// attack and weapon impulses belong to QuakeC
+		return;	// mission packs still handle their own impulses
 	}
 	if (!(bits & 1))
 		cl->specfirereleased = true;
@@ -515,7 +631,7 @@ void SV_SpectateBeforePhysics (void)
 			if (cl->specarmed && Bot_TrainingActive ())
 				SV_StartSpectating (cl, SPECTATE_FREE);
 			SV_CameraGhost (cl);
-			if (cl->specarmed)
+			if (cl->specarmed && (!cl->specweapon || cl->specweapon->game == GAMEPLAY_QUAKE))
 				SV_CameraAmmo (cl->edict);
 			if (cl->spectate == SPECTATE_FREE)
 				SV_SpectateFly (cl);
@@ -733,6 +849,8 @@ qboolean SV_SpectateClientdata (client_t *cl, sizebuf_t *msg)
 
 void SV_SpectateInit (void)
 {
+	Arsenal_Init ();
+	Cmd_AddCommand ("camweapon", SV_CamWeapon_f);
 	Cmd_AddCommand ("spectate", SV_Spectate_f);
 	Cmd_AddCommand ("spectate_next", SV_SpectateNext_f);
 }
