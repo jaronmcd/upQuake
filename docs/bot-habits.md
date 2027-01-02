@@ -36,7 +36,7 @@ styles.
   usable entries, numbered Orbit bots fill the gaps.
 
 Fifteen characters start from aggression, patience, range and rocket values
-learned in an overnight run instead: see
+learned in [training](bot-training.md) instead: see
 [`QuakeBotLearnedStyles.inl`](../WinQuake/bots/QuakeBotLearnedStyles.inl).
 
 To request particular characters, add

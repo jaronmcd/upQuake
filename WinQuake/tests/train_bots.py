@@ -28,7 +28,7 @@ import time
 import zipfile
 
 sys.path[:0] = [str (Path (__file__).resolve ().parent), str (Path (__file__).resolve ().parent.parent / "bots/tools")]
-import overnight as night
+import bot_games as night
 import teach_brain as brain
 
 BOTS = night.HERE / "bots"
@@ -172,8 +172,6 @@ class Trainer:
 						+ night.play (seconds) + "echo PLAYED\nbotstatus\n")
 				game = night.start (args, user, text + "disconnect\necho LEARNED\ntoggleconsole\nquit\n", 320, 240, "-nosound", "-novsync",
 					"-QuakeBotCharacters=" + ",".join (lots[i]))
-				if args.job:
-					ctypes.windll.kernel32.AssignProcessToJobObject (ctypes.c_void_p (args.job), ctypes.c_void_p (int (game._handle)))
 				games.append (game)
 				with self.saving:
 					self.playing.append ((user, share, lots[i]))
@@ -291,20 +289,6 @@ def only_one (home):
 	return file
 
 
-def together ():
-	"""A Windows job that ends the games however this ends, its window closed or its process killed"""
-	class Limits (ctypes.Structure):
-		_fields_ = [("times", ctypes.c_int64 * 2), ("flags", ctypes.c_uint32), ("sizes", ctypes.c_size_t * 2), ("active", ctypes.c_uint32),
-			("affinity", ctypes.c_size_t), ("classes", ctypes.c_uint32 * 2), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
-	kernel = ctypes.windll.kernel32
-	kernel.CreateJobObjectW.restype = ctypes.c_void_p
-	job = kernel.CreateJobObjectW (None, None)
-	limits = Limits (flags=0x2000)		# JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if not kernel.SetInformationJobObject (ctypes.c_void_p (job), 9, ctypes.byref (limits), ctypes.sizeof (limits)):
-		return None
-	return job
-
-
 def main ():
 	parser = argparse.ArgumentParser (description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	parser.add_argument ("hours", type=float, nargs="?", default=8)
@@ -316,7 +300,7 @@ def main ():
 	parser.add_argument ("--minutes", type=float, default=20, help="of each match; characters are judged every 3")
 	parser.add_argument ("--matches", type=int, default=4, help="each game plays before the lineups change")
 	parser.add_argument ("--levels", nargs="*", help="these and no others, as dm4 q2:q2dm1")
-	parser.add_argument ("--start-from", type=Path, help="the first time: an overnight run's folder, to begin with what it learned")
+	parser.add_argument ("--start-from", type=Path, help="the first time: a folder with learned and profiles in it, such as another training folder, to begin with those")
 	parser.add_argument ("--headless", action="store_true", help="no windows (Linux)")
 	parser.add_argument ("--install", action="store_true", help="don't train: put what's been learned in your own game")
 	parser.add_argument ("--share", action="store_true", help="don't train: put what's been learned in the repository")
@@ -355,7 +339,7 @@ def main ():
 	learned.mkdir (exist_ok=True)
 	profiles.mkdir (exist_ok=True)
 	shutil.copytree (profiles, args.home / "history" / time.strftime ("%Y-%m-%d-%H%M%S"))		# the styles before this, to go back to
-	args.job = together () if night.WINDOWS else None
+	args.job = night.together () if night.WINDOWS else None
 	if night.WINDOWS:
 		ctypes.windll.kernel32.SetThreadExecutionState (0x80000001)		# no sleep while this runs; the screen may
 		ctypes.windll.kernel32.SetErrorMode (0x3)
@@ -370,10 +354,17 @@ def main ():
 	began = time.monotonic ()
 	trainer = Trainer (args, say)
 	say (f"Training for {args.hours:g} hours in {args.home}. Saved every {night.SAVING} seconds: close any Quake window to stop, whenever you like.")
-	trainer.train (began + args.hours * 3600)
+	failed = False
+	try:
+		trainer.train (began + args.hours * 3600)
+	except OSError as error:		# as when Windows won't start a game
+		failed = True
+		say (f"PROBLEM: training couldn't go on: {error}. What was learned before is saved.")
 	trainer.report ()
-	say (f"{'Stopped by hand' if night.stopping.is_set () else 'Done'} after {(time.monotonic () - began) / 3600:.1f} hours")
+	say (f"{'Given up' if failed else 'Stopped by hand' if night.stopping.is_set () else 'Done'} after {(time.monotonic () - began) / 3600:.1f} hours")
 	lock.close ()
+	if failed:
+		sys.exit (1)
 
 
 if __name__ == "__main__":

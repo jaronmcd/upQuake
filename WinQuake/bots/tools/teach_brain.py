@@ -3,7 +3,7 @@
 # Licensed under GPL version 2 or later. See LICENSE.
 """Adds what bots learned to bots/brain, the routes that come with upQuake.
 
-Give it an overnight run's folder, a folder of .qbnm files, or one file. Routes for the
+Give it a training folder (tests/train_bots.py), a folder of .qbnm files, or one file. Routes for the
 same level and movement are combined; QuakeBotNavMemory.cpp has the format."""
 
 import argparse
@@ -131,7 +131,7 @@ def teach(source, brain):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("learned", type=Path, nargs="?", help="an overnight run's folder, a folder of .qbnm files, or one file")
+    parser.add_argument("learned", type=Path, nargs="?", help="a training folder, a folder of .qbnm files, or one file")
     parser.add_argument("--brain", type=Path, default=BRAIN)
     parser.add_argument("--check", action="store_true", help="only see that every file there is sound")
     args = parser.parse_args()
