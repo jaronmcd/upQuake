@@ -154,12 +154,14 @@ static player_t *PlayerOf (const edict_t *ent)
 	return &players[NUM_FOR_EDICT ((edict_t *)ent) - 1];
 }
 
-// The local free camera borrows the weapon code without borrowing a player's inventory.
-static player_t camera;
+// The camera and captured guns run only this game's weapon clock.
+// Each shooter keeps a separate inventory and movement state.
+static player_t extra[MAX_SCOREBOARD];
 
 static player_t *WeaponPlayer (edict_t *ent)
 {
-	return camera.s.weapon && ent == svs.clients[0].edict ? &camera : PlayerOf (ent);
+	player_t *p = &extra[NUM_FOR_EDICT (ent) - 1];
+	return p->s.weapon ? p : PlayerOf (ent);
 }
 
 static qboolean Has (const player_t *p, q3powerup_t which)
@@ -1898,7 +1900,8 @@ qboolean SV_Q3ClientPhysics (edict_t *ent)
 		else if (Gameplay_Runs (GAMEPLAY_QUAKE3))
 		{
 			p->alive = false;
-			SetLoop (ent, NULL);
+			if (!extra[num-1].s.weapon)
+				SetLoop (ent, NULL);
 		}
 		return false;
 	}
@@ -1952,11 +1955,17 @@ qboolean SV_Q3ClientPhysics (edict_t *ent)
 	return true;
 }
 
-// Run Arena's weapon clock and consume only the fire events. Its movement,
-// trigger touches and environmental effects never apply to the camera.
-void SV_Q3Camera (edict_t *ent, int weapon)
+int SV_Q3WeaponAmmo (edict_t *ent, int weapon)
 {
-	player_t *p = &camera;
+	const player_t *p = PlayerOf (ent);
+	return HAS (p, weapon) ? p->s.ammo[weapon] : 0;
+}
+
+// Run Arena's weapon clock and consume only the fire events. Its movement,
+// trigger touches and environmental effects belong to the original player.
+int SV_Q3ExtraWeapon (edict_t *ent, int weapon, int ammo)
+{
+	player_t *p = &extra[NUM_FOR_EDICT (ent) - 1];
 	q3move_t move;
 	int i, before = p->s.eventsequence;
 
@@ -1964,7 +1973,7 @@ void SV_Q3Camera (edict_t *ent, int weapon)
 	{
 		SetLoop (ent, NULL);
 		memset (p, 0, sizeof(*p));
-		return;
+		return 0;
 	}
 	if (!p->s.weapon)
 	{
@@ -1973,8 +1982,11 @@ void SV_Q3Camera (edict_t *ent, int weapon)
 		p->s.ground = Q3_NOBODY;
 		p->s.weapon = weapon;
 		p->s.weapons = 1 << weapon;
-		p->s.ammo[weapon] = -1;
 	}
+	p->s.ammo[weapon] = ammo;
+	// Quake and Quake II carry their damage powerup on the QuakeC clock.
+	if (!svs.clients[NUM_FOR_EDICT (ent)-1].specarmed)
+		p->s.powerups[Q3P_QUAD] = (int)(SVP_FieldTime (ent, "super_damage_finished") * 1000);
 	VectorCopy (ent->v.origin, p->s.origin);
 	VectorCopy (vec3_origin, p->s.velocity);
 	p->s.viewheight = ent->v.view_ofs[2];
@@ -2000,6 +2012,7 @@ void SV_Q3Camera (edict_t *ent, int weapon)
 	SetLoop (ent, p->firing && weapons[weapon].firing ? weapons[weapon].firing : weapons[weapon].ready);
 	ent->v.weaponmodel = SVP_Name (bodies[weapon]);
 	ent->v.weaponframe = 0;
+	return p->s.ammo[weapon];
 }
 
 void SV_Q3SendStats (client_t *client, qboolean all)
@@ -2013,10 +2026,10 @@ void SV_Q3SendStats (client_t *client, qboolean all)
 	p = PlayerOf (ent);
 	memset (now, 0, sizeof(now));
 #define	STAT(which)	now[(which) - STAT_Q3FIRST]
-	if (client->specarmed && camera.s.weapon)
+	if (extra[client - svs.clients].s.weapon)
 	{
-		STAT (STAT_Q3TORSO) = camera.s.torsoanim;
-		STAT (STAT_Q3FIRING) = camera.firing;
+		STAT (STAT_Q3TORSO) = extra[client - svs.clients].s.torsoanim;
+		STAT (STAT_Q3FIRING) = extra[client - svs.clients].firing;
 	}
 	else if (SV_Q3Plays (ent) || (all && Gameplay_Of (ent) == GAMEPLAY_QUAKE3))
 	{
@@ -2062,7 +2075,7 @@ void SV_Q3NewMap (void)
 {
 	int		i;
 
-	memset (&camera, 0, sizeof(camera));
+	memset (extra, 0, sizeof(extra));
 	memset (missiles, 0, sizeof(missiles));
 	memset (itemof, 0, sizeof(itemof));
 	memset (pairof, 0, sizeof(pairof));

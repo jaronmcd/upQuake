@@ -906,6 +906,7 @@ static void Gameplay_f (void)
 			Con_Printf ("%s plays %s\n", svs.clients[i].name, Gameplay_Title (botgames[i]));
 	SV_Q2Describe ();
 	SV_Q3Describe ();
+	SV_LootDescribe ();
 }
 
 void Gameplay_Init (void)

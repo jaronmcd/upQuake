@@ -123,6 +123,79 @@ def problem_of (output, level, mine, order, need=True, far=True):
 	return None
 
 
+def weapon_drop (mine, bot, weapon):
+	"""Hold both players away from map pickups while navigation finishes."""
+	shooter = "sv_botplace 1 -850 0 940 0\n"
+	target = "sv_botplace 2 850 0 960 0\n"
+	text = (f"developer 1\nsv_botmemory 0\ngameplay {mine}\nsv_botgameplay {bot}\nfraglimit 0\ntimelimit 0\n"
+		+ ("sv_weapondrops 1\n" if weapon else "") + "botmatch 1 q3:q3dm17\n" + wait (50)
+		+ "r_norefresh 1\n" + (shooter + target + "wait\n") * 650 + "host_maxfps 0\nhost_framerate 0.03\n"
+		+ (shooter + target + "wait\n") * 4 + "sv_bothit 1 2 50 kill\nlootweapon\n"
+		+ "sv_botplace 1 850 0 960 0\nwait\nwait\necho CLAIM\nlootweapon\n")
+	if not weapon:
+		return text
+	hold = shooter + "wait\n"
+	text += ("lootweapon q2:bfg\n" + f"lootweapon {weapon}\n" + hold * 20 + "+attack\n" + hold * 16
+		+ "-attack\necho FIRED\nlootweapon\n")
+	if mine == "quake2":
+		text += ("sv_botgive 1 4\nsv_botgive 1 b 20\nlootweapon variantnext\n" + hold * 40
+			+ "echo NATIVE\nlootweapon\nlootweapon 4\n" + hold * 4 + "echo AGAIN\nlootweapon\n"
+			+ "+attack\n" + hold * 95 + "-attack\necho EMPTY\nlootweapon\n")
+	return text + "sv_bothit 1 1 50 kill\nwait\necho DEAD\nlootweapon\n"
+
+
+def check_weapon_drop (output, weapon):
+	before, _, after = output.partition ("CLAIM\n")
+	if "1 frags" not in before or "No captured weapons." not in before:
+		return "kill missing or awarded a gun without a touch"
+	if not weapon:
+		if "Captured " in output or "No captured weapons." not in after:
+			return "weapon drops enabled by default"
+		return None
+	initial, _, fired = after.partition ("FIRED\n")
+	if output.count (f"Captured {weapon}.") != 1 or "Weapon unavailable." not in initial:
+		return "wrong pickup or unowned weapon selectable"
+	native = "q2:blaster" if weapon == "q3:mg" else "q3:mg"
+	if not re.search (rf"^\* \d  {native} ", initial, re.M):
+		return "pickup changed the selected weapon"
+	start = {"q3:mg": "30", "q1:shotgun": "10", "q2:blaster": "unlimited"}[weapon]
+	if not re.search (rf"^  \d  {weapon} +{start}$", initial, re.M):
+		return "wrong captured ammo"
+	shot = re.search (rf"^\* \d  {weapon} +(\w+)$", fired, re.M)
+	if not shot or (start != "unlimited" and not 0 < int (shot[1]) < int (start)):
+		return "captured gun did not equip or spend its own ammo"
+	if weapon == "q3:mg":
+		if not re.search (r"^\* 4  q2:mg +20$", fired.partition ("NATIVE\n")[2], re.M):
+			return "could not switch to native variant"
+		if not re.search (rf"^\* 4  q3:mg +{shot[1]}$", fired.partition ("AGAIN\n")[2], re.M):
+			return "lost the captured variant or shared its ammo"
+		if "No captured weapons." not in fired.partition ("EMPTY\n")[2].partition ("DEAD\n")[0]:
+			return "empty gun still available"
+	if "No captured weapons." not in output.partition ("DEAD\n")[2]:
+		return "kept a captured weapon after death"
+	return None
+
+
+def bot_weapon_drop ():
+	"""A Quake bot claims the player's railgun with three slugs left."""
+	hold = "sv_botplace 1 -850 0 940 0\nsv_botplace 2 850 0 960 180\nwait\n"
+	return ("developer 1\nskill 2\nsv_botmemory 0\ngameplay quake2\nsv_botgameplay quake\nfraglimit 0\ntimelimit 0\n"
+		"sv_weapondrops 1\nbotmatch 1 q3:q3dm17\n" + wait (50) + "r_norefresh 1\n" + hold * 650
+		+ "host_maxfps 0\nhost_framerate 0.03\nsv_botgive 1 h 500\nsv_botgive 1 9\nsv_botgive 1 l 3\nimpulse 9\n"
+		+ hold * 49 + "gameplay_info\nsv_bothit 2 1 50 kill\nsv_botplace 2 -850 0 940 0\nwait\nwait\n"
+		+ "sv_botplace 2 850 0 960 180\nwait\n" * 28 + "+attack\n" + wait (6) + "-attack\nsv_botgive 1 h 500\n"
+		+ (hold * 9 + "gameplay_info\n") * 18 + "botstatus\n")
+
+
+def check_bot_weapon_drop (output):
+	if "Bot 2 captured q2:railgun" not in output or "HIT Q1 on Q2" not in output:
+		return "bot missed the railgun"
+	ammo = re.findall (r"equipped captured q2:railgun \((\d+)\)", output)
+	if "2" not in ammo or any (int (count) > 3 for count in ammo):
+		return f"bot did not fire from the victim's supply: {ammo}"
+	return None
+
+
 def camera_weapons ():
 	"""Only Quake players. Shoot across q3dm17 and change games while the rocket flies."""
 	hold = "sv_botplace 1 -850 0 940 0\nsv_botplace 2 850 0 960 0\nwait\n"
@@ -882,6 +955,11 @@ def main ():
 			("dm4", "quake2", TITLES[1], "quake3", TITLES[2:]),
 			("dm4", "quake", TITLES[0], "same quake3", (TITLES[0], TITLES[2])))]
 	games += [("maps of each game in one match", tour (), check_tour), ("hits between games", hits (), check_hits)]
+	for mine, bot, weapon in (("quake2", "quake3", "q3:mg"), ("quake3", "quake", "q1:shotgun"),
+			("quake3", "quake2", "q2:blaster"), ("quake", "quake3", None)):
+		games.append ((f"weapon drops {weapon or 'default'}", weapon_drop (mine, bot, weapon),
+			lambda output, weapon=weapon: check_weapon_drop (output, weapon)))
+	games += [("weapon drops bot railgun", bot_weapon_drop (), check_bot_weapon_drop)]
 	games += [("armed spectator weapons", camera_weapons (), check_camera_weapons)]
 	games += [("first person spectator in a full mixed match", spectate (), check_spectate)]
 	games += [(f"what only {title} players have, on {level}", fight (level, mine, "same"),

@@ -1492,10 +1492,13 @@ void SV_WriteClientdataBody (edict_t *ent, sizebuf_t *msg)
 	int		i;
 	int		items;
 	int		weaponmodel;
+	string_t model = ent->v.weaponmodel;
+	float weaponframe = ent->v.weaponframe;
 #ifndef QUAKE2
 	eval_t	*val;
 #endif
 
+	SV_LootView (ent, &model, &weaponframe);
 	bits = 0;
 	
 	if (ent->v.view_ofs[2] != DEFAULT_VIEWHEIGHT)
@@ -1533,7 +1536,7 @@ void SV_WriteClientdataBody (edict_t *ent, sizebuf_t *msg)
 			bits |= (SU_VELOCITY1<<i);
 	}
 	
-	if (ent->v.weaponframe)
+	if (weaponframe)
 		bits |= SU_WEAPONFRAME;
 
 	if (ent->v.armorvalue)
@@ -1542,7 +1545,7 @@ void SV_WriteClientdataBody (edict_t *ent, sizebuf_t *msg)
 //	if (ent->v.weapon)
 		bits |= SU_WEAPON;
 
-	weaponmodel = SV_ModelIndex(PR_GetString(ent->v.weaponmodel));
+	weaponmodel = SV_ModelIndex(PR_GetString(model));
 	if (sv.protocol != PROTOCOL_VERSION)
 	{	// the high bytes of what's sent as bytes
 		if (weaponmodel & 0xff00)
@@ -1559,7 +1562,7 @@ void SV_WriteClientdataBody (edict_t *ent, sizebuf_t *msg)
 			bits |= SU_ROCKETS2;
 		if ((int)ent->v.ammo_cells & 0xff00)
 			bits |= SU_CELLS2;
-		if ((bits & SU_WEAPONFRAME) && ((int)ent->v.weaponframe & 0xff00))
+		if ((bits & SU_WEAPONFRAME) && ((int)weaponframe & 0xff00))
 			bits |= SU_WEAPONFRAME2;
 		if (SV_EntityAlpha (ent) != ENTALPHA_DEFAULT)
 			bits |= SU_WEAPONALPHA;		// the view weapon is as seen as its holder
@@ -1596,7 +1599,7 @@ void SV_WriteClientdataBody (edict_t *ent, sizebuf_t *msg)
 	MSG_WriteLong (msg, items);
 
 	if (bits & SU_WEAPONFRAME)
-		MSG_WriteByte (msg, ent->v.weaponframe);
+		MSG_WriteByte (msg, weaponframe);
 	if (bits & SU_ARMOR)
 		MSG_WriteByte (msg, ent->v.armorvalue);
 	if (bits & SU_WEAPON)
@@ -1637,7 +1640,7 @@ void SV_WriteClientdataBody (edict_t *ent, sizebuf_t *msg)
 	if (bits & SU_CELLS2)
 		MSG_WriteByte (msg, (int)ent->v.ammo_cells >> 8);
 	if (bits & SU_WEAPONFRAME2)
-		MSG_WriteByte (msg, (int)ent->v.weaponframe >> 8);
+		MSG_WriteByte (msg, (int)weaponframe >> 8);
 	if (bits & SU_WEAPONALPHA)
 		MSG_WriteByte (msg, SV_EntityAlpha (ent));
 }
@@ -2303,6 +2306,7 @@ void SV_SpawnServer (char *server)
 	Gameplay_Choose ();
 	SV_Q2NewMap ();
 	SV_Q3NewMap ();
+	SV_LootNewMap ();
 	sv.protocol = SV_ChooseProtocol (sv.worldmodel, &automatic);
 	if (automatic && (Gameplay_Weapons (GAMEPLAY_QUAKE2) || Gameplay_Weapons (GAMEPLAY_QUAKE3)))
 		sv.protocol = PROTOCOL_RMQ;		// a railgun's aim wants the finer angles

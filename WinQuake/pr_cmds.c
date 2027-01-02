@@ -256,6 +256,8 @@ void PF_setmodel (void)
 
 	e->v.model = PR_SetEngineString (m);
 	e->v.modelindex = i; //SV_ModelIndex (m);
+	if (sv.active && !strcmp (m, "progs/backpack.mdl"))
+		SV_LootPack (e, PROG_TO_EDICT (pr_global_struct->self));
 
 	mod = sv.models[ (int)e->v.modelindex];  // Mod_ForName (m, true);
 	

@@ -21,7 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "gameplay.h"
 
-static const arsenal_t guns[] = {
+const arsenal_t arsenal[ARSENAL_COUNT] = {
 	{1, GAMEPLAY_QUAKE, IT_AXE, "q1:axe", "Axe", "Q1"},
 	{1, GAMEPLAY_QUAKE3, Q3W_GAUNTLET, "q3:gauntlet", "Gauntlet", "Q3"},
 	{2, GAMEPLAY_QUAKE, IT_SHOTGUN, "q1:shotgun", "Shotgun", "Q1"},
@@ -51,7 +51,7 @@ static const arsenal_t guns[] = {
 	{0, GAMEPLAY_QUAKE2, Q2W_BFG, "q2:bfg", "BFG10K", "Q2"},
 	{0, GAMEPLAY_QUAKE3, Q3W_BFG, "q3:bfg", "BFG", "Q3"}
 };
-#define GUNS ((int)(sizeof(guns) / sizeof(guns[0])))
+#define GUNS ((int)(sizeof(arsenal) / sizeof(arsenal[0])))
 
 static cvar_t preferred[10] = {
 	{"cl_weapon0", "", true}, {"cl_weapon1", "", true}, {"cl_weapon2", "", true},
@@ -71,27 +71,27 @@ void Arsenal_List (void)
 {
 	int i;
 	for (i=0 ; i<GUNS ; i++)
-		if (Gameplay_Weapons (guns[i].game))
-			Con_Printf ("%d  %-14s %s\n", guns[i].slot, guns[i].id, guns[i].name);
+		if (Gameplay_Weapons (arsenal[i].game))
+			Con_Printf ("%d  %-14s %s\n", arsenal[i].slot, arsenal[i].id, arsenal[i].name);
 }
 
-static const arsenal_t *Family (int slot)
+static const arsenal_t *Family (int slot, unsigned available)
 {
 	int i;
 	const arsenal_t *first = NULL;
 
 	for (i=0 ; i<GUNS ; i++)
-		if (guns[i].slot == slot && Gameplay_Weapons (guns[i].game))
+		if (arsenal[i].slot == slot && (available & (1u << i)))
 		{
-			if (!Q_strcasecmp (guns[i].id, preferred[slot].string))
-				return &guns[i];
+			if (!Q_strcasecmp (arsenal[i].id, preferred[slot].string))
+				return &arsenal[i];
 			if (!first)
-				first = &guns[i];
+				first = &arsenal[i];
 		}
 	return first;
 }
 
-const arsenal_t *Arsenal_Select (const arsenal_t *current, char *arg)
+const arsenal_t *Arsenal_Choose (const arsenal_t *current, char *arg, unsigned available)
 {
 	const arsenal_t *pick = NULL;
 	int i, dir, slot;
@@ -99,11 +99,11 @@ const arsenal_t *Arsenal_Select (const arsenal_t *current, char *arg)
 	// On entry, keep the exact gun if possible, then try the same family.
 	if (!arg)
 	{
-		if (current && Gameplay_Weapons (current->game))
+		if (current && (available & (1u << (current - arsenal))))
 			return current;
-		if (current && (pick = Family (current->slot)) != NULL)
+		if (current && (pick = Family (current->slot, available)) != NULL)
 			return pick;
-		return Family (2);
+		return Family (2, available);
 	}
 	if (!Q_strcasecmp (arg, "next") || !Q_strcasecmp (arg, "prev"))
 	{
@@ -112,37 +112,48 @@ const arsenal_t *Arsenal_Select (const arsenal_t *current, char *arg)
 		for (i=0 ; i<10 && !pick ; i++)
 		{
 			slot = (slot + dir + 10) % 10;
-			pick = Family (slot);
+			pick = Family (slot, available);
 		}
 		return pick;
 	}
 	if (arg[0] >= '0' && arg[0] <= '9' && !arg[1])
 	{
 		if (current->slot != arg[0] - '0')
-			return Family (arg[0] - '0');
+			return Family (arg[0] - '0', available);
 		arg = "variantnext";
 	}
 	if (!Q_strcasecmp (arg, "variantnext") || !Q_strcasecmp (arg, "variantprev"))
 	{
-		int at = current - guns;
+		int at = current - arsenal;
 		dir = !Q_strcasecmp (arg, "variantnext") ? 1 : -1;
 		for (i=0 ; i<GUNS ; i++)
 		{
 			at = (at + dir + GUNS) % GUNS;
-			if (guns[at].slot == current->slot && Gameplay_Weapons (guns[at].game))
+			if (arsenal[at].slot == current->slot && (available & (1u << at)))
 			{
-				pick = &guns[at];
+				pick = &arsenal[at];
 				break;
 			}
 		}
 	}
 	else
 		for (i=0 ; i<GUNS ; i++)
-			if (!Q_strcasecmp (guns[i].id, arg) && Gameplay_Weapons (guns[i].game))
-				pick = &guns[i];
+			if (!Q_strcasecmp (arsenal[i].id, arg) && (available & (1u << i)))
+				pick = &arsenal[i];
 	if (pick)
 		Cvar_Set (preferred[pick->slot].name, pick->id);
 	return pick;
+}
+
+const arsenal_t *Arsenal_Select (const arsenal_t *current, char *arg)
+{
+	unsigned available = 0;
+	int i;
+
+	for (i=0 ; i<GUNS ; i++)
+		if (Gameplay_Weapons (arsenal[i].game))
+			available |= 1u << i;
+	return Arsenal_Choose (current, arg, available);
 }
 
 void Arsenal_Strip (const arsenal_t *current, char *line, int size)
@@ -150,6 +161,6 @@ void Arsenal_Strip (const arsenal_t *current, char *line, int size)
 	static const char *family[] = {"BFG", "Melee", "Shotgun", "Double", "Rapid", "Heavy", "Grenades", "Rockets", "Energy", "Rail"};
 	int i, used = snprintf (line, size, "%d %s ", current->slot, family[current->slot]);
 	for (i=0 ; i<GUNS && used<size ; i++)
-		if (guns[i].slot == current->slot && Gameplay_Weapons (guns[i].game))
-			used += snprintf (line+used, size-used, &guns[i] == current ? "[%s]" : " %s ", guns[i].variant);
+		if (arsenal[i].slot == current->slot && Gameplay_Weapons (arsenal[i].game))
+			used += snprintf (line+used, size-used, &arsenal[i] == current ? "[%s]" : " %s ", arsenal[i].variant);
 }

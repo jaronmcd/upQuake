@@ -57,8 +57,27 @@ void Arsenal_List (void);
 const arsenal_t *Arsenal_Select (const arsenal_t *current, char *arg);
 void Arsenal_Strip (const arsenal_t *current, char *line, int size);
 qboolean Gameplay_Weapons (gameplay_t which);
-void SV_Q2Camera (edict_t *ent, int weapon);
-void SV_Q3Camera (edict_t *ent, int weapon);
+#define ARSENAL_COUNT 28
+extern const arsenal_t arsenal[ARSENAL_COUNT];
+const arsenal_t *Arsenal_Choose (const arsenal_t *current, char *arg, unsigned available);
+int SV_Q2ExtraWeapon (edict_t *ent, int weapon, int ammo);
+int SV_Q3ExtraWeapon (edict_t *ent, int weapon, int ammo);
+int SV_Q2WeaponAmmo (edict_t *ent, int weapon);
+int SV_Q3WeaponAmmo (edict_t *ent, int weapon);
+
+void SV_LootInit (void);
+void SV_LootDescribe (void);
+void SV_LootNewMap (void);
+void SV_LootReset (edict_t *ent);
+void SV_LootKilled (edict_t *victim, edict_t *attacker);
+void SV_LootPack (edict_t *pack, edict_t *victim);
+void SV_LootView (edict_t *ent, string_t *model, float *frame);
+void SV_LootFrame (void);
+qboolean SV_LootTouch (edict_t *pack, edict_t *ent);
+qboolean SV_LootBegin (edict_t *ent);
+void SV_LootFire (edict_t *ent, float attack);
+qboolean SV_LootKeys (void);
+const char *SV_LootHud (void);
 
 void	Gameplay_Init (void);
 void	Gameplay_Choose (void);				// for the map just loaded

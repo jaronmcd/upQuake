@@ -344,9 +344,14 @@ int PR_EnterFunction (dfunction_t *f)
 		&& G_INT (OFS_PARM0) % pr_edict_size == 0)
 		SV_WaterBlast (G_EDICT (OFS_PARM0), G_FLOAT (OFS_PARM2));
 
+	if (sv.active && pr_hookfunctions[PRHOOK_KILLED]
+		&& f == pr_functions + pr_hookfunctions[PRHOOK_KILLED] && f->numparms >= 2)
+		SV_LootKilled (G_EDICT (OFS_PARM0), G_EDICT (OFS_PARM1));
+
 	if (sv.active && pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER]
 		&& f == pr_functions + pr_hookfunctions[PRHOOK_PUTCLIENTINSERVER])
 	{
+		SV_LootReset (PROG_TO_EDICT (pr_global_struct->self));
 		SV_Q2Spawned (PROG_TO_EDICT (pr_global_struct->self));
 		SV_Q3Spawned (PROG_TO_EDICT (pr_global_struct->self));
 	}

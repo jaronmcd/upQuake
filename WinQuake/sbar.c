@@ -1088,9 +1088,16 @@ static void Sbar_DrawSpectating (void)
 
 void Sbar_Draw (void)
 {
+	const char *loot;
 	if (scr_con_current == vid.height)
 		return;		// console is full screen
 
+	loot = SV_LootHud ();
+	if (loot && !sb_showscores)
+	{
+		Draw_String ((vid.width - (int)strlen (loot)*8)/2, vid.height - 60, (char *)loot);
+		sb_updates = 0;
+	}
 	if (sb_updates >= vid.numpages)
 		return;
 

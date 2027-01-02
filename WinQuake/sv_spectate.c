@@ -148,9 +148,9 @@ static void SV_StopCameraWeapon (client_t *cl)
 	ent->v.nextthink = 0;	// cancel any pending QuakeC attack animation
 	ent->v.impulse = 0;
 	if (cl->specweapon && cl->specweapon->game == GAMEPLAY_QUAKE2)
-		SV_Q2Camera (ent, 0);
+		SV_Q2ExtraWeapon (ent, 0, 0);
 	if (cl->specweapon && cl->specweapon->game == GAMEPLAY_QUAKE3)
-		SV_Q3Camera (ent, 0);
+		SV_Q3ExtraWeapon (ent, 0, 0);
 }
 
 static void SV_EquipCamera (client_t *cl, const arsenal_t *gun)
@@ -221,9 +221,9 @@ qboolean SV_SpectateWeaponPhysics (client_t *cl)
 	VectorMA (ent->v.origin, host_frametime, ent->v.velocity, ent->v.origin);
 	SV_LinkEdict (ent, false);
 	if (gun->game == GAMEPLAY_QUAKE2)
-		SV_Q2Camera (ent, gun->weapon);
+		SV_Q2ExtraWeapon (ent, gun->weapon, -1);
 	else
-		SV_Q3Camera (ent, gun->weapon);
+		SV_Q3ExtraWeapon (ent, gun->weapon, -1);
 	return true;
 }
 
@@ -304,6 +304,7 @@ static void SV_StartSpectating (client_t *cl, int mode)
 		cl->specfirereleased = false;
 	}
 	cl->specarmed = cl->specrejoin = false;
+	SV_LootReset (ent);
 	cl->spectate = mode;
 	SV_Ghost (ent);
 }
@@ -850,6 +851,7 @@ qboolean SV_SpectateClientdata (client_t *cl, sizebuf_t *msg)
 void SV_SpectateInit (void)
 {
 	Arsenal_Init ();
+	SV_LootInit ();
 	Cmd_AddCommand ("camweapon", SV_CamWeapon_f);
 	Cmd_AddCommand ("spectate", SV_Spectate_f);
 	Cmd_AddCommand ("spectate_next", SV_SpectateNext_f);

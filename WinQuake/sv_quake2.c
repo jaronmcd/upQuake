@@ -196,12 +196,14 @@ static player_t *PlayerOf (const edict_t *ent)
 	return &players[NUM_FOR_EDICT ((edict_t *)ent) - 1];
 }
 
-// The local free camera borrows the weapon code without borrowing a player's inventory.
-static player_t camera;
+// The camera and captured guns run only this game's weapon clock.
+// Each shooter keeps a separate inventory and movement state.
+static player_t extra[MAX_SCOREBOARD];
 
 static player_t *WeaponPlayer (edict_t *ent)
 {
-	return camera.c.weapon && ent == svs.clients[0].edict ? &camera : PlayerOf (ent);
+	player_t *p = &extra[NUM_FOR_EDICT (ent) - 1];
+	return p->c.weapon ? p : PlayerOf (ent);
 }
 
 static qboolean HasQuad (edict_t *ent)
@@ -591,7 +593,7 @@ static void Flash (edict_t *ent)
 	ent->v.effects = (int)ent->v.effects | EF_MUZZLEFLASH;
 	if (heard && !p->silenced)
 		heard->_float = sv.time + 1;		// it wakes Quake's monsters
-	if (p != &camera && sv.time >= p->nextbody && f)
+	if (p == PlayerOf (ent) && sv.time >= p->nextbody && f)
 	{	// Quake's body plays its own shot
 		SVP_CallProgs (f, ent, sv.edicts);
 		p->nextbody = sv.time + 0.4;
@@ -2867,16 +2869,28 @@ static void WeaponSounds (edict_t *ent, player_t *p)
 		}
 }
 
-void SV_Q2Camera (edict_t *ent, int weapon)
+int SV_Q2WeaponAmmo (edict_t *ent, int weapon)
 {
-	player_t *p = &camera;
-	int i;
+	const carried_t *c = &PlayerOf (ent)->c;
+	int ammo = c->ammo[weapons[weapon].ammo];
+
+	if (weapon != Q2W_GRENADES && !(c->have & (1u << weapon)))
+		return 0;
+	if (!weapons[weapon].uses)
+		return -1;
+	return ammo >= weapons[weapon].uses ? ammo : 0;
+}
+
+int SV_Q2ExtraWeapon (edict_t *ent, int weapon, int ammo)
+{
+	player_t *p = &extra[NUM_FOR_EDICT (ent) - 1];
+	int kind = weapons[weapon].ammo;
 
 	if (!weapon)
 	{
 		SetLoop (ent, NULL);
 		memset (p, 0, sizeof(*p));
-		return;
+		return 0;
 	}
 	if (!p->c.weapon)
 	{
@@ -2884,12 +2898,12 @@ void SV_Q2Camera (edict_t *ent, int weapon)
 		ChangeWeapon (ent, p);
 	}
 	p->pm.viewheight = ent->v.view_ofs[2];
-	for (i=1 ; i<NUM_Q2AMMO ; i++)
-		p->c.ammo[i] = 200;
+	p->c.ammo[kind] = ammo < 0 ? 200 : ammo;
 	WeaponTick (ent, p, ent->v.button0 != 0);
 	WeaponSounds (ent, p);
 	ent->v.weaponmodel = SVP_Name (SVP_LoadedIndex (sv.model_precache, MAX_MODELS, weapons[weapon].model) ? weapons[weapon].model : "");
 	ent->v.weaponframe = p->gunframe;
+	return ammo < 0 ? -1 : p->c.ammo[kind] >= weapons[weapon].uses ? p->c.ammo[kind] : 0;
 }
 
 qboolean SV_Q2ClientPhysics (edict_t *ent)
@@ -2912,7 +2926,7 @@ qboolean SV_Q2ClientPhysics (edict_t *ent)
 			RunDeadBody (p);
 		if (Gameplay_Runs (GAMEPLAY_QUAKE2) && p->alive && (ent->v.health <= 0 || !SV_Q2Plays (ent)))
 			p->alive = false;
-		if (Gameplay_Runs (GAMEPLAY_QUAKE2))
+		if (Gameplay_Runs (GAMEPLAY_QUAKE2) && !extra[num-1].c.weapon)
 			SetLoop (ent, NULL);
 		if (SV_Q2Plays (ent) && ent->v.impulse > 0 && ent->v.impulse <= Q2IMP_LAST)
 			ent->v.impulse = 0;			// QuakeC knows other weapons by them
@@ -3050,7 +3064,7 @@ void SV_Q2NewMap (void)
 	MapSource_Split (sv.name, &game);
 	quakethings = game != GAME_QUAKE2;
 	SVP_NewMap ();
-	memset (&camera, 0, sizeof(camera));
+	memset (extra, 0, sizeof(extra));
 	memset (missiles, 0, sizeof(missiles));
 	memset (itemof, 0, sizeof(itemof));
 	memset (mega, 0, sizeof(mega));

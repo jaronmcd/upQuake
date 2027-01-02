@@ -77,6 +77,36 @@ Slots 1–8 follow Quake's order with melee, shotguns, double shotguns, rapid fi
 
 A direct pick or a variant change saves the preference for that family across restarts. For example, select `camweapon q3:rocket`, scroll to energy weapons, then scroll back to get the Arena launcher again.
 
+### Captured weapons
+
+Use `sv_weapondrops 1` in a local mixed base-game bot match. The default
+is `0`. To test in the same match as the armed camera, start
+`./test-weapons.sh` from `WinQuake`, open the console and enter
+
+```text
+sv_weapondrops 1
+spectate 0
+```
+
+Kill an opponent holding another game's weapon and walk over their
+backpack. Only the killer can claim that gun. The pickup leaves your
+current weapon and saved preferences alone. You keep your own movement,
+armor and normal map pickups. Bots can claim guns too.
+
+Use `lootweapon` to list usable weapons and ammo. The star marks the
+equipped gun. While carrying a captured weapon, use the same number keys,
+wheel and Shift + wheel as the camera. For example, tap **7** again to
+cycle launchers or use `lootweapon q3:rocket` to select a captured Arena
+launcher directly. `gameplay_info` shows who currently has a captured
+gun equipped.
+
+The gun comes with up to 5 rockets, grenades or slugs, 10 shells, 30
+rapid-fire or energy rounds, 50 Q2 BFG cells or 3 Q3 BFG shots, limited
+by what was left. Melee weapons and the blaster need no ammo. Only
+another drop of the same gun can refill it, up to the same limit. Running
+out returns you to your own weapons. Death, spectating, changing maps or
+switching the option off clears captured guns.
+
 ## Map rotation
 
 **Map rotation** in Multiplayer > Bot Match, or `sv_maprotation`, sets where a

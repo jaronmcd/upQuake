@@ -1842,7 +1842,15 @@ void SV_Physics (void)
 		}
 
 		if (i > 0 && i <= svs.maxclients)
+		{
+			float attack = ent->v.button0;
+			qboolean borrowed = SV_LootBegin (ent);
+			if (borrowed)
+				ent->v.button0 = 0;
 			SV_Physics_Client (ent, i);
+			if (borrowed)
+				SV_LootFire (ent, attack);
+		}
 		else if (SV_Q3Missile (ent))
 			continue;
 		else if (ent->v.movetype == MOVETYPE_PUSH)
@@ -1872,6 +1880,7 @@ void SV_Physics (void)
 	if (pr_global_struct->force_retouch)
 		pr_global_struct->force_retouch--;	
 	SV_Q2Frame ();
+	SV_LootFrame ();
 
 	sv.time += host_frametime;
 }

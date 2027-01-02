@@ -41,6 +41,7 @@ when it loses them or has held them a while.
 */
 
 #include "quakedef.h"
+#include "gameplay.h"
 #include "sv_bots.h"
 
 #define	DEG2RAD(a)		((a) * (M_PI / 180.0))
@@ -335,26 +336,27 @@ qboolean CL_SpectateKey (int key)
 		return true;
 	}
 	if (key_dest != key_game || cls.state != ca_connected || cls.signon != SIGNONS || cls.demoplayback
-		|| !cl.stats[STAT_SPECTATE] || cl.intermission)
+		|| cl.intermission)
 		return false;
 	if (key == K_F8 && CL_FreeSpectating () && sv.active)
 	{
 		CL_SpectateAsk (CL_ArmedSpectating () ? "spectate free" : "spectate armed");
 		return true;
 	}
-	if (CL_ArmedSpectating () && standard_quake && ((key >= '0' && key <= '9')
-		|| key == K_MWHEELUP || key == K_MWHEELDOWN))
+	if (standard_quake && ((key >= '0' && key <= '9') || key == K_MWHEELUP || key == K_MWHEELDOWN)
+		&& (CL_ArmedSpectating () || SV_LootKeys ()))
 	{
-		if (keybindings[key] && !Q_strncasecmp (keybindings[key], "camweapon ", 10))
+		char *cmd = CL_ArmedSpectating () ? "camweapon" : "lootweapon";
+		if (keybindings[key] && !Q_strncasecmp (keybindings[key], cmd, strlen (cmd)))
 			return false;
 		if (key >= '0' && key <= '9')
-			Cbuf_AddText (va ("camweapon %c\n", key));
-		else if (shift_down)
-			Cbuf_AddText (key == K_MWHEELUP ? "camweapon variantnext\n" : "camweapon variantprev\n");
+			Cbuf_AddText (va ("%s %c\n", cmd, key));
 		else
-			Cbuf_AddText (key == K_MWHEELUP ? "camweapon next\n" : "camweapon prev\n");
+			Cbuf_AddText (va ("%s %s%s\n", cmd, shift_down ? "variant" : "", key == K_MWHEELUP ? "next" : "prev"));
 		return true;
 	}
+	if (!cl.stats[STAT_SPECTATE])
+		return false;
 	if (CL_ArmedSpectating () && (key == K_MWHEELUP || key == K_MWHEELDOWN))
 	{
 		Cbuf_AddText (key == K_MWHEELUP ? "impulse 10\n" : "impulse 12\n");
