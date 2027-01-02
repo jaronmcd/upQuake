@@ -3718,11 +3718,10 @@ static const char *liquid_fragment_source =
 	"uniform vec3 boxmin, boxmax;\n"
 	"uniform float time, under;\n"
 	"uniform vec2 waterpixels;\n"
-	"uniform sampler2D waterPage, layerTwo, layerThree;\n"
-	"uniform int waterLayers;\n"
-	"uniform vec3 meanGain;\n"
-	"uniform float pageScale, pixelGroup;\n"
-	"uniform vec4 lightST[2], layerST[6];\n"
+	"uniform sampler2D waterPage;\n"
+	"uniform vec3 meanGain, detailGain;\n"
+	"uniform float pageScale;\n"
+	"uniform vec4 lightST[2];\n"
 	// Keep the cells on the moving texture. Soften their edges over a
 	// screen pixel and return to ordinary filtering in the distance.
 	"vec2 PixelUV (vec2 w, vec2 size)\n"
@@ -3733,10 +3732,6 @@ static const char *liquid_fragment_source =
 	"	vec2 edge = floor (cell + 0.5);\n"
 	"	vec2 snapped = edge + clamp ((cell - edge) / width, -0.5, 0.5);\n"
 	"	return mix (snapped * size, w, smoothstep (0.5, 1.0, max (width.x, width.y)));\n"
-	"}\n"
-	"vec2 LayerUV (vec3 base, vec4 s, vec4 t)\n"
-	"{\n"
-	"	return PixelUV (vec2 (dot (base, s.xyz), dot (base, t.xyz)), pixelGroup * vec2 (s.w, t.w));\n"
 	"}\n"
 	"varying vec3 wpos;\n"
 	"varying float plainz;\n"
@@ -3850,24 +3845,17 @@ static const char *liquid_fragment_source =
 	"	vec2 push = 40.0 * world.xy + carry;\n"
 	"	vec2 w = st + vec2 (dot (push, texaxes.xy), dot (push, texaxes.zw));\n"
 	"	if (motion.x > 0.0) w = mix (w, st + " QUAKE_TURB ("st", "time") ", motion.x);\n"
-	"	vec3 surf, gain = vec3 (1.0);\n"
-	"	if (waterLayers > 0)\n"
+	"	vec3 surf = texture2D (tex, PixelUV (w, waterpixels) / 64.0).rgb;\n"
+	"	vec3 gain = vec3 (1.0);\n"
+	"	if (pageScale > 0.0)\n"
 	"	{\n"
-	// Each destination-color/one stage multiplies the transmitted scene
-	// by (1 + texture). The final lightmap modulates that product.
-	"		vec3 base = vec3 (w / 64.0, 1.0);\n"
-	"		surf = texture2D (tex, LayerUV (base, layerST[0], layerST[1])).rgb;\n"
-	"		gain = 1.0 + surf;\n"
-	"		if (waterLayers > 1) gain *= 1.0 + texture2D (layerTwo, LayerUV (base, layerST[2], layerST[3])).rgb;\n"
-	"		if (waterLayers > 2) gain *= 1.0 + texture2D (layerThree, LayerUV (base, layerST[4], layerST[5])).rgb;\n"
 	"		vec4 plane = vec4 (wpos.xy, plainz, 1.0);\n"
 	"		vec2 lm = vec2 (dot (plane, lightST[0]), dot (plane, lightST[1]));\n"
-	// r_watertexture adjusts contrast around the material's mean.
-	// At the default 0.3, use the original layers at full strength.
-	"		gain = max (mix (meanGain, gain, look.w / 0.30), vec3 (0.0));\n"
+	// At the default strength show one ripple texture at its own contrast.
+	// Keep the light on the water when the surface detail fades out.
+	"		gain = max (mix (meanGain, detailGain * (1.0 + surf), look.w / 0.30), vec3 (0.0));\n"
 	"		gain *= min (texture2D (waterPage, lm).rgb * pageScale, vec3 (1.0));\n"
 	"	}\n"
-	"	else surf = texture2D (tex, PixelUV (w, waterpixels) / 64.0).rgb;\n"
 	"	surf *= film * gl_Color.rgb * (1.0 + clamp (dot (slope, vec2 (1.6, 1.1)), -0.5, 0.6));\n"
 	// Hot seams give off most of their own light. The cooler crust reflects more.
 	"	if (liquidContents == " GLSL_STRING (CONTENTS_LAVA) " && under < 0.5)\n"
@@ -3974,7 +3962,7 @@ static const char *liquid_fragment_source =
 	"		behind = WaterTint (behind, murk.rgb, max (v.z, 0.0) * rthick, rthick);\n"
 	"		c = behind * keep + mix (gl_Fog.color.rgb, murk.rgb, air) * (1.0 - keep);\n"
 	// with a share of the texture lying over it
-	"		c = waterLayers > 0 ? c * gain : mix (c, surf, look.w);\n"
+	"		c = pageScale > 0.0 ? c * gain : mix (c, surf, look.w);\n"
 	// foam where it meets what stands in it or holds it, while something
 	// stirs it, and a faint wash as its own swell comes in, and no hard
 	// edge where it meets them, the edge drawing back off the shore as
@@ -4078,7 +4066,7 @@ static const char *liquid_fragment_source =
 			// texture
 	"		float along = 1.0 - max (dot (n, v), 0.0);\n"
 	"		c = WaterTint (behind, murk.rgb, wpos.z - eye.z, dist);\n"
-	"		c = mix (c * gain, surf, mix (waterLayers > 0 ? 0.0 : look.w, 1.0, along * along * along * along));\n"
+	"		c = mix (c * gain, surf, mix (pageScale > 0.0 ? 0.0 : look.w, 1.0, along * along * along * along));\n"
 	"		c = mix (fog, c, exp (-dist * murk.a));\n"
 	// the light in the water between the eye and the surface
 	"		lightdir = -v;\n"
@@ -4436,7 +4424,10 @@ static const char *caustics_fragment_source =
 	"		return 1.0;\n"
 	"	float e = exp (-2.0 * depth / " CAUSTIC_FOCUS ");\n"
 	"	float travel = " CAUSTIC_FOCUS " * (1.0 - e) / (1.0 + e);\n" /* the depth, until near the focus */
-	"	float reach = 0.248 * strength * travel;\n"
+	// Limit the bend at high settings. Once rays repeatedly cross,
+	// the single step back to the surface produces thin false contours.
+	"	float focus = strength * waves;\n"
+	"	float reach = 0.248 * strength * travel * inversesqrt (1.0 + focus * focus);\n"
 	"	vec2 at = p.xy + depth * " CAUSTIC_SLANT ";\n" /* above here, as the light comes */
 	"	if (openplace.z > 0.0)\n"
 	"	{\n"	/* none where it came in under cover, the edge the softer the deeper */
@@ -4484,8 +4475,16 @@ static const char *caustics_fragment_source =
 	"			Moved (from + vec2 (0.0, 4.0)).xy - Moved (from - vec2 (0.0, 4.0)).xy) / 8.0;\n"
 	"	mat2 move = mat2 (1.0) + reach * bend;\n"
 	"	float area = move[0][0] * move[1][1] - move[1][0] * move[0][1];\n"
-	"	float gather = min (1.0 / max (abs (area), 0.25), 4.0);\n"
-	"	return clamp (mix (1.0, gather, fade), 0.0, 2.0);\n"
+	// A finite source spreads the light along both axes. Use the area of
+	// the broadened footprint, sqrt(det(move * transpose(move) + variance * I)).
+	// This also softens a narrow focus stretched along the other axis.
+	"	float variance = 0.10 + 0.18 * travel / " CAUSTIC_FOCUS ";\n"
+	"	float stretch = dot (move[0], move[0]) + dot (move[1], move[1]);\n"
+	"	float gather = (1.0 + variance) * inversesqrt (area * area + variance * (stretch + variance));\n"
+	// Leave flat water neutral and roll off the brightest peaks.
+	"	float delta = gather - 1.0;\n"
+	"	float contrast = delta * inversesqrt (1.0 + delta * delta);\n"
+	"	return 1.0 + contrast * min (1.0, fade * (0.64 + 0.16 * focus));\n"
 	"}\n"
 	CUTAWAY_FOG
 	"void main ()\n"
@@ -4526,7 +4525,7 @@ typedef struct
 	GLuint	program;
 	GLint	u_viewport, u_depthrange, u_eye, u_fog, u_murk, u_look, u_motion, u_body, u_texaxes, u_time, u_under, u_tanhalf, u_warp, u_emerging;
 	GLint	u_paint, u_film;
-	GLint	u_waterlayers, u_meangain, u_lightst, u_layerst, u_pagescale, u_pixelgroup;
+	GLint	u_meangain, u_detailgain, u_lightst, u_pagescale;
 	GLint	u_boxmin, u_boxmax;
 	GLint	u_waves, u_shorefoam, u_waterpixels, u_waterdepth, u_identitylight;
 	GLint	u_waterquality, u_foamcount, u_foampos, u_foamshape, u_contents;
@@ -4568,10 +4567,8 @@ static void BindCover (const coveruniforms_t *u, GLuint tex, vec3_t from, vec3_t
 	qglActiveTexture (GL_TEXTURE0);
 }
 
-// Texture units unused by the surface pass, including its glint maps.
+// A texture unit unused by the surface pass, including its glint maps.
 #define WATER_PAGE_UNIT 12
-#define WATER_SECOND_UNIT 9
-#define WATER_THIRD_UNIT 11
 
 static glliquidprogram_t	liquid_program, underwater_program, caustics_program, teleport_program;
 
@@ -4621,14 +4618,10 @@ static qboolean GLSL_CreateLiquidProgram (glliquidprogram_t *prog, const char *v
 	{
 		CoverUniforms (prog->program, &liquidcover);
 		qglUniform1i (qglGetUniformLocation (prog->program, "waterPage"), WATER_PAGE_UNIT);
-		qglUniform1i (qglGetUniformLocation (prog->program, "layerTwo"), WATER_SECOND_UNIT);
-		qglUniform1i (qglGetUniformLocation (prog->program, "layerThree"), WATER_THIRD_UNIT);
-		prog->u_waterlayers = qglGetUniformLocation (prog->program, "waterLayers");
+		prog->u_detailgain = qglGetUniformLocation (prog->program, "detailGain");
 		prog->u_meangain = qglGetUniformLocation (prog->program, "meanGain");
 		prog->u_lightst = qglGetUniformLocation (prog->program, "lightST[0]");
-		prog->u_layerst = qglGetUniformLocation (prog->program, "layerST[0]");
 		prog->u_pagescale = qglGetUniformLocation (prog->program, "pageScale");
-		prog->u_pixelgroup = qglGetUniformLocation (prog->program, "pixelGroup");
 	}
 	qglUniform1i (qglGetUniformLocation (prog->program, "shst"), SHADOW_UNIT);		// the lights' cubes and the sun's map, where GLSL_SetShadows binds them
 	qglUniform1i (qglGetUniformLocation (prog->program, "shdy"), SHADOW_UNIT + SHADOW_SLOTS);
@@ -4883,7 +4876,7 @@ void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye,
 	GLuint				cover = R_LavaCover (from, per);
 
 	GLSL_UseLiquidProgram (p, viewport, depthrange, time, identityLight);
-	qglUniform1i (p->u_waterlayers, 0);
+	qglUniform1f (p->u_pagescale, 0);
 	BindCover (&liquidcover, cover, from, per);
 	qglUniform3f (p->u_eye, eye[0], eye[1], eye[2]);
 	qglUniform1f (p->u_under, under ? 1.0 : 0.0);
@@ -5071,10 +5064,7 @@ void GLSL_SetWaterPixels (const float texel[2])
 	float pixels = floorf (fminf (4, fmaxf (0, r_waterpixels.value)) + 0.5f);
 
 	if (current_program == liquid_program.program)
-	{
-		qglUniform1f (liquid_program.u_pixelgroup, pixels);
 		qglUniform2f (liquid_program.u_waterpixels, pixels * texel[0], pixels * texel[1]);
-	}
 }
 
 void GLSL_SetWaterMaterial (const watermaterial_t *m)
@@ -5083,25 +5073,14 @@ void GLSL_SetWaterMaterial (const watermaterial_t *m)
 
 	if (current_program != p->program)
 		return;
-	qglUniform1i (p->u_waterlayers, m ? m->layers : 0);
+	qglUniform1f (p->u_pagescale, m ? m->pageScale : 0);
 	if (!m)
 		return;
-	qglUniform1f (p->u_pagescale, m->pageScale);
+	qglUniform3fv (p->u_detailgain, 1, m->detail);
 	qglUniform3fv (p->u_meangain, 1, m->mean);
 	qglUniform4fv (p->u_lightst, 2, m->axes[0]);
-	qglUniform4fv (p->u_layerst, 2 * m->layers, m->coords[0]);
 	qglActiveTexture (GL_TEXTURE0 + WATER_PAGE_UNIT);
 	glBindTexture (GL_TEXTURE_2D, m->page);
-	if (m->layers > 1)
-	{
-		qglActiveTexture (GL_TEXTURE0 + WATER_SECOND_UNIT);
-		glBindTexture (GL_TEXTURE_2D, m->images[1]);
-	}
-	if (m->layers > 2)
-	{
-		qglActiveTexture (GL_TEXTURE0 + WATER_THIRD_UNIT);
-		glBindTexture (GL_TEXTURE_2D, m->images[2]);
-	}
 	qglActiveTexture (GL_TEXTURE0);
 }
 

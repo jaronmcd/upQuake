@@ -878,6 +878,7 @@ static void LiquidLook (int shader, q3liquidlook_t *look, int *stage)
 	for (k=0 ; k<3 ; k++)
 	{
 		look->murk[k] = min (over[k] + (look->thick ? 0 : min (through[k], 1) * WATER_MURK), 1);
+		look->detail[k] = through[k] / (1 + best->shown[k]);
 		look->film[k] = look->murk[k] / max (best->shown[k], 0.02f);
 	}
 }
@@ -908,10 +909,9 @@ static void WaterMaterial (const q3surface_t *s, unsigned (*lightmap) (int, floa
 	const q3stage_t *g;
 	watermaterial_t *m = &watermaterials[s->face];
 	q3liquidlook_t look;
-	GLint w, h;
-	int i, j, first, layers = shader->numstages - 1;
+	int i, stage, layers = shader->numstages - 1;
 
-	if (s->lightmap < 0 || s->lightmap >= scene->numlightmaps || layers < 1 || layers > 3 ||
+	if (s->lightmap < 0 || s->lightmap >= scene->numlightmaps || layers < 1 ||
 		strncmp (world->surfaces[s->face].texinfo->texture->name, "*water", 6))
 		return;
 	g = &shader->stages[layers];
@@ -923,38 +923,22 @@ static void WaterMaterial (const q3surface_t *s, unsigned (*lightmap) (int, floa
 		if (g->map != Q3MAP_IMAGE || g->numframes != 1 || g->tcgen != Q3TC_BASE || g->clamp ||
 			!g->blends || g->src != Q3B_DST_COLOR || g->dst != Q3B_ONE || g->rgbgen != Q3RGB_IDENTITY)
 			return;
-		for (j=0 ; j<g->numtcmods ; j++)
-			if (g->tcmods[j].type == Q3TM_TURB)
-				return;		// not an affine transform
+		if (!shaders[s->shader].stages[i].frames[0])
+			return;
 	}
-	LiquidLook (s->shader, &look, &first);
-	if (first < 0)
+	// Each DST_COLOR, ONE stage multiplies by (1 + picture). Preserve
+	// their combined mean, but let only one picture follow the waves.
+	LiquidLook (s->shader, &look, &stage);
+	if (stage < 0)
 		return;
-	// These factors commute. Put the regular liquid texture on unit 0.
-	for (i=0 ; i<layers ; i++)
-	{
-		m->order[i] = (first + i) % layers;
-		m->images[i] = WaterPicture (s->shader, m->order[i]);
-		if (!m->images[i])
-			return;
-		GL_Bind (m->images[i]);
-		glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-		glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-		if (!w || !h)
-			return;
-		m->coords[i*2][3] = 1.0f / w;
-		m->coords[i*2+1][3] = 1.0f / h;
-	}
 	VectorCopy (look.through, m->mean);
-	m->shader = s->shader;
-	m->layers = layers;
+	VectorCopy (look.detail, m->detail);
 	Quake3_FaceAxes (v, s->numverts, world->surfaces[s->face].plane->normal, 1, m->axes);
 	m->pageScale = Q3_LIGHTMAP_SHOWS;
 	m->page = lightmap ? lightmap (s->lightmap, &m->pageScale) : lightpages[s->lightmap];
 }
 
-// Evaluate affine tcMods on a unit triangle. Keep the fourth component
-// of each row for the size of a texel.
+// Evaluate affine tcMods on a unit triangle.
 static void StageAxes (const q3stage_t *g, float time, float rows[2][4])
 {
 	float uv[3][2] = {{0,0}, {1,0}, {0,1}};
@@ -972,18 +956,11 @@ static void StageAxes (const q3stage_t *g, float time, float rows[2][4])
 
 const watermaterial_t *R_Quake3WaterMaterial (int face)
 {
-	watermaterial_t *m = &watermaterials[face];
-	int i;
-
-	if (!m->page)
-		return NULL;
-	for (i=0 ; i<m->layers ; i++)
-		StageAxes (&scene->shaders[m->shader].stages[m->order[i]], cl.time, &m->coords[2*i]);
-	return m;
+	return watermaterials[face].page ? &watermaterials[face] : NULL;
 }
 
-// Other materials still use the most varied picture with its fixed
-// scale and transform. Quake discards the offset when building polygons.
+// Use the picture's fixed scale and transform. All motion comes from the
+// shared water shader. Quake discards the offset when building polygons.
 static void LiquidAxes (msurface_t *s, const q3stage_t *g)
 {
 	q3stage_t fixed = {0};
@@ -1033,8 +1010,7 @@ void R_Quake3ShowLiquids (unsigned (*lightmap) (int, float *))
 		LiquidLook (shader, &look, &stage);
 		if (stage < 0)
 			continue;
-		if (!watermaterials[i].page)
-			LiquidAxes (s, &scene->shaders[shader].stages[stage]);
+		LiquidAxes (s, &scene->shaders[shader].stages[stage]);
 		for (p=s->polys ; p ; p=p->next)
 			for (j=0 ; j<p->numverts ; j++)
 				for (k=0 ; k<2 ; k++)

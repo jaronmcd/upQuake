@@ -152,11 +152,12 @@ On maps loaded with `map q3:`, enhanced water, slime and lava take their
 colors from Quake III's materials. Use `r_liquids 0` to restore the original
 surfaces. Liquids in authored fog always keep Quake III's surface.
 
-In both standalone Arena and `map q3:`, clear water with up to three
-multiplicative texture layers followed by a lightmap keeps those layers
-and the map's lighting. The textures move with the waves while the
-lightmap stays in place. At the default `r_watertexture 0.3` the layers
-use their original contrast. At `0` they keep their average brightness.
+In both standalone Arena and `map q3:`, enhanced clear water uses one
+surface texture that moves with the waves. When the material multiplies
+several ripple textures together, their combined average brightness and
+the map's lightmap still light the pool. Setting `r_watertexture 0`
+removes the surface detail while keeping that lighting. Classic mode
+keeps the original scrolling layers.
 
 Longer views through water lose warm colors first. Deeper water also takes
 on more of the texture’s color. Use `r_murk` to adjust fog density separately.
@@ -171,8 +172,9 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   or taking a screenshot on the next frame. Use `r_caustics` to
   adjust the patterns on submerged walls and floors and the moving light
   reflected onto nearby walls and low ceilings. Both patterns bend with
-  the surface swell, wakes and splashes. All three map formats use the
-  same strength setting. With `r_dynshadows` enabled,
+  the surface swell, wakes and splashes. Caustic highlights soften with
+  depth and fade into the shadows under ledges. All three map formats
+  use the same strength setting. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.
   With `r_weaponfx 1`, and `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
   a brief blue pulse through nearby water. With `r_splashes` enabled,

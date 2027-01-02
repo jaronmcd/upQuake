@@ -1933,6 +1933,38 @@ static const waterlevel_t *OpenOver (vec3_t start, const waterlevel_t *liquids, 
 	return NULL;
 }
 
+// Soften the footprint of incoming light across the whole opening,
+// including where adjacent water faces meet. Filter only the red channel.
+// The floor mask in green must still reach zero under cover.
+static void SoftenOpening (byte *open, int width, int height)
+{
+	byte *row = malloc (width * height);
+	int x, y, i, k, sum;
+
+	if (!row)
+		return;
+	// A separable tent with a radius of four texels, once per map.
+	for (y=0 ; y<height ; y++)
+		for (x=0 ; x<width ; x++)
+		{
+			i = y * width + x;
+			for (sum=0, k=-3 ; k<=3 ; k++)
+				if (x+k >= 0 && x+k < width)
+					sum += (4 - abs (k)) * open[2 * (i+k)];
+			row[i] = (sum + 8) / 16;
+		}
+	for (y=0 ; y<height ; y++)
+		for (x=0 ; x<width ; x++)
+		{
+			i = y * width + x;
+			for (sum=0, k=-3 ; k<=3 ; k++)
+				if (y+k >= 0 && y+k < height)
+					sum += (4 - abs (k)) * row[i + k*width];
+			open[2*i] = (sum + 8) / 16;
+		}
+	free (row);
+}
+
 /*
 ===============
 MakeOpenWater
@@ -2053,6 +2085,7 @@ static void MakeOpenWater (void)
 				t = (sqrtf (d2) - 1) / 3;
 				open[index+1] = (byte)(255 * t*t * (3 - 2*t) + 0.5f);
 			}
+		SoftenOpening (open, size[0], size[1]);
 		opentex = texture_extension_number++;
 		glBindTexture (GL_TEXTURE_2D, opentex);
 		glPixelStorei (GL_UNPACK_ALIGNMENT, 1);

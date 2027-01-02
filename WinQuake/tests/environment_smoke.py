@@ -34,6 +34,8 @@ WATERLIGHTMAP = ("r_enhanced 1\nr_lamppulse 0\nr_waterlight 1\nr_watertexture 0.
 # doubles keeps the fine ripples identical except for the surface warp.
 SWELL = ("r_enhanced 1\nr_waterwarp 0\nr_waterwaves 1\nr_caustics 1\nfreeze",
 	"r_waterwaves 2\nr_caustics 0.5", "r_caustics 0", "r_waterwaves 1")
+FOCUS = ("r_enhanced 1\nr_waterquality 3\nr_waterwarp 0\nr_lamppulse 0\nr_waterlight 1.5\nr_caustics 1.5\nfreeze",
+	"r_caustics 0")
 SURFACE = ("r_liquids",) + POOLS
 COVER = ("r_dynshadows",) + POOLS
 FLARES = ("r_lightflares",) + POOLS
@@ -60,6 +62,7 @@ VIEWS = {
 	"q3dm12 water pixels at the drain": ("q3:q3dm12", (140, -463, -178, 22, 279), RESOLUTION),
 	"q3dm12 water lighting at the drain": ("q3:q3dm12", (244, -904, -158, 22, 98), WATERLIGHTMAP),
 	"q3dm12's caustics": ("q3:q3dm12", (224, -1450, -190, 30, 90), CAUSTICS),
+	"q3dm12's caustics under the ledge": ("q3:q3dm12", (212, -2095, -292, 78, 270), FOCUS),
 	"q3ctf2's caustics": ("q3:q3ctf2", (200, -100, 150, 25, 120), CAUSTICS),
 	"q2dm5's caustics follow the swell": ("q2:q2dm5", (-944, 900, -100, 65, 90), SWELL),
 	"lamps in q2dm5's water": ("q2:q2dm5", (-944, 900, -100, 0, 90), LAMPS),
@@ -125,6 +128,22 @@ def changed (a, b, by=4):
 
 
 def check (what, settings, pictures):
+	if settings is FOCUS:
+		if len (pictures) != 2:
+			return f"{len (pictures)} pictures of 2"
+		# Subtract the unlit frame so the concrete texture doesn't count
+		# as fine lines. Look across the shadow and into the lit floor.
+		lit, plain = map (flash_smoke.pixels, pictures)
+		def contrast (left, right):
+			values = []
+			for row in range (flash_smoke.SHOWN-190, flash_smoke.SHOWN-95):
+				start = (row * lighting.SIZE[0] + left) * 3
+				values.extend (abs (lit[i] - plain[i]) for i in range (start+1, start+3*(right-left), 3))
+			return sum (values) / len (values)
+		shadow, edge, floor = contrast (125, 155), contrast (185, 205), contrast (300, 530)
+		if not (shadow < edge < 0.6 * floor and 3 < floor < 18):
+			return f"caustic contrast in shadow {shadow:.2f}, edge {edge:.2f}, floor {floor:.2f}"
+		return None
 	if settings is WATERLIGHTMAP:
 		if len (pictures) != 3:
 			return f"{len (pictures)} pictures of 3"

@@ -318,6 +318,10 @@ def check_channel (output, pictures):
 		return sum (abs (left[i] - right[i]) > 5 for y in range (25, 160)
 			for i in range ((480*y + 190)*3, (480*y + 290)*3))
 	still, waves = motion (*pictures[:2]), motion (*pictures[2:])
+	# A map's scrolling ripple layers must not drift over the simulated
+	# surface when ambient swell is off. Allow minor rendering noise.
+	if still > 500:
+		return f"the channel moved before the rocket hit it ({still} samples)"
 	if waves < still + 5000:
 		return f"the water stayed still after a rocket hit it ({still} samples moving before, {waves} after)"
 

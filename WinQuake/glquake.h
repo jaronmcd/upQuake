@@ -439,11 +439,10 @@ void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float
 void GLSL_SetWaterPixels (const float texel[2]);
 typedef struct
 {
-	vec3_t	mean;
+	vec3_t	mean, detail;	// gain with the moving texture averaged or sampled
 	float	pageScale;
-	GLuint	page, images[3];
-	int		shader, layers, order[3];
-	float	axes[2][4], coords[6][4];
+	GLuint	page;
+	float	axes[2][4];
 } watermaterial_t;
 const watermaterial_t *R_Quake3WaterMaterial (int face);
 void GLSL_SetWaterMaterial (const watermaterial_t *m);
@@ -939,7 +938,7 @@ qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color);	// what the liquid 
 typedef struct
 {
 	vec3_t		murk;			// its color where nothing's seen through it, 0 to 1
-	vec3_t		through;		// mean multiplier of the scene behind the water
+	vec3_t		through, detail;	// multiplier from all layers, and from all but the moving one
 	vec3_t		film;			// scales the source image to the material's colour
 	qboolean	thick;			// not seen through, however shallow
 } q3liquidlook_t;
