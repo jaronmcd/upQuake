@@ -53,11 +53,14 @@ static int Plays (int from)
 
 int main (int argc, char **argv)
 {
-	int		round;
+	int		round, idle = argc == 2 && !strcmp (argv[1], "--idle");
+	Uint32	start;
 
-	(void)argc;
-	(void)argv;
-	SDL_setenv ("SDL_AUDIODRIVER", "dummy", 1);		// plays to nothing, in time
+	// On a desktop with a suspended output, run under a timeout:
+	// timeout 10s build/tests/sound_quit --idle
+	// Closing must work even if the server never requests a sample.
+	if (!idle)
+		SDL_setenv ("SDL_AUDIODRIVER", "dummy", 1);
 	for (round=0 ; round<5 ; round++)
 	{
 		if (!SNDDMA_Init ())
@@ -65,18 +68,30 @@ int main (int argc, char **argv)
 			puts ("FAIL no sound to test with");
 			return 1;
 		}
-		if (!Plays (0))
+		if (idle)
+		{
+			printf ("Closing %s after 300 ms of silence\n", SDL_GetCurrentAudioDriver ());
+			fflush (stdout);
+			SDL_Delay (300);
+		}
+		else if (strcmp (SDL_GetCurrentAudioDriver (), "dummy") || !Plays (0))
 		{
 			puts ("FAIL it never played");
 			return 1;
 		}
 		shm = NULL;		// as S_Shutdown does
-		if (!Plays (Place ()))
+		if (!idle && !Plays (Place ()))
 		{
 			puts ("FAIL it stopped once shm was cleared, so it still reads that");
 			return 1;
 		}
+		start = SDL_GetTicks ();
 		SNDDMA_Shutdown ();
+		if (idle && SDL_GetTicks () - start > 1000)
+		{
+			puts ("FAIL audio shutdown took over a second");
+			return 1;
+		}
 		if (sn.buffer || snd_device)
 		{
 			puts ("FAIL it didn't shut down");
@@ -84,6 +99,6 @@ int main (int argc, char **argv)
 		}
 	}
 	SDL_Quit ();
-	puts ("PASS quitting while sound plays");
+	puts (idle ? "PASS quitting with idle audio" : "PASS quitting while sound plays");
 	return 0;
 }

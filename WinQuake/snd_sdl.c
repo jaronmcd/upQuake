@@ -59,16 +59,29 @@ static void SNDDMA_Callback (void *userdata, Uint8 *stream, int len)
 	dma->samplepos = pos / (dma->samplebits / 8);
 }
 
+static SDL_AudioDeviceID SNDDMA_Open (SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
+{
+	SDL_AudioDeviceID device;
+
+	if (SDL_InitSubSystem (SDL_INIT_AUDIO) < 0)
+		return 0;
+	device = SDL_OpenAudioDevice (NULL, 0, desired, obtained,
+		SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE);
+	if (device && obtained->channels > 2)
+	{
+		// The mixer only does mono and stereo.
+		SDL_CloseAudioDevice (device);
+		device = SDL_OpenAudioDevice (NULL, 0, desired, obtained, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+	}
+	if (!device)
+		SDL_QuitSubSystem (SDL_INIT_AUDIO);
+	return device;
+}
+
 qboolean SNDDMA_Init (void)
 {
 	SDL_AudioSpec	desired, obtained;
 	int				i, samples;
-
-	if (SDL_InitSubSystem (SDL_INIT_AUDIO) < 0)
-	{
-		Con_Printf ("Couldn't initialize SDL audio: %s\n", SDL_GetError ());
-		return false;
-	}
 
 	memset (&desired, 0, sizeof(desired));
 	desired.freq = 44100;
@@ -80,27 +93,23 @@ qboolean SNDDMA_Init (void)
 	desired.samples = desired.freq <= 22050 ? 256 : 512;
 	desired.callback = SNDDMA_Callback;
 
-	snd_device = SDL_OpenAudioDevice (NULL, 0, &desired, &obtained,
-		SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE);
+#if defined(__linux__) && SDL_VERSION_ATLEAST(2, 24, 0)
+	// On a suspended PipeWire sink SDL's PulseAudio thread can wait for
+	// playback indefinitely during close. Try the native driver first.
+	// Respect explicit routing and restore SDL's defaults even on failure.
+	if (!SDL_GetHint (SDL_HINT_AUDIODRIVER) && !SDL_getenv ("PULSE_SERVER")
+		&& !SDL_getenv ("PULSE_SINK") && SDL_SetHintWithPriority (SDL_HINT_AUDIODRIVER, "pipewire", SDL_HINT_DEFAULT))
+	{
+		snd_device = SNDDMA_Open (&desired, &obtained);
+		SDL_ResetHint (SDL_HINT_AUDIODRIVER);
+	}
+#endif
+	if (!snd_device)
+		snd_device = SNDDMA_Open (&desired, &obtained);
 	if (!snd_device)
 	{
 		Con_Printf ("Couldn't open SDL audio: %s\n", SDL_GetError ());
-		SDL_QuitSubSystem (SDL_INIT_AUDIO);
 		return false;
-	}
-	if (obtained.channels > 2)
-	{
-		// the mixer only does mono and stereo
-		SDL_CloseAudioDevice (snd_device);
-		desired.channels = 2;
-		snd_device = SDL_OpenAudioDevice (NULL, 0, &desired, &obtained,
-			SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
-		if (!snd_device)
-		{
-			Con_Printf ("Couldn't open SDL audio: %s\n", SDL_GetError ());
-			SDL_QuitSubSystem (SDL_INIT_AUDIO);
-			return false;
-		}
 	}
 
 	// the mixer masks positions with samples-1, so the ring must be a power
@@ -128,8 +137,8 @@ qboolean SNDDMA_Init (void)
 
 	SDL_PauseAudioDevice (snd_device, 0);
 
-	Con_Printf ("Sound: %d Hz, %d channels, %d-sample buffer\n",
-		shm->speed, shm->channels, shm->samples);
+	Con_Printf ("Sound: %d Hz, %d channels, %d-sample buffer (%s)\n",
+		shm->speed, shm->channels, shm->samples, SDL_GetCurrentAudioDriver ());
 	return true;
 }
 
