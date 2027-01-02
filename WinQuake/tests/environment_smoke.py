@@ -25,6 +25,10 @@ SHAFTS = ("r_enhanced 1\nr_sunshafts 0", "r_sunshafts 1", "r_enhanced 0", "r_sun
 # in two runs, without it and with: water moves from one picture to the next, but the same in each run
 POOLS = ("r_enhanced 1", "r_enhanced 0")
 MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_waterlight",) + POOLS
+# Freeze the view of the floor. Halving the focus strength as the swell
+# doubles keeps the fine ripples identical except for the surface warp.
+SWELL = ("r_enhanced 1\nr_waterwarp 0\nr_waterwaves 1\nr_caustics 1\nfreeze",
+	"r_waterwaves 2\nr_caustics 0.5", "r_caustics 0", "r_waterwaves 1")
 SURFACE = ("r_liquids",) + POOLS
 COVER = ("r_dynshadows",) + POOLS
 FLARES = ("r_lightflares",) + POOLS
@@ -47,6 +51,7 @@ VIEWS = {
 	"q3tourney4's, over slime": ("q3:q3tourney4", (0, -250, 110, 25, 90), MIST),
 	"q3dm12's caustics": ("q3:q3dm12", (224, -1450, -190, 30, 90), CAUSTICS),
 	"q3ctf2's caustics": ("q3:q3ctf2", (200, -100, 150, 25, 120), CAUSTICS),
+	"q2dm5's caustics follow the swell": ("q2:q2dm5", (-944, 900, -100, 65, 90), SWELL),
 	"lamps in q2dm5's water": ("q2:q2dm5", (-944, 900, -100, 0, 90), LAMPS),
 	"lamps in q3dm8's water": ("q3:q3dm8", (500, 1080, -60, 25, 0), LAMPS),
 	"a shot in q2dm5's water": ("q2:q2dm5", (-944, 900, -100, 0, 90), FLASH),
@@ -132,6 +137,11 @@ def check (what, settings, pictures):
 	if len (pictures) != 4:
 		return f"{len (pictures)} pictures of 4"
 	a, b, c, d = map (flash_smoke.pixels, pictures)
+	if settings is SWELL:
+		moved, control = sum (changed (a, b)), sum (changed (c, d))
+		if control > 0.002 * len (c):
+			return f"the floor changed with caustics off: {control} samples"
+		return None if moved > 5000 else f"the swell left the caustics in place: {moved} samples changed"
 	if settings is COVER:
 		# Looking along the pool with the deck above the frame. Compare the
 		# red channel below the deck and on either side in the same animation frame.

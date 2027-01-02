@@ -6,6 +6,7 @@ Modified 2026-12-18 for enhanced lighting.
 Modified 2026-12-20 for underwater visibility and water quality.
 Modified 2026-12-29 for Quake III fog, sun shafts and lamp shadows.
 Modified 2026-12-30 for Quake III caustics and liquid surfaces, and marks on its walls.
+Modified 2027-01-01 for caustics that follow the water surface.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -529,6 +530,22 @@ static const char *distance_fragment_source =
 	"	return vec3 (h.x, along * h.y + across * h.z);\n" \
 	"}\n"
 
+// Trace the light back through the same swell and disturbances that tilt
+// the water. A raised surface shifts the intersection along the slant.
+// Exaggerate the slope a little so the motion reads through the ripples,
+// easing into an eight-unit limit on steep splashes. Reflected light
+// travels the other way, so its signed depth is negative.
+#define CAUSTIC_FOCUS "72.0"
+#define CAUSTIC_WARP \
+	"vec2 CausticPoint (vec2 at, vec2 slant, float depth, float time, vec4 body, float stir)\n" \
+	"{\n" \
+	"	vec3 surface = Swell (at, time, body, stir);\n" \
+	"	if (simplace.x != 0.0)\n" \
+	"		surface += texture2D (sim, at * simplace.xy + simplace.zw).zxy;\n" \
+	"	vec2 offset = surface.x * slant - 0.5 * depth * surface.yz;\n" \
+	"	return at + offset * inversesqrt (1.0 + dot (offset, offset) / 64.0);\n" \
+	"}\n"
+
 // The world surfaces whose texels are lit once a frame (gl_texel.c's
 // texelsurf_t), as the marking pass and the compute shader read them:
 // corner, xyz its plane at its first texel's corner, w its texture's width;
@@ -786,6 +803,7 @@ static const char *world_fragment_source =
 	"varying vec3 worldnormal;\n"
 	"#endif\n"
 	LIQUID_SWELL
+	CAUSTIC_WARP
 	FLASH_SEEN
 	"#if FLASHES\n"
 	// on Quake II's maps, which have no bake: a light at each pixel, on the
@@ -1380,10 +1398,11 @@ static const char *world_fragment_source =
 	"	if (sheen > 0.0) c += sheen * (1.0 - glow) * light / (1.0 + light);\n"
 	// Reflected light rides up the walls and across low ceilings. Carry
 	// the pool's wave direction and local lighting into this same pass.
-	"	if (waterline.z > 0.0 && worldpos.z > waterline.x && worldnormal.z < 0.5)\n"
+	"	if (waterline.z > 0.0 && worldpos.z > waterline.x && worldpos.z < waterline.x + 224.0 && worldnormal.z < 0.5)\n"
 	"	{\n"
 	"		float h = worldpos.z - waterline.x;\n"
-	"		vec2 p = worldpos.xy + worldnormal.xy * (0.45 * h);\n"
+	"		vec2 slant = 0.45 * worldnormal.xy;\n"
+	"		vec2 p = CausticPoint (worldpos.xy + slant * h, -slant, -min (h, " CAUSTIC_FOCUS "), wettime, shore, waterline.y);\n"
 	"		vec2 q = vec2 (dot (p, shore.xy), dot (p, vec2 (-shore.y, shore.x)));\n"
 	"		vec2 crest = sin (q * vec2 (0.12, 0.16) + vec2 (-1.3, 0.9) * wettime + sin (q.yx * 0.06 + wettime));\n"
 	"		float net = 1.0 - smoothstep (0.0, 0.46, abs (crest.x + crest.y));\n"
@@ -4312,12 +4331,11 @@ static const char *underwater_fragment_source =
 // out from how the slope bends where the light came in, found by one step
 // back along the move from where it lands.  (Taken where it lands instead,
 // the pattern comes out inside out, bright patches round dark holes, and
-// brighter on the whole than the light that came in.)  The surface is a
-// breeze's ripples (LIQUID_BREEZE), drifting the long way across the body
-// as its swell does, and the body's waves (gl_liquidsim.c; their bend only
-// while it's moving, from their level a little way along x and along y).  The
-// swell's own long waves would gather the light only a few parts in a
-// hundred this shallow, so they're left out.  Past the depth where the ripples
+// brighter on the whole than the light that came in.)  The swell and
+// simulated waves shift the whole pattern before either sample of the
+// fine ripples (LIQUID_BREEZE). Only the ripples and simulated waves
+// contribute curvature, so the swell's square grid never shows up as
+// lines of light. Past the depth where the ripples
 // first bring it to a focus, the light crosses itself ever more often and
 // what shows is a finer, fainter net than this can draw: the move is taken
 // no further than about CAUSTIC_FOCUS down.  Light falling straight down
@@ -4336,7 +4354,6 @@ static const char *underwater_fragment_source =
 // the air (openwater, a map of it from above: openplace its least corner
 // and one over its size), softening with depth.  Written at half, to be doubled by the blend, so it can
 // brighten as well as darken, up to twice what's there.
-#define	CAUSTIC_FOCUS	"72.0"
 #define	CAUSTIC_SLANT	"vec2 (0.42, 0.42)"
 
 static const char *caustics_vertex_source =
@@ -4364,6 +4381,7 @@ static const char *caustics_fragment_source =
 	"varying vec3 facing;\n"
 	LIQUID_SIM
 	LIQUID_SWELL
+	CAUSTIC_WARP
 	LIQUID_BREEZE
 	LIQUID_LIGHT_FIELD
 	LIQUID_GLOW
@@ -4377,7 +4395,8 @@ static const char *caustics_fragment_source =
 	"	if (depth <= 0.0 || fade <= 0.0)\n"
 	"		return 1.0;\n"
 	"	float e = exp (-2.0 * depth / " CAUSTIC_FOCUS ");\n"
-	"	float reach = 0.248 * strength * " CAUSTIC_FOCUS " * (1.0 - e) / (1.0 + e);\n" /* the depth, until near the focus */
+	"	float travel = " CAUSTIC_FOCUS " * (1.0 - e) / (1.0 + e);\n" /* the depth, until near the focus */
+	"	float reach = 0.248 * strength * travel;\n"
 	"	vec2 at = p.xy + depth * " CAUSTIC_SLANT ";\n" /* above here, as the light comes */
 	"	if (openplace.z > 0.0)\n"
 	"	{\n"	/* none where it came in under cover, the edge the softer the deeper */
@@ -4414,10 +4433,9 @@ static const char *caustics_fragment_source =
 	"		cover *= 1.0 - smoothstep (0.25 * radius * radius, r * r, dot (d, d));\n"
 	"		fade *= 1.0 - 0.90 * cover * radius / r;\n"
 	"	}\n"
+	"	at = CausticPoint (at, " CAUSTIC_SLANT ", travel, time, body, stir);\n"
 	"	mat2 here = mat2 (0.0), bend = mat2 (0.0);\n"
 	"	vec2 slope = Breeze (at, time, body, stir, here);\n"
-	"	if (simplace.x != 0.0)\n"
-	"		slope += Moved (at).xy;\n"
 	"	vec2 from = at - reach * slope;\n" /* where the light landing here came in */
 	"	Breeze (from, time, body, stir, bend);\n"
 	/* the body's bend across a column each way, so it runs on smoothly from one to the next */

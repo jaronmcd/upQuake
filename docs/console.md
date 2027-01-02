@@ -162,7 +162,8 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   Use `r_waterlightinfo wait` to finish tracing before inspecting the results
   or taking a screenshot on the next frame. Use `r_caustics` to
   adjust the patterns on submerged walls and floors and the moving light
-  reflected onto nearby walls and low ceilings. They're fainter on Quake III
+  reflected onto nearby walls and low ceilings. Both patterns bend with
+  the surface swell, wakes and splashes. They're fainter on Quake III
   maps, whose water has light painted into it already. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.
   With `r_weaponfx 1`, and `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
