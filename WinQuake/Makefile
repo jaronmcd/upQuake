@@ -295,6 +295,9 @@ check: $(Q3_PLAYER_OBJS) | $(BUILDDIR)/tests
 	$(BUILDDIR)/tests/map_quake3$(EXE)
 	$(CHECK_CC) -o $(BUILDDIR)/tests/q2_pmove$(EXE) tests/q2_pmove.c q2_pmove.c collide.c collide_map.c collide_patch.c -lm
 	$(BUILDDIR)/tests/q2_pmove$(EXE)
+	$(CHECK_CC) -Wno-unused-parameter -Dstricmp=strcasecmp $(CHECK_STRIP) -o $(BUILDDIR)/tests/spectator_view$(EXE) \
+		tests/spectator_view.c view.c cl_spectate.c mathlib.c -lm
+	$(BUILDDIR)/tests/spectator_view$(EXE)
 	$(CXX) -std=gnu++23 -Ibots -Ibots/core $(BOT_PCH) -g $(CHECK_FLAGS) -o $(BUILDDIR)/tests/bot_combat$(EXE) \
 		tests/bot_combat.cpp bots/QuakeBotArms.cpp bots/QuakeBotAim.cpp bots/QuakeBotWeapons.cpp bots/QuakeBotTactics.cpp
 	$(BUILDDIR)/tests/bot_combat$(EXE)

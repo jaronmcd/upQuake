@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09, 2026-12-13,
-2026-12-27, 2026-12-28.
+2026-12-27, 2026-12-28 and 2027-01-01.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -858,7 +858,16 @@ Roll is induced by movement and damage
 void V_CalcViewRoll (void)
 {
 	float		side;
-		
+
+	// Free flight has no body. A death or hit from the last view must
+	// never tip the camera, even while client health is still negative.
+	if (CL_FreeSpectating ())
+	{
+		v_dmg_time = 0;
+		r_refdef.viewangles[ROLL] = 0;
+		return;
+	}
+
 	side = V_CalcRoll (cl_entities[cl.viewentity].angles, cl.velocity);
 	if (!CL_Q2Active () && !CL_Q3Active ())
 		r_refdef.viewangles[ROLL] += side;

@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
+Modified by the upQuake developers on 2026-12-29, 2026-12-30 and 2027-01-01.
 Modified 2026-12-20 for wave buoyancy, underwater gibbing, contact friction and directional drag.
 Modified 2026-12-17 and 2026-12-18 for water on animated models.
 
@@ -9632,7 +9632,7 @@ void Rag_KillCam (void)
 	int			i, k;
 
 	killcam_on = false;
-	if (!ENHANCED (cl_killcam) || !ENHANCED (cl_ragdolls) || cl.stats[STAT_HEALTH] > 0 || !cl.worldmodel)
+	if (!ENHANCED (cl_killcam) || !ENHANCED (cl_ragdolls) || cl.stats[STAT_HEALTH] > 0 || CL_FreeSpectating () || !cl.worldmodel)
 		return;
 	r = Rag_ForEntity (CL_ViewBody ());
 	if (!r || r->consumed || r->live)
