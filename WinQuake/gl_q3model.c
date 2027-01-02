@@ -46,10 +46,13 @@ MD3
 
 typedef struct {short xyz[3]; byte lat, lng;} md3vert_t;
 
+#define ROCKET_MD3	"models/ammo/rocket/rocket.md3"
+
 typedef struct
 {
 	char		name[64];
 	q3skin_t	*skin;
+	qboolean	exhaust;
 	int			numverts, numindexes;
 	unsigned	*indexes;
 	float		(*st)[2];
@@ -194,6 +197,12 @@ static qboolean ReadMd3 (q3md3_t *m, const byte *data, int length)
 		end = Long (data + surfaces + 104);
 		if (end < MD3_SURFACE || !Holds (length, surfaces, 1, end) || !ReadSurface (&m->surfaces[i], data + surfaces, end, m->numframes))
 			return false;
+		if (!strcmp (m->name, ROCKET_MD3))
+		{
+			md3surface_t	*s = &m->surfaces[i];
+
+			s->exhaust = !strcmp (s->name, "flash") || !strcmp (s->name, "flare");
+		}
 		surfaces += end;
 	}
 	return true;
@@ -453,7 +462,7 @@ void R_Q3Light (uintptr_t key, vec3_t at, q3paint_t *paint)
 		VectorSubtract (dl->origin, at, off);
 		length = Length (off);
 		more = (dl->radius - length) / 200;
-		if (more > 0 && (more *= R_FlashSeen (dl, at)) > 0)
+		if (more > 0 && (more *= R_ModelFlash (key, dl, at)) > 0)
 			for (j=0 ; j<3 ; j++)
 				paint->ambient[j] += more * (dl->color[0] || dl->color[1] || dl->color[2] ? dl->color[j] : 1);
 	}
@@ -469,6 +478,9 @@ static const q3skin_t *SkinOf (const md3surface_t *s, const q3paint_t *paint)
 {
 	const bodyskin_t	*b;
 
+	// A missing shader would otherwise make the exhaust solid and cast shadows.
+	if (s->exhaust && R_UpWeapons ())
+		return NULL;
 	if (paint->skin)
 		return paint->skin;
 	for (b=paint->skins ; b && b->skin ; b++)
@@ -1718,7 +1730,7 @@ static void DrawItem (entity_t *e, const char *name)
 static q3md3_t *MissilePlace (const entity_t *e, int weapon, q3place_t *place)
 {
 	static const char	*const models[NUM_Q3WEAPONS] = {[Q3W_GRENADELAUNCHER] = "models/ammo/grenade1.md3",
-		[Q3W_ROCKETLAUNCHER] = "models/ammo/rocket/rocket.md3", [Q3W_BFG] = "models/weaphits/bfg.md3"};
+		[Q3W_ROCKETLAUNCHER] = ROCKET_MD3, [Q3W_BFG] = "models/weaphits/bfg.md3"};
 	vec3_t		turn;
 
 	if (weapon <= 0 || weapon >= NUM_Q3WEAPONS || !models[weapon])
@@ -1748,6 +1760,13 @@ static void DrawMissile (entity_t *e, int weapon)
 		return;
 	Begin (&paint, (uintptr_t)e, e->origin);
 	R_Q3DrawMd3 (m, 0, 0, 0, &place, &paint);
+	if (weapon == Q3W_ROCKETLAUNCHER && pass == PASS_LATER && R_UpWeapons ())
+	{
+		vec3_t	tail;
+
+		VectorMA (place.origin, -5.5f, place.axis[0], tail);
+		R_DrawExhaust (tail);
+	}
 }
 
 void R_Q3DrawEntity (entity_t *e, qboolean later)

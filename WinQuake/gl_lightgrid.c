@@ -416,7 +416,7 @@ qboolean R_GridLight (uintptr_t key, vec3_t p, gridlight_t *out)
 		more = (dl->radius - dist) / DLIGHT_FULL;
 		if (more <= 0)
 			continue;
-		more *= R_FlashSeen (dl, p) * R_ForeignScale ();
+		more *= R_ModelFlash (key, dl, p) * R_ForeignScale ();
 		near = dist < DLIGHT_NEAR ? 1 - dist / DLIGHT_NEAR : 0;
 		for (k=0 ; k<3 ; k++)
 		{

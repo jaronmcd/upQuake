@@ -1098,6 +1098,24 @@ qboolean	r_modelcubed;		// ...or none: the floor's, shaded as Quake shades
 gridlight_t	r_modelgrid;		// a Quake III map's own, if it's gridded
 qboolean	r_modelgridded;
 
+// The gun is lit at the eye, almost on top of both the muzzle light
+// and the departing rocket. Leave headroom for its own shading.
+float R_ModelFlash (uintptr_t key, const dlight_t *dl, const vec3_t p)
+{
+	float	seen = R_FlashSeen (dl, p);
+	int		n = dl->key;
+
+	if (key == (uintptr_t)&cl.viewent && cl.viewent.model && cl.viewent.model->type == mod_quake3 && R_UpWeapons ())
+	{
+		if (n > 0 && n == CL_ViewBody ())
+			return seen * 0.08f;
+		if (n > 0 && n < cl.num_entities && cl_entities[n].model
+			&& !strncmp (cl_entities[n].model->name, Q3_MISSILES, strlen (Q3_MISSILES)))
+			return seen * 0.25f;
+	}
+	return seen;
+}
+
 /*
 =================
 R_ModelCube
@@ -1125,7 +1143,7 @@ qboolean R_ModelCube (uintptr_t key, vec3_t p, float *cube)
 		if (add <= 0)
 			continue;
 		// as bright as the walls get it (gl_enhance.c)
-		VectorScale (cl_dlights[lnum].color, r_maplights.value * pow (add / 128.0, 2.2) * R_FlashSeen (&cl_dlights[lnum], p), c);
+		VectorScale (cl_dlights[lnum].color, r_maplights.value * pow (add / 128.0, 2.2) * R_ModelFlash (key, &cl_dlights[lnum], p), c);
 		if (dist > 0.001f)
 			VectorScale (d, 1 / dist, d);
 		E_CubeAdd (cube, d, dist, c);

@@ -169,6 +169,72 @@ static void MakeTexture (void)
 	currenttexture = -1;
 }
 
+static void BeginFlares (void)
+{
+	static const float	black[4] = {0, 0, 0, 1};
+
+	GLSL_Disable ();
+	GL_DisableMultitexture ();
+	if (!flaretexture)
+		MakeTexture ();
+	glPushAttrib (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_CURRENT_BIT | GL_FOG_BIT | GL_TEXTURE_BIT);
+	glDisable (GL_ALPHA_TEST);
+	glEnable (GL_TEXTURE_2D);
+	GL_Bind (flaretexture);
+	glFogfv (GL_FOG_COLOR, black);		// it adds less through fog, not the fog's color
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	glEnable (GL_BLEND);
+	glBlendFunc (GL_ONE, GL_ONE);
+	glDepthMask (0);
+	glDisable (GL_CULL_FACE);
+	glBegin (GL_QUADS);
+}
+
+static void FlareQuad (const vec3_t at, float size)
+{
+	int	j;
+
+	for (j=0 ; j<4 ; j++)
+	{
+		float	x = j == 1 || j == 2 ? size : -size, y = j >= 2 ? size : -size;
+
+		glTexCoord2f (x > 0, y > 0);
+		glVertex3f (at[0] + vright[0]*x + vup[0]*y, at[1] + vright[1]*x + vup[1]*y, at[2] + vright[2]*x + vup[2]*y);
+	}
+}
+
+static void EndFlares (void)
+{
+	glEnd ();
+	glPopAttrib ();
+	currenttexture = -1;
+}
+
+// A hot core and a softer glow. Limit the apparent size at launch.
+void R_DrawExhaust (const vec3_t at)
+{
+	vec3_t	d;
+	float	depth, size, light;
+	const q3fog_t	*fog;
+
+	VectorSubtract (at, r_origin, d);
+	depth = DotProduct (d, vpn);
+	if (depth <= 4)
+		return;
+	size = min (depth * 0.15f, 14);
+	light = min ((depth - 4) / 24, 1);
+	fog = R_FogVolumeAt (at);
+	if (fog)
+		light *= R_FogVolumeLeft (fog, at);
+
+	BeginFlares ();
+	glColor3f (light, 0.28f * light, 0.05f * light);
+	FlareQuad (at, size);
+	glColor3f (light, 0.93f * light, 0.65f * light);
+	FlareQuad (at, size * 0.42f);
+	EndFlares ();
+}
+
 // how bright a flare would be from here with nothing in the way, and how far off it is
 static float Strength (const flare_t *f, vec3_t way, float *dist)
 {
@@ -231,10 +297,8 @@ void R_DrawFlares (void)
 		int		index;
 		vec3_t	way;
 	} shown[MAX_FLARES];
-	static const float	black[4] = {0, 0, 0, 1};
 	flare_t	*f;
 	vec3_t	at, color;
-	GLfloat	fogcolor[4];
 	float	most, size, step, much = ENHANCED (r_lightflares);
 	int		i, j, k, num = 0, looks = 0;
 
@@ -267,18 +331,7 @@ void R_DrawFlares (void)
 	}
 	looked = (looked + looks) % num;
 
-	if (!flaretexture)
-		MakeTexture ();
-	GL_DisableMultitexture ();
-	GL_Bind (flaretexture);
-	glGetFloatv (GL_FOG_COLOR, fogcolor);
-	glFogfv (GL_FOG_COLOR, black);		// it adds less through fog, not the fog's color
-	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-	glEnable (GL_BLEND);
-	glBlendFunc (GL_ONE, GL_ONE);
-	glDepthMask (0);
-	glDisable (GL_CULL_FACE);
-	glBegin (GL_QUADS);
+	BeginFlares ();
 	for (i=0 ; i<num ; i++)
 	{
 		f = &flares[shown[i].index];
@@ -292,22 +345,9 @@ void R_DrawFlares (void)
 		VectorMA (at, min (FLARE_PULL, shown[i].dist * 0.5f), shown[i].way, at);
 		size = FLARE_SIZE * (1 + sqrtf (min (f->area / FLARE_AREA, 4)) * 0.5f) * (1 + shown[i].dist / 700);
 		glColor3fv (color);
-		for (j=0 ; j<4 ; j++)
-		{
-			float	x = j == 1 || j == 2 ? size : -size, y = j >= 2 ? size : -size;
-
-			glTexCoord2f (x > 0, y > 0);
-			glVertex3f (at[0] + vright[0]*x + vup[0]*y, at[1] + vright[1]*x + vup[1]*y, at[2] + vright[2]*x + vup[2]*y);
-		}
+		FlareQuad (at, size);
 	}
-	glEnd ();
-	glEnable (GL_CULL_FACE);
-	glDepthMask (1);
-	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	glDisable (GL_BLEND);
-	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-	glFogfv (GL_FOG_COLOR, fogcolor);
-	glColor3f (1, 1, 1);
+	EndFlares ();
 }
 
 void R_FlaresInit (void)

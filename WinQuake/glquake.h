@@ -377,6 +377,7 @@ void R_DrawWorldSphere (vec3_t origin, float radius);
 qboolean R_ForeignLit (void);			// enhanced lighting on a map of Quake II's or III's, which isn't baked
 float R_ForeignScale (void);			// how bright those lights are on its surfaces, 1 as they came
 GLuint R_FlashCube (int i, float *strength, float *size);	// cl_dlights[i]'s this frame, 0 for none
+float R_ModelFlash (uintptr_t key, const dlight_t *dl, const vec3_t p);
 float R_FlashSeen (const dlight_t *dl, const vec3_t p);		// 0 to 1: how much of it gets to a model at p
 // how much of a light is seen from dir (dist long) off it, its cube's faces flsize across
 #define	FLASH_SEEN \
@@ -853,6 +854,7 @@ void R_FlaresClear (void);
 void R_FlaresNewMap (void);
 void R_AddFlare (vec3_t origin, vec3_t dir, vec3_t color, float area, int style);
 void R_DrawFlares (void);
+void R_DrawExhaust (const vec3_t at);
 void GLSL_UseMist (float *viewport, float *depthrange, float time, vec3_t eye, vec3_t forward, float amount);
 void GLSL_SetMist (vec3_t mins, vec3_t maxs, vec3_t color);
 void R_DrawBoxInside (vec3_t mins, vec3_t maxs);	// its sides that face away from the eye
