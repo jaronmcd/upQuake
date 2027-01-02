@@ -28,6 +28,8 @@ MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_wa
 PIXELS = ("r_enhanced 1\nr_waterpixels 1\nr_lamppulse 0\nr_waterlight 0\nfreeze",
 	"r_waterpixels 4", "toggleenhanced", "r_waterpixels 1")
 RESOLUTION = (PIXELS[0] + "\nr_waterpixels 0", "r_waterpixels 1", "r_waterpixels 2", "r_waterpixels 4")
+WATERLIGHTMAP = ("r_enhanced 1\nr_lamppulse 0\nr_waterlight 1\nr_watertexture 0.3\nr_murk 1\nr_liquids 1\nr_caustics 1\nfreeze",
+	"r_watertexture 0", "r_liquids 0")
 # Freeze the view of the floor. Halving the focus strength as the swell
 # doubles keeps the fine ripples identical except for the surface warp.
 SWELL = ("r_enhanced 1\nr_waterwarp 0\nr_waterwaves 1\nr_caustics 1\nfreeze",
@@ -56,6 +58,7 @@ VIEWS = {
 	"q2dm5 water pixels": ("q2:q2dm5", (-944, 900, 60, 40, 90), PIXELS),
 	"q3dm12 water pixels": ("q3:q3dm12", (224, -1450, -190, 30, 90), PIXELS),
 	"q3dm12 water pixels at the drain": ("q3:q3dm12", (140, -463, -178, 22, 279), RESOLUTION),
+	"q3dm12 water lighting at the drain": ("q3:q3dm12", (244, -904, -158, 22, 98), WATERLIGHTMAP),
 	"q3dm12's caustics": ("q3:q3dm12", (224, -1450, -190, 30, 90), CAUSTICS),
 	"q3ctf2's caustics": ("q3:q3ctf2", (200, -100, 150, 25, 120), CAUSTICS),
 	"q2dm5's caustics follow the swell": ("q2:q2dm5", (-944, 900, -100, 65, 90), SWELL),
@@ -122,6 +125,25 @@ def changed (a, b, by=4):
 
 
 def check (what, settings, pictures):
+	if settings is WATERLIGHTMAP:
+		if len (pictures) != 3:
+			return f"{len (pictures)} pictures of 3"
+		# The channel floor above the drain is much brighter than the left
+		# wall. Depth tinting can dim it, but the contrast should survive
+		# even when the moving texture is turned down.
+		def patch (image, x, y):
+			total = 0
+			for row in range (flash_smoke.SHOWN-y-50, flash_smoke.SHOWN-y):
+				start = (row * lighting.SIZE[0] + x) * 3
+				total += sum (image[start:start+64*3])
+			return total / (64 * 50 * 3)
+		images = list (map (flash_smoke.pixels, pictures))
+		original = patch (images[2], 299, 185)
+		for image in images[:2]:
+			floor, wall = patch (image, 299, 185), patch (image, 104, 235)
+			if not (0.65 * original < floor < 1.2 * original and floor > 1.3 * wall):
+				return f"channel floor {floor:.1f}, wall {wall:.1f}, original floor {original:.1f}"
+		return None
 	if settings is MISTLIGHT:
 		if len (pictures) != 4:
 			return f"{len (pictures)} pictures of 4"

@@ -832,15 +832,17 @@ static int Polygon (const convert_t *c, int i, float n[3])
 }
 
 // How a face's picture lies on it, from its corners' places in the picture; its stages' own scales are gl_quake3.c's to add
-static int PutTexinfo (convert_t *c, const q3surface_t *s, const float n[3], int miptex)
+void Quake3_FaceAxes (const q3vert_t *v, int count, const float n[3], int lightmap, float vecs[2][4])
 {
-	const q3vert_t		*v = (q3vert_t *)c->verts.data + s->firstvert, *b = v, *d = v;
-	buf_t				*out = &c->lumps[O_TEXINFO];
-	float				vecs[2][4] = {{0}}, most = 0, turn, u[2], w[2], ds, dt;
+	const q3vert_t		*b = v, *d = v;
+	const float			*origin = lightmap ? v->light : v->st;
+	float				scale = lightmap ? 1 : FACE_TILE;
+	float				most = 0, turn, u[2], w[2], ds, dt;
 	int					i, j, k, x = fabsf (n[2]) > 0.7f || fabsf (n[1]) > fabsf (n[0]) ? 0 : 1, y = fabsf (n[2]) > 0.7f ? 1 : 2;
 
-	for (i=1 ; i+1<s->numverts ; i++)
-		for (j=i+1 ; j<s->numverts ; j++)
+	memset (vecs, 0, 8 * sizeof(float));
+	for (i=1 ; i+1<count ; i++)
+		for (j=i+1 ; j<count ; j++)
 		{
 			turn = fabsf (Turn (n, v->xyz, v[i].xyz, v[j].xyz));
 			if (turn > most)
@@ -857,16 +859,25 @@ static int PutTexinfo (convert_t *c, const q3surface_t *s, const float n[3], int
 	turn = u[0]*w[1] - u[1]*w[0];
 	for (i=0 ; i<2 && turn ; i++)
 	{
-		ds = b->st[i] - v->st[i];
-		dt = d->st[i] - v->st[i];
-		vecs[i][x] = (ds*w[1] - dt*u[1]) / turn * FACE_TILE;
-		vecs[i][y] = (dt*u[0] - ds*w[0]) / turn * FACE_TILE;
-		vecs[i][3] = v->st[i] * FACE_TILE - vecs[i][x] * v->xyz[x] - vecs[i][y] * v->xyz[y];
+		ds = (lightmap ? b->light : b->st)[i] - origin[i];
+		dt = (lightmap ? d->light : d->st)[i] - origin[i];
+		vecs[i][x] = (ds*w[1] - dt*u[1]) / turn * scale;
+		vecs[i][y] = (dt*u[0] - ds*w[0]) / turn * scale;
+		vecs[i][3] = origin[i] * scale - vecs[i][x] * v->xyz[x] - vecs[i][y] * v->xyz[y];
 	}
 	for (i=0 ; i<2 ; i++)
 		for (k=0 ; k<4 ; k++)
 			if (!(fabsf (vecs[i][k]) < 1e6f))
 				vecs[i][k] = 0;
+}
+
+static int PutTexinfo (convert_t *c, const q3surface_t *s, const float n[3], int miptex)
+{
+	buf_t	*out = &c->lumps[O_TEXINFO];
+	float	vecs[2][4];
+	int		i, k;
+
+	Quake3_FaceAxes ((q3vert_t *)c->verts.data + s->firstvert, s->numverts, n, 0, vecs);
 	for (i=0 ; i<2 ; i++)
 		for (k=0 ; k<4 ; k++)
 			PutFloat (out, vecs[i][k]);

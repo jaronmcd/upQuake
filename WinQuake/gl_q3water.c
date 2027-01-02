@@ -46,7 +46,7 @@ void Q3N_ClearWater (void)
 // The worker releases the converted map through Q3N_LiquidBSP. Only the
 // renderer thread may upload textures or draw from it. The GL context
 // survives Arena's vid_restart, while the faces live for one map.
-static void PrepareWater (void *bsp)
+static void PrepareWater (void *bsp, q3lightmap_t lightmap)
 {
 	static qboolean initialized, available;
 	model_t *model = cl.worldmodel;
@@ -75,7 +75,7 @@ static void PrepareWater (void *bsp)
 		return;
 	watermark = Hunk_LowMark ();
 	Mod_LoadQ3Water (model, bsp);
-	R_Quake3ShowLiquids ();
+	R_Quake3ShowLiquids (lightmap);
 	for (i=0 ; i<scene->numsurfaces ; i++)
 	{
 		face = scene->surfaces[i].face;
@@ -97,7 +97,7 @@ static void PrepareWater (void *bsp)
 	}
 }
 
-const byte *Q3N_WaterFaces (int count, q3setting_t setting)
+const byte *Q3N_WaterFaces (int count, q3setting_t setting, q3lightmap_t lightmap)
 {
 	void *bsp = Q3N_LiquidBSP ();
 	int i;
@@ -119,7 +119,7 @@ const byte *Q3N_WaterFaces (int count, q3setting_t setting)
 	{
 		glPushAttrib (GL_ALL_ATTRIB_BITS);
 		currenttexture = -1;
-		PrepareWater (bsp);
+		PrepareWater (bsp, lightmap);
 		glPopAttrib ();
 	}
 	return haswater ? waterfaces : NULL;

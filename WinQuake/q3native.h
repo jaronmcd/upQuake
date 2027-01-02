@@ -32,7 +32,7 @@ const char *Q3N_Run (const char *root);
 void Q3N_Relight (const void *bsp, int length, float mix);
 const struct q3relit_s *Q3N_Relit (void);
 struct q3waterview_s;
-const unsigned char *Q3N_WaterFaces (int count, float (*setting) (const char *, const char *, int));
+const unsigned char *Q3N_WaterFaces (int count, float (*setting) (const char *, const char *, int), unsigned (*lightmap) (int, float *));
 void Q3N_DrawWater (const struct q3waterview_s *view, const int *faces, int count);
 void Q3N_FollowLamps (float time, float swing, const int *surfaces, int num,
 	void (*patch) (int surface, int page, int s, int t, int width, int height, const unsigned char *light));

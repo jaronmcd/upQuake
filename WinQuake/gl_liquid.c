@@ -746,6 +746,8 @@ static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, 
 		Quake3Look (lt, s - cl.worldmodel->surfaces, murk, paint, look, film, tint);
 	GLSL_SetLiquid (murk, look, (float *)kinds[lt->kind].motion, SurfaceBody (s), s->texinfo->vecs,
 		el ? el->box : HangBox (s - cl.worldmodel->surfaces), paint, film, CONTENTS_WATER - (int)lt->kind);
+	if (cl.worldmodel->quake3)
+		GLSL_SetWaterMaterial (el ? NULL : R_Quake3WaterMaterial (s - cl.worldmodel->surfaces));
 	place = NULL;
 	if (!el && surfbody)
 	{

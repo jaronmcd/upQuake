@@ -66,6 +66,9 @@ typedef struct
 	unsigned char	color[4];
 } q3vert_t;
 
+// Planar coordinates in 64-unit tiles, or normalized lightmap coordinates.
+void Quake3_FaceAxes (const q3vert_t *v, int count, const float n[3], int lightmap, float vecs[2][4]);
+
 typedef struct
 {
 	int		shader;

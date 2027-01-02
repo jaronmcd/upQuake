@@ -39,7 +39,7 @@ One game to a process, from one thread, which has the GL context.
 
 #include "q3bodies.h"
 
-#define	Q3GAME_VERSION		8		// goes up with any change below
+#define	Q3GAME_VERSION		9		// goes up with any change below
 #define	Q3GAME_ENTRY		"Q3Game_Open"
 
 typedef enum
@@ -88,6 +88,7 @@ typedef struct q3waterview_s
 	q3waterplayer_t players[Q3_WATER_PLAYERS];
 } q3waterview_t;
 
+typedef unsigned (*q3lightmap_t) (int page, float *scale);
 typedef float (*q3setting_t) (const char *name, const char *initial, int archive);
 
 // A map's light worked out anew, three bytes of color at a time, brightened as
@@ -153,7 +154,7 @@ typedef struct
 	void		(*Relight) (const void *bsp, int length, float mix);
 	const q3relit_t	*(*Relit) (void);
 	// Mask by BSP surface number. NULL leaves all surfaces with Arena.
-	const unsigned char *(*WaterFaces) (int count, q3setting_t setting);
+	const unsigned char *(*WaterFaces) (int count, q3setting_t setting, q3lightmap_t lightmap);
 	void		(*DrawWater) (const q3waterview_t *view, const int *faces, int count);
 
 	// Once that's done, how lamps that blink or flicker are at a time (the

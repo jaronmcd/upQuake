@@ -258,7 +258,7 @@ void R_Quake3BakeStop (void);
 qboolean R_Quake3BakeNow (const byte **light, const byte **covered, const byte **grid);
 qboolean R_RelightStopping (void);		// native Quake III is leaving this map
 void Mod_LoadQ3Water (model_t *mod, void *buffer);
-void R_Quake3ShowLiquids (void);
+void R_Quake3ShowLiquids (unsigned (*lightmap) (int page, float *scale));
 void R_Quake3FreeWater (void);
 void R_Quake3Undrawn (model_t *m);				// its surfaces as light has them, for a program that doesn't draw it
 void R_Quake3BakeInfo (void);
@@ -437,6 +437,16 @@ void GLSL_Disable (void);
 void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye, qboolean under, vec3_t fog, float glints, float identityLight);
 void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, float *film, int contents);
 void GLSL_SetWaterPixels (const float texel[2]);
+typedef struct
+{
+	vec3_t	mean;
+	float	pageScale;
+	GLuint	page, images[3];
+	int		shader, layers, order[3];
+	float	axes[2][4], coords[6][4];
+} watermaterial_t;
+const watermaterial_t *R_Quake3WaterMaterial (int face);
+void GLSL_SetWaterMaterial (const watermaterial_t *m);
 void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp, float emerging,
 	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up, float identityLight);
 void GLSL_SetWaterLight (float *from, float *per, int steps, float scatter);
@@ -929,6 +939,7 @@ qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color);	// what the liquid 
 typedef struct
 {
 	vec3_t		murk;			// its color where nothing's seen through it, 0 to 1
+	vec3_t		through;		// mean multiplier of the scene behind the water
 	vec3_t		film;			// scales the source image to the material's colour
 	qboolean	thick;			// not seen through, however shallow
 } q3liquidlook_t;

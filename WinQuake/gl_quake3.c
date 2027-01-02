@@ -276,6 +276,7 @@ static void FreeAll (void)
 {
 	int		i;
 
+	R_Quake3FreeWater ();
 	numpulses = 0;
 	for (i=0 ; i<mapspics.num ; i++)
 		if (mapspics.list[i].texture)
@@ -872,6 +873,7 @@ static void LiquidLook (int shader, q3liquidlook_t *look, int *stage)
 	}
 	if (!best)
 		return;
+	VectorCopy (through, look->through);
 	look->thick = through[0] + through[1] + through[2] < 0.03f;
 	for (k=0 ; k<3 ; k++)
 	{
@@ -880,20 +882,134 @@ static void LiquidLook (int shader, q3liquidlook_t *look, int *stage)
 	}
 }
 
-/*
-The picture gl_liquid.c draws the world's liquid faces with, laid on them as
-its stage does.  Quake leaves out how far a liquid's is shifted, so their
-corners' places in it are worked out again with that
-*/
 #define	PICTURE_UNITS	64		// of a liquid face's s and t across its picture once, as Quake's liquids have it (map_quake3.c's FACE_TILE)
 
-void R_Quake3ShowLiquids (void)
+// Clear water uses destination-colour stages followed by a lightmap.
+// Keep the tile moving with the waves, but project the lightmap onto the
+// original plane so a lamp stays over the same place as the water moves.
+static watermaterial_t *watermaterials;
+
+static GLuint WaterPicture (int shader, int stage)
 {
-	const q3tcmods_t	*m;
+	GLuint texture = shaders[shader].stages[stage].frames[0];
+	if (undrawn && texture)
+	{
+		// The bake uses picture indices. Upload on the GL thread.
+		const picture_t *p = &mapspics.list[texture - 1];
+		return FindPicture (&waterpics, p->name, p->clamp, p->nomipmaps);
+	}
+	return texture;
+}
+
+static void WaterMaterial (const q3surface_t *s, unsigned (*lightmap) (int, float *))
+{
+	const q3shader_t *shader = &scene->shaders[s->shader];
+	const q3vert_t *v = scene->verts + s->firstvert;
+	const q3stage_t *g;
+	watermaterial_t *m = &watermaterials[s->face];
+	q3liquidlook_t look;
+	GLint w, h;
+	int i, j, first, layers = shader->numstages - 1;
+
+	if (s->lightmap < 0 || s->lightmap >= scene->numlightmaps || layers < 1 || layers > 3 ||
+		strncmp (world->surfaces[s->face].texinfo->texture->name, "*water", 6))
+		return;
+	g = &shader->stages[layers];
+	if (g->map != Q3MAP_LIGHTMAP || g->tcgen != Q3TC_LIGHTMAP || !Multiplies (g) || g->numtcmods || g->rgbgen != Q3RGB_IDENTITY)
+		return;
+	for (i=0 ; i<layers ; i++)
+	{
+		g = &shader->stages[i];
+		if (g->map != Q3MAP_IMAGE || g->numframes != 1 || g->tcgen != Q3TC_BASE || g->clamp ||
+			!g->blends || g->src != Q3B_DST_COLOR || g->dst != Q3B_ONE || g->rgbgen != Q3RGB_IDENTITY)
+			return;
+		for (j=0 ; j<g->numtcmods ; j++)
+			if (g->tcmods[j].type == Q3TM_TURB)
+				return;		// not an affine transform
+	}
+	LiquidLook (s->shader, &look, &first);
+	if (first < 0)
+		return;
+	// These factors commute. Put the regular liquid texture on unit 0.
+	for (i=0 ; i<layers ; i++)
+	{
+		m->order[i] = (first + i) % layers;
+		m->images[i] = WaterPicture (s->shader, m->order[i]);
+		if (!m->images[i])
+			return;
+		GL_Bind (m->images[i]);
+		glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+		glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+		if (!w || !h)
+			return;
+		m->coords[i*2][3] = 1.0f / w;
+		m->coords[i*2+1][3] = 1.0f / h;
+	}
+	VectorCopy (look.through, m->mean);
+	m->shader = s->shader;
+	m->layers = layers;
+	Quake3_FaceAxes (v, s->numverts, world->surfaces[s->face].plane->normal, 1, m->axes);
+	m->pageScale = Q3_LIGHTMAP_SHOWS;
+	m->page = lightmap ? lightmap (s->lightmap, &m->pageScale) : lightpages[s->lightmap];
+}
+
+// Evaluate affine tcMods on a unit triangle. Keep the fourth component
+// of each row for the size of a texel.
+static void StageAxes (const q3stage_t *g, float time, float rows[2][4])
+{
+	float uv[3][2] = {{0,0}, {1,0}, {0,1}};
+	int i;
+
+	for (i=0 ; i<3 ; i++)
+		Q3Shader_Move (g, time, vec3_origin, uv[i]);
+	for (i=0 ; i<2 ; i++)
+	{
+		rows[i][0] = uv[1][i] - uv[0][i];
+		rows[i][1] = uv[2][i] - uv[0][i];
+		rows[i][2] = uv[0][i];
+	}
+}
+
+const watermaterial_t *R_Quake3WaterMaterial (int face)
+{
+	watermaterial_t *m = &watermaterials[face];
+	int i;
+
+	if (!m->page)
+		return NULL;
+	for (i=0 ; i<m->layers ; i++)
+		StageAxes (&scene->shaders[m->shader].stages[m->order[i]], cl.time, &m->coords[2*i]);
+	return m;
+}
+
+// Other materials still use the most varied picture with its fixed
+// scale and transform. Quake discards the offset when building polygons.
+static void LiquidAxes (msurface_t *s, const q3stage_t *g)
+{
+	q3stage_t fixed = {0};
+	float rows[2][4], v[2][4], f;
+	int j, k;
+
+	for (j=0 ; j<g->numtcmods ; j++)
+		if (g->tcmods[j].type == Q3TM_SCALE || g->tcmods[j].type == Q3TM_TRANSFORM)
+			fixed.tcmods[fixed.numtcmods++] = g->tcmods[j];
+	StageAxes (&fixed, 0, rows);
+	memcpy (v, s->texinfo->vecs, sizeof(v));		// each face has a texinfo of its own
+	for (k=0 ; k<2 ; k++)
+	{
+		for (j=0 ; j<4 ; j++)
+			s->texinfo->vecs[k][j] = rows[k][0] * v[0][j] + rows[k][1] * v[1][j];
+		// whole pictures don't show, but the shader's ripples, which repeat otherwise, would part where two faces' differ
+		f = (s->texinfo->vecs[k][3] / PICTURE_UNITS) + rows[k][2];
+		s->texinfo->vecs[k][3] = (f - floorf (f + 0.001f)) * PICTURE_UNITS;
+	}
+}
+
+void R_Quake3ShowLiquids (unsigned (*lightmap) (int, float *))
+{
 	msurface_t	*s;
 	glpoly_t	*p;
 	q3liquidlook_t	look;
-	float		turn[2][2], shift[2], v[2][4], st[2], f;
 	int			i, j, k, shader, stage;
 
 	for (i=0 ; i<world->numtextures ; i++)
@@ -902,17 +1018,14 @@ void R_Quake3ShowLiquids (void)
 			continue;
 		LiquidLook (shader, &look, &stage);
 		if (stage >= 0)
-		{
-			GLuint texture = shaders[shader].stages[stage].frames[0];
-			if (undrawn)
-			{
-				// The bake uses picture indices. Upload only the water's picture on the GL thread.
-				const picture_t *p = &mapspics.list[texture - 1];
-				texture = FindPicture (&waterpics, p->name, p->clamp, p->nomipmaps);
-			}
-			world->textures[i]->gl_texturenum = texture;
-		}
+			world->textures[i]->gl_texturenum = WaterPicture (shader, stage);
 	}
+	watermaterials = calloc (world->numsurfaces + 1, sizeof(*watermaterials));
+	if (!watermaterials)
+		Sys_Error ("R_Quake3ShowLiquids: out of memory");
+	for (i=0 ; i<scene->numsurfaces ; i++)
+		if (scene->surfaces[i].face >= 0)
+			WaterMaterial (&scene->surfaces[i], lightmap);
 	for (i=0, s=world->surfaces ; i<world->numsurfaces ; i++, s++)
 	{
 		if ((shader = LiquidShader (s->texinfo->texture)) < 0)
@@ -920,49 +1033,8 @@ void R_Quake3ShowLiquids (void)
 		LiquidLook (shader, &look, &stage);
 		if (stage < 0)
 			continue;
-		turn[0][0] = turn[1][1] = 1;		// the picture's s and t, from the surface's
-		turn[0][1] = turn[1][0] = 0;
-		shift[0] = shift[1] = 0;
-		m = scene->shaders[shader].stages[stage].tcmods;
-		for (j=0 ; j<scene->shaders[shader].stages[stage].numtcmods ; j++, m++)
-		{
-			for (k=0 ; k<2 ; k++)
-			{
-				st[0] = turn[0][k];
-				st[1] = turn[1][k];
-				if (m->type == Q3TM_SCALE)
-				{
-					turn[0][k] = st[0] * m->v[0];
-					turn[1][k] = st[1] * m->v[1];
-				}
-				else if (m->type == Q3TM_TRANSFORM)
-				{
-					turn[0][k] = st[0] * m->v[0] + st[1] * m->v[2];
-					turn[1][k] = st[0] * m->v[1] + st[1] * m->v[3];
-				}
-			}
-			st[0] = shift[0];
-			st[1] = shift[1];
-			if (m->type == Q3TM_SCALE)
-			{
-				shift[0] = st[0] * m->v[0];
-				shift[1] = st[1] * m->v[1];
-			}
-			else if (m->type == Q3TM_TRANSFORM)
-			{
-				shift[0] = st[0] * m->v[0] + st[1] * m->v[2] + m->v[4];
-				shift[1] = st[0] * m->v[1] + st[1] * m->v[3] + m->v[5];
-			}
-		}
-		memcpy (v, s->texinfo->vecs, sizeof(v));		// each face has a texinfo of its own
-		for (k=0 ; k<2 ; k++)
-		{
-			for (j=0 ; j<4 ; j++)
-				s->texinfo->vecs[k][j] = turn[k][0] * v[0][j] + turn[k][1] * v[1][j];
-			// whole pictures don't show, but the shader's ripples, which repeat otherwise, would part where two faces' differ
-			f = (s->texinfo->vecs[k][3] / PICTURE_UNITS) + shift[k];
-			s->texinfo->vecs[k][3] = (f - floorf (f + 0.001f)) * PICTURE_UNITS;
-		}
+		if (!watermaterials[i].page)
+			LiquidAxes (s, &scene->shaders[shader].stages[stage]);
 		for (p=s->polys ; p ; p=p->next)
 			for (j=0 ; j<p->numverts ; j++)
 				for (k=0 ; k<2 ; k++)
@@ -976,6 +1048,8 @@ void R_Quake3FreeWater (void)
 
 	for (i=0 ; i<waterpics.num ; i++)
 		glDeleteTextures (1, &waterpics.list[i].texture);
+	free (watermaterials);
+	watermaterials = NULL;
 	free (waterpics.list);
 	waterpics.list = NULL;
 	waterpics.num = waterpics.max = 0;
@@ -1044,7 +1118,7 @@ void R_Quake3NewMap (void)
 		if (s->numindexes && !shaders[s->shader].ready)
 			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
 	FindPulses ();
-	R_Quake3ShowLiquids ();
+	R_Quake3ShowLiquids (NULL);
 
 	// each surface's corners by their place in the whole
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)
@@ -1227,19 +1301,16 @@ static void StageState (const q3shader_t *s, const q3stage_t *g, int how, GLint 
 // A stage's tcMods that are the same for all of it, as a matrix
 static void StageMatrix (const q3stage_t *g)
 {
-	float	o[2] = {0, 0}, s[2] = {1, 0}, t[2] = {0, 1}, m[16] = {0};
-	vec3_t	none = {0, 0, 0};
+	float rows[2][4], m[16] = {0};
 
-	Q3Shader_Move (g, shadertime, none, o);
-	Q3Shader_Move (g, shadertime, none, s);
-	Q3Shader_Move (g, shadertime, none, t);
-	m[0] = s[0] - o[0];
-	m[1] = s[1] - o[1];
-	m[4] = t[0] - o[0];
-	m[5] = t[1] - o[1];
+	StageAxes (g, shadertime, rows);
+	m[0] = rows[0][0];
+	m[1] = rows[1][0];
+	m[4] = rows[0][1];
+	m[5] = rows[1][1];
 	m[10] = m[15] = 1;
-	m[12] = o[0];
-	m[13] = o[1];
+	m[12] = rows[0][2];
+	m[13] = rows[1][2];
 	glLoadMatrixf (m);
 }
 
@@ -2481,6 +2552,8 @@ void R_Quake3DrawWorld (void)
 	for (i=numdrawn=0 ; i<scene->numsurfaces ; i++)
 		if (seen[i] == frame && Enhanced (i))
 		{
+			if (watermaterials[scene->surfaces[i].face].page)
+				R_Quake3BakeShow (&i, 1);
 			face = world->surfaces + scene->surfaces[i].face;
 			face->texturechain = waterchain;
 			waterchain = face;

@@ -426,6 +426,16 @@ static float WaterSetting( const char *name, const char *initial, int archive ) 
 	return ri.Cvar_Get( name, initial, archive ? CVAR_ARCHIVE : 0 )->value;
 }
 
+// Borrow the live texture. Arena updates it in place for fades and pulses.
+static unsigned WaterLightmap( int page, float *scale ) {
+	if ( page < 0 || page >= tr.numLightmaps || page >= MAX_LIGHTMAPS || !tr.lightmaps[page] ) {
+		return 0;
+	}
+	// Undo the shift Arena reserves for its final overbright pass.
+	*scale = 1.0f / tr.identityLight;
+	return tr.lightmaps[page]->texnum;
+}
+
 int RB_CollectWater( drawSurf_t *surfs, int count, int *firstEffect ) {
 	static drawSurf_t foreground[MAX_DRAWSURFS];
 	int i, kept, index, later = 0, entity, fog, lit;
@@ -438,7 +448,7 @@ int RB_CollectWater( drawSurf_t *surfs, int count, int *firstEffect ) {
 		return count;
 	}
 	GL_SelectTexture( 0 );
-	waterMask = q3host->WaterFaces( tr.world->numsurfaces, WaterSetting );
+	waterMask = q3host->WaterFaces( tr.world->numsurfaces, WaterSetting, WaterLightmap );
 	if ( !waterMask ) {
 		return count;
 	}

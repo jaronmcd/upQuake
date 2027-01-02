@@ -152,6 +152,12 @@ On maps loaded with `map q3:`, enhanced water, slime and lava take their
 colors from Quake III's materials. Use `r_liquids 0` to restore the original
 surfaces. Liquids in authored fog always keep Quake III's surface.
 
+In both standalone Arena and `map q3:`, clear water with up to three
+multiplicative texture layers followed by a lightmap keeps those layers
+and the map's lighting. The textures move with the waves while the
+lightmap stays in place. At the default `r_watertexture 0.3` the layers
+use their original contrast. At `0` they keep their average brightness.
+
 Longer views through water lose warm colors first. Deeper water also takes
 on more of the texture’s color. Use `r_murk` to adjust fog density separately.
 
