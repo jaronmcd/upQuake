@@ -600,6 +600,25 @@ int SV_HullPointContents (const hull_t *hull, int num, vec3_t p)
 }
 
 
+// A Quake III leaf can straddle a liquid surface. Its converted contents
+// are an estimate for visibility. Use the original brushes for point tests,
+// keeping the hull's sky tag and solid exterior where they exist.
+int World_PointContents (model_t *world, vec3_t p)
+{
+	int bits, contents, leaf;
+
+	if (!world->brushes || Collide_Format (world->brushes) != COLLIDE_QUAKE3)
+		return Mod_PointInLeaf (p, world)->contents;
+
+	if (!Collide_WorldContents (world->brushes, p, &bits))
+		return CONTENTS_EMPTY;
+	contents = Collide_QuakeContents (COLLIDE_QUAKE3, bits);
+	if (!world->nodes || contents <= CONTENTS_WATER)
+		return contents;
+	leaf = Mod_PointInLeaf (p, world)->contents;
+	return leaf == CONTENTS_SKY || leaf == CONTENTS_SOLID ? leaf : contents;
+}
+
 /*
 ==================
 SV_PointContents
@@ -610,7 +629,7 @@ int SV_PointContents (vec3_t p)
 {
 	int		cont;
 
-	cont = SV_HullPointContents (SV_ModelHull (1, sv.worldmodel, 0), 0, p);
+	cont = SV_TruePointContents (p);
 	if (cont <= CONTENTS_CURRENT_0 && cont >= CONTENTS_CURRENT_DOWN)
 		cont = CONTENTS_WATER;
 	return cont;
@@ -618,6 +637,8 @@ int SV_PointContents (vec3_t p)
 
 int SV_TruePointContents (vec3_t p)
 {
+	if (sv.worldmodel->brushes && Collide_Format (sv.worldmodel->brushes) == COLLIDE_QUAKE3)
+		return World_PointContents (sv.worldmodel, p);
 	return SV_HullPointContents (SV_ModelHull (1, sv.worldmodel, 0), 0, p);
 }
 

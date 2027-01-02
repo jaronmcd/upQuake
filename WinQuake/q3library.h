@@ -27,5 +27,6 @@ q3library.h -- what q3game.c and q3video.c have for each other and for id's sour
 #include "q3game.h"
 
 extern const q3host_t	*q3host;
+void Q3_WaterPlayers( q3waterview_t *view );
 
 #endif

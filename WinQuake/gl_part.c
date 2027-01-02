@@ -132,7 +132,7 @@ static qboolean IsLiquid (int c)
 
 static int Contents (vec3_t p)
 {
-	return SV_HullPointContents (cl.worldmodel->hulls, 0, p);
+	return World_PointContents (cl.worldmodel, p);
 }
 
 // the world's face crossed from a to b is the sky's: what's behind it may
@@ -192,7 +192,7 @@ void R_WaterParticleColor (particle_t *p, byte *rgb)
 		vec3_t above;
 		VectorCopy (p->org, above);
 		above[2] = p->waterline + 1;
-		if (Mod_PointInLeaf (above, cl.worldmodel)->contents == CONTENTS_EMPTY)
+		if (World_PointContents (cl.worldmodel, above) == CONTENTS_EMPTY)
 			near = 1 - depth / 96;
 	}
 	for (i=0 ; i<3 ; i++)

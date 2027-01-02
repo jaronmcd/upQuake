@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28.
+Modified by the upQuake developers on 2026-12-28 and 2027-01-01.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -514,10 +514,10 @@ void RB_BeginDrawingView (void) {
 
 /*
 ==================
-RB_RenderDrawSurfList
+RB_DrawSurfaceRange
 ==================
 */
-void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
+static void RB_DrawSurfaceRange( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	shader_t		*shader, *oldShader;
 	int				fogNum, oldFogNum;
 	int				entityNum, oldEntityNum;
@@ -539,9 +539,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	// save original time for entity shader offsets
 	originalTime = backEnd.refdef.floatTime;
-
-	// clear the z buffer, set the modelview, etc
-	RB_BeginDrawingView ();
 
 	// draw everything
 	oldEntityNum = -1;
@@ -655,6 +652,18 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	qglLoadMatrixf( backEnd.viewParms.world.modelMatrix );
 	if ( depthRange ) {
 		qglDepthRange (0, 1);
+	}
+}
+
+void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
+	int firstEffect;
+
+	RB_BeginDrawingView();
+	numDrawSurfs = RB_CollectWater( drawSurfs, numDrawSurfs, &firstEffect );
+	RB_DrawSurfaceRange( drawSurfs, firstEffect );
+	RB_DrawWater();
+	if ( firstEffect < numDrawSurfs ) {
+		RB_DrawSurfaceRange( drawSurfs + firstEffect, numDrawSurfs - firstEffect );
 	}
 
 #if 0

@@ -23,11 +23,9 @@ void PHYS_SetVelocity (int id, const float *lin, const float *ang) { speed = lin
 void PHYS_SetGravityFactor (int id, float g) { gravity = g; }
 void PHYS_Wake (int id) { awake = 1; }
 int PHYS_IsActive (int id) { return awake; }
-mleaf_t *Mod_PointInLeaf (float *p, model_t *m)
+int World_PointContents (model_t *m, vec3_t p)
 {
-	static mleaf_t leaf;
-	leaf.contents = p[2] < 0 ? CONTENTS_WATER : CONTENTS_EMPTY;
-	return &leaf;
+	return p[2] < 0 ? CONTENTS_WATER : CONTENTS_EMPTY;
 }
 float R_LiquidTop (vec3_t p) { return 0; }
 void R_LocalCurrent (vec3_t p, int contents, qboolean ambient, vec3_t flow) { VectorClear (flow); }

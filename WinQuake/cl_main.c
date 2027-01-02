@@ -722,7 +722,7 @@ void CL_RelinkEntities (void)
 			dl->radius = 200;
 			dl->die = cl.time + 0.01;
 #ifdef GLQUAKE
-			if (ENHANCED (r_liquids) && R_LiquidMedium (Mod_PointInLeaf (ent->origin, cl.worldmodel)->contents) == CONTENTS_WATER)
+			if (ENHANCED (r_liquids) && R_LiquidMedium (World_PointContents (cl.worldmodel, ent->origin)) == CONTENTS_WATER)
 			{
 				dl->color[0] = 0.55f;
 				dl->color[1] = 1.05f;

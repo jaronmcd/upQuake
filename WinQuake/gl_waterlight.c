@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
+Modified by the upQuake developers on 2026-12-29, 2026-12-30 and 2027-01-01.
 Modified 2026-12-16, 2026-12-17 and 2026-12-20 for water lighting and currents.
 
 This program is free software; you can redistribute it and/or
@@ -210,7 +210,7 @@ static float MurkNow (void)
 
 static int WaterAt (vec3_t p)
 {
-	return R_LiquidMedium (Mod_PointInLeaf (p, wl_map)->contents) == CONTENTS_WATER;
+	return R_LiquidMedium (World_PointContents (wl_map, p)) == CONTENTS_WATER;
 }
 
 static void Dirty (int g)
@@ -300,6 +300,29 @@ static void FreeField (void)
 	}
 }
 
+// A shallow pool may occupy only a small fraction of every leaf it
+// touches. Bound the light field by the same volumes WaterAt samples.
+static qboolean WaterBounds (model_t *m, int i, vec3_t lo, vec3_t hi)
+{
+	if (m->quake3)
+	{
+		const q3liquid_t *q = &m->quake3->liquids[i];
+		if (q->contents != CONTENTS_WATER)
+			return false;
+		VectorCopy (q->mins, lo);
+		VectorCopy (q->maxs, hi);
+	}
+	else
+	{
+		const mleaf_t *leaf = &m->leafs[i+1];
+		if (R_LiquidMedium (leaf->contents) != CONTENTS_WATER)
+			return false;
+		VectorCopy (leaf->minmaxs, lo);
+		VectorCopy ((leaf->minmaxs + 3), hi);
+	}
+	return true;
+}
+
 /*
 ===============
 BuildField
@@ -312,8 +335,8 @@ the light is found there
 static void BuildField (void)
 {
 	model_t	*m = cl.worldmodel;
-	mleaf_t	*leaf;
-	vec3_t	mins, maxs, p;
+	int		volumes;
+	vec3_t	mins, maxs, p, low, high;
 	byte	*maybe;
 	int		i, j, x, y, z, g, n, lo[3], hi[3];
 	float	*texels;
@@ -324,16 +347,17 @@ static void BuildField (void)
 		return;
 
 	// the water's bounds
+	volumes = m->quake3 ? m->quake3->numliquids : m->numleafs;
 	mins[0] = mins[1] = mins[2] = 999999;
 	maxs[0] = maxs[1] = maxs[2] = -999999;
 	n = 0;
-	for (i=1, leaf=m->leafs+1 ; i<=m->numleafs ; i++, leaf++)
-		if (R_LiquidMedium (leaf->contents) == CONTENTS_WATER)
+	for (i=0 ; i<volumes ; i++)
+		if (WaterBounds (m, i, low, high))
 		{
 			for (j=0 ; j<3 ; j++)
 			{
-				mins[j] = fminf (mins[j], leaf->minmaxs[j]);
-				maxs[j] = fmaxf (maxs[j], leaf->minmaxs[3+j]);
+				mins[j] = fminf (mins[j], low[j]);
+				maxs[j] = fmaxf (maxs[j], high[j]);
 			}
 			n++;
 		}
@@ -356,7 +380,7 @@ static void BuildField (void)
 	}
 	n = wl_size[0] * wl_size[1] * wl_size[2];
 
-	// only the cells some water leaf reaches into need looking at
+	// only the cells some water volume reaches into need looking at
 	maybe = calloc (n, 1);
 	wl_cellat = malloc (n * sizeof(int));
 	if (!maybe || !wl_cellat)
@@ -365,13 +389,13 @@ static void BuildField (void)
 		FreeField ();
 		return;
 	}
-	for (i=1, leaf=m->leafs+1 ; i<=m->numleafs ; i++, leaf++)
-		if (R_LiquidMedium (leaf->contents) == CONTENTS_WATER)
+	for (i=0 ; i<volumes ; i++)
+		if (WaterBounds (m, i, low, high))
 		{
 			for (j=0 ; j<3 ; j++)
 			{
-				lo[j] = max (0, (int)floorf ((leaf->minmaxs[j] - wl_origin[j]) / wl_cell));
-				hi[j] = min (wl_size[j] - 1, (int)floorf ((leaf->minmaxs[3+j] - wl_origin[j]) / wl_cell));
+				lo[j] = max (0, (int)floorf ((low[j] - wl_origin[j]) / wl_cell));
+				hi[j] = min (wl_size[j] - 1, (int)floorf ((high[j] - wl_origin[j]) / wl_cell));
 			}
 			for (z=lo[2] ; z<=hi[2] ; z++)
 				for (y=lo[1] ; y<=hi[1] ; y++)
@@ -1376,10 +1400,17 @@ void R_WaterLightNewMap (void)
 
 void R_WaterLightInit (void)
 {
-	int		i;
-
 	Cvar_RegisterVariable (&r_waterlight);
 	Cmd_AddCommand ("r_waterlightinfo", R_WaterLightInfo_f);
+	R_WaterLightGL ();
+}
+
+void R_WaterLightGL (void)
+{
+	int		i;
+	const char *version = (const char *)glGetString (GL_VERSION);
+	const char *extensions = (const char *)glGetString (GL_EXTENSIONS);
+
 	for (i=0 ; i<WATERLIGHT_FLASHES ; i++)
 		wl_flashes[i].index = -1;
 
@@ -1387,7 +1418,7 @@ void R_WaterLightInit (void)
 	qglTexSubImage3D = SDL_GL_GetProcAddress ("glTexSubImage3D");
 	// float textures are core from OpenGL 3.0 (see R_ShadowInit)
 	wl_ok = qglTexImage3D && qglTexSubImage3D
-		&& (atoi (gl_version) >= 3 || strstr (gl_extensions, "GL_ARB_texture_float"));
+		&& (atoi (version) >= 3 || (extensions && strstr (extensions, "GL_ARB_texture_float")));
 	if (!wl_ok)
 		Con_Printf ("No light in the water: no 3D float textures\n");
 }

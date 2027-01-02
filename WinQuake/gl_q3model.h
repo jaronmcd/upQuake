@@ -124,6 +124,8 @@ void		R_Q3GunPlaced (int weapon, float place[3][4], qboolean caster);		// caster
 extern qboolean	q3n_active;
 #define	Q3N_MOST	1025
 qboolean	Q3N_MapReady (void);			// gl_q3relight.c: its map's been read, though its light may take a while longer
+void		*Q3N_LiquidBSP (void);			// the converted map after the worker releases it
+void		Q3N_ClearWater (void);
 struct entity_s	*Q3N_Shown (int entnum);	// as it's posed; NULL for one that isn't
 qboolean	Q3N_Lives (int entnum);
 qboolean	Q3N_Stands (int entnum);

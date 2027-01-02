@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-03, 2026-12-09,
-2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30.
+2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30, 2027-01-01.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -73,6 +73,7 @@ float	r_base_world_matrix[16];
 refdef_t	r_refdef;
 
 mleaf_t		*r_viewleaf, *r_oldviewleaf;
+int			r_viewcontents;
 
 texture_t	*r_notexture_mip;
 
@@ -1810,8 +1811,9 @@ void R_SetupFrame (void)
 // current viewleaf
 	r_oldviewleaf = r_viewleaf;
 	r_viewleaf = Mod_PointInLeaf (r_origin, cl.worldmodel);
+	r_viewcontents = cl.worldmodel->quake3 ? World_PointContents (cl.worldmodel, r_origin) : r_viewleaf->contents;
 
-	V_SetContentsColor (r_viewleaf->contents);
+	V_SetContentsColor (r_viewcontents);
 	V_CalcBlend ();
 
 	r_cache_thrash = false;
@@ -2282,7 +2284,7 @@ void R_RenderView (void)
 	R_WaterBloodFrame ();		// what's bled into the water, in sight or not; none (cleared) when it isn't shown
 	if (ENHANCED (r_liquids))
 	{
-		R_DrawLiquids ();		// before the gun, which they'd otherwise show in them
+		R_DrawLiquids (1);		// before the gun, which they'd otherwise show in them
 		R_DrawGlass ();
 		R_DrawTranslucentEntities ();
 		R_DrawShells ();
@@ -2298,7 +2300,7 @@ void R_RenderView (void)
 	R_DrawAtmosphere ();		// sunlight in the air, before the gun too
 	GpuStamp (GPU_ATMOSPHERE);
 	if (ENHANCED (r_liquids))
-		R_DrawWaterExit ();
+		R_DrawWaterExit (r_framecount);
 	R_DrawViewModel ();
 	if (!ENHANCED (r_liquids))
 	{

@@ -789,7 +789,7 @@ void CL_Q3Trail (entity_t *ent, int key, vec3_t from)
 		at[0] = from[0] + (ent->origin[0] - from[0]) * part;
 		at[1] = from[1] + (ent->origin[1] - from[1]) * part;
 		at[2] = from[2] + (ent->origin[2] - from[2]) * part;
-		water = Mod_PointInLeaf (at, cl.worldmodel)->contents <= CONTENTS_WATER;
+		water = World_PointContents (cl.worldmodel, at) <= CONTENTS_WATER;
 		f = NewFx (FX_PUFF, at, water ? 1 : weapon == Q3W_ROCKETLAUNCHER ? 2 : 0.7);
 		f->radius = water ? 3 : weapon == Q3W_ROCKETLAUNCHER ? 64 : 32;
 		f->rise = water ? 10 : 0;

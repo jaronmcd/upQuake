@@ -30,6 +30,41 @@ Players with different movement physics can fight in the same arena and
 use any of the three games' weapons. Prove that locally with upQuake bots
 before moving the mode to Quake III networking.
 
+## One enhanced renderer and a classic mode for each game
+
+**Y changes presentation during play.** Preserve the current map, player,
+bots, weapons, physics, objectives, saves and individual effect settings.
+Switching back must restore the same enhanced settings, including effects
+the player individually disabled. Test both directions without a reload.
+
+Keep QuakeC for Q1, the Q2 game module for its campaign and Arena's own
+rules, bots and progression for standalone Q3. Cross-game matches remain
+an explicit choice. Loading a Q3 map with adapted rules and playing a
+native Arena match are separate tests of the same visual effects.
+
+- Keep enhanced effects and their controls in upQuake. Map readers supply
+  geometry, materials and authored lighting. Native renderers supply the
+  current view, visibility and events, and retain their classic drawing
+  paths. Keep the adapters outside the imported sources where possible.
+- Start with water. Change swell, texture filtering, caustics, wet banks
+  and refraction once in the shared renderer. Check Q1, Q2 and Q3 maps
+  and standalone Arena with only its own data. Compare each classic view
+  with that game's own output. Use the original surface when the host
+  cannot render a material or a view.
+- Use [World_PointContents](../WinQuake/world.c) for liquid boundaries.
+  A Quake III visibility leaf can contain both air and liquid. Its original
+  collision brushes locate the surface for impacts, wakes and damage.
+- The [Arena water adapter](../WinQuake/gl_q3water.c) reads player
+  positions and collision bounds from snapshots. The shared simulation
+  uses the same pressure calculation for all players, even with ragdolls
+  disabled. Next, pass weapon impacts and flashes to the simulation,
+  cover water in portal views and audit authored fog, slime and lava.
+- Audit the existing native lighting, body and weapon hooks. Move effect
+  decisions out of the imported renderer and client into the host as each
+  interface becomes available. Follow with shadows, mist, particles,
+  marks and shells. Check that Y bypasses each effect and that native
+  gameplay and progression still pass with enhancements both on and off.
+
 ## Engine boundaries
 
 Choose the map reader and the game rules independently. For example, The
@@ -286,8 +321,9 @@ installation convert, and `mapinfo` reports what each loses.
 
 [Generated maps](../WinQuake/tests/map_quake3.c) check the converter, damaged
 files included, in `make check`. Given real maps, the same program compares
-their curves. [The game test](../WinQuake/tests/quake3_smoke.py) covers pads, the
-void, whole matches and the rotation below, with and without bots.
+their curves. [The game test](../WinQuake/tests/quake3_smoke.py) covers pads,
+the void, waves in the Q3DM12 channel, shallow lava damage in Q3DM7,
+whole matches and the rotation below, with and without bots.
 
 Not played: the maps' sounds and music, and items with no like in Quake. A person
 hasn't played a whole match against the bots yet, and it has run only on Linux.
@@ -636,9 +672,12 @@ Ragdolls and living rigs can proceed in parallel.
    ([native checks](../WinQuake/tests/quake3_native_smoke.py)). Curves lit by
    their corners are relit too, and lamps that pulse take their light with them
    (`r_lamppulse`). Mirrors, portals, fog and flares there are id's own.
-   Native Q3 has none of the other effects: shadows from flashes and their
-   bounce, liquids, mist or lit particles. They belong to upQuake's renderer,
-   which draws the same arenas with Q3's gameplay through `map q3:`.
+   For water the [Arena adapter](../WinQuake/q3video.c) passes visible
+   planar surface numbers and the main view to the host. The host uses
+   the converted map and the same [liquid renderer](../WinQuake/gl_liquid.c)
+   as Q1 and Q2. Arena draws its original surfaces until the map is ready,
+   in classic mode and when enhanced liquids are disabled. Shadows from
+   flashes, their bounce, mist and lit particles still need integration.
 
 **Bring the gains back to Q1.** Test Q2-style colored emission and flowing
 surfaces and Q3-style directional probes, layered materials, local fog,

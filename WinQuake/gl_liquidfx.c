@@ -1,7 +1,7 @@
 /*
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
-Modified by the upQuake developers on 2026-12-29 and 2026-12-30.
+Modified by the upQuake developers on 2026-12-29, 2026-12-30 and 2027-01-01.
 Modified 2026-12-20 for player wakes and entry waves.
 Modified 2026-12-16 and 2026-12-17 for wakes, currents, sediment and wet models.
 
@@ -130,7 +130,7 @@ void R_WaterCurrent (int contents, vec3_t flow)
 
 static int Contents (vec3_t p)
 {
-	return R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents);
+	return R_LiquidMedium (World_PointContents (cl.worldmodel, p));
 }
 
 static qboolean IsLiquid (int contents)
@@ -2162,7 +2162,7 @@ void R_MoveWaterParticle (particle_t *p, float dt)
 	vec3_t flow, from, at;
 	float drag = p->type == pt_watergrit ? 5 : 7;
 	float change = 1 - expf (-drag * dt);
-	int contents = Mod_PointInLeaf (p->org, cl.worldmodel)->contents;
+	int contents = World_PointContents (cl.worldmodel, p->org);
 	int j;
 
 	VectorCopy (p->org, from);
@@ -2620,6 +2620,27 @@ static float PlayerPressDepth (float feet, float head, float vz)
 	return 8 * t * t * (3 - 2 * t) * (1 - 0.8f * stroke);
 }
 
+static void PressPlayer (vec3_t surface, float feet, float head, float vz, float width, int index)
+{
+	float depth = PlayerPressDepth (feet, head, vz);
+	R_LiquidPress (surface, 0.16f * width * width * depth, width, -index);
+}
+
+// A player supplied as a hull by a native game, without a Quake entity.
+void R_LiquidPlayerHull (const float *feet, float head, float width, float vz, int index)
+{
+	vec3_t lo, hi, surface;
+
+	VectorCopy (feet, lo);
+	VectorCopy (feet, hi);
+	lo[2] += 0.5f;
+	hi[2] = head - 0.5f;
+	if (lo[2] >= hi[2] || Contents (lo) != CONTENTS_WATER || Contents (hi) != CONTENTS_EMPTY)
+		return;
+	Crossing (lo, hi, surface);
+	PressPlayer (surface, surface[2] - lo[2], hi[2] - surface[2], vz, width, index);
+}
+
 // An animated body, a gib or a pickup still displaces the surface at rest.
 static void PressEntity (entity_t *ent, int index)
 {
@@ -2684,11 +2705,7 @@ static void PressEntity (entity_t *ent, int index)
 			if (DotProduct (delta, delta) <= 128 * 128)
 				vz = delta[2] / fxframetime;
 		}
-		depth = PlayerPressDepth (surface[2] - lo[2], hi[2] - surface[2], vz);
-	}
-	R_LiquidPress (surface, 0.16f * width * width * depth, width, -index);
-	if (index <= cl.maxclients && bottom == CONTENTS_WATER)
-	{
+		PressPlayer (surface, surface[2] - lo[2], hi[2] - surface[2], vz, width, index);
 		if (ENHANCED (r_shorefoam) && ENHANCED (r_liquids) && playercontacts < MAX_SCOREBOARD)
 		{
 			foamring_t *r = &foamrings[FOAM_RINGS + playercontacts++];
@@ -2699,6 +2716,7 @@ static void PressEntity (entity_t *ent, int index)
 		}
 		return;
 	}
+	R_LiquidPress (surface, 0.16f * width * width * depth, width, -index);
 	// An occasional capillary ripple where the ambient swell meets
 	// an idle object. Limit these small contacts to the area near the viewer.
 	if (bottom == CONTENTS_WATER && ENHANCED (r_waterwaves) > 0 && lastvalid[index]
@@ -3059,7 +3077,7 @@ static void PlayerInLiquid (float frametime)
 		maxs[2] = 32;		// the player's box
 	Wade (ent->origin, maxs[2], cl.velocity, true, true, 1, frametime, &lastwade);
 
-	if (IsLiquid (R_LiquidMedium (r_viewleaf->contents)) && R_LiquidMedium (r_viewleaf->contents) != CONTENTS_LAVA)
+	if (IsLiquid (R_LiquidMedium (r_viewcontents)) && R_LiquidMedium (r_viewcontents) != CONTENTS_LAVA)
 	{
 		if (cl.time > nextbreath)
 		{
@@ -3571,7 +3589,7 @@ static void MoveFx (float frametime, double previousTime)
 		f->size += f->grow * frametime;
 		f->color[3] -= f->fade * frametime;
 
-		f->medium = Mod_PointInLeaf (f->org, cl.worldmodel)->contents;
+		f->medium = World_PointContents (cl.worldmodel, f->org);
 		contents = R_LiquidMedium (f->medium);
 		if (f->type == FX_BUBBLE)
 		{
@@ -3639,7 +3657,7 @@ static void Sediment (float dt)
 	float light;
 	int j;
 
-	if (R_LiquidMedium (r_viewleaf->contents) != CONTENTS_WATER)
+	if (R_LiquidMedium (r_viewcontents) != CONTENTS_WATER)
 		return;
 	sedimentbudget += 64 * dt;
 	while (sedimentbudget >= 1)
@@ -3684,9 +3702,9 @@ void R_LiquidFxFrame (void)
 	if (!cl.worldmodel || frametime == 0)
 		return;
 
-	if (R_LiquidMedium (r_viewleaf->contents) == CONTENTS_WATER)
+	if (R_LiquidMedium (r_viewcontents) == CONTENTS_WATER)
 		gunwet = cl.time;
-	else if (R_LiquidMedium (r_viewleaf->contents) != CONTENTS_EMPTY || cl.time < gunwet)
+	else if (R_LiquidMedium (r_viewcontents) != CONTENTS_EMPTY || cl.time < gunwet)
 		gunwet = 0;
 	burstbubbles = 0;
 	playercontacts = 0;
@@ -3798,7 +3816,7 @@ void R_LiquidFxDraw (qboolean inliquid, float *fog)
 			{
 				const float *rgb;
 				float left = f->die - cl.time, energy;
-				if (!fog || R_LiquidMedium (r_viewleaf->contents) != CONTENTS_WATER || !ENHANCED (r_splashes))
+				if (!fog || R_LiquidMedium (r_viewcontents) != CONTENTS_WATER || !ENHANCED (r_splashes))
 					continue;
 				rgb = R_WaterLightAt (f->org);
 				if (rgb)

@@ -416,3 +416,77 @@ int R_BodyShape( const char *const names[3], const void *const files[3], const i
 const q3bodymesh_t *R_BodyMesh( int body ) {
 	return q3host->BodyMesh( body );
 }
+
+// Only replace visible planar faces that the host can draw in this view.
+// Keep the original ordering within the world and foreground passes.
+static int waterFaces[MAX_DRAWSURFS], waterCount;
+static const byte *waterMask;
+
+static float WaterSetting( const char *name, const char *initial, int archive ) {
+	return ri.Cvar_Get( name, initial, archive ? CVAR_ARCHIVE : 0 )->value;
+}
+
+int RB_CollectWater( drawSurf_t *surfs, int count, int *firstEffect ) {
+	static drawSurf_t foreground[MAX_DRAWSURFS];
+	int i, kept, index, later = 0, entity, fog, lit;
+	shader_t *shader;
+
+	*firstEffect = count;
+	waterMask = NULL;
+	if ( !r_enhanced->integer || !tr.world || glConfig.smpActive || backEnd.viewParms.isPortal
+			|| (backEnd.refdef.rdflags & RDF_NOWORLDMODEL) || count > MAX_DRAWSURFS ) {
+		return count;
+	}
+	GL_SelectTexture( 0 );
+	waterMask = q3host->WaterFaces( tr.world->numsurfaces, WaterSetting );
+	if ( !waterMask ) {
+		return count;
+	}
+	waterCount = 0;
+	for ( i = kept = 0; i < count; i++ ) {
+		if ( *surfs[i].surface == SF_FACE ) {
+			index = ((srfSurfaceFace_t *)surfs[i].surface)->worldIndex;
+			if ( waterMask[index] ) {
+				waterFaces[waterCount++] = index;
+				continue;
+			}
+		}
+		// The gun has opaque parts sorted with the world. Keep them with
+		// its other stages, out of the scene copied for refraction.
+		R_DecomposeSort( surfs[i].sort, &entity, &shader, &fog, &lit );
+		if ( shader->sort >= SS_BLEND0 || (entity != ENTITYNUM_WORLD &&
+				(backEnd.refdef.entities[entity].e.renderfx & (RF_DEPTHHACK | RF_FIRST_PERSON))) ) {
+			foreground[later++] = surfs[i];
+			continue;
+		}
+		if ( kept != i ) {
+			surfs[kept] = surfs[i];
+		}
+		kept++;
+	}
+	*firstEffect = kept;
+	if ( later ) {
+		Com_Memcpy( surfs + kept, foreground, later * sizeof(*surfs) );
+	}
+	return kept + later;
+}
+
+void RB_DrawWater( void ) {
+	q3waterview_t view;
+
+	if ( !waterMask ) {
+		return;
+	}
+	VectorCopy( backEnd.refdef.vieworg, view.origin );
+	AxisCopy( backEnd.refdef.viewaxis, view.axis );
+	view.fovx = backEnd.refdef.fov_x;
+	view.fovy = backEnd.refdef.fov_y;
+	view.farclip = backEnd.viewParms.zFar;
+	view.time = backEnd.refdef.floatTime;
+	view.frame = tr.frameCount;
+	view.identityLight = tr.identityLight;
+	view.lightFade = R_RelightFade();
+	Q3_WaterPlayers( &view );
+	GL_SelectTexture( 0 );
+	q3host->DrawWater( &view, waterFaces, waterCount );
+}

@@ -222,7 +222,7 @@ static qboolean BloodContents (int contents)
 
 static int ContentsAt (vec3_t p)
 {
-	return Mod_PointInLeaf (p, cl.worldmodel)->contents;
+	return World_PointContents (cl.worldmodel, p);
 }
 
 // Submerged pieces leave a time-based seep from Pieces or Rag_Liquids.

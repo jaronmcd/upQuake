@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28, 2026-12-30.
+2026-12-09, 2026-12-13, 2026-12-27, 2026-12-28, 2026-12-30 and 2027-01-01.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -712,7 +712,7 @@ const byte *Mod_TexturePalette (texture_t *tx)
 Mod_LoadTextures
 =================
 */
-void Mod_LoadTextures (lump_t *l)
+static void Mod_LoadTextures (lump_t *l, qboolean upload)
 {
 	int		i, j, pixels, num, max, altmax, tw, th;
 	miptex_t	*mt;
@@ -769,6 +769,8 @@ void Mod_LoadTextures (lump_t *l)
 		}
 		
 
+		if (!upload)
+			continue;
 		if (!Q_strncmp(mt->name,"sky",3))	
 			R_InitSky (tx);
 		else
@@ -1884,15 +1886,12 @@ static void Mod_LoadLiquidLinks (void)
 	free (links);
 }
 
-void Mod_LoadBrushModel (model_t *mod, void *buffer)
+static void Mod_LoadBrushGeometry (model_t *mod, dheader_t *header, qboolean upload)
 {
-	int			i, j;
-	dheader_t	*header;
-	dmodel_t 	*bm;
-	
+	int i;
+
+	loadmodel = mod;
 	loadmodel->type = mod_brush;
-	
-	header = (dheader_t *)buffer;
 
 	i = LittleLong (header->version);	// one of Quake's: Mod_LoadModel has checked
 	mod_bspversion = i;
@@ -1909,8 +1908,9 @@ void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_LoadVertexes (&header->lumps[LUMP_VERTEXES]);
 	Mod_LoadEdges (&header->lumps[LUMP_EDGES]);
 	Mod_LoadSurfedges (&header->lumps[LUMP_SURFEDGES]);
-	Mod_LoadTextures (&header->lumps[LUMP_TEXTURES]);
-	Mod_LoadLighting (&header->lumps[LUMP_LIGHTING]);
+	Mod_LoadTextures (&header->lumps[LUMP_TEXTURES], upload);
+	if (upload)
+		Mod_LoadLighting (&header->lumps[LUMP_LIGHTING]);
 	Mod_LoadPlanes (&header->lumps[LUMP_PLANES]);
 	Mod_LoadTexinfo (&header->lumps[LUMP_TEXINFO]);
 	Mod_LoadFaces (&header->lumps[LUMP_FACES]);
@@ -1918,6 +1918,25 @@ void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_LoadVisibility (&header->lumps[LUMP_VISIBILITY]);
 	Mod_LoadLeafs (&header->lumps[LUMP_LEAFS]);
 	Mod_LoadNodes (&header->lumps[LUMP_NODES]);
+}
+
+// The Q3 converter writes only the liquid faces into its BSP2. Arena has
+// its own model registry and the host already has the map's lamps.
+void Mod_LoadQ3Water (model_t *mod, void *buffer)
+{
+	gl_subdivide_size.value = Q_atof (gl_subdivide_size.string);
+	Mod_LoadBrushGeometry (mod, buffer, false);
+	mod->nummodelsurfaces = mod->numsurfaces;
+	mod->numleafs = mod->quake3->numleafs - 1;	// skip the solid leaf
+}
+
+void Mod_LoadBrushModel (model_t *mod, void *buffer)
+{
+	int			i, j;
+	dheader_t	*header = buffer;
+	dmodel_t	*bm;
+
+	Mod_LoadBrushGeometry (mod, header, true);
 	Mod_LoadClipnodes (&header->lumps[LUMP_CLIPNODES]);
 	Mod_LoadEntities (&header->lumps[LUMP_ENTITIES]);
 	Mod_LoadSubmodels (&header->lumps[LUMP_MODELS]);

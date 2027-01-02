@@ -277,6 +277,13 @@ def apart (a, b):
 	return sum (abs (x - y) for x, y in zip (a[::7], b[::7])) / len (a[::7])
 
 
+def settled (game, user, timeout, marker, *commands):
+	"""Allow the renderer four frames to apply console changes, even on slow GL."""
+	game.say (*commands, "wait 4", f"echo {marker}")
+	game.wait (marker, timeout)
+	return picture (game, user)
+
+
 def pulsing (exe, root, user, timeout):
 	"""The light of a lamp that blinks goes with it, unless r_lamppulse is 0"""
 	with Game (exe, root, user, "+set", "developer", "1", "+devmap", "q3dm12") as game:
@@ -286,16 +293,13 @@ def pulsing (exe, root, user, timeout):
 		time.sleep (3)
 		moved = []
 		for moment in range (6):
-			game.say ("com_maxfps 20", "timescale 0.01")		# (a frame's never less than a thousandth of a second)
-			time.sleep (0.4)
-			follows = picture (game, user)
-			game.say ("r_lamppulse 0")
-			time.sleep (0.3)
-			steady = picture (game, user)
-			game.say ("r_lamppulse 1")
-			time.sleep (0.3)
-			moved.append ((apart (follows, steady), apart (follows, picture (game, user))))
-			game.say ("timescale 1", "com_maxfps 85")
+			# Sample one point on the pulse with a fixed millisecond per frame.
+			# Wall time can span several phases on a software renderer.
+			follows = settled (game, user, timeout, f"pulse_{moment}", "com_maxfps 20", "fixedtime 1")
+			steady = settled (game, user, timeout, f"steady_{moment}", "r_lamppulse 0")
+			again = settled (game, user, timeout, f"again_{moment}", "r_lamppulse 1")
+			moved.append ((apart (follows, steady), apart (follows, again)))
+			game.say ("fixedtime 0", "com_maxfps 85")
 			time.sleep (0.23)
 		game.quit ()
 	most = max (m[0] for m in moved)
@@ -435,6 +439,87 @@ def effects (exe, root, user, timeout):
 		raise SystemExit ("The setting isn't kept")
 
 
+def water (exe, root, user, timeout):
+	"""Arena uses the shared surface and restores its own with either Y or r_liquids 0."""
+	with Game (exe, root, user, "+set", "developer", "1", "+devmap", "q3dm12") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "noclip", "setviewpos 224 -1450 -214 90", "r_lamppulse 0")
+		game.wait ("enhanced light is ready", timeout)
+		# Isolate surface detail from the changing caustics and lamp field.
+		game.say ("r_enhancedlighting 0", "r_caustics 0", "r_waterlight 0", "r_splashes 0", "r_watertexture 1")
+		time.sleep (3)
+		game.say ("com_maxfps 20", "fixedtime 1")
+		pictures = []
+		for command in ("r_waterpixels 1", "r_waterpixels 4", "press y", "r_waterpixels 1", "press y", "r_liquids 0"):
+			pictures.append (settled (game, user, timeout, f"water_frame_{len (pictures)}", command))
+		game.quit ()
+	fine, coarse, classic, control, restored, original = pictures
+	effect = apart (fine, coarse)
+	if effect < 0.4 or apart (classic, control) > 0.3 * effect:
+		raise SystemExit (f"Water pixel change in enhanced and classic modes: {effect:.2f}, {apart (classic, control):.2f}")
+	if apart (fine, classic) < 2 or max (apart (fine, restored), apart (classic, original)) > 0.25 * apart (fine, classic):
+		raise SystemExit (f"Water change with Y: {apart (fine, classic):.2f}, differences after restoring: {apart (fine, restored):.2f}, {apart (classic, original):.2f}")
+
+
+def water_brightness (exe, root, user, timeout):
+	"""Overbright scaling should preserve the brightness of the pool relative to its surroundings."""
+	def brightness (data, left, top, width, height):
+		# Arena saves TGA rows from the bottom up.
+		total = 0
+		for y in range (480 - top - height, 480 - top):
+			start = (y * 640 + left) * 3
+			total += sum (data[start:start + width * 3])
+		return total / (width * height * 3)
+
+	ratios = []
+	for bits in (0, 1):
+		folder = user / str (bits)
+		folder.mkdir ()
+		with Game (exe, root, folder, "+set", "r_overBrightBits", str (bits), "+set", "developer", "1", "+devmap", "q3dm12") as game:
+			game.wait ("ClientBegin: 0", timeout, game.matches)
+			game.say ("cg_draw2D 0", "cg_drawGun 0", "con_notifytime 0", "noclip", "setviewpos 224 -1450 -214 90",
+				"r_lamppulse 0", "r_waterwaves 0", "r_splashes 0", "r_caustics 0", "r_waterlight 0", "r_watertexture 1")
+			game.wait ("enhanced light is ready", timeout)
+			time.sleep (3)
+			data = settled (game, folder, timeout, "pool_ready", "fixedtime 1")
+			game.quit ()
+		ratios.append (brightness (data, 100, 400, 240, 70) / brightness (data, 10, 40, 170, 110))
+	if abs (ratios[1] / ratios[0] - 1) > 0.10:
+		raise SystemExit (f"Relative pool brightness changed with overbright bits: {ratios}")
+
+
+def water_layers (exe, root, user, timeout):
+	"""Warp the world behind the gun, and leave the nearby slime to Arena."""
+	with Game (exe, root, user, "+set", "developer", "1", "+devmap", "q3dm12") as game:
+		game.wait ("ClientBegin: 0", timeout, game.matches)
+		game.say ("cg_draw2D 0", "con_notifytime 0", "noclip", "god", "setviewpos 224 -1450 -370 90",
+			"r_lamppulse 0", "r_waterwaves 0", "r_splashes 0", "r_caustics 0", "r_waterlight 0")
+		game.wait ("enhanced light is ready", timeout)
+		time.sleep (3)
+		game.say ("com_maxfps 20", "fixedtime 1", "cg_drawGun 1")
+		warped = settled (game, user, timeout, "warp_on", "r_waterwarp 1")
+		still = settled (game, user, timeout, "warp_off", "r_waterwarp 0")
+		gun = settled (game, user, timeout, "arena_gun", "r_liquids 0")
+		background = settled (game, user, timeout, "arena_background", "cg_drawGun 0")
+
+		# Let the teleport finish before slowing down again in the shallow slime.
+		game.say ("fixedtime 0", "setviewpos -1100 -300 -241 90", "com_maxfps 72")
+		time.sleep (2)
+		game.say ("com_maxfps 20", "fixedtime 1", "r_waterwarp 1")
+		slime = settled (game, user, timeout, "slime_on", "r_liquids 1")
+		original = settled (game, user, timeout, "slime_off", "r_liquids 0")
+		game.quit ()
+
+	# Locate the gun by comparing the two Arena frames, independent of the weapon.
+	changes = [abs (x - y) for x, y, a, b in zip (warped, still, gun, background) if abs (a - b) > 45]
+	if len (changes) < 5000 or apart (warped, still) < 0.5:
+		raise SystemExit ("Expected a visible gun and underwater warp")
+	if sum (changes) / len (changes) > 2:
+		raise SystemExit (f"Underwater warp changed the gun by {sum (changes) / len (changes):.2f}")
+	if apart (slime, original) > 1:
+		raise SystemExit (f"Enhanced water changed the slime view by {apart (slime, original):.2f}")
+
+
 def compare (exe, root, user, timeout):
 	"""Y, however long it's held, shows id's own look at once and then the enhanced one again, with each setting left as it was,
 	and is offered to settings from before it, but not to who has cleared it"""
@@ -477,7 +562,8 @@ def compare (exe, root, user, timeout):
 			raise SystemExit (f"Y is bound to {found and found[1]}, not {bound}")
 
 
-MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing, bodies, effects, compare)
+MATCHES = (deathmatch, tournament, teams, flags, overtime, tier, launcher, lost, relit, pulsing, bodies, effects, compare,
+	water, water_brightness, water_layers)
 
 
 def main ():

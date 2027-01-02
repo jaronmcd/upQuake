@@ -1957,7 +1957,7 @@ static void NewMark (mark_t *m, int kind, vec3_t org, float reach, float size)
 
 static qboolean InLiquid (vec3_t p)
 {
-	int		c = SV_HullPointContents (cl.worldmodel->hulls, 0, p);
+	int		c = World_PointContents (cl.worldmodel, p);
 
 	return c <= CONTENTS_WATER && c >= CONTENTS_LAVA;
 }
@@ -2949,7 +2949,7 @@ int R_BloodFalling (void)
 void R_BloodFall (particle_t *p, int *falling)
 {
 	if (++fallserial % FALL_EVERY || *falling >= MAX_FALLING
-		|| SV_HullPointContents (cl.worldmodel->hulls, 0, p->org) != CONTENTS_EMPTY)
+		|| World_PointContents (cl.worldmodel, p->org) != CONTENTS_EMPTY)
 		return;
 	p->type = pt_blooddrop;
 	p->die = cl.time + FALL_SECONDS;
@@ -3162,7 +3162,7 @@ qboolean R_BloodShot (vec3_t org, int count, vec3_t drift, qboolean *quadout)
 	int			drops, falling, i, k, num;
 	qboolean	enhanced = R_PartEnhanced (), quad = false, fan = false;
 
-	if (!cl.worldmodel || BloodScale () <= 0 || SV_HullPointContents (cl.worldmodel->hulls, 0, org) != CONTENTS_EMPTY)
+	if (!cl.worldmodel || BloodScale () <= 0 || World_PointContents (cl.worldmodel, org) != CONTENTS_EMPTY)
 		return false;
 	if (count == 8)
 	{
@@ -3273,7 +3273,7 @@ void R_BloodLoose (vec3_t org, vec3_t dir, int count)
 	float	damage = count * 0.5f, speed;
 
 	if (!R_PartEnhanced () || !cl.worldmodel || BloodScale () <= 0
-		|| SV_HullPointContents (cl.worldmodel->hulls, 0, org) != CONTENTS_EMPTY)
+		|| World_PointContents (cl.worldmodel, org) != CONTENTS_EMPTY)
 		return;
 	VectorCopy (dir, along);
 	if (VectorNormalize (along) < 0.01f)
@@ -3292,9 +3292,9 @@ static qboolean StruckAt (vec3_t from, vec3_t center, float radius, vec3_t along
 	if (VectorNormalize (along) < 0.01f)
 		VectorSet (along, 0, 0, 1);
 	VectorMA (center, -0.6f * radius, along, at);
-	if (SV_HullPointContents (cl.worldmodel->hulls, 0, at) != CONTENTS_EMPTY)
+	if (World_PointContents (cl.worldmodel, at) != CONTENTS_EMPTY)
 		VectorCopy (center, at);
-	return SV_HullPointContents (cl.worldmodel->hulls, 0, at) == CONTENTS_EMPTY;
+	return World_PointContents (cl.worldmodel, at) == CONTENTS_EMPTY;
 }
 
 /*
@@ -3503,7 +3503,7 @@ void R_BloodBeam (vec3_t org, int count)
 	int		i, drops, row;
 
 	if (!R_PartEnhanced () || !cl.worldmodel || BloodScale () <= 0 || count <= 0
-		|| SV_HullPointContents (cl.worldmodel->hulls, 0, org) != CONTENTS_EMPTY || !BleederAt (org))
+		|| World_PointContents (cl.worldmodel, org) != CONTENTS_EMPTY || !BleederAt (org))
 		return;
 	for (i=0, b=cl_beams ; i<MAX_BEAMS ; i++, b++)
 	{

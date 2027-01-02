@@ -128,7 +128,7 @@ static struct
 	float			*pulsedirect[MAX_PULSES], *pulsebounced[MAX_PULSES];	// only till it's gathered into pulsing
 	float			(*pulseall[MAX_PULSES])[3], (*pulseone[MAX_PULSES])[3];
 	byte			*gridkinds;			// a bit for each that a place has any of
-	unsigned		*gridshown;			// the pulseframe it was last mixed for
+	struct { unsigned mixed, sent; } *gridshown;	// sampling a cell need not upload it to Arena
 	pulsed_t		*pulsed;			// each surface's
 	float			*pulsing;
 	size_t			numpulsing, maxpulsing;
@@ -1415,21 +1415,12 @@ static void GatherPulses (void)
 	}
 }
 
-// How bright they are this frame, for their light here, their shadows and
-// what they give water.  Till the new light's ready they're steady, and what
-// the bake's thread may still be at isn't looked at
-static void PulseLevels (float fade)
+// Both renderers use the same lamp levels for surfaces, grid and water.
+static void ApplyPulses (float swing)
 {
-	float	swing, level;
+	float	level;
 	int		i, num = R_Quake3Pulses ();
 
-	if (bake.map != cl.worldmodel || !bake.ready)
-	{
-		for (i=0 ; i<num ; i++)
-			d_lightstylevalue[STYLE_PULSE + i] = 256;
-		return;
-	}
-	swing = fade >= 1 && bake.mix < 1 ? bound (0, r_lamppulse.value, 1) * bound (0, (realtime - bake.came - FADE_TIME) / PULSE_TIME, 1) : 0;
 	if (swing != bake.swing)
 	{
 		bake.swing = swing;
@@ -1446,6 +1437,25 @@ static void PulseLevels (float fade)
 		// the map's own part stays.  In steps, as water's is worked out afresh at each
 		d_lightstylevalue[STYLE_PULSE + i] = (int)((bake.mix + (1 - bake.mix) * level) * 32 + 0.5f) * 8;
 	}
+}
+
+// How bright they are this frame, for their light here, their shadows and
+// what they give water.  Till the new light's ready they're steady, and what
+// the bake's thread may still be at isn't looked at
+static void PulseLevels (float fade)
+{
+	float	swing;
+
+	if (bake.map != cl.worldmodel || !bake.ready)
+	{
+		int i, num = R_Quake3Pulses ();
+
+		for (i=0 ; i<num ; i++)
+			d_lightstylevalue[STYLE_PULSE + i] = 256;
+		return;
+	}
+	swing = fade >= 1 && bake.mix < 1 ? bound (0, r_lamppulse.value, 1) * bound (0, (realtime - bake.came - FADE_TIME) / PULSE_TIME, 1) : 0;
+	ApplyPulses (swing);
 }
 
 /*
@@ -1532,14 +1542,20 @@ static void FreshenGrid (vec3_t p, void (*patch) (int place, const byte *light))
 	for (i=0 ; i<8 && cell>=0 ; i++)
 	{
 		at = GridCorner (cell, lit, i);
-		if (at < 0 || bake.gridshown[at] == bake.pulseframe)
+		if (at < 0)
 			continue;
-		for (j=0 ; j<bake.numpulses && bake.levels[j] == 1 ; j++)
-			;
-		MixPlace (at, bake.mix, j < bake.numpulses ? bake.levels : NULL);
-		bake.gridshown[at] = bake.pulseframe;
-		if (patch)
+		if (bake.gridshown[at].mixed != bake.pulseframe)
+		{
+			for (j=0 ; j<bake.numpulses && bake.levels[j] == 1 ; j++)
+				;
+			MixPlace (at, bake.mix, j < bake.numpulses ? bake.levels : NULL);
+			bake.gridshown[at].mixed = bake.pulseframe;
+		}
+		if (patch && bake.gridshown[at].sent != bake.pulseframe)
+		{
 			patch (at, bake.relit.grid + (size_t)at*8);
+			bake.gridshown[at].sent = bake.pulseframe;
+		}
 	}
 }
 
@@ -1766,22 +1782,25 @@ qboolean R_Quake3BakeNow (const byte **light, const byte **covered, const byte *
 // its lamps, for one that's drawn by Quake III's own renderer (gl_q3relight.c)
 void R_Quake3BakeFollow (float swing, const int *surfaces, int num)
 {
-	float	level;
-	int		i;
-
-	if (!bake.ready || bake.map != cl.worldmodel || bake.mix >= 1)
+	if (!bake.ready || bake.map != cl.worldmodel)
 		return;
-	for (i=0 ; i<bake.numpulses ; i++)
-	{
-		level = swing > 0 ? 1 + (R_Quake3Pulse (i) - 1) * min (swing, 1) : 1;
-		if (level == bake.levels[i])
-			continue;
-		bake.levels[i] = level;
-		bake.pulseframe = r_framecount;
-	}
+	ApplyPulses (bake.mix < 1 ? bound (0, swing, 1) : 0);
+	if (bake.mix >= 1)
+		return;
 	bake.fade = 1;
 	bake.worked = 0;
 	R_Quake3BakeShow (surfaces, num);
+}
+
+// Arena only follows lamps at full strength. While switching lighting,
+// use the same interpolation for the water's grid samples as for the world.
+void R_Quake3BakeWater (float fade)
+{
+	if (!bake.ready || bake.map != cl.worldmodel)
+		return;
+	if (fade < 1 || bake.fade < 1)
+		ApplyPulses (0);
+	bake.fade = fade;
 }
 
 void R_Quake3BakeGridAt (vec3_t p, void (*patch) (int place, const byte *light))

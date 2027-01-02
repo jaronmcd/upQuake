@@ -325,7 +325,7 @@ static void Picture (q3portal_t *p, pictured_t *to)
 	mplane_t	planes[4];
 	float		clear[4], chase = chase_active.value, near = gldepthmin, far = gldepthmax, cutdist;
 	GLint		depthfunc, viewport[4];
-	int			i, own = -1, width, height;
+	int			i, own = -1, width, height, contents = r_viewcontents;
 
 	VectorCopy (r_origin, origin);
 	VectorCopy (vpn, forward);
@@ -359,6 +359,7 @@ static void Picture (q3portal_t *p, pictured_t *to)
 	R_SetFrustum ();
 	VectorMA (p->camera, 8, cut, at);
 	r_viewleaf = Mod_PointInLeaf (at, cl.worldmodel);
+	r_viewcontents = World_PointContents (cl.worldmodel, at);
 	r_oldviewleaf = NULL;
 	R_ShadowView ();
 	R_MarkLeaves ();
@@ -405,6 +406,7 @@ static void Picture (q3portal_t *p, pictured_t *to)
 	glDepthFunc (depthfunc);
 	r_refdef = refdef;
 	r_viewleaf = leaf;
+	r_viewcontents = contents;
 	r_oldviewleaf = NULL;
 	VectorCopy (origin, r_origin);
 	VectorCopy (forward, vpn);

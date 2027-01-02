@@ -301,6 +301,41 @@ def check_tones (output, _):
 			return f"where the map's own light is black, at {own}, it's {drawn}"
 
 
+def channel ():
+	"""With ambient swell off, only the rocket should set the channel moving."""
+	return (STEADY + FAST + "r_enhanced 1\nr_waterwaves 0\nr_lamppulse 0\nr_waterlight 0\nr_caustics 0\nr_poolmist 0\nr_splashes 1\n"
+		"gameplay quake\ndeathmatch 0\nmap q3:q3dm12\n" + wait (40) + "notarget\ngod\nnoclip\nsv_setpos 192 -490 -90 43 270\nimpulse 9\n"
+		+ wait (10) + "impulse 7\n" + wait (30) + "r_norefresh 0\nr_lightinfo 0\n" + wait (7) + "screenshot\n"
+		+ wait (12) + "screenshot\n+attack\n" + wait (5) + "-attack\n" + wait (110) + "screenshot\n" + wait (12) + "screenshot\n")
+
+
+def check_channel (output, pictures):
+	# Count motion over the pool in the 480x270 bottom-up captures.
+	# The flash has faded by the time we take the second pair.
+	if len (pictures) != 4:
+		return f"got {len (pictures)} channel pictures"
+	def motion (left, right):
+		return sum (abs (left[i] - right[i]) > 5 for y in range (25, 160)
+			for i in range ((480*y + 190)*3, (480*y + 290)*3))
+	still, waves = motion (*pictures[:2]), motion (*pictures[2:])
+	if waves < still + 5000:
+		return f"the water stayed still after a rocket hit it ({still} samples moving before, {waves} after)"
+
+
+def lava ():
+	"""An eight-unit layer of lava inside a leaf classified as air."""
+	return (FAST + "gameplay quake\ndeathmatch 0\nmap q3:q3dm7\n" + wait (45) + "notarget\nsv_setpos 64 -960 -370 0 0\n"
+		+ wait (24) + "edict 1\n" + wait (250) + "edict 1\n")
+
+
+def check_lava (output, _):
+	players = output.split ("EDICT 1:")[1:]
+	if len (players) != 2 or not re.search (r"^watertype\s+-5\.0", players[0], re.M):
+		return "the player's feet missed the lava"
+	if not re.search (r"^deadflag\s+[1-9]", players[1], re.M):
+		return "the player survived standing in lava"
+
+
 def main ():
 	parser = argparse.ArgumentParser (description=__doc__)
 	parser.add_argument ("--data", type=Path, required=True, help="Quake installation, with id1/pak0.pak")
@@ -314,6 +349,7 @@ def main ():
 		parser.error ("no id1/pak0.pak there")
 	exe = args.build_dir.resolve () / ("glquake" + (".exe" if smoke.WINDOWS else ""))
 	games = [("maps around", rotate (), check_rotate, None), ("maps around with bots", around (), check_around, None), ("the void", void (), check_void, None),
+		("waves in q3dm12's channel", channel (), check_channel, None), ("shallow lava in q3dm7", lava (), check_lava, None),
 		("enhanced light as dark as the map's own", tones (), check_tones, None),
 		("matches to a frag limit", match ("q3:q3dm17", "fraglimit 3\ntimelimit 0\n"), check_match, THREE),
 		("matches to a time limit", match ("q3:q3dm6", "fraglimit 0\ntimelimit 1\n"), check_match, THREE)]

@@ -69,6 +69,12 @@ Fitted to upQuake
   r_lamppulse are in tr_init.c, and Enhanced Lighting is in Game Options
   (ui_preferences.c). Lamps that pulse take their light with them (tr_bsp.c,
   tr_light.c).
+- Enhanced water uses the host's shared liquid renderer (gl_q3water.c).
+  tr_bsp.c keeps the original surface number on each planar face and reports
+  the current lighting fade. In tr_backend.c, q3video.c submits visible water
+  with Arena's brightness scale after the world and before blended effects
+  and the first-person weapon. Classic mode keeps the original draw list.
+  q3game.c reads player hulls from snapshots for the shared wave simulation.
 - Bodies: ragdolls, hit reactions and living rigs are worked out by the program
   (gl_q3bodies.c, q3bodies.h). The game tells it of hits, shots, blasts, deaths and
   corpses (g_bodies.c, new, called from g_combat.c, g_client.c, g_main.c and

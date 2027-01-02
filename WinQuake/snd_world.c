@@ -208,7 +208,7 @@ static int PointContents (model_t *world, vec3_t p)
 
 	if (!world)
 		return CONTENTS_EMPTY;
-	c = Mod_PointInLeaf (p, world)->contents;
+	c = World_PointContents (world, p);
 	if (c <= CONTENTS_CURRENT_0 && c >= CONTENTS_CURRENT_DOWN)
 		c = CONTENTS_WATER;
 	return c;

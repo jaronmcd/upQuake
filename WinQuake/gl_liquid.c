@@ -5,6 +5,7 @@ Modified 2026-12-20 for water quality settings.
 Modified 2026-12-18 for cutaway water.
 Modified 2026-12-16 and 2026-12-17 for water lighting, texture filtering and surfacing.
 Modified 2026-12-29 and 2026-12-30 for Quake III underwater colors, caustics and surfaces.
+Modified 2027-01-01 for shared water rendering across map formats.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -118,6 +119,7 @@ typedef struct
 {
 	texture_t	*texture;
 	int			kind;
+	float		texel[2];		// size in the liquid shader's 64-unit tile
 	vec3_t		mean;			// the texture's average colour, 0 to 1
 	qboolean	quake3;			// one of Quake III's, drawn by look
 	q3liquidlook_t	look;
@@ -129,6 +131,7 @@ typedef struct
 static liquidtexture_t	liquidtextures[MAX_LIQUID_TEXTURES];
 static liquidtexture_t	*LiquidTexture (texture_t *t);
 static int				numliquidtextures;
+static qboolean			onlywater;	// the host renderer keeps its own slime and lava
 
 // The liquid surfaces of brush entities in sight this frame, set aside as
 // the entities are drawn (R_AddLiquidEntitySurface)
@@ -255,6 +258,8 @@ static liquidtexture_t *LiquidTexture (texture_t *t)
 
 	lt = &liquidtextures[numliquidtextures++];
 	lt->texture = t;
+	lt->texel[0] = lt->texel[1] = 0;
+	memset (&lt->look, 0, sizeof(lt->look));
 
 	for (i=0 ; i<15 && t->name[i] ; i++)
 		name[i] = tolower (t->name[i]);
@@ -269,7 +274,7 @@ static liquidtexture_t *LiquidTexture (texture_t *t)
 		lt->kind = LIQUID_WATER;
 
 	lt->quake3 = R_Quake3LiquidLook (t, &lt->look);
-	if (lt->quake3)
+	if (lt->quake3 || !palette)
 	{
 		VectorCopy (lt->look.murk, lt->mean);
 		return lt;
@@ -567,9 +572,10 @@ static int		bloodsteps;
 // the view from inside in use)
 static void SetBlood (float light)
 {
-	float	color[3];
+	float	color[3] = {0};
 
-	R_WaterBloodColor (light, color);
+	if (bloodsteps)
+		R_WaterBloodColor (light, color);
 	GLSL_SetWaterBlood (bloodfield, bloodfield + 3, bloodsteps, color, bloodfield[6]);
 }
 
@@ -580,14 +586,14 @@ DrawUnderwater
 The view from inside a liquid, over everything drawn so far
 ===============
 */
-static void DrawUnderwater (float *viewport, float *depthrange, float *murk, int lightsteps, float *lightfield, float light, float emerging)
+static void DrawUnderwater (float *viewport, float *depthrange, float *murk, int lightsteps, float *lightfield, float light, float emerging, float identityLight)
 {
 	float		tanhalf[2];
 	qboolean	cull;
 
 	tanhalf[0] = tan (r_refdef.fov_x * M_PI / 360.0);
 	tanhalf[1] = tan (r_refdef.fov_y * M_PI / 360.0);
-	GLSL_UseUnderwater (viewport, depthrange, animtime, murk, tanhalf, ENHANCED (r_waterwarp), emerging, r_origin, vpn, vright, vup);
+	GLSL_UseUnderwater (viewport, depthrange, animtime, murk, tanhalf, ENHANCED (r_waterwarp), emerging, r_origin, vpn, vright, vup, identityLight);
 	if (!emerging)
 	{
 		GLSL_SetWaterLight (lightfield, lightfield + 3, lightsteps, lightfield[6]);
@@ -626,7 +632,7 @@ static void SceneDimensions (const GLint *vp, float *viewport, float *depthrange
 
 // Refract the completed world briefly on surfacing, before the weapon
 // and HUD. Ignore discontinuities from map changes and spectator jumps.
-void R_DrawWaterExit (void)
+void R_DrawWaterExit (int frame)
 {
 	GLint	vp[4];
 	float	viewport[4], depthrange[4], remaining;
@@ -634,13 +640,13 @@ void R_DrawWaterExit (void)
 
 	VectorSubtract (r_origin, lastwaterpos, move);
 	VectorCopy (r_origin, lastwaterpos);
-	if (eyein || r_viewleaf->contents != CONTENTS_EMPTY || DotProduct (move, move) > 96*96)
+	if (eyein || r_viewcontents != CONTENTS_EMPTY || DotProduct (move, move) > 96*96)
 	{
-		lastwaterframe = eyein == 1 ? r_framecount : -1;
+		lastwaterframe = eyein == 1 ? frame : -1;
 		waterexit = -1;
 		return;
 	}
-	if (lastwaterframe == r_framecount - 1)
+	if (lastwaterframe == frame - 1)
 		waterexit = cl.time;
 	lastwaterframe = -1;
 	remaining = 1 - (cl.time - waterexit) / 0.32;
@@ -652,7 +658,7 @@ void R_DrawWaterExit (void)
 	CopyScene (vp, false);
 	GLSL_BindLiquidScene (scenetex, depthtex);
 	SceneDimensions (vp, viewport, depthrange);
-	DrawUnderwater (viewport, depthrange, eyemurk, 0, liquidlightfield, 0, remaining);
+	DrawUnderwater (viewport, depthrange, eyemurk, 0, liquidlightfield, 0, remaining, 1);
 }
 
 // how a kind is seen, with as much of its texture over what's seen
@@ -675,15 +681,12 @@ static void LiquidLook (int kind, float *look)
 ===============
 Quake3Look
 
-What's different about Quake III's.  Its water's in coloured light, as dim as
-it is, and its pictures only make what's behind them glimmer.  Its slime is
-paint, that gives its own light, and it's laid a few units deep where it means
-to look like more: so that its floor doesn't show, it's as thick as that.
+Quake III supplies a material tint and coloured pool lighting. Its shallow
+opaque slime needs enough density to hide the floor.
 ===============
 */
 #define	THICK_DENSITY	0.25f		// of slime no look gets far into, per unit
 #define	THICK_FILM		2.2f		// how many times the share of its picture shows, over other slime's
-#define	GLIMMER			0.7f		// how much water's picture brightens what's behind, with r_watertexture at its default
 
 static void Quake3Look (liquidtexture_t *lt, int surface, float *murk, float *paint, float *look, float *film, float *tint)
 {
@@ -691,16 +694,13 @@ static void Quake3Look (liquidtexture_t *lt, int surface, float *murk, float *pa
 
 	VectorCopy (lt->look.film, film);
 	memset (paint, 0, 4 * sizeof(*paint));
-	if (lt->look.thick || lt->kind == LIQUID_LAVA)
+	if ((lt->look.thick && lt->kind == LIQUID_SLIME) || lt->kind == LIQUID_LAVA)
 	{
 		look[3] = fminf (look[3] * THICK_FILM, 1);
 		if (!eyein)
 			murk[3] = fmaxf (murk[3], THICK_DENSITY);
 		return;
 	}
-	VectorCopy (lt->look.over, paint);
-	paint[3] = lt->look.level;
-	film[3] = fmaxf (look[3] / kinds[LIQUID_WATER].look[3] * GLIMMER, 0.001f);
 	if (surftint && surface >= 0 && surface < numsurflight)
 		VectorCopy (surftint[surface], tint);
 	for (k=0 ; k<3 ; k++)
@@ -722,7 +722,7 @@ static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, 
 {
 	liquidtexture_t	*lt;
 	glpoly_t		*p;
-	float			*v, *m, murk[4], paint[4], look[4], film[4] = {1, 1, 1, 0}, light, w[3];
+	float			*v, *m, murk[4], paint[4], look[4], film[3] = {1, 1, 1}, light, w[3];
 	vec3_t			tint = {1, 1, 1};
 	const float		*place;
 	GLuint			simtex = 0;
@@ -757,6 +757,17 @@ static void DrawLiquidSurface (msurface_t *s, entityliquid_t *el, qboolean lit, 
 	if (lt != *last)
 	{
 		GL_Bind (s->texinfo->texture->gl_texturenum);
+		if (lt->kind == LIQUID_WATER && !lt->texel[0])
+		{
+			// The BSP's tile dimensions can differ from the uploaded picture,
+			// especially when a Quake III shader supplies the texture.
+			GLint width, height;
+			glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+			glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+			lt->texel[0] = width > 0 ? 64.0f / width : 1;
+			lt->texel[1] = height > 0 ? 64.0f / height : 1;
+		}
+		GLSL_SetWaterPixels (lt->texel);
 		*last = lt;
 	}
 	glColor3f (light * tint[0], light * tint[1], light * tint[2]);
@@ -927,7 +938,7 @@ static qboolean LiquidsSeenThrough (void)
 	return EntityLiquidsSeenThrough ();
 }
 
-void R_DrawLiquids (void)
+void R_DrawLiquids (float identityLight)
 {
 	msurface_t		*s;
 	liquidtexture_t	*lt, *last, *eyeliquid;
@@ -939,8 +950,9 @@ void R_DrawLiquids (void)
 	R_LiquidFxFrame ();
 	R_WaterLightBake ();		// as soon as the bake's done, before the water's seen
 
-	under = r_viewleaf->contents <= CONTENTS_WATER && R_LiquidMedium (r_viewleaf->contents) >= CONTENTS_LAVA;
-	cutaway = r_viewleaf->contents == CONTENTS_SOLID;
+	under = onlywater ? R_LiquidMedium (r_viewcontents) == CONTENTS_WATER
+		: r_viewcontents <= CONTENTS_WATER && R_LiquidMedium (r_viewcontents) >= CONTENTS_LAVA;
+	cutaway = r_viewcontents == CONTENTS_SOLID;
 	eyekind = LIQUID_WATER;
 	eyein = 0;
 	seenmurk[3] = 0;
@@ -957,8 +969,8 @@ void R_DrawLiquids (void)
 	fog[0] = fog[1] = fog[2] = fog[3] = 0;
 	if (under)
 	{
-		eyekind = r_viewleaf->contents == CONTENTS_LAVA ? LIQUID_LAVA
-			: r_viewleaf->contents == CONTENTS_SLIME ? LIQUID_SLIME : LIQUID_WATER;
+		eyekind = r_viewcontents == CONTENTS_LAVA ? LIQUID_LAVA
+			: r_viewcontents == CONTENTS_SLIME ? LIQUID_SLIME : LIQUID_WATER;
 		eyeliquid = NULL;
 		for (s=waterchain ; s ; s=s->texturechain)
 		{
@@ -1010,13 +1022,13 @@ void R_DrawLiquids (void)
 		DrawWaterOnSurfaces (true, lit);
 
 	if (under)
-		DrawUnderwater (viewport, depthrange, fog, lit && eyekind == LIQUID_WATER ? R_WaterLightSteps () : 0, lightfield, eyelight, 0);
+		DrawUnderwater (viewport, depthrange, fog, lit && eyekind == LIQUID_WATER ? R_WaterLightSteps () : 0, lightfield, eyelight, 0, identityLight);
 
 	if (waterchain || numentityliquids)
 	{
 		glLoadMatrixf (r_world_matrix);
 		DrawTeleporters (under, fog);		// first, with their own shader
-		GLSL_UseLiquid (viewport, depthrange, animtime, r_origin, under, fog, under ? 0 : ENHANCED (r_glints));
+		GLSL_UseLiquid (viewport, depthrange, animtime, r_origin, under, fog, under ? 0 : ENHANCED (r_glints), identityLight);
 		last = NULL;
 		laststeps = -1;
 		cull = glIsEnabled (GL_CULL_FACE);
@@ -1080,7 +1092,7 @@ void R_DrawTranslucentBrushLiquids (void)
 	if (eyein)
 		VectorCopy (eyemurk, fog);
 	GLSL_UseLiquid (viewport, depthrange, animtime, r_origin, eyein != 0, fog,
-		eyein ? 0 : ENHANCED (r_glints));
+		eyein ? 0 : ENHANCED (r_glints), 1);
 
 	R_EntityAlphaBlend ();
 	glDepthMask (GL_FALSE);
@@ -1106,7 +1118,7 @@ none swallowed (murk[3] 0) when there's none.
 int R_LiquidEye (float *murk, float *surface)
 {
 	if (!ENHANCED (r_liquids))
-		return r_viewleaf->contents <= CONTENTS_WATER && R_LiquidMedium (r_viewleaf->contents) >= CONTENTS_LAVA ? 2 : 0;
+		return r_viewcontents <= CONTENTS_WATER && R_LiquidMedium (r_viewcontents) >= CONTENTS_LAVA ? 2 : 0;
 	if (eyein == 1)
 	{
 		memcpy (murk, eyemurk, sizeof(eyemurk));
@@ -1130,6 +1142,26 @@ static void CutawayMurk (int face, float *murk)
 	murk[2] += 0.10f;
 }
 
+float R_CausticStrength (void)
+{
+	return R_WaterQuality () >= WATER_HIGH ? fminf (2, fmaxf (0, ENHANCED (r_caustics))) : 0;
+}
+
+// All map formats share the lighting pass. Only the receiver geometry
+// differs between BSP faces and Quake III's clipped triangles.
+static void BeginCaustics (float strength, qboolean cutaway, qboolean lit)
+{
+	GL_DisableMultitexture ();
+	if (!cutaway)
+		lit = BindWaterLighting ();
+	GLSL_UseCaustics (animtime, strength, cutaway, opentex ? openplace : NULL, opentex);
+	GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
+	glDepthMask (GL_FALSE);
+	glEnable (GL_BLEND);
+	if (!cutaway)
+		glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);
+}
+
 /*
 ===============
 DrawWaterOnSurfaces
@@ -1151,7 +1183,7 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 	int				count = cutaway ? numunderfaces : numopenfaces;
 	qboolean		alphatest = false;
 
-	strength = cutaway || R_WaterQuality () < WATER_HIGH ? 0 : ENHANCED (r_caustics);
+	strength = cutaway ? 0 : R_CausticStrength ();
 	if (!ENHANCED (r_liquids) || (!cutaway && strength <= 0) || !count || !cl.worldmodel)
 		return;
 	drawn = 0;
@@ -1162,13 +1194,7 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 			continue;
 		if (!drawn++)
 		{
-			GL_DisableMultitexture ();
-			if (!cutaway)
-				lit = BindWaterLighting ();
-			GLSL_UseCaustics (animtime, strength, 1, cutaway, opentex ? openplace : NULL, opentex);
-			glDepthMask (GL_FALSE);
-			glEnable (GL_BLEND);
-			GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
+			BeginCaustics (strength, cutaway, lit);
 			if (cutaway)
 			{
 				alphatest = glIsEnabled (GL_ALPHA_TEST);
@@ -1177,8 +1203,6 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 				glDepthFunc (GL_EQUAL);	// tint only the surfaces the world pass actually drew
 				glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 			}
-			else
-				glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);	// twice what's written times what's there
 		}
 		body = surfbody && face->waterface < numsurfbody ? surfbody[face->waterface] : -1;
 		bodyparams = watermurk = box = NULL;
@@ -1229,7 +1253,7 @@ static void DrawWaterOnSurfaces (qboolean cutaway, qboolean lit)
 
 QUAKE III'S WATER
 
-Its own shaders draw it.  What's under it is found from its brushes: each
+What's under the shared surface is found from Quake III's brushes: each
 triangle that's in one, cut to it.
 
 =============================================================================
@@ -1256,6 +1280,26 @@ static int			numwetverts, maxwetverts, numwetpools;
 #define	WET_CORNERS	64
 
 static int PointContents (vec3_t p);
+
+// Only reflect onto low ceilings with open air down to the surface.
+static qboolean AirOverPool (vec3_t p, float top, float ceiling)
+{
+	p[2] = top - 1;
+	if (R_LiquidMedium (World_PointContents (cl.worldmodel, p)) != CONTENTS_WATER)
+		return false;
+	for (p[2] = top + 1 ; p[2] < ceiling ; p[2] += 8)
+		if (R_LiquidMedium (World_PointContents (cl.worldmodel, p)) != CONTENTS_EMPTY)
+			return false;
+	// Check for a solid underside at the overlap before seeding a drip.
+	p[2] = ceiling + 1;
+	if (World_PointContents (cl.worldmodel, p) == CONTENTS_SOLID)
+	{
+		p[2] -= 2;
+		if (World_PointContents (cl.worldmodel, p) == CONTENTS_EMPTY)
+			R_WaterLedge (p);
+	}
+	return true;
+}
 
 // what of a polygon is behind a plane, or less than slack before it
 static int CutWet (const wetvert_t *in, int num, const float *plane, float slack, wetvert_t *out)
@@ -1386,8 +1430,9 @@ static void AddWetPool (const q3liquid_t *q, wetpool_t *pool)
 	const q3surface_t	*s;
 	const q3vert_t		*v;
 	wetvert_t			cut[2][WET_CORNERS];
-	vec3_t				lo, hi;
+	vec3_t				lo, hi, mid;
 	float				plane[4];
+	qboolean			waterbank = pool->rim == 1 + LIQUID_WATER, ceiling;
 	int					j, k, n, t, now;
 
 	pool->first = numwetverts;
@@ -1396,7 +1441,7 @@ static void AddWetPool (const q3liquid_t *q, wetpool_t *pool)
 	if (pool->rim)
 	{
 		lo[2] = pool->top;
-		hi[2] = pool->top + WET_RIM;
+		hi[2] = pool->top + (waterbank ? WATER_BOUNCE_HEIGHT : WET_RIM);
 	}
 	for (j=scene->models[0][0] ; j<scene->models[0][0] + scene->models[0][1] ; j++)
 	{
@@ -1415,8 +1460,9 @@ static void AddWetPool (const q3liquid_t *q, wetpool_t *pool)
 				VectorCopy (v->xyz, cut[0][k].xyz);
 				VectorCopy (v->normal, cut[0][k].normal);
 			}
-			if (pool->rim && fabsf (cut[0][0].normal[2]) > 0.7f)
-				continue;		// it runs up walls
+			ceiling = waterbank && cut[0][0].normal[2] < -0.95f;
+			if (pool->rim && !ceiling && (fabsf (cut[0][0].normal[2]) > 0.7f || s->mins[2] > pool->top + WET_RIM))
+				continue;
 			for (k=0, n=3, now=0 ; k<q->numplanes && n>=3 ; k++, now^=1)
 			{
 				memcpy (plane, q->planes[k], sizeof(plane));
@@ -1428,7 +1474,15 @@ static void AddWetPool (const q3liquid_t *q, wetpool_t *pool)
 				}
 				n = CutWet (cut[now], n, plane, 0.25f, cut[now^1]);
 			}
-			if (n >= 3 && pool->rim)
+			if (n >= 3 && ceiling)
+			{
+				VectorCopy (vec3_origin, mid);
+				for (k=0 ; k<n ; k++)
+					VectorMA (mid, 1.0f / n, cut[now][k].xyz, mid);
+				if (AirOverPool (mid, pool->top, mid[2]))
+					AddWet (cut[now], n);
+			}
+			else if (n >= 3 && pool->rim)
 				AddRim (cut[now], n, pool->top, pool->rim - 1);
 			else if (n >= 3)
 				AddWet (cut[now], n);
@@ -1467,6 +1521,8 @@ static void FindQuake3Wet (void)
 		if ((q->contents != CONTENTS_WATER && q->contents != CONTENTS_SLIME && q->contents != CONTENTS_LAVA) || q->maxs[2] >= 65536)
 			continue;
 		kind = CONTENTS_WATER - q->contents;
+		if (onlywater && kind != LIQUID_WATER)
+			continue;
 		// up through what water's on this, to the air
 		for (k=0 ; k<2 ; k++)
 			p[k] = (q->mins[k] + q->maxs[k]) * 0.5f;
@@ -1500,39 +1556,30 @@ static void FindQuake3Wet (void)
 	Con_DPrintf ("%i triangles wet by %i brushes of liquid\n", numwetverts / 3, numwetpools);
 }
 
-// Its water's pictures are nets of light already, and its floors are lit to be
-// seen through them: as strong as Quake's this would be too much on top.
-// r_caustics scales it too
-#define	QUAKE3_CAUSTICS	0.3f
-
 static void DrawQuake3Caustics (void)
 {
 	float			still[BODY_SIZE] = {1, 0, 1, 1, kinds[LIQUID_WATER].motion[2]};		// for those with no body
 	static const vec3_t	stains[3] = {{0, 0, 0}, {-0.675f, 0.375f, -0.806f}, {-0.875f, -0.875f, -0.875f}};		// water's, and slime's (for a green) and lava's as R_SurfaceLine has them
 	const float		*place;
 	GLuint			simtex = 0;
-	float			strength = R_WaterQuality () < WATER_HIGH ? 0 : ENHANCED (r_caustics), rim = fminf (ENHANCED (r_wetrim), 1);
-	qboolean		any = false, lit, cull = false;
+	float			strength = R_CausticStrength (), rim = fminf (ENHANCED (r_wetrim), 1);
+	qboolean		any = false, cull = false;
 	int				i;
 
 	if (!ENHANCED (r_liquids) || (strength <= 0 && rim <= 0))
 		return;
 	for (i=0 ; i<numwetpools ; i++)
 	{
-		if ((wetpools[i].rim ? rim : strength) <= 0)
+		qboolean waterbank = wetpools[i].rim == 1 + LIQUID_WATER;
+
+		if ((wetpools[i].rim ? rim : strength) <= 0 && !(waterbank && strength > 0))
 			continue;
 		if (R_CullBox (wetpools[i].mins, wetpools[i].maxs))
 			continue;
 		if (!any)
 		{
 			any = true;
-			GL_DisableMultitexture ();
-			lit = BindWaterLighting ();
-			GLSL_UseCaustics (animtime, strength, QUAKE3_CAUSTICS * fminf (strength, 2), false, opentex ? openplace : NULL, opentex);
-			GLSL_SetWaterLight (liquidlightfield, liquidlightfield + 3, lit ? 1 : 0, liquidlightfield[6]);
-			glDepthMask (GL_FALSE);
-			glEnable (GL_BLEND);
-			glBlendFunc (GL_DST_COLOR, GL_SRC_COLOR);
+			BeginCaustics (strength, false, false);
 			// cut, its depths aren't to the last bit what they were drawn at
 			glEnable (GL_POLYGON_OFFSET_FILL);
 			glPolygonOffset (gldepthmin > gldepthmax ? 1 : -1, gldepthmin > gldepthmax ? 2 : -2);
@@ -1543,7 +1590,7 @@ static void DrawQuake3Caustics (void)
 			glVertexPointer (3, GL_FLOAT, sizeof(wetvert_t), wetverts->xyz);
 			glNormalPointer (GL_FLOAT, sizeof(wetvert_t), wetverts->normal);
 		}
-		GLSL_SetRim (wetpools[i].rim ? rim : 0, wetpools[i].rim ? stains[wetpools[i].rim - 1] : NULL);
+		GLSL_SetRim (wetpools[i].rim ? rim : 0, wetpools[i].rim ? stains[wetpools[i].rim - 1] : NULL, waterbank);
 		place = R_LiquidSimPlace (wetpools[i].body, &simtex);
 		GLSL_SetSim (place, simtex);
 		GLSL_SetCaustics (wetpools[i].top, wetpools[i].body >= 0 ? bodies + wetpools[i].body*BODY_SIZE : still, NULL, NULL);
@@ -1568,7 +1615,7 @@ void R_DrawCaustics (void)
 	// Particles draw before the water. Keep their lamp and flash samples
 	// current even when caustics are disabled or no lit floor is visible.
 	if (ENHANCED (r_liquids) && (waterchain || numentityliquids
-		|| (r_viewleaf && R_LiquidMedium (r_viewleaf->contents) == CONTENTS_WATER)))
+		|| (r_viewleaf && R_LiquidMedium (r_viewcontents) == CONTENTS_WATER)))
 		UpdateWaterLighting ();
 	DrawWaterOnSurfaces (false, false);
 	DrawQuake3Caustics ();
@@ -1724,7 +1771,7 @@ static qboolean OverPool (msurface_t *s, const float *sb, const float *lb)
 	float normal = s->flags & SURF_PLANEBACK ? -s->plane->normal[2] : s->plane->normal[2];
 	int j;
 
-	if (normal > -0.95f || sb[2] - lb[2] >= 224)
+	if (normal > -0.95f || sb[2] - lb[2] >= WATER_BOUNCE_HEIGHT)
 		return false;
 	for (j=0 ; j<2 ; j++)
 	{
@@ -1733,21 +1780,7 @@ static qboolean OverPool (msurface_t *s, const float *sb, const float *lb)
 			return false;
 		p[j] = (high + low) * 0.5f;
 	}
-	p[2] = lb[2] - 1;
-	if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_WATER)
-		return false;
-	for (p[2] = lb[2] + 1 ; p[2] < sb[2] ; p[2] += 8)
-		if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_EMPTY)
-			return false;
-	// Check for a solid underside at the overlap before seeding a drip.
-	p[2] = sb[2] + 1;
-	if (Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_SOLID)
-	{
-		p[2] -= 2;
-		if (Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_EMPTY)
-			R_WaterLedge (p);
-	}
-	return true;
+	return AirOverPool (p, lb[2], sb[2]);
 }
 
 /*
@@ -1810,7 +1843,7 @@ static void FindWaterlines (void)
 			if (s->flags & (SURF_DRAWTURB | SURF_DRAWSKY))
 				continue;
 			sb = bounds + j*6;
-			if (sb[2] > z + 224 || sb[5] < z - 2)
+			if (sb[2] > z + WATER_BOUNCE_HEIGHT || sb[5] < z - 2)
 				continue;		// all above the band, or all under the liquid
 			if (sb[0] > lb[3] + 4 || sb[3] < lb[0] - 4 || sb[1] > lb[4] + 4 || sb[4] < lb[1] - 4)
 				continue;		// not beside it
@@ -1852,7 +1885,7 @@ ledge or a walkway is lit where it isn't, not wholly or not at all.
 */
 static int PointContents (vec3_t p)
 {
-	return R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents);
+	return R_LiquidMedium (World_PointContents (cl.worldmodel, p));
 }
 
 typedef struct
@@ -2073,7 +2106,7 @@ qboolean R_CutawayModel (vec3_t mins, vec3_t maxs, float *murk, const float **bo
 	vec3_t p;
 	int body;
 
-	if (!numwaterlevels || !ENHANCED (r_liquids) || !r_viewleaf || r_viewleaf->contents != CONTENTS_SOLID)
+	if (!numwaterlevels || !ENHANCED (r_liquids) || !r_viewleaf || r_viewcontents != CONTENTS_SOLID)
 		return false;
 	VectorAdd (mins, maxs, p);
 	VectorScale (p, 0.5f, p);
@@ -2830,10 +2863,11 @@ void R_AddLiquidEntitySurface (msurface_t *s)
 R_LiquidsNewMap
 ===============
 */
-void R_LiquidsNewMap (void)
+void R_LiquidsNewMap (qboolean wateronly)
 {
 	int		i;
 
+	onlywater = wateronly;
 	waterlightframe = lastwaterframe = -1;
 	waterexit = -1;
 	numliquidtextures = 0;
@@ -2862,19 +2896,17 @@ void R_LiquidsNewMap (void)
 R_LiquidsInit
 ===============
 */
+cvar_t *const r_liquidsettings[] = {
+	&r_liquids, &r_waterquality, &r_murk, &r_waterwarp, &r_caustics, &r_glints,
+	&r_watertexture, &r_waterpixels, &r_waterwaves, &r_wetrim, &r_shorefoam, NULL
+};
+
 void R_LiquidsInit (void)
 {
-	Cvar_RegisterVariable (&r_liquids);
-	Cvar_RegisterVariable (&r_waterquality);
-	Cvar_RegisterVariable (&r_murk);
-	Cvar_RegisterVariable (&r_waterwarp);
-	Cvar_RegisterVariable (&r_caustics);
-	Cvar_RegisterVariable (&r_glints);
-	Cvar_RegisterVariable (&r_watertexture);
-	Cvar_RegisterVariable (&r_waterpixels);
-	Cvar_RegisterVariable (&r_waterwaves);
-	Cvar_RegisterVariable (&r_wetrim);
-	Cvar_RegisterVariable (&r_shorefoam);
+	int i;
+
+	for (i=0 ; r_liquidsettings[i] ; i++)
+		Cvar_RegisterVariable (r_liquidsettings[i]);
 	R_LiquidSimInit ();
 	R_LiquidFxInit ();
 }

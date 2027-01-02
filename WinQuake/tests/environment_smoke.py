@@ -25,6 +25,9 @@ SHAFTS = ("r_enhanced 1\nr_sunshafts 0", "r_sunshafts 1", "r_enhanced 0", "r_sun
 # in two runs, without it and with: water moves from one picture to the next, but the same in each run
 POOLS = ("r_enhanced 1", "r_enhanced 0")
 MIST, CAUSTICS, LAMPS = ("r_poolmist",) + POOLS, ("r_caustics",) + POOLS, ("r_waterlight",) + POOLS
+PIXELS = ("r_enhanced 1\nr_waterpixels 1\nr_lamppulse 0\nr_waterlight 0\nfreeze",
+	"r_waterpixels 4", "toggleenhanced", "r_waterpixels 1")
+RESOLUTION = (PIXELS[0] + "\nr_waterpixels 0", "r_waterpixels 1", "r_waterpixels 2", "r_waterpixels 4")
 # Freeze the view of the floor. Halving the focus strength as the swell
 # doubles keeps the fine ripples identical except for the surface warp.
 SWELL = ("r_enhanced 1\nr_waterwarp 0\nr_waterwaves 1\nr_caustics 1\nfreeze",
@@ -49,6 +52,10 @@ VIEWS = {
 	"q2dm2's mist": ("q2:q2dm2", (128, -192, 52, 25, 0), MIST),
 	"q3dm12's mist": ("q3:q3dm12", (224, -1450, -190, 30, 90), MIST),
 	"q3tourney4's, over slime": ("q3:q3tourney4", (0, -250, 110, 25, 90), MIST),
+	"e1m4 water pixels": ("e1m4", (720, 1500, 540, 60, 90), PIXELS),
+	"q2dm5 water pixels": ("q2:q2dm5", (-944, 900, 60, 40, 90), PIXELS),
+	"q3dm12 water pixels": ("q3:q3dm12", (224, -1450, -190, 30, 90), PIXELS),
+	"q3dm12 water pixels at the drain": ("q3:q3dm12", (140, -463, -178, 22, 279), RESOLUTION),
 	"q3dm12's caustics": ("q3:q3dm12", (224, -1450, -190, 30, 90), CAUSTICS),
 	"q3ctf2's caustics": ("q3:q3ctf2", (200, -100, 150, 25, 120), CAUSTICS),
 	"q2dm5's caustics follow the swell": ("q2:q2dm5", (-944, 900, -100, 65, 90), SWELL),
@@ -137,6 +144,18 @@ def check (what, settings, pictures):
 	if len (pictures) != 4:
 		return f"{len (pictures)} pictures of 4"
 	a, b, c, d = map (flash_smoke.pixels, pictures)
+	if settings is RESOLUTION:
+		# At this distance the 256x256 texture's individual texels mostly
+		# filter out. A fixed 64x64 grid already looks coarse at setting 1.
+		fine, medium, coarse = [sum (abs (x - y) for x, y in zip (a, frame)) for frame in (b, c, d)]
+		if not (fine < medium < coarse and 5 * fine < coarse):
+			return f"water pixels 1, 2, 4 differ from filtered by {fine}, {medium}, {coarse}"
+		return None
+	if settings is PIXELS:
+		moved, control = sum (changed (a, b, 1)), sum (changed (c, d, 1))
+		if control > 0.002 * len (c):
+			return f"water pixels changed classic mode: {control} samples"
+		return None if moved > 1000 else f"water pixels barely changed enhanced mode: {moved} samples"
 	if settings is SWELL:
 		moved, control = sum (changed (a, b)), sum (changed (c, d))
 		if control > 0.002 * len (c):

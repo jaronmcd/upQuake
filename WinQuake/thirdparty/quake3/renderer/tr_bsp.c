@@ -3,7 +3,7 @@
 Copyright (C) 1999-2005 Id Software, Inc.
 
 This file is part of Quake III Arena source code.
-Modified by the upQuake developers on 2026-12-28, 2026-12-30 and 2026-12-31.
+Modified by the upQuake developers on 2026-12-28, 2026-12-30, 2026-12-31 and 2027-01-01.
 
 Quake III Arena source code is free software; you can redistribute it
 and/or modify it under the terms of the GNU General Public License as
@@ -336,6 +336,7 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
 
 	cv = ri.Hunk_Alloc( sfaceSize, h_low );
 	cv->surfaceType = SF_FACE;
+	cv->worldIndex = surf - s_worldData.surfaces;
 	cv->numPoints = numPoints;
 	cv->numIndices = numIndexes;
 	cv->ofsIndices = ofsIndexes;
@@ -2082,6 +2083,11 @@ static void PatchGrid( int place, const byte *light ) {
 
 static qboolean Relighting( void ) {
 	return r_enhanced->integer && r_enhancedlighting->integer;
+}
+
+// Use the same blend for the water as for the walls and models.
+float R_RelightFade( void ) {
+	return relight.kept ? relight.step / (float)RELIGHT_STEPS : 0;
 }
 
 // how far lamps that pulse are followed now

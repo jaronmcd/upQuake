@@ -1140,40 +1140,6 @@ static qboolean PointSolid (vec3_t p)
 	return Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_SOLID;
 }
 
-// Quake III's own game has its brushes and no leafs
-static int ContentsAt (vec3_t p)
-{
-	int		contents;
-
-	if (!q3n_active)
-		return Mod_PointInLeaf (p, cl.worldmodel)->contents;
-	if (!Collide_WorldContents (cl.worldmodel->brushes, p, &contents))
-		return CONTENTS_EMPTY;
-	return Collide_QuakeContents (Collide_Format (cl.worldmodel->brushes), contents);
-}
-
-static qboolean InLiquid (vec3_t p)
-{
-	int		c = R_LiquidMedium (ContentsAt (p));
-
-	return c <= CONTENTS_WATER && c >= CONTENTS_LAVA;
-}
-
-static float LiquidTop (vec3_t p)
-{
-	vec3_t	at;
-	float	step = 16;
-
-	if (!q3n_active)
-		return R_LiquidTop (p);
-	VectorCopy (p, at);
-	while (at[2] < p[2] + 4096 && InLiquid (at))
-		at[2] += step;
-	for (step=8 ; step>0.2f ; step/=2)
-		at[2] += InLiquid (at) ? step : -step;
-	return at[2];
-}
-
 static void BuildEdges (void)
 {
 	int		i, j, a, b, k;
@@ -2119,7 +2085,7 @@ static void BuildCaps (ragdoll_t *r)
 
 static qboolean InWater (vec3_t pos)
 {
-	return R_LiquidMedium (ContentsAt (pos)) == CONTENTS_WATER;
+	return R_LiquidMedium (World_PointContents (cl.worldmodel, pos)) == CONTENTS_WATER;
 }
 
 /*
@@ -7698,7 +7664,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 		size = scale * cbrtf (48 / M_PI * r->half[i][0] * r->half[i][1] * r->half[i][2]);
 
 		// how far into a liquid it's gone: its middle, or its underside
-		contents = ContentsAt (pos);
+		contents = World_PointContents (cl.worldmodel, pos);
 		low = pos[2] - reach[2] * scale;
 		// One hard stop of the trunk, never a flurry of limb contacts.
 		if (i == core)
@@ -7716,7 +7682,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 		{
 			VectorCopy (pos, p);
 			p[2] = low;
-			in = ContentsAt (p);
+			in = World_PointContents (cl.worldmodel, p);
 		}
 		if (!IsLiquid (in))
 		{
@@ -7724,7 +7690,7 @@ static void Rag_Liquids (ragdoll_t *r, float dt)
 			top = -99999;
 		}
 		else
-			top = LiquidTop (IsLiquid (contents) ? pos : p);
+			top = R_LiquidTop (IsLiquid (contents) ? pos : p);
 		if (in && in != CONTENTS_LAVA)
 		{
 			VectorCopy (IsLiquid (contents) ? pos : p, bloodat[numblood]);
@@ -8057,11 +8023,11 @@ static void WeaponWater (ragweapon_t *w, float dt)
 	radius = fmaxf (radius, 0.25f);
 	VectorCopy (pos, bottom);
 	bottom[2] -= radius;
-	contents = ContentsAt (bottom);
+	contents = World_PointContents (cl.worldmodel, bottom);
 	if (R_LiquidMedium (contents) != CONTENTS_WATER)
 	{
 		// The bottom can be just inside the bed on a contact.
-		contents = ContentsAt (pos);
+		contents = World_PointContents (cl.worldmodel, pos);
 		if (R_LiquidMedium (contents) != CONTENTS_WATER)
 		{
 			if (w->wet)
@@ -8077,7 +8043,7 @@ static void WeaponWater (ragweapon_t *w, float dt)
 	else if (w->wet && !PHYS_IsActive (w->body))
 		return;
 
-	share = Clamp ((LiquidTop (bottom) - pos[2] + radius) / (2 * radius), 0, 1);
+	share = Clamp ((R_LiquidTop (bottom) - pos[2] + radius) / (2 * radius), 0, 1);
 	size = 2 * cbrtf (w->half[0] * w->half[1] * w->half[2]);
 	R_LocalCurrent (bottom, contents, false, flow);
 	VectorSubtract (lin, flow, lin);

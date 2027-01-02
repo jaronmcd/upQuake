@@ -894,10 +894,10 @@ int R_WaterCasters (float spheres[WATER_CASTERS][4])
 		}
 		radius = c->radius * 0.57f;
 		VectorCopy (c->center, p);
-		if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_WATER)
+		if (R_LiquidMedium (World_PointContents (cl.worldmodel, p)) != CONTENTS_WATER)
 		{
 			p[2] -= radius;
-			if (R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents) != CONTENTS_WATER)
+			if (R_LiquidMedium (World_PointContents (cl.worldmodel, p)) != CONTENTS_WATER)
 				continue;
 			radius *= 0.75f;
 		}

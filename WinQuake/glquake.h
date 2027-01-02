@@ -2,7 +2,7 @@
 Copyright (C) 1996-1997 Id Software, Inc.
 Copyright (C) 2026 the upQuake developers
 Modified by the upQuake developers on 2026-12-01, 2026-12-03,
-2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30.
+2026-12-09, 2026-12-13, 2026-12-15, 2026-12-16, 2026-12-17, 2026-12-18, 2026-12-20, 2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30, 2027-01-01.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -71,6 +71,7 @@ extern	TEXSUBIMAGEPTR TexSubImage2DFunc;
 extern	int texture_extension_number;
 extern	int		texture_mode;
 
+void R_SetFrustum (void);
 extern	float	gldepthmin, gldepthmax;
 #define R_NEAR_CLIP 4.0f
 extern float r_farclip;
@@ -256,6 +257,9 @@ void R_Quake3BakeShow (const int *surfaces, int num);		// those about to be draw
 void R_Quake3BakeStop (void);
 qboolean R_Quake3BakeNow (const byte **light, const byte **covered, const byte **grid);
 qboolean R_RelightStopping (void);		// native Quake III is leaving this map
+void Mod_LoadQ3Water (model_t *mod, void *buffer);
+void R_Quake3ShowLiquids (void);
+void R_Quake3FreeWater (void);
 void R_Quake3Undrawn (model_t *m);				// its surfaces as light has them, for a program that doesn't draw it
 void R_Quake3BakeInfo (void);
 void R_Quake3BakeLight (vec3_t p, int hidden, vec3_t ambient, vec3_t directed, vec3_t dir);	// 0 to 255 each
@@ -268,6 +272,7 @@ qboolean R_Quake3BakePulsesAt (vec3_t p);
 void R_Quake3SetLight (const byte *light, const byte *covered, const byte *grid, float much);
 void R_Quake3PatchTo (void (*patch) (int surface, int page, int s, int t, int width, int height, const byte *light));
 void R_Quake3BakeFollow (float swing, const int *surfaces, int num);
+void R_Quake3BakeWater (float fade);
 void R_Quake3BakeGridAt (vec3_t p, void (*patch) (int place, const byte *light));
 void R_Quake3PatchLight (int surface, int s, int t, int width, int height, const byte *light);
 // its lamps that blink or flicker: the light style of the first kind, past all of Quake's
@@ -409,6 +414,7 @@ void RagRev_Draw (void);
 
 // gl_shader.c
 void GLSL_Init (void);
+qboolean GLSL_InitWater (void);
 void GLSL_UseWorld (void);
 qboolean GLSL_BrushFog (vec3_t mins, vec3_t maxs);
 void GLSL_EndBrushFog (void);
@@ -428,10 +434,11 @@ void GLSL_Disable (void);
 #define	LIQUID_BLOOD_UNIT	(LIQUID_SCENE_UNIT + 3)	// the blood in it (gl_waterblood.c), and its grain on the next
 #define	CAUSTIC_OPEN_UNIT	(LIQUID_BLOOD_UNIT + 2)	// where the water's open to the air, for the caustics (gl_liquid.c)
 #define	AIR_UNIT			(CAUSTIC_OPEN_UNIT + 1)	// the walls' colour and the sky in the air, for the sun's shafts (gl_atmosphere.c), and how thick it is on the next
-void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye, qboolean under, vec3_t fog, float glints);
+void GLSL_UseLiquid (float *viewport, float *depthrange, float time, vec3_t eye, qboolean under, vec3_t fog, float glints, float identityLight);
 void GLSL_SetLiquid (float *murk, float *look, float *motion, float *body, float texvecs[2][4], float *box, float *paint, float *film, int contents);
+void GLSL_SetWaterPixels (const float texel[2]);
 void GLSL_UseUnderwater (float *viewport, float *depthrange, float time, float *murk, float *tanhalf, float warp, float emerging,
-	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up);
+	vec3_t eye, vec3_t forward, vec3_t right, vec3_t up, float identityLight);
 void GLSL_SetWaterLight (float *from, float *per, int steps, float scatter);
 void GLSL_BindWaterLight (GLuint tex);
 void GLSL_SetWaterBlood (float *from, float *per, int steps, float *color, float thick);
@@ -473,8 +480,8 @@ qboolean GLSL_SimReady (void);
 void GLSL_UseSimStep (float texelx, float texely, float *rates, float wavek, int count, float *source, float *way);
 void GLSL_UseSimShow (float texelx, float texely, float cell, float fall);
 void GLSL_UseSimPress (int count, float *press);
-void GLSL_UseCaustics (float time, float strength, float contrast, qboolean cutaway, const float *openplace, GLuint opentex);
-void GLSL_SetRim (float rim, const float *stain);
+void GLSL_UseCaustics (float time, float strength, qboolean cutaway, const float *openplace, GLuint opentex);
+void GLSL_SetRim (float rim, const float *stain, qboolean water);
 void GLSL_SetCaustics (float top, const float *body, const float *murk, const float *box);
 #define	NO_WATERLINE	-100000.0f
 void GLSL_SetWaterline (float z, const float *shore, const float *sim, GLuint simtex, const float *line);
@@ -532,6 +539,7 @@ static inline int R_LiquidMedium (int c)
 qboolean R_MapCurrent (int contents, vec3_t flow);
 void R_WaterCurrent (int contents, vec3_t flow);
 void R_LocalCurrent (vec3_t pos, int contents, qboolean ambient, vec3_t flow);
+#define WATER_BOUNCE_HEIGHT 224
 #define WATER_CASTERS 4
 int R_WaterCasters (float spheres[WATER_CASTERS][4]);
 void R_LiquidFxDraw (qboolean inliquid, float *fog);
@@ -687,16 +695,19 @@ int R_LiquidSimMesh (int surf, float **verts);
 void R_LiquidDisturb (vec3_t org, float height, float size, float time);
 void R_LiquidPush (vec3_t org, vec3_t vel, float size, float depth, float frametime);
 float R_LiquidWaveOffset (vec3_t surface);
+void R_LiquidPlayerHull (const float *feet, float head, float width, float vz, int index);
 void R_LiquidPress (vec3_t org, float volume, float size, int key);
 
 // liquids seen through, with waves, and the view from inside them (gl_liquid.c)
+float R_CausticStrength (void);
+extern cvar_t *const r_liquidsettings[];
 extern cvar_t	r_liquids, r_caustics, r_waterpixels, r_waterwaves, r_wetrim, r_shorefoam;
 extern msurface_t	*waterchain;	// the world's liquid surfaces in view (gl_rsurf.c)
 void R_LiquidsInit (void);
-void R_LiquidsNewMap (void);
+void R_LiquidsNewMap (qboolean wateronly);
 GLuint R_LavaCover (vec3_t from, vec3_t per);
-void R_DrawLiquids (void);
-void R_DrawWaterExit (void);
+void R_DrawLiquids (float identityLight);
+void R_DrawWaterExit (int frame);
 void R_DrawTranslucentBrushLiquids (void);
 void R_DrawCaustics (void);
 qboolean R_CutawayModel (vec3_t mins, vec3_t maxs, float *murk, const float **box, float *top);
@@ -704,6 +715,7 @@ int R_LiquidEye (float *murk, float *surface);	// 0 in the air, 1 in water, 2 in
 
 // gl_waterlight.c
 void R_WaterLightInit (void);
+void R_WaterLightGL (void);
 void R_WaterLightNewMap (void);
 void R_WaterLightStop (void);
 qboolean R_WaterLightBake (void);
@@ -917,9 +929,7 @@ qboolean R_Quake3LiquidColor (const vec3_t p, vec3_t color);	// what the liquid 
 typedef struct
 {
 	vec3_t		murk;			// its color where nothing's seen through it, 0 to 1
-	vec3_t		film;			// what its picture's multiplied by: or, seen through, what's behind it is
-	vec3_t		over;			// and what's added over that
-	float		level;			// its picture's own average
+	vec3_t		film;			// scales the source image to the material's colour
 	qboolean	thick;			// not seen through, however shallow
 } q3liquidlook_t;
 qboolean R_Quake3LiquidLook (const texture_t *t, q3liquidlook_t *look);
@@ -1098,6 +1108,7 @@ extern	vec3_t	r_origin;
 //
 extern	refdef_t	r_refdef;
 extern	mleaf_t		*r_viewleaf, *r_oldviewleaf;
+extern	int			r_viewcontents;	// the eye's medium can differ from the visibility leaf
 extern	texture_t	*r_notexture_mip;
 extern	int		d_lightstylevalue[256];	// 8.8 fraction of base light value
 

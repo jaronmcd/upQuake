@@ -1,5 +1,6 @@
 /*
 Copyright (C) 2026 the upQuake developers
+Modified 2027-01-01 to prepare water textures for the shared liquid shader.
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -146,6 +147,7 @@ static void *LoadOwn (void *context, const char *name, int *length)
 }
 
 static qboolean	undrawn;		// there's nothing to draw on: only what pictures look like is wanted (R_Quake3Undrawn)
+static pictures_t	waterpics = {NULL, 0, 0, LoadFile};
 static pictures_t	mapspics = {NULL, 0, 0, LoadFile}, ownpics = {NULL, 0, 0, LoadOwn};
 
 static GLuint Upload (const byte *rgba, int width, int height, int clamp, int nomipmaps)
@@ -239,7 +241,7 @@ static GLuint FindPicture (pictures_t *from, const char *name, int clamp, int no
 	p->vary = 0;
 	if (rgba)
 	{
-		p->texture = undrawn ? (GLuint)from->num : Upload (rgba, width, height, clamp, nomipmaps);
+		p->texture = undrawn && from == &mapspics ? (GLuint)from->num : Upload (rgba, width, height, clamp, nomipmaps);
 		PictureMean (p, rgba, width * height);
 	}
 	else
@@ -829,15 +831,11 @@ static int LiquidShader (const texture_t *t)
 }
 
 /*
-How gl_liquid.c's to draw a liquid's shader, from what its stages do between
-them to what's behind: how much of it they let through, on average, and what
-they put over that.  What covers it, as id's slime does, is painted.  Water's
-pictures are nets of ripples that brighten or darken what's seen through them:
-drawn as paint they'd be a grey skin, so they stay that.  The picture that
-varies most is the one that shows, one that's paint before one that isn't
-where there's any, and stage is its.
+Fold the stages into the liquid's average colour. The most varied picture
+supplies detail, preferring a painted stage when one exists. Tint that
+picture to the material's average so the shared water shader can blend it
+like any other surface, including when the source is a greyscale light map.
 */
-#define	WATER_BRIGHTER	1.25f	// how much brighter it makes what's behind it, at most
 #define	WATER_MURK	0.13f		// what clear water is where there's nothing to see through it, for the light it's in
 
 static void LiquidLook (int shader, q3liquidlook_t *look, int *stage)
@@ -845,7 +843,7 @@ static void LiquidLook (int shader, q3liquidlook_t *look, int *stage)
 	const q3stage_t	*g = scene->shaders[shader].stages;
 	const picture_t	*p, *best = NULL;
 	vec3_t	through = {1, 1, 1}, over = {0, 0, 0};
-	float	keep, level;
+	float	keep;
 	int		i, j, k, paint, painted = 0;
 
 	memset (look, 0, sizeof(*look));
@@ -874,14 +872,11 @@ static void LiquidLook (int shader, q3liquidlook_t *look, int *stage)
 	}
 	if (!best)
 		return;
-	level = max ((best->shown[0] + best->shown[1] + best->shown[2]) / 3, 0.02f);
 	look->thick = through[0] + through[1] + through[2] < 0.03f;
-	look->level = level;
 	for (k=0 ; k<3 ; k++)
 	{
-		look->film[k] = look->thick ? over[k] / max (best->shown[k], 0.02f) : min (through[k], WATER_BRIGHTER);
-		look->over[k] = over[k];
 		look->murk[k] = min (over[k] + (look->thick ? 0 : min (through[k], 1) * WATER_MURK), 1);
+		look->film[k] = look->murk[k] / max (best->shown[k], 0.02f);
 	}
 }
 
@@ -892,7 +887,7 @@ corners' places in it are worked out again with that
 */
 #define	PICTURE_UNITS	64		// of a liquid face's s and t across its picture once, as Quake's liquids have it (map_quake3.c's FACE_TILE)
 
-static void ShowLiquids (void)
+void R_Quake3ShowLiquids (void)
 {
 	const q3tcmods_t	*m;
 	msurface_t	*s;
@@ -907,7 +902,16 @@ static void ShowLiquids (void)
 			continue;
 		LiquidLook (shader, &look, &stage);
 		if (stage >= 0)
-			world->textures[i]->gl_texturenum = shaders[shader].stages[stage].frames[0];
+		{
+			GLuint texture = shaders[shader].stages[stage].frames[0];
+			if (undrawn)
+			{
+				// The bake uses picture indices. Upload only the water's picture on the GL thread.
+				const picture_t *p = &mapspics.list[texture - 1];
+				texture = FindPicture (&waterpics, p->name, p->clamp, p->nomipmaps);
+			}
+			world->textures[i]->gl_texturenum = texture;
+		}
 	}
 	for (i=0, s=world->surfaces ; i<world->numsurfaces ; i++, s++)
 	{
@@ -964,6 +968,17 @@ static void ShowLiquids (void)
 				for (k=0 ; k<2 ; k++)
 					p->verts[j][3+k] = DotProduct (p->verts[j], s->texinfo->vecs[k]) + s->texinfo->vecs[k][3];
 	}
+}
+
+void R_Quake3FreeWater (void)
+{
+	int i;
+
+	for (i=0 ; i<waterpics.num ; i++)
+		glDeleteTextures (1, &waterpics.list[i].texture);
+	free (waterpics.list);
+	waterpics.list = NULL;
+	waterpics.num = waterpics.max = 0;
 }
 
 // how to draw a texture of theirs; false for any other
@@ -1029,7 +1044,7 @@ void R_Quake3NewMap (void)
 		if (s->numindexes && !shaders[s->shader].ready)
 			PrepareShader (&scene->shaders[s->shader], &shaders[s->shader], &mapspics);
 	FindPulses ();
-	ShowLiquids ();
+	R_Quake3ShowLiquids ();
 
 	// each surface's corners by their place in the whole
 	for (i=0, s=scene->surfaces ; i<scene->numsurfaces ; i++, s++)

@@ -130,8 +130,10 @@ sphere, so shadows soften with distance and omit fine silhouette details.
 On drivers that support glints, `r_glints` also controls reflections from
 dynamic lights with shadow maps, including rockets and explosions.
 
-Enhanced water uses one pixel per texture texel by default (`r_waterpixels 1`).
-The pixels move with the surface texture and soften in the distance.
+Enhanced water sizes its pixels to each surface texture's resolution.
+At the default `r_waterpixels 1`, a 64×64 texture has 64 pixels across each
+repeat and a 256×256 texture has 256. The pixels move with the surface
+texture and soften in the distance.
 Reflections, refraction and underwater lighting stay smooth at every setting.
 
 For a chunkier texture, try the following in `glquake`.
@@ -143,12 +145,12 @@ r_waterpixels 2
 ```
 
 Use `0` for ordinary texture filtering or `2` through `4` for larger pixels.
-This console setting affects only water and resets to `1` at startup. It has
-no effect on Quake III maps, whose pictures were made to be smooth.
+This setting affects enhanced water in all three games and resets to `1`
+at startup. **Y** restores the classic surface without changing the setting.
 
-Water, slime and lava on Quake III maps get the enhanced surface as well,
-colored by the map's own. `r_liquids 0` brings back Quake III's. Liquid that
-lies in a map's fog always keeps Quake III's surface.
+On maps loaded with `map q3:`, enhanced water, slime and lava take their
+colors from Quake III's materials. Use `r_liquids 0` to restore the original
+surfaces. Liquids in authored fog always keep Quake III's surface.
 
 Longer views through water lose warm colors first. Deeper water also takes
 on more of the texture’s color. Use `r_murk` to adjust fog density separately.
@@ -157,14 +159,14 @@ on more of the texture’s color. Use `r_murk` to adjust fog density separately.
   `r_waterwaves` controls surface swell from `0` to `2`.
 - With `r_waterlight` enabled, nearby lamps and flashes light the inside of
   water in all three games' maps, and affect the strength
-  of caustics and the brightness of drifting sediment. On Quake III maps,
-  `r_waterlightinfo` reports whether lamp tracing is still in progress.
+  of caustics and the brightness of drifting sediment. On maps loaded
+  with `map q3:`, `r_waterlightinfo` reports whether lamp tracing is still in progress.
   Use `r_waterlightinfo wait` to finish tracing before inspecting the results
   or taking a screenshot on the next frame. Use `r_caustics` to
   adjust the patterns on submerged walls and floors and the moving light
   reflected onto nearby walls and low ceilings. Both patterns bend with
-  the surface swell, wakes and splashes. They're fainter on Quake III
-  maps, whose water has light painted into it already. With `r_dynshadows` enabled,
+  the surface swell, wakes and splashes. All three map formats use the
+  same strength setting. With `r_dynshadows` enabled,
   up to four nearby submerged models can interrupt the light patterns.
   With `r_weaponfx 1`, and `r_beamlight` and `r_waterlight` enabled, a lightning gun hit sends
   a brief blue pulse through nearby water. With `r_splashes` enabled,
@@ -844,9 +846,16 @@ launcher, or start it with `-rules quake3`. If only `baseq3` is in the folder
   corpse, default `0`) work in its console too. With `cl_ragdolls 0` it's all id's
   animation. A body sinks into the ground when Quake III's own corpse would. Hits and
   damage are the same with them on or off.
-- upQuake's other effects, such as shadows from flashes, liquids, mist, marks and
-  spent shells, aren't used here: Quake III has its own marks and shells. To
-  play its arenas with those effects, use [`map q3:q3dm17`](#quake-iiis-arenas) from Quake.
+- Standalone Arena uses upQuake water in the main view once the map is
+  ready. Try `r_waterwaves`, `r_waterpixels`, `r_watertexture`, `r_caustics`,
+  `r_waterquality`, `r_waterlight` and `r_wetrim`. Player movement stirs
+  the surface with `r_splashes 1`. Use `r_liquids 0` for Arena's own water
+  or **Y** for the whole classic look. Portal views, surfaces in authored
+  fog, slime and lava keep Arena's materials. Arena still supplies splash
+  particles. Weapon impacts and flashes do not yet drive the shared water.
+- Shadows from flashes, mist, marks and spent shells aren't shared here.
+  Quake III has its own marks and shells. To play its arenas with those
+  effects, use [`map q3:q3dm17`](#quake-iiis-arenas) from Quake.
   upQuake's console commands and bots aren't used here either.
 - You play against bots only. There's no network play, and no Team Arena or
   other mods.

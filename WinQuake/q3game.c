@@ -111,6 +111,43 @@ void QDECL Sys_Error( const char *error, ... ) {
 	q3host->Error( text );
 }
 
+// Read only the collision hulls. A player's wake is independent of how
+// the renderer poses the model, including when ragdolls are switched off.
+void Q3_WaterPlayers( q3waterview_t *view ) {
+	const playerState_t *ps = &cl.snap.ps;
+	q3waterplayer_t *player;
+	int i;
+
+	view->numplayers = 0;
+	if ( !cl.snap.valid ) {
+		return;
+	}
+	if ( ps->pm_type == PM_NORMAL ) {
+		player = &view->players[view->numplayers++];
+		player->entity = ps->clientNum;
+		VectorCopy( ps->origin, player->feet );
+		player->feet[2] += MINS_Z;
+		player->head = ps->origin[2] + ( (ps->pm_flags & PMF_DUCKED) ? 16 : 32 );
+		player->width = 30;
+		player->vz = ps->velocity[2];
+	}
+	for ( i = 0; i < cl.snap.numEntities && view->numplayers < Q3_WATER_PLAYERS; i++ ) {
+		const entityState_t *es = &cl.parseEntities[(cl.snap.parseEntitiesNum + i) & (MAX_PARSE_ENTITIES - 1)];
+		if ( es->eType != ET_PLAYER || es->number == ps->clientNum || (es->eFlags & EF_DEAD)
+				|| !es->solid || es->solid == SOLID_BMODEL ) {
+			continue;
+		}
+		// Arena packs the width and vertical extents into solid.
+		player = &view->players[view->numplayers++];
+		player->entity = es->number;
+		VectorCopy( es->pos.trBase, player->feet );
+		player->feet[2] -= (es->solid >> 8) & 255;
+		player->head = es->pos.trBase[2] + ((es->solid >> 16) & 255) - 32;
+		player->width = 2 * (es->solid & 255);
+		player->vz = es->pos.trDelta[2];
+	}
+}
+
 // the players' bodies: what id's game says of them, and its client game (cg_bodies.c)
 void Sys_BodyEvent( const void *event ) {
 	q3host->BodyEvent( event );

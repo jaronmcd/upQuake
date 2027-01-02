@@ -25,9 +25,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // renderer has to do is put it in the old light's place (tr_bsp.c).
 //
 // Nothing of Quake's is running then: no map, no console, no settings.  The
-// map is read again here, as far as light needs, and everything's done on one
-// thread of its own that the game never waits for but to leave a map.  Its
-// bodies (gl_q3bodies.c) fall on the same map, from when it's been read.
+// map is converted on a worker thread. Bodies can use its collision data
+// as soon as it is read. Water uses the same geometry and materials once
+// the worker has finished with them.
 
 #include "quakedef.h"
 #include "map_quake3.h"
@@ -47,6 +47,7 @@ static struct
 	void			*bsp;
 	int				length;
 	float			mix;
+	qboolean		hasliquids;
 	model_t			model;
 	q3map_t			map;
 	qboolean		good;
@@ -139,6 +140,7 @@ static int Work (void *data)
 {
 	q3files_t	files = {LoadSource, ListSource, NULL};
 	char		why[160];
+	int			i;
 
 	(void)data;
 	if (!relight.model.quake3 && (MapSource_Holds (GAME_QUAKE3) || MapSource_Begin ("q3:")) && !R_RelightStopping ()
@@ -148,17 +150,23 @@ static int Work (void *data)
 		relight.map.scene = NULL;
 		relight.model.brushes = Collide_Retain (relight.map.world);
 		Bounds ();
+		for (i=0 ; i<relight.model.quake3->numsurfaces ; i++)
+			if (relight.model.quake3->surfaces[i].face >= 0)
+			{
+				relight.hasliquids = true;
+				break;
+			}
 		cl.worldmodel = &relight.model;
 		Rag_NewMap ();
 		SDL_AtomicSet (&relight.read, 1);
 	}
-	if (relight.model.quake3 && relight.mix >= 0 && !R_RelightStopping ())
+	if (relight.model.quake3 && (relight.hasliquids || relight.mix >= 0) && !R_RelightStopping ())
 	{
 		if (!relight.model.light.lamps)
 			Mod_LoadQuake3Lamps (&relight.model, &files);
 		r_bakedquake3.value = relight.mix;
 		R_Quake3Undrawn (&relight.model);
-		relight.good = !R_RelightStopping () && Gather ();
+		relight.good = relight.mix >= 0 && !R_RelightStopping () && Gather ();
 	}
 	SDL_AtomicSet (&relight.over, 1);
 	return 0;
@@ -173,9 +181,9 @@ static void Stop (qboolean keepmap)
 	}
 	if (relight.model.quake3)
 	{
+		R_WaterLightStop ();
 		R_BounceStop ();
-		if (relight.mix >= 0)
-			R_Quake3Undrawn (NULL);
+		R_Quake3Undrawn (NULL);
 	}
 	free (relight.light);
 	free (relight.corners);
@@ -193,6 +201,7 @@ static void Stop (qboolean keepmap)
 		relight.first = relight.num = NULL;
 		return;
 	}
+	Q3N_ClearWater ();
 	cl.worldmodel = NULL;
 	if (relight.model.quake3)
 	{
@@ -236,6 +245,13 @@ void Q3N_Relight (const void *bsp, int length, float mix)
 qboolean Q3N_MapReady (void)
 {
 	return relight.thread && SDL_AtomicGet (&relight.read) && relight.model.brushes;
+}
+
+// Converted geometry and materials are safe for the GL thread once the
+// worker is done, even if enhanced lighting was disabled or the bake failed.
+void *Q3N_LiquidBSP (void)
+{
+	return relight.thread && SDL_AtomicGet (&relight.over) && relight.hasliquids ? relight.map.bsp : NULL;
 }
 
 // The light once it's there, till the next map's begun; NULL before, or if there's none to be had

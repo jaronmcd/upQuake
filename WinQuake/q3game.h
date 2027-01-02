@@ -39,7 +39,7 @@ One game to a process, from one thread, which has the GL context.
 
 #include "q3bodies.h"
 
-#define	Q3GAME_VERSION		6		// goes up with any change below
+#define	Q3GAME_VERSION		8		// goes up with any change below
 #define	Q3GAME_ENTRY		"Q3Game_Open"
 
 typedef enum
@@ -71,6 +71,24 @@ typedef struct
 	int				channels, samples, bits, speed;	// samples: of all channels, a power of two
 	unsigned char	*buffer;		// played round and round
 } q3sound_t;
+
+// Player hulls sampled from the current snapshot, in world coordinates.
+#define Q3_WATER_PLAYERS 64
+typedef struct
+{
+	int		entity;
+	float	feet[3], head, width, vz;
+} q3waterplayer_t;
+
+// Main world view, while Arena's projection and world matrices are current.
+typedef struct q3waterview_s
+{
+	float	origin[3], axis[3][3], fovx, fovy, farclip, time, identityLight, lightFade;
+	int		frame, numplayers;
+	q3waterplayer_t players[Q3_WATER_PLAYERS];
+} q3waterview_t;
+
+typedef float (*q3setting_t) (const char *name, const char *initial, int archive);
 
 // A map's light worked out anew, three bytes of color at a time, brightened as
 // with r_mapOverBrightBits 2, but the pages as with 1: they can go twice as
@@ -134,6 +152,9 @@ typedef struct
 	// With mix below 0 there's no new light, only what the bodies need of the map
 	void		(*Relight) (const void *bsp, int length, float mix);
 	const q3relit_t	*(*Relit) (void);
+	// Mask by BSP surface number. NULL leaves all surfaces with Arena.
+	const unsigned char *(*WaterFaces) (int count, q3setting_t setting);
+	void		(*DrawWater) (const q3waterview_t *view, const int *faces, int count);
 
 	// Once that's done, how lamps that blink or flicker are at a time (the
 	// shaders'), swing being how far they're followed, 0 to 1.  Those of the

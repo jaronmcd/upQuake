@@ -881,13 +881,13 @@ static void Launch (int kind, vec3_t org, vec3_t vel, qboolean scattered)
 		VectorSet (f->axis, 0, 0, 1);
 	f->angle = Rand () * 2 * M_PI;
 	f->rate = 10 + 20 * Rand ();
-	f->contents = SV_HullPointContents (cl.worldmodel->hulls, 0, org);
+	f->contents = World_PointContents (cl.worldmodel, org);
 	LightAt (org, &f->light);
 }
 
 static qboolean Eats (vec3_t p)
 {
-	int		c = SV_HullPointContents (cl.worldmodel->hulls, 0, p);
+	int		c = World_PointContents (cl.worldmodel, p);
 
 	return c == CONTENTS_LAVA || c == CONTENTS_SLIME;
 }
@@ -1084,7 +1084,7 @@ static void MoveFlyers (float dt)
 		// where it's gone into a liquid (or out of one), a ripple
 		if (!VectorCompare (from, f->org))
 		{
-			c = SV_HullPointContents (cl.worldmodel->hulls, 0, f->org);
+			c = World_PointContents (cl.worldmodel, f->org);
 			if (c != f->contents)
 				R_LiquidRipple (from, f->org, speed, size);
 			f->contents = c;
@@ -1720,7 +1720,7 @@ void R_LitterBlast (vec3_t pos, qboolean quad)
 
 	if (!ready || !ENHANCED (r_litterblast) || numblasts == MAX_BLASTS || !cl.worldmodel)
 		return;
-	contents = R_LiquidMedium (SV_HullPointContents (cl.worldmodel->hulls, 0, pos));
+	contents = R_LiquidMedium (World_PointContents (cl.worldmodel, pos));
 	if (contents != CONTENTS_EMPTY && contents != CONTENTS_WATER)
 		return;
 	ev = &blasts[numblasts++];
@@ -1921,7 +1921,7 @@ static void Scatter (void)
 		if (!it->used || moved[b] >= (blasts[b].step ? 1 : blasts[b].landing ? 2 : blasts[b].quad ? 12 : 6))
 			continue;
 		lastchecks++;
-		if (R_LiquidMedium (SV_HullPointContents (cl.worldmodel->hulls, 0, it->center)) != (blasts[b].water ? CONTENTS_WATER : CONTENTS_EMPTY)
+		if (R_LiquidMedium (World_PointContents (cl.worldmodel, it->center)) != (blasts[b].water ? CONTENTS_WATER : CONTENTS_EMPTY)
 			|| !R_TraceSolid (it->center, best[k].source, &tr) || tr.fraction < 1
 			|| (blasts[b].water ? tr.inopen : tr.inwater))
 			continue;

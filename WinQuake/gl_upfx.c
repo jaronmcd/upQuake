@@ -52,7 +52,7 @@ static int Wet (const float *at)
 	if (!cl.worldmodel)
 		return false;
 	VectorCopy (at, p);
-	c = Mod_PointInLeaf (p, cl.worldmodel)->contents;
+	c = World_PointContents (cl.worldmodel, p);
 	return c <= CONTENTS_WATER && c >= CONTENTS_LAVA;
 }
 

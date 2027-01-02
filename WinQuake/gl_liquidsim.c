@@ -713,7 +713,7 @@ static int ContentsAt (float x, float y, float z)
 	p[0] = x;
 	p[1] = y;
 	p[2] = z;
-	return R_LiquidMedium (Mod_PointInLeaf (p, cl.worldmodel)->contents);
+	return R_LiquidMedium (World_PointContents (cl.worldmodel, p));
 }
 
 // whether a lid lies on the liquid at (x, y), z its level: solid there,
