@@ -46,7 +46,7 @@ cvar_t	r_teleportlayers = {"r_teleportlayers", "1", true};	// how much of two mo
 cvar_t	r_teleportviews = {"r_teleportviews", "1", true};	// how much a teleporter shows where it leads (0: Quake's look)
 
 // how the world's lit, which the pictures are taken with
-extern cvar_t	r_contrast, r_maplights, gl_fullbrights, gl_overbright, r_pixellight;
+extern cvar_t	r_maplights, gl_fullbrights, gl_overbright, r_pixellight;
 
 #define	MAX_PLACES		32
 #define	MAX_TRIGGERS	128
@@ -437,7 +437,7 @@ static void LitAs (float *as)
 {
 	as[0] = E_Active ();
 	as[1] = E_Baked ();
-	as[2] = r_contrast.value;
+	as[2] = E_Contrast ();
 	as[3] = r_maplights.value;
 	as[4] = gl_fullbrights.value;
 	as[5] = gl_overbright.value;

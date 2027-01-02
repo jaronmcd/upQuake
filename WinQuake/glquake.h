@@ -97,6 +97,7 @@ void E_Rebake (void);
 void E_AnimateLight (void);
 qboolean E_Active (void);
 qboolean E_Bakes (void);	// it is, or will be with enhanced lighting on
+float E_Contrast (void);	// how far the darks are deepened (r_contrast)
 float E_Baked (void);		// how much of the map's own light stays (r_baked)
 qboolean E_StylesChanged (msurface_t *surf);
 void E_InvalidateLightmaps (void);
@@ -343,6 +344,8 @@ typedef struct
 	float	color[3];
 	GLuint	tex;
 } glflash_t;
+extern float	*lightmaps;		// every block's (gl_rsurf.c), and the map's own light in color beside it
+extern byte		*litmaps;
 extern int	r_flashshadowmask;	// dynamic lights the world shader draws, not the lightmaps
 void R_ShadowChooseFlashes (void);
 // each shadow light's share of the bake, laid out as the lightmaps are

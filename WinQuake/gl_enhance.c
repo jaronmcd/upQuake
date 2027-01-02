@@ -4383,6 +4383,15 @@ float E_Baked (void)
 	return bound (0, much, 1);
 }
 
+// how far the darks are deepened.  Quake II's makers lit their maps with deep
+// ones already: as far again would crush them, and dim all the rest
+float E_Contrast (void)
+{
+	float	much = max (r_contrast.value, 0.1f);
+
+	return cl.worldmodel && cl.worldmodel->brushes && much > 1 ? 1 + (much - 1) / 2 : much;
+}
+
 qboolean E_Active (void)
 {
 	return ENHANCED (r_enhancedlighting) && cl.worldmodel && sample_pool;
@@ -4638,6 +4647,45 @@ void E_AddDirect (msurface_t *surf, int k, float *dest, int stride)
 }
 
 /*
+The world's shader holds the enhanced light back where the map's own is darker
+(gl_shader.c's Held).  A flash, or what bounces of one, is no part of what was
+baked, and is to be there in full: so where there's any, what's written is what
+comes out of that as the light held and all of the passing.  own: the map's, as
+light adds up
+*/
+#define	HELD_LEAST	0.02f		// Held's
+
+static float Held (float own, float light, float holds)
+{
+	return (holds * min (own, light) + HELD_LEAST * light) / (holds + HELD_LEAST);
+}
+
+static float BeforeHeld (float own, float wanted, float holds)
+{
+	return wanted <= own ? wanted : (wanted * (holds + HELD_LEAST) - holds * own) / HELD_LEAST;
+}
+
+static void AddPassing (float *light, const float *passing, const float *own, qboolean colored)
+{
+	float	holds = E_Baked () * E_Baked (), had, grey, want;
+	vec3_t	wanted;
+	int		k;
+
+	if (colored)
+	{
+		for (k=0 ; k<3 ; k++)
+			light[k] = BeforeHeld (own[k], Held (own[k], light[k], holds) + passing[k], holds);
+		return;
+	}
+	grey = Luminance (light);
+	had = grey > 0 ? Held (own[0], grey, holds) / grey : 0;
+	for (k=0 ; k<3 ; k++)
+		wanted[k] = light[k] * had + passing[k];
+	want = Luminance (wanted);
+	VectorScale (wanted, want > 0 ? BeforeHeld (own[0], want, holds) / want : 0, light);
+}
+
+/*
 ================
 E_BuildLightMap
 
@@ -4647,10 +4695,11 @@ own light is in alpha
 */
 void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 {
-	float	accum[MAX_LIGHTMAP_SAMPLES*3];
+	float	accum[MAX_LIGHTMAP_SAMPLES*3], passing[MAX_LIGHTMAP_SAMPLES*3];
+	qboolean	passes = false, colored = lit_on && r_lit.value;
 	int		smax, tmax, size, i, j, k, lnum, sd, td, s, t;
 	float	scale, *src, rad, dist, minlight, v;
-	vec3_t	impact, local, origin;
+	vec3_t	impact, local, origin, own;
 	mtexinfo_t	*tex;
 
 	smax = (surf->extents[0] >> 4) + 1;
@@ -4664,9 +4713,8 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 		// light bouncing from what moves (gl_bounce.c)
 		if (surf->bounce)
 		{
-			for (i=0 ; i<size*3 ; i++)
-				accum[i] += surf->bounce[i];
-			surf->bounced = true;
+			memcpy (passing, surf->bounce, size * 3 * sizeof(float));
+			surf->bounced = passes = true;
 		}
 
 		if (BrushBounceChanged (surf))
@@ -4705,6 +4753,9 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 		if (surf->dlightframe == r_framecount)
 		{
 			tex = surf->texinfo;
+			if (!passes)
+				memset (passing, 0, size * 3 * sizeof(float));
+			passes = true;
 			for (lnum=0 ; lnum<MAX_DLIGHTS ; lnum++)
 			{
 				if (!(surf->dlightbits & (1<<lnum)) || (r_flashshadowmask & (1<<lnum)))
@@ -4735,9 +4786,9 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 						if (dist < minlight)
 						{
 							v = r_maplights.value * powf ((rad - dist) / 128.0f, 2.2f);
-							accum[(t*smax + s)*3 + 0] += v * cl_dlights[lnum].color[0];
-							accum[(t*smax + s)*3 + 1] += v * cl_dlights[lnum].color[1];
-							accum[(t*smax + s)*3 + 2] += v * cl_dlights[lnum].color[2];
+							passing[(t*smax + s)*3 + 0] += v * cl_dlights[lnum].color[0];
+							passing[(t*smax + s)*3 + 1] += v * cl_dlights[lnum].color[1];
+							passing[(t*smax + s)*3 + 2] += v * cl_dlights[lnum].color[2];
 						}
 					}
 				}
@@ -4748,6 +4799,15 @@ void E_BuildLightMap (msurface_t *surf, float *dest, int stride)
 	for (i=0 ; i<tmax ; i++, dest += stride)
 		for (j=0 ; j<smax ; j++)
 		{
+			k = (i*smax + j) * 3;
+			if (passes && passing[k] + passing[k+1] + passing[k+2] > 0)
+			{
+				const byte	*lit = colored ? litmaps + (dest - lightmaps) + j*4 : NULL;
+
+				for (t=0 ; t<3 ; t++)
+					own[t] = powf (2 * (lit ? lit[t] / 255.0f : dest[j*4 + 3]), 2.2f);
+				AddPassing (accum + k, passing + k, own, colored);
+			}
 			dest[j*4 + 0] = accum[(i*smax + j)*3 + 0];
 			dest[j*4 + 1] = accum[(i*smax + j)*3 + 1];
 			dest[j*4 + 2] = accum[(i*smax + j)*3 + 2];

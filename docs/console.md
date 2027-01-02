@@ -297,7 +297,13 @@ sources, and how the enhanced light compares with the map's own. Set
 Quake II's maps get enhanced lighting too, from the lamps, glowing panels
 and sky their makers placed. `r_bakedquake2` sets how much of the map's own
 light stays in the mix, from `0` to `1` (default `0.6`). `r_baked` does the
-same for Quake's maps (default `0.4`).
+same for Quake's maps (default `0.4`). Where the map's own light is darker,
+the enhanced light is held back and the map's own takes its place, so shadows
+stay black; the higher these are, the more that holds, and at `0` nothing is
+held. Flashes, rockets and other passing lights still light the dark.
+
+`r_contrast` deepens the darks of the enhanced look (default `1.2`; `1` is
+none). Quake II's maps have deep ones already, so there it counts half.
 
 On Quake III maps, light from lamps, glowing surfaces, fog, sky and sun
 bounces off the walls. The engine calculates this in the background while

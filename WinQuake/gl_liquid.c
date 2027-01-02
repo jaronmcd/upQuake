@@ -455,7 +455,7 @@ other kinds.
 */
 static void LiquidPaint (liquidtexture_t *lt, float *paint)
 {
-	extern cvar_t	r_slimelight, r_contrast;
+	extern cvar_t	r_slimelight;
 	vec3_t	hue;
 	float	lum, scale, c, o, contrast;
 	int		k;
@@ -467,7 +467,7 @@ static void LiquidPaint (liquidtexture_t *lt, float *paint)
 		return;
 	LiquidHue (lt, hue);
 	scale *= 0.05f / (0.3f * hue[0] + 0.59f * hue[1] + 0.11f * hue[2]);
-	contrast = r_contrast.value < 0.1 ? 0.1 : r_contrast.value;
+	contrast = E_Contrast ();
 	for (k=0 ; k<3 ; k++)
 	{
 		c = 0.25f * pow (hue[k] * scale / 0.25f, contrast);

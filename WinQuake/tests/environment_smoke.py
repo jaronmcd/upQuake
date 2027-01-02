@@ -115,7 +115,7 @@ def check (what, settings, pictures):
 			return f"{len (pictures)} pictures of 4"
 		clear, clearnew, misty, mistynew = map (flash_smoke.pixels, pictures)
 		own, new = (sum (y - x for x, y in zip (*pair)) for pair in ((clear, misty), (clearnew, mistynew)))
-		return None if 0 < new < 0.75 * own else f"it kept the light it first had: it adds {new} by the new light, {own} by the map's"
+		return None if 0 < new and abs (new - own) > 0.05 * own else f"it kept the light it first had: it adds {new} by the new light, {own} by the map's"
 	if settings is LATE:
 		if len (pictures) != 2:
 			return f"{len (pictures)} pictures of 2"

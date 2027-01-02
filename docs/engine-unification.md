@@ -536,7 +536,9 @@ Ragdolls and living rigs can proceed in parallel.
    slime and reflections. Q3 models use the visible lamps to estimate how
    much of the original light comes from each direction.
    The bake scales toward the map's average brightness within a limited
-   range. `r_bakedquake2` sets how much original light stays in the mix.
+   range. `r_bakedquake2` sets how much original light stays in the mix, and
+   where that is darker the new light is held back, as on Q1 and Q3 maps
+   ([dark_smoke.py](../WinQuake/tests/dark_smoke.py)).
    Maps without lamp data keep their original lightmaps.
 3. **Bring in Q3.** Read light grids and shader stages, including animated,
    emissive and transparent materials. Combine directional sampling from

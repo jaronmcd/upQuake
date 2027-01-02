@@ -284,6 +284,7 @@ static const char *distance_fragment_source =
 // linear; Quake's lighting is in display values, so it is linearised,
 // blended, then brought back through a contrast curve (deeper darks
 // around 0.25, a soft shoulder above 0.7) in place of a tonemapper.
+// stays: how much of Quake's own there is, baked but where Held says more
 #define FRAGMENT_COMMON \
 	"#version 120\n" \
 	"uniform sampler2D tex;\n" \
@@ -292,16 +293,32 @@ static const char *distance_fragment_source =
 	"uniform float enhanced;\n" \
 	"uniform float baked;\n" \
 	"uniform float contrast;\n" \
-	"vec3 Enhance (vec3 tex, float glow, vec3 classic, vec3 light)\n" \
+	"vec3 Enhance (vec3 tex, float glow, vec3 classic, vec3 light, vec3 stays)\n" \
 	"{\n" \
 	"	vec3 albedo = pow (tex, vec3 (2.2));\n" \
-	"	vec3 c = mix (albedo * glow, pow (classic, vec3 (2.2)), baked) + albedo * light;\n" \
+	"	vec3 c = mix (albedo * glow, pow (classic, vec3 (2.2)), stays) + albedo * light;\n" \
 	"	c = 0.25 * pow (max (c, 0.0) / 0.25, vec3 (contrast));\n" \
 	"	vec3 o = max (c - 0.7, 0.0);\n" \
 	"	c = min (c, 0.7) + 0.3 * o / (o + 0.3);\n" \
 	"	c = pow (c, vec3 (1.0 / 2.2));\n" \
 	"	float shade = 1.0 - smoothstep (0.0, 0.24, max (c.r, max (c.g, c.b)));\n" \
 	"	return c * (1.0 + 0.14 * shade * clamp ((contrast - 1.0) * 5.0, 0.0, 1.0));\n" \
+	"}\n"
+
+// How much of the enhanced light there is where the map's own (lm, lc: the
+// lightmap there, and its place) is darker: added whole, it would fill in the
+// shadows the map's makers left black and grey them.  The more of the map's own
+// stays in the mix, the more that holds; and what's held back, the map's own
+// has in its place.  By each color where the map's own has
+// any, as gl_quake3bake.c's Blend does.  Only what's baked and the lamps it's
+// of: flashes and rockets light the dark as they did
+#define LIGHT_HELD \
+	"vec3 Held (vec4 lm, vec2 lc)\n" \
+	"{\n" \
+	"	bool colored = classiclit > 0.5;\n" \
+	"	vec3 own = pow (2.0 * (colored ? texture2D (litmap, lc).rgb : vec3 (lm.a)), vec3 (2.2));\n" \
+	"	vec3 had = colored ? lm.rgb : vec3 (dot (lm.rgb, vec3 (0.3, 0.59, 0.11)));\n" \
+	"	return (baked * baked * min (own / max (had, vec3 (1e-4)), vec3 (1.0)) + 0.02) / (baked * baked + 0.02);\n" \
 	"}\n"
 
 // texture (unit 0) and lightmap (unit 1): Quake's light/2 in alpha,
@@ -740,6 +757,7 @@ static const char *world_fragment_source =
 	"uniform vec3 facenormal;\n"			// the surface's own, flat
 	"#endif\n"
 	"uniform float classiclit;\n"			// 1: read it, not the lightmap's alpha
+	LIGHT_HELD
 	"uniform vec2 reliefk;\n"				// how strongly brightness stands out, how deep joints sit
 	"uniform float wornedges;\n"			// how worn the corners are (gl_relief.c)
 	"uniform float shlayered;\n"			// 1: the surface's light is the bake's (the world's own)
@@ -1119,7 +1137,7 @@ static const char *world_fragment_source =
 	"		{\n"
 	"			float band = clamp (1.0 - max (z, 0.0) / lineglow.w, 0.0, 1.0);\n"
 	"			band *= band * clamp ((z + 8.0) / 8.0, 0.0, 1.0) * wetrim;\n"
-	"			lm.rgb += lineglow.rgb * (band * 11.0);\n"
+	"			lm.rgb += lineglow.rgb * (band * 11.0) / Held (lm, lc);\n"		// it's the liquid's own: nothing holds it
 	"			light = lm.rgb;\n"
 	"			wet *= 1.0 - band * linestain.a;\n"
 	"		}\n"
@@ -1127,6 +1145,7 @@ static const char *world_fragment_source =
 	// only the brightness of Quake's light is kept for the lights below to
 	// be weighed against, not its colour
 	"	float lmlum = dot (lm.rgb, vec3 (0.3, 0.59, 0.11)) + 1e-4;\n"
+	"	vec3 held = vec3 (1.0);\n"
 	"	vec2 dsx = dFdx (st), dsy = dFdy (st);\n"
 	"	vec3 dpx = dFdx (worldpos), dpy = dFdy (worldpos);\n"
 	"	if (enhanced > 0.5)\n"
@@ -1255,6 +1274,8 @@ static const char *world_fragment_source =
 	"#endif\n"
 	"		light = max (light * shape, vec3 (0.0));\n"
 	"		keep = min ((dot (light, vec3 (0.3, 0.59, 0.11)) + 1e-4) / lmlum, 2.0);\n"
+	"		held = Held (texture2D (lightmap, lc), lc);\n"
+	"		light *= held;\n"
 	"#if FLASHES\n"
 	"		float reach = flpos0.w;\n"
 	"#if FLASH_SLOTS > 1\n"
@@ -1342,7 +1363,15 @@ static const char *world_fragment_source =
 	"	}\n"
 	"#endif\n"
 	"	if (enhanced > 0.5)\n"
-	"		c = Enhance (t.rgb, glow, c, light);\n"
+	"	{\n"
+	"		vec3 steady = vec3 (1.0);\n"
+	// the part of Quake's light that's a flash's is as much as it ever is
+	"#if FLASHES\n"
+	"		if (flash > 0.0)\n"
+	"			steady = pow (classic * keep / (classic * keep + flash), vec3 (2.2));\n"
+	"#endif\n"
+	"		c = Enhance (t.rgb, glow, c, light, baked + (1.0 - baked) * (1.0 - held) * steady);\n"
+	"	}\n"
 	// a worn corner catches the light, and its wear shows paler stone or
 	// barer metal: a little lighter toward the edge, under any light
 	"	c *= 1.0 + 0.25 * min (wornedges, 2.0) * clamp (wear, 0.0, 1.0) * (1.0 - glow);\n"
@@ -1496,9 +1525,10 @@ static const char *picture_fragment_source =
 	FRAGMENT_COMMON
 	"uniform sampler2D lightmap;\n"
 	"uniform sampler2D litmap;\n"
+	"uniform float classiclit;\n"
+	LIGHT_HELD
 	"uniform vec2 texsize;\n"
 	"uniform float pixellight;\n"
-	"uniform float classiclit;\n"
 	"uniform float fence;\n"
 	"void main ()\n"
 	"{\n"
@@ -1516,7 +1546,10 @@ static const char *picture_fragment_source =
 	"	vec3 classic = classiclit > 0.5 ? texture2D (litmap, lc).rgb : vec3 (lm.a);\n"
 	"	vec3 c = mix (t.rgb * min (min (classic, 1.0) * 2.0, maxlight), t.rgb, glow);\n"
 	"	if (enhanced > 0.5)\n"
-	"		c = Enhance (t.rgb, glow, c, lm.rgb);\n"
+	"	{\n"
+	"		vec3 held = Held (lm, lc);\n"
+	"		c = Enhance (t.rgb, glow, c, lm.rgb * held, mix (vec3 (1.0), vec3 (baked), held));\n"
+	"	}\n"
 	"	gl_FragColor = vec4 (c, 1.0);\n"
 	"}\n";
 
@@ -1539,6 +1572,13 @@ static const char *alias_fragment_source =
 	"#else\n"
 	"uniform vec3 enhlight;\n"
 	"#endif\n"
+	// held back where Quake's own (1 for all of a skin's color) is darker, as the walls' is (LIGHT_HELD)
+	"vec3 EnhanceModel (vec3 tex, float glow, vec3 classic, vec3 own, vec3 light, float lit)\n"
+	"{\n"
+	"	const vec3 grey = vec3 (0.3, 0.59, 0.11);\n"
+	"	float held = (baked * baked * min (dot (pow (max (own, 0.0), vec3 (2.2)), grey) / max (dot (light, grey), 1e-4), 1.0) + 0.02) / (baked * baked + 0.02);\n"
+	"	return Enhance (tex, glow, classic, light * (held * lit), vec3 (mix (1.0, baked, held)));\n"
+	"}\n"
 	"uniform vec4 shshare, shshare2;\n"
 	"uniform float sunshare;\n"
 	"varying vec3 worldpos;\n"
@@ -1637,9 +1677,9 @@ static const char *alias_fragment_source =
 	"	vec3 c = mix (t.rgb * min (light * lit, vec3 (maxlight)), t.rgb, glow);\n"
 	"	if (enhanced > 0.5)\n"
 	"#if LITTER\n"
-	"		c = Enhance (t.rgb, glow, c, enhlight * gl_Color.a * 1.2 * lit);\n"
+	"		c = EnhanceModel (t.rgb, glow, c, light, enhlight * gl_Color.a * 1.2, lit);\n"
 	"#else\n"
-	"		c = Enhance (t.rgb, glow, c, ModelLight (normalize (worldnormal)) * lit);\n"
+	"		c = EnhanceModel (t.rgb, glow, c, light, ModelLight (normalize (worldnormal)), lit);\n"
 	"#endif\n"
 	// a body lava or slime is eating: from where it lies in the liquid,
 	// creeping up it as it goes, lava chars it black, with the heat
@@ -2343,7 +2383,7 @@ static void GLSL_Use (glprogram_t *prog)
 	qglUniform1f (prog->u_fullbrights, gl_fullbrights.value ? 1.0 : 0.0);
 	qglUniform1f (prog->u_enhanced, E_Active () ? 1.0 : 0.0);
 	qglUniform1f (prog->u_baked, E_Baked ());
-	qglUniform1f (prog->u_contrast, r_contrast.value < 0.1 ? 0.1 : r_contrast.value);
+	qglUniform1f (prog->u_contrast, E_Contrast ());
 	qglUniform1f (prog->u_pixellight, r_pixellight.value < 0 ? 0 : r_pixellight.value > 1 ? 1 : r_pixellight.value);
 	if (prog->u_waterline >= 0)
 	{

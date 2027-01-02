@@ -252,7 +252,7 @@ float R_AirLight (vec3_t p)
 	extern msurface_t	*lightsurf;
 	extern int			lightds, lightdt;
 	vec3_t	enh;
-	float	l, c;
+	float	l, c, own, light, holds;
 
 	l = R_LightPoint (p) / 128.0f;
 	if (l > 1)
@@ -260,8 +260,12 @@ float R_AirLight (vec3_t p)
 	if (E_Active ())
 	{
 		E_LightPoint (lightsurf, lightds, lightdt, enh);
-		c = E_Baked () * powf (l, 2.2f) + 1.2f * (enh[0] + enh[1] + enh[2]) / 3;
-		c = 0.25f * powf (c / 0.25f, fmaxf (r_contrast.value, 0.1f));
+		own = powf (l, 2.2f);
+		light = 1.2f * (enh[0] + enh[1] + enh[2]) / 3;
+		holds = E_Baked () * E_Baked ();
+		holds = (holds * fminf (own / fmaxf (light, 1e-4f), 1) + 0.02f) / (holds + 0.02f);	// as the shader's LIGHT_HELD
+		c = own * (1 - holds * (1 - E_Baked ())) + light * holds;
+		c = 0.25f * powf (c / 0.25f, E_Contrast ());
 		if (c > 0.7f)
 			c = 0.7f + 0.3f * (c - 0.7f) / (c - 0.7f + 0.3f);
 		l = powf (c, 1 / 2.2f);
